@@ -22,11 +22,11 @@ const SEED = 'JBSWY3DPEHPK3PXP';
 const NO_SEED: PortalSecrets = { username: 'rpa-bot@rpa.example', password: 'idp-demo-password' };
 const SEND_CODE: Locator = { role: 'button', name: 'Send me the code' };
 
-/** A six-digit code the sandbox rejects: not the code of the current window or either neighbour. */
-function wrongCode(): string {
+/** A six-digit code the sandbox rejects: not the code of the current window or either neighbour. `from` gives another one. */
+function wrongCode(from = 100000): string {
   const now = Date.now();
   const valid = new Set([-1, 0, 1].map((w) => totp(SEED, now + w * 30_000)));
-  for (let n = 100000; ; n++) if (!valid.has(String(n))) return String(n);
+  for (let n = from; ; n++) if (!valid.has(String(n))) return String(n);
 }
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
@@ -112,7 +112,8 @@ describe('the retry after a rejected workflow code, with totp.via', () => {
 
   it('email style: a second rejection still stops as auth_blocked after two asks and two sends', async () => {
     process.env.IDP_RESEND = 'on';
-    const provider = vi.fn<CodeProvider>(async () => wrongCode());
+    let asked = 0;
+    const provider = vi.fn<CodeProvider>(async () => wrongCode(100000 + 10 * asked++));
     const { ctx, posts, sends } = await atLogin(provider);
     const r = await runSteps(ctx, [SIGN_IN, LANDED]);
     if (r.ok) throw new Error('expected failure');

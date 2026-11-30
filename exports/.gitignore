@@ -1,0 +1,3 @@
+# Files a workflow writes with Write File to Disk under /home/node/.n8n-files (docker-compose.yml). Kept out of git.
+*
+!.gitignore

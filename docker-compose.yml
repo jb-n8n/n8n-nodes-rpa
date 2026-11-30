@@ -1,11 +1,15 @@
 # RPA for n8n reference stack: n8n with the community node, a pinned browser server (playwright run-server) behind a token gate, the
 # sandbox, and Mailpit for approval emails. Every service has its own network namespace: the browser cannot reach
-# n8n's loopback. Two networks: `browser` (n8n, the browser service, sandbox) and `mail` (n8n, mailpit). The browser is not on
-# `mail`, so a compromised page cannot read approval links from Mailpit. It can still reach n8n:5678 on `browser`
+# n8n's loopback. Three networks: `browser` (n8n, the browser service, sandbox), `mail` (n8n, mailpit) and `sample-mail`
+# (sandbox, mailpit: the sample site's code mails). The browser is on neither mail network, so a compromised page cannot
+# read approval links from Mailpit. The sample site can reach Mailpit, so it is a test-only part of the stack: leave it
+# out of any stack that sends real approval mail. The browser can still reach n8n:5678 on `browser`
 # (n8n has to connect to it); for production, add an egress firewall that lets the browser reach only the sites runs
 # may visit. From inside n8n the browser endpoint is ws://browser:3000/ (turn on Private Network Endpoint and use
 # the token below); the browser opens the sandbox at http://sandbox:8080; n8n sends mail to mailpit:1025.
 # Set BROWSER_TOKEN in .env first (see .env.example). docker-compose.dev.yml publishes the gate on 127.0.0.1:3000.
+# A second copy beside this one (another checkout): set COMPOSE_PROJECT_NAME and the RPA_*_PORT settings in that copy's
+# .env (.env.example). The project name also names the images this file builds, so the two copies never share a tag.
 name: n8n-rpa
 
 # Shared hardening, merged into services with `<<: *hardened`: no privilege escalation, no Linux capabilities.
@@ -19,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: docker/n8n.Dockerfile
-    image: n8n-rpa/n8n:local
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/n8n:local
     restart: unless-stopped
     environment:
       N8N_HOST: localhost
@@ -42,10 +46,15 @@ services:
       N8N_UNVERIFIED_PACKAGES_ENABLED: "false"
       N8N_GRACEFUL_SHUTDOWN_TIMEOUT: "30"
       N8N_DIAGNOSTICS_ENABLED: "false"
+      # The only folder n8n's Read/Write Files from Disk may use (n8n 2's default, said here): the exports folder below.
+      N8N_RESTRICT_FILE_ACCESS_TO: /home/node/.n8n-files
     ports:
       - "127.0.0.1:${RPA_N8N_PORT:-5678}:5678" # n8n editor (RPA_N8N_PORT, the same as in N8N_WEBHOOK_URL above)
     volumes:
       - n8n_data:/home/node/.n8n
+      # The exports folder: files a workflow writes with Write File to Disk under /home/node/.n8n-files land in this
+      # folder of your checkout (RPA_EXPORTS_DIR in .env, default ./exports). n8n writes as the image's user, uid 1000.
+      - ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files
     networks: [browser, mail]
     <<: *hardened
 
@@ -54,7 +63,7 @@ services:
     # is the image's PID 1 (so no `init: true`). Compose, ECS and Kubernetes run the same image.
     build:
       context: images/browser
-    image: n8n-rpa/rpa-browser:local
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-browser:local
     restart: unless-stopped
     user: pwuser
     working_dir: /home/pwuser
@@ -86,11 +95,13 @@ services:
     environment:
       PORT: "8080"
       STATE_FILE: /data/state.json
+      # Sign-in MFA "Code by email" sends its code mails to Mailpit, on the sample-mail network.
+      PORTAL_SMTP: mailpit:1025
     ports:
-      - "127.0.0.1:8080:8080" # sandbox admin page for your own browser
+      - "127.0.0.1:${RPA_SANDBOX_PORT:-8080}:8080" # the sample site and its admin page for your own browser (RPA_SANDBOX_PORT)
     volumes:
       - sandbox_state:/data
-    networks: [browser]
+    networks: [browser, sample-mail]
     <<: *hardened
 
   mailpit:
@@ -103,13 +114,14 @@ services:
     volumes:
       - mailpit_data:/data
     ports:
-      - "127.0.0.1:8025:8025" # inbox UI; n8n sends to mailpit:1025
-    networks: [mail]
+      - "127.0.0.1:${RPA_MAILPIT_PORT:-8025}:8025" # inbox UI (RPA_MAILPIT_PORT); n8n and the sample site send to mailpit:1025
+    networks: [mail, sample-mail]
     <<: *hardened
 
 networks:
   browser: {} # n8n, the browser service, sandbox: n8n drives the browser, the browser opens the sandbox
   mail: {} # n8n, mailpit: the browser is not on this network
+  sample-mail: {} # sandbox, mailpit: the sample site's code mails. Not n8n, not the browser
 
 volumes:
   n8n_data: {}

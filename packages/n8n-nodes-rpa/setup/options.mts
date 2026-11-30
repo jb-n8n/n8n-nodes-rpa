@@ -81,6 +81,9 @@ export const USAGE = [
   '                         without a Connection Line, the only one your project has is picked. It is never read. With a',
   '                         Connection Line, it asks at a terminal whether to replace that credential\'s line.',
   '  --allow-private-network  turn on Allow Private Network on Import steps, for a site on this computer or your network.',
+  '  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: 6 One-time',
+  '                         code"): a workflow of your project, picked by its name on Import steps → Options → One-Time Code',
+  '                         Workflow, so imports and the workflow the form hands over take the code from it. Publish it first.',
   '  --project-id <id>      the n8n project to work in (default: the API key owner\'s personal project). Only what that',
   '                         project owns is reused.',
   '  --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there',
@@ -120,6 +123,8 @@ export interface Options {
   /** The name of an RPA Desktop Runner of the project, picked on Import steps. */
   desktopRunner?: string;
   allowPrivateNetwork: boolean;
+  /** --code-workflow: the name of the project's One-Time Code Workflow, picked on Import steps. */
+  codeWorkflow?: string;
   projectId?: string;
   newWorkflow: boolean;
   reuseProject: boolean;
@@ -138,7 +143,7 @@ export function readOptions(argv: string[]): Options | 'help' {
         url: { type: 'string' }, approver: { type: 'string' }, 'form-login': { type: 'string' }, 'allow-http': { type: 'boolean' }, 'show-signing-key': { type: 'boolean' },
         'replace-signing-key': { type: 'boolean' }, 'signing-key': { type: 'string' },
         'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' }, 'project-id': { type: 'string' },
-        'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' },
+        'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
       },
@@ -175,6 +180,11 @@ export function readOptions(argv: string[]): Options | 'help' {
   if (desktopRunner !== undefined && (badName(desktopRunner) || (desktopRunner !== RUNNER.name && OWN_NAMES.includes(desktopRunner)))) {
     throw new Stop('--desktop-runner must be the name of an RPA Desktop Runner credential as n8n shows it, such as "RPA Desktop Runner account".', 2);
   }
+  const codeWorkflow = values['code-workflow'];
+  // A workflow's name, picked as written: never an expression (Import steps refuses one there).
+  if (codeWorkflow !== undefined && (badName(codeWorkflow) || codeWorkflow.includes('{{'))) {
+    throw new Stop('--code-workflow must be the name of a workflow as n8n shows it, such as "RPA: 6 One-time code".', 2);
+  }
   const signingKey = values['signing-key'];
   // "RPA Step Signing" is allowed: the one an earlier run made.
   if (signingKey !== undefined && (badName(signingKey) || (signingKey !== SIGNING.name && OWN_NAMES.includes(signingKey)))) {
@@ -194,6 +204,7 @@ export function readOptions(argv: string[]): Options | 'help' {
     desktopRunner,
     // The sample site is on the stack's own network: --sample-site turns it on, as the guide's command did.
     allowPrivateNetwork: values['allow-private-network'] === true || sampleSite,
+    codeWorkflow,
     sampleSite,
     windows: values.windows === true,
     verbose: values.verbose === true,

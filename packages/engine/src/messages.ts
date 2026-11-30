@@ -147,6 +147,8 @@ export const codeWorkflowTimedOut = (seconds: number) => `the one-time code work
 export const CODE_WORKFLOW_NOT_A_CODE = 'the one-time code workflow did not return a code of 6 to 10 digits';
 export const codeWorkflowFailed = (message: string) => `the one-time code workflow failed: ${message}`;
 export const CODE_WORKFLOW_REJECTED_TWICE = 'the site rejected the one-time code from the workflow twice';
+/** The retry after a rejected code got the same code back from the workflow: never typed a second time. */
+export const CODE_WORKFLOW_SAME_CODE = 'the one-time code workflow returned the code the site rejected; it was not typed again';
 /** A signIn with totp.via: the code field did not show within the step timeout after the password or the last via click (drift). */
 export const signInCodeFieldMissing = (seconds: number, clicked: number, total: number) =>
   `signIn: the one-time code field did not appear within ${seconds} s after the password was submitted (${clicked} of ${total} totp.via clicked)`;

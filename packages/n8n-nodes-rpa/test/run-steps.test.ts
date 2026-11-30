@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { describeStep, isEmptySteps, MAX_BUDGET_MS, proposalDigest, scriptHash, type Proposal, type Script } from 'n8n-rpa-engine';
@@ -474,6 +474,51 @@ describe('breaker and lock: only with a Site Login, keyed by its credential id a
     const [other] = await executeRunSteps(ctx({ nodeName: 'Another node', staticData: {}, continueOnFail: true }), engine);
     expect(errorOf(other[0])).toBe('locked_out: A previous login of this account on example.com failed, so no login was tried.');
     expect(engine.calls).toHaveLength(1);
+  });
+});
+
+describe('a one-time code the site refused opens the login breaker for that login (ruling L6)', () => {
+  const REJECTED = 'Sign in: detected:mfa_code: the site rejected the one-time code from the workflow twice';
+  const SAME = 'Sign in: detected:mfa_code: the one-time code workflow returned the code the site rejected; it was not typed again';
+  const AFTER = 'locked_out: A previous login of this account on example.com failed on a one-time code the site refused, so no login was tried.';
+  const NO_CODE = [
+    'Sign in: detected:mfa_code: the one-time code workflow did not return a code within 120 s',
+    'Sign in: detected:mfa_code: the one-time code workflow failed: it stopped with an error: Several code mails arrived for this sign-in (2, different codes), so none was used. Let the logins that share this mailbox sign in one after another.',
+    'Sign in: detected:mfa_totp: the site asked for a one-time code and the Site Login has no TOTP Secret',
+  ];
+
+  for (const [label, message] of [['rejected twice', REJECTED], ['the same code given back', SAME]] as const) {
+    it(`${label}: auth_blocked, then later items and runs of that account are locked_out until a new reset key`, async () => {
+      const engine = fakeEngine(() => taskFail('auth_blocked', message));
+      const h = ctx({ items: many(2), continueOnFail: true });
+      const [data] = await executeRunSteps(h, engine);
+      expect(engine.calls).toHaveLength(1);
+      expect(data.map(errorOf)).toEqual([`auth_blocked: ${message.replace('detected:mfa_code: ', '')}`, AFTER]);
+      expect(details(data[0]).guidance).toBe(CODE_REFUSED_GUIDANCE);
+      expect(details(data[1]).guidance).toBe(LOCKED_AFTER_CODE_GUIDANCE);
+      const record = (h.staticData[BREAKER_KEY] as IDataObject)[siteLoginKey('site-a', USER)] as IDataObject;
+      expect(record).toMatchObject({ code: 'auth_blocked' });
+      // Only a new reset key opens it: the same login (nothing corrected) stays out in the next execution.
+      const next = fakeEngine(() => scriptOk());
+      const [still] = await executeRunSteps(ctx({ staticData: h.staticData, continueOnFail: true }), next);
+      expect(still.map(errorOf)).toEqual([AFTER]);
+      expect(next.calls).toHaveLength(0);
+      const [reset] = await executeRunSteps(ctx({ params: params({}, { breakerResetKey: 'after-the-code-fix' }), staticData: h.staticData, continueOnFail: true }), next);
+      expect(reset.map(errorOf)).toEqual([undefined]);
+      expect(next.calls).toHaveLength(1);
+    });
+  }
+
+  it('no code at all (a timeout, several mails, no TOTP Secret) opens nothing: the next item tries again', async () => {
+    for (const message of NO_CODE) {
+      resetGuardsForTests();
+      const engine = fakeEngine(() => taskFail('auth_blocked', message));
+      const h = ctx({ items: many(2), continueOnFail: true });
+      const [data] = await executeRunSteps(h, engine);
+      expect(engine.calls, message).toHaveLength(2);
+      expect(data.map((d) => details(d).code), message).toEqual(['auth_blocked', 'auth_blocked']);
+      expect(h.staticData[BREAKER_KEY] ?? {}, message).toEqual({});
+    }
   });
 });
 

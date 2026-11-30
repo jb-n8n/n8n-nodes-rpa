@@ -391,7 +391,11 @@ function browserAction(s: Json, shownUrl: (url: string) => string): { core: stri
     const change = sign.changePassword === undefined ? undefined : asJson(sign.changePassword);
     const via = Array.isArray(change?.via) && change.via.length ? `, reached with ${change.via.map(browserTarget).join(', then ')}` : '';
     const again = change?.signInAgain !== undefined ? ', then sign in again with it' : '';
-    return { core: sign.totp ? 'Sign in with an authentication code' : 'Sign in', more: change ? `, and set a new password if the site asks for one${via}${again}` : '' };
+    // A code from the One-Time Code Workflow says so: the approver sees where the code comes from. The importer's own
+    // words for that step ("Sign in with an authentication code") still read as the same action.
+    const fromWorkflow = sign.totp !== undefined && asJson(sign.totp).source === 'workflow';
+    const core = sign.totp ? (fromWorkflow ? 'Sign in with a code from the One-Time Code Workflow' : 'Sign in with an authentication code') : 'Sign in';
+    return { core, more: change ? `, and set a new password if the site asks for one${via}${again}` : '', ...(fromWorkflow ? { alike: 'Sign in with an authentication code' } : {}) };
   }
   if (s.click !== undefined) {
     const held = Array.isArray(s.modifiers) && s.modifiers.length ? `, holding ${s.modifiers.map((m) => clean(m, 10)).join('+')}` : '';

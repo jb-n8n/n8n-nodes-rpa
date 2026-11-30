@@ -26,8 +26,17 @@ function pairs(steps: Step[], seen: Shown[], at = ''): { at: string; intent: str
 }
 
 describe('the sample bots read as their steps on the review page', () => {
-  it('finds the three samples', () => {
-    expect(SAMPLES).toEqual(['authenticator-code.steps.json', 'sandbox-line-items.steps.json', 'sandbox-rows.steps.json']);
+  it('finds the four samples', () => {
+    expect(SAMPLES).toEqual(['authenticator-code.steps.json', 'sandbox-email-code.steps.json', 'sandbox-line-items.steps.json', 'sandbox-rows.steps.json']);
+  });
+
+  it('sandbox-email-code is sandbox-line-items with the code from the One-Time Code Workflow, sent with the sample site\'s "Send me the code"', () => {
+    const [email, lines] = [docOf('sandbox-email-code.steps.json'), docOf('sandbox-line-items.steps.json')] as { steps: { signIn?: { totp?: object } }[] }[];
+    expect(email.steps.slice(1)).toEqual(lines.steps.slice(1));
+    expect(email.steps[0].signIn?.totp).toEqual({
+      field: { label: 'Code from the email', exact: true }, submit: { role: 'button', name: 'Verify', exact: true },
+      via: [{ role: 'button', name: 'Send me the code', exact: true }], source: 'workflow',
+    });
   });
 
   it.each(SAMPLES)('%s: every step has a description, equal to the sentence the review page builds, and shows no brackets', (file) => {

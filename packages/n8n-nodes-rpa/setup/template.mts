@@ -117,6 +117,35 @@ export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: 
   });
 }
 
+/** Import steps' Options → One-Time Code Workflow as the picker saves a workflow chosen from its list. */
+export const codeWorkflowValue = (ref: Ref) => ({ __rl: true, mode: 'list', value: ref.id, cachedResultName: ref.name });
+/** The id of the workflow picked in Import steps' Options → One-Time Code Workflow, or undefined. */
+export function codeWorkflowOn(workflow: any): string | undefined {
+  const raw = nodeOfTemplate(workflow, NODE.importSteps)?.parameters?.options?.codeWorkflowId;
+  const id = typeof raw === 'string' ? raw : raw?.__rl === true ? raw.value : undefined;
+  return typeof id === 'string' && id.trim() ? id.trim() : undefined;
+}
+const nodeOfTemplate = (workflow: any, name: string) => (Array.isArray(workflow?.nodes) ? workflow.nodes.find((n: any) => n?.name === name) : undefined);
+
+/**
+ * --code-workflow: the one workflow of the project (`home`; any visible one when n8n does not say the project) with
+ * exactly this name, not archived, that starts with an Execute Workflow Trigger. Stops, before anything is made, when
+ * there is none, several, or it is not a code workflow. `published` says whether it is published.
+ */
+export function codeWorkflowRef(workflows: any[], name: string, home: string | undefined): { ref: Ref; published: boolean } {
+  const named = workflows.filter((w) => w?.isArchived !== true && w?.name === name);
+  const ours = home ? named.filter((w) => ownerProject(w, 'workflow') === home) : named;
+  if (!ours.length) {
+    throw new Stop(`--code-workflow: your project has no workflow named "${clean(name)}"${named.length ? ' (another project has one, which is not used)' : ''}. Import packages/n8n-nodes-rpa/templates/6-one-time-code.json, set it up as its notes say, publish it, and give its name. Nothing was changed.`, 2);
+  }
+  if (ours.length > 1) throw new Stop(`--code-workflow: your project has ${ours.length} workflows named "${clean(name)}". Rename all but one. Nothing was changed.`, 2);
+  const w = ours[0];
+  if (Array.isArray(w.nodes) && !w.nodes.some((n: any) => n?.type === 'n8n-nodes-base.executeWorkflowTrigger')) {
+    throw new Stop(`--code-workflow: "${clean(name)}" has no Execute Workflow Trigger, so the RPA node cannot run it for a code. Give the name of your One-Time Code Workflow (template 6). Nothing was changed.`, 2);
+  }
+  return { ref: { id: String(w.id), name: String(w.name) }, published: w.active === true };
+}
+
 /** The first way a workflow's nodes differ from the template's by name and type, in words that repeat no value; undefined when none. */
 export function structuralDifference(workflow: any): string | undefined {
   const want = new Map<string, string>(loadTemplate().nodes.map((n: any) => [n.name, n.type]));
@@ -179,8 +208,9 @@ export interface Changes { added: string[]; removed: string[]; changed: string[]
 /**
  * The workflow's nodes as this version's template has them, keeping what the person set: the Approver Allowlist, the
  * form's sign-in (Authentication, Require Execute Permission), its address (Form Path, and every form node's webhook id,
- * its address without one) and title, every credential picked on a node, Allow Private Network, the values of the
- * template's Settings node and the workflow picked on Approve steps (both set for approval by email).
+ * its address without one) and title, every credential picked on a node, Allow Private Network, the One-Time Code
+ * Workflow and its timeout on Import steps, the values of the template's Settings node and the workflow picked on
+ * Approve steps (both set for approval by email).
  */
 export function updatedNodes(workflow: any, template: { nodes: Record<string, any>[] } = loadTemplate()): Record<string, any>[] {
   const old = new Map<string, any>((workflow.nodes as any[]).map((n) => [String(n?.name), n]));
@@ -205,6 +235,10 @@ export function updatedNodes(workflow: any, template: { nodes: Record<string, an
       else p.options.path = op.options.path;
     }
     if (n.name === NODE.importSteps && op.options?.allowPrivateNetwork !== undefined) p.options = { ...p.options, allowPrivateNetwork: op.options.allowPrivateNetwork };
+    // The One-Time Code Workflow picked on Import steps, and its timeout, stay as they were.
+    if (n.name === NODE.importSteps) {
+      for (const key of ['codeWorkflowId', 'codeTimeout']) if (op.options?.[key] !== undefined) p.options = { ...p.options, [key]: structuredClone(op.options[key]) };
+    }
     // An RPA Redis picked on Import steps stays in use: from node version 2 its slot shows only with this switch on.
     if (n.name === NODE.importSteps && n.typeVersion >= 2 && n.credentials?.playwrightRedisApi && (o.typeVersion < 2 || op.shareAcrossWorkers === true)) p.shareAcrossWorkers = true;
     if (n.name === 'Settings' && Array.isArray(op.assignments?.assignments) && Array.isArray(p.assignments?.assignments)) {

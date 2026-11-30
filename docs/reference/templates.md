@@ -273,9 +273,10 @@ Site Login's user name). It returns one item with `code`. **Settings**:
 | `sender` | empty | Email, required: the address the site's code mail comes from, or a few separated by commas. Each is compared whole with the mail's sender address, without case |
 | `subjectHas` | `code` | Email: keep only mail whose subject has this text (empty: any) |
 | `codePattern` | `\b(\d{6})\b` | Email: the code in the subject or text. With a group, the group is the code |
+| `mailFor` | the account | Email: what ties a code mail to this login: the address the mail goes to, or a text its subject or body holds as a whole word, such as the user name. Empty: any mail from `sender` fits |
 | `appSteps` | `authenticator-code` | App: the name of the approved desktop steps |
 | `appEntry` | the account | App: the entry to copy in the authenticator app |
-| `lookBackSeconds` | 30 | Mail and typed codes count from this long before the request |
+| `clockSkewSeconds` | 5 | Mail and typed codes count from the request, less this many seconds: room for a mail server whose clock is a little behind n8n's |
 | `giveUpSeconds` | 100 | It stops with a message after this long, before the RPA node's **Code Timeout** (120) |
 
 - **Email**: **Read new mail** is n8n's Microsoft Outlook node, **Get Many** messages since the request. It comes
@@ -284,6 +285,35 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   answer lists the mails under `messages` or `value`. It takes the sender's address itself (Outlook's
   `from.emailAddress.address`, Gmail's `from.value`, or the address in a From line's `<…>`), never the display name.
   With `sender` empty it stops and says so. It reads again every 5 seconds.
+- **Which mail is this login's**: a mail counts only when all of these hold:
+  - it came after the RPA node asked for the code (`requestedAt`, the moment the run made the site send it), less
+    `clockSkewSeconds`. A late mail of an earlier sign-in is left alone;
+  - it comes from `sender`, its subject has `subjectHas`, and it holds a code;
+  - it is for this login (`mailFor`): one of its recipients is that address, or its subject or body holds that text as
+    a whole word, compared without case and in Unicode's composed form (`summit-ops` counts in "Hello summit-ops,",
+    not in `summit-ops2` or `summit-ops@example.com`; `jo` does not count in "joão"). A mail that names another login
+    counts for that login too: when user names are short or common words (`ops`, `admin`), set `mailFor` to the address
+    the mail goes to instead;
+  - its code was not taken before. A mail whose code was returned is remembered by its id in this workflow's static
+    data for 7 days, so neither the retry of the same sign-in nor the next login takes it again.
+
+  When two or more mails count in the same read of the mailbox and hold different codes, it takes none and stops:
+  `Several code mails arrived for this sign-in (2, different codes), so none was used.` The RPA node's run then fails
+  `auth_blocked` with that sentence, and no code is typed. The same code in two mails counts once. Only the mails of one
+  read are compared: when a second mail arrives a moment after the first was taken, the first is used. If the site
+  refuses that code, the RPA node asks once for a new one, never types the refused code again, and after a second
+  refusal stops and opens the login breaker for that account. It does not delete or mark the mail in your mailbox; to do
+  that too, add a node after **Return the mail code** that deletes the mail or moves it to another folder.
+- **One mailbox for many logins** (a shared mailbox, or several accounts whose code mails go to one place): keep
+  `mailFor` on the account when the site's mail names the user. When each login's mail goes to an address of its own,
+  set `mailFor` to that address, as an expression on the account like the one for `appEntry`. When the mails do not
+  say which login they are for at all, empty `mailFor`: then only the time and the rules above tell the mails apart,
+  so let the logins that share the mailbox sign in one after another (the RPA node runs its items one after another),
+  never in two workflows at the same time.
+- **Testing with Mailpit**: in the compose stack, Mailpit is the test mailbox. Put an **HTTP Request** node in place of
+  **Read new mail**: Method GET, URL `http://mailpit:8025/api/v1/messages`. Its answer lists the mails under
+  `messages`, with their `To` addresses and ids. The sample site sends its code mails there
+  ([Codes by email on the sample site](../guides/many-accounts.md#codes-by-email-on-the-sample-site)).
 - **App**: **Read the code from the app** runs the approved desktop steps `appSteps` on the RPA Desktop Runner, with
   `entryName` set to `appEntry`. The sample `docs/samples/authenticator-code.steps.json` waits for the app's window,
   types the entry into Search, clicks its Copy button and reads the clipboard. Change the window title and the control
@@ -293,7 +323,8 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   for its account or for none, removes it, and returns it. It looks again every 5 seconds.
 - It has no Wait node: in a workflow the RPA node starts, a Wait would pause the bot's run, and the node would get no
   code. Its file says not to save successful executions, but n8n's import from file does not keep a workflow's
-  settings: set **Save successful production executions** to **Do not save** in its **⋯ → Settings**.
+  settings: set **Save successful production executions** to **Do not save** in its **⋯ → Settings**. While you set
+  it up, you may turn saving on to see each step's data, and off again once it works: the codes are in that data.
 
 ## Data Tables
 

@@ -6,14 +6,14 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
   NodeHelpers, Workflow, type INodeCredentialDescription, type INodeParameters, type INodeProperties, type INodePropertyOptions, type INodeType, type INodeTypes,
 } from 'n8n-workflow';
-import { AGENT_OUT_OF_BUDGET, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
+import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
 import { OPERATIONS, properties, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
 import { ALL_OPERATIONS, ID_PATTERN_OPTION, QUICK_OPERATIONS } from '../nodes/Playwright/description/options.js';
 import { STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
-import { CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance } from '../nodes/Playwright/errors.js';
+import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance } from '../nodes/Playwright/errors.js';
 import { runnerAppNotAllowed, secretAppNotListed, secretHostNotListed } from '../../engine/src/messages.js';
-import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutBeforeUpgrade } from '../nodes/Playwright/execute.js';
+import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutAfterCode, siteLoginLockedOutBeforeUpgrade } from '../nodes/Playwright/execute.js';
 import { COMPILERS, quickFieldNames, type QuickOp } from '../nodes/Playwright/operations/quick.js';
 import { executeRunSteps, STEPS_EMPTY_NEEDS_REPAIR } from '../nodes/Playwright/operations/runSteps.js';
 import { readRunStepsParams } from '../nodes/Playwright/operations/runStepsParams.js';
@@ -446,6 +446,19 @@ describe('wording and guidance', () => {
     expect(siteLoginLockedOutBeforeUpgrade('example.com')).toBe('A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.');
     expect(LOCKED_BEFORE_UPGRADE_GUIDANCE).toBe('A login failure before the upgrade stopped every account of this Site Login: type a new value (any text) in Options → Login Breaker Reset Key. Correcting the username or password alone does not clear it.');
     expect(guidanceFor('locked_out', siteLoginLockedOutBeforeUpgrade('example.com'))).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
+    // L5: a code the site refused, and template 6's several-mails stop, each get guidance that fits; pinned to the engine's words.
+    expect(CODE_REFUSED_WORDS).toEqual([CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE.split(';')[0]]);
+    expect(CODE_WORKFLOW_SAME_CODE).toContain(CODE_REFUSED_WORDS[1]);
+    for (const m of CODE_REFUSED_WORDS) expect(guidanceFor('auth_blocked', `Sign in: detected:mfa_code: ${m}`)).toBe(CODE_REFUSED_GUIDANCE);
+    // Not from the code workflow: the words alone do not count.
+    expect(guidanceFor('auth_blocked', `Sign in: ${CODE_WORKFLOW_REJECTED_TWICE}`)).toBe(GUIDANCE.auth_blocked);
+    const several = 'Sign in: detected:mfa_code: the one-time code workflow failed: it stopped with an error: Several code mails arrived for this sign-in (2, different codes), so none was used.';
+    expect(guidanceFor('auth_blocked', several)).toBe(SEVERAL_MAILS_GUIDANCE);
+    expect(guidanceFor('auth_blocked', 'Sign in: detected:mfa_code: the one-time code workflow did not return a code within 120 s')).toBe(CODE_WORKFLOW_GUIDANCE);
+    for (const g of [CODE_REFUSED_GUIDANCE, SEVERAL_MAILS_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE]) for (const w of ['sender', 'subjectHas', 'mailFor', 'codePattern']) expect(g, w).toContain(w);
+    expect(CODE_REFUSED_GUIDANCE).toContain('Options → Login Breaker Reset Key');
+    expect(siteLoginLockedOutAfterCode('example.com')).toContain(LOCKED_AFTER_CODE_WORDS);
+    expect(guidanceFor('locked_out', siteLoginLockedOutAfterCode('example.com'))).toBe(LOCKED_AFTER_CODE_GUIDANCE);
     // No message names a version: the history of the breaker is in the changelog.
     for (const text of [...Object.values(GUIDANCE), CODE_WORKFLOW_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, LOGIN_PAGE_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, siteLoginLockedOutBeforeUpgrade('example.com')]) {
       expect(text, text).not.toMatch(/\d+\.\d+\.\d+/);

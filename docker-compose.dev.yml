@@ -1,4 +1,4 @@
-# Development override: publishes the browser gate on this machine's loopback, for local tools and
+# Development override: publishes the browser gate on this machine's loopback (port RPA_BROWSER_PORT, default 3000), for local tools and
 # ACCEPTANCE_COMPOSE=1. The gate still needs the token (BROWSER_TOKEN in .env). SANDBOX_SAP=realistic switches the sandbox's
 # SAP look-alike to the realistic one (the first Fiori load needs internet access to sdk.openui5.org), SANDBOX_SAP_LOGIN=sso
 # puts single sign-on with MFA in front of it (sso2: email first, then password), and IDP_KMSI=off skips sso2's "Stay signed in?".
@@ -6,7 +6,7 @@
 services:
   browser:
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${RPA_BROWSER_PORT:-3000}:3000" # RPA_BROWSER_PORT in .env
   sandbox:
     environment:
       SANDBOX_SAP: ${SANDBOX_SAP:-light} # realistic: the SAP logon, classic GUI, OData service and the OpenUI5 Fiori app

@@ -23,6 +23,28 @@ export const GUIDANCE: Record<ErrorCode, string> = {
 export const CODE_WORKFLOW_GUIDANCE =
   'The One-Time Code Workflow gave no code; the message says why. Run that workflow by itself until it returns one item with a code field, publish it, then run again.';
 /**
+ * The engine's words for a one-time code from the workflow that the site refused: rejected twice, or the same code given
+ * back for the retry (copies of CODE_WORKFLOW_REJECTED_TWICE and CODE_WORKFLOW_SAME_CODE; this module may not load the
+ * engine, description.test.ts pins them). Such a run typed a wrong code, so it opens the login breaker (execute.ts).
+ */
+export const CODE_REFUSED_WORDS = ['the site rejected the one-time code from the workflow twice', 'the one-time code workflow returned the code the site rejected'];
+/** True for an auth_blocked failure after the site refused a code from the One-Time Code Workflow (CODE_REFUSED_WORDS). */
+export const codeRefused = (code: ErrorCode | undefined, message: string): boolean =>
+  code === 'auth_blocked' && message.includes('detected:mfa_code: ') && CODE_REFUSED_WORDS.some((w) => message.includes(w));
+/** auth_blocked after the site refused a code from the One-Time Code Workflow: the breaker is open for this account now. */
+export const CODE_REFUSED_GUIDANCE =
+  'The site refused the one-time code from the One-Time Code Workflow, so later runs skip this account (locked_out) until you type a new value (any text) in Options → Login Breaker Reset Key. First make the workflow return this login\'s newest code: for a code by email, check sender, subjectHas, mailFor and codePattern in its Settings, and let logins that share a mailbox sign in one after another.';
+/** Template 6's stop when several code mails fit one sign-in (its Find the code in the mail). */
+export const SEVERAL_MAILS_WORDS = 'Several code mails arrived for this sign-in';
+export const SEVERAL_MAILS_GUIDANCE =
+  'Several code mails fitted this sign-in, so the One-Time Code Workflow took none and no code was typed. In its Settings, check sender, subjectHas, mailFor and codePattern so that only this login\'s mail fits, and let logins that share a mailbox sign in one after another.';
+/** locked_out after an earlier run of this account typed a code the site refused (a breaker record with code auth_blocked). */
+export const LOCKED_AFTER_CODE_GUIDANCE =
+  'An earlier run of this account typed a one-time code the site refused, so no login was tried. Check the One-Time Code Workflow (for a code by email: sender, subjectHas, mailFor and codePattern), then type a new value (any text) in Options → Login Breaker Reset Key.';
+/** The words of execute.ts siteLoginLockedOutAfterCode that guidanceFor looks for. */
+export const LOCKED_AFTER_CODE_WORDS = 'failed on a one-time code the site refused';
+
+/**
  * auth_blocked because the steps type a code and the Site Login has no TOTP Secret (`detected:mfa_totp: …`). A detect
  * step that found a check named mfa_totp fails with the bare `detected:mfa_totp`, which this does not match.
  */
@@ -92,7 +114,10 @@ export function failedOnCode(code: ErrorCode, message: string): boolean {
  * (SAYS_WHAT_TO_DO): nothing is appended after it.
  */
 export function guidanceFor(code: ErrorCode, message: string): string {
+  if (codeRefused(code, message)) return CODE_REFUSED_GUIDANCE;
+  if (code === 'auth_blocked' && message.includes(SEVERAL_MAILS_WORDS)) return SEVERAL_MAILS_GUIDANCE;
   if (code === 'auth_blocked' && message.includes('one-time code workflow')) return CODE_WORKFLOW_GUIDANCE;
+  if (code === 'locked_out' && message.includes(LOCKED_AFTER_CODE_WORDS)) return LOCKED_AFTER_CODE_GUIDANCE;
   if (code === 'auth_blocked' && message.includes('detected:mfa_totp:')) return NO_TOTP_SECRET_GUIDANCE;
   if (code === 'policy_violation' && message.includes('Pages Where the Password May Be Typed')) return LOGIN_PAGE_GUIDANCE;
   if (code === 'policy_violation' && message.includes(' did not take the value ')) return VALUE_NOT_TAKEN_GUIDANCE;

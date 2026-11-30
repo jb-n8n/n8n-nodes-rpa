@@ -65,6 +65,48 @@ describe('the compose stacks', () => {
     }
   });
 
+  it('a second copy runs beside the first: every published port and the project name come from .env, and the built images follow the project', () => {
+    const compose = read('docker-compose.yml');
+    const dev = read('docker-compose.dev.yml');
+    const example = read('.env.example');
+    // Every published port of the stack and of its dev override: 127.0.0.1, a variable with today's port as its default.
+    const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[1], m[2]]);
+    expect(published.map(([, target]) => target).sort()).toEqual(['3000', '5678', '8025', '8080']);
+    const variables = published.map(([host, target]) => {
+      const m = /^127\.0\.0\.1:\$\{(RPA_[A-Z0-9_]+_PORT):-(\d+)\}$/.exec(host);
+      expect(m, host).not.toBeNull();
+      expect(m?.[2], host).toBe(target);
+      return m?.[1] ?? '';
+    });
+    expect(new Set(variables).size).toBe(4);
+    for (const v of [...variables, 'COMPOSE_PROJECT_NAME', 'RPA_EXPORTS_DIR']) expect(example, v).toMatch(new RegExp(`^# ${v}=`, 'm'));
+    // The images this file builds are named after the project (a plain -p or COMPOSE_PROJECT_NAME names them too).
+    for (const name of ['n8n', 'browser']) expect(service(compose, name)).toMatch(/^ {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\//m);
+    expect(service(compose, 'sandbox')).not.toMatch(/^ {4}image:/m);
+    const guide = read('docs/guides/browser-bot.md');
+    for (const v of ['COMPOSE_PROJECT_NAME', 'RPA_N8N_PORT', 'RPA_SANDBOX_PORT', 'RPA_MAILPIT_PORT', 'RPA_BROWSER_PORT']) expect(guide, v).toContain(v);
+  });
+
+  it('the exports folder is n8n\'s only file folder, a host folder of the checkout, on the workers too', () => {
+    const n8n = service(read('docker-compose.yml'), 'n8n');
+    expect(n8n).toMatch(/^\s*N8N_RESTRICT_FILE_ACCESS_TO: \/home\/node\/\.n8n-files$/m);
+    expect(n8n).toContain('- ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files');
+    const queue = read('docker-compose.queue.yml');
+    for (const worker of ['n8n-worker-1', 'n8n-worker-2']) expect(service(queue, worker)).toContain('- ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files');
+    // The folder is in the repository, its content is not.
+    expect(read('exports/.gitignore').split('\n')).toEqual(expect.arrayContaining(['*', '!.gitignore']));
+  });
+
+  it('the sample site sends its code mails to Mailpit on a network of their own: not n8n\'s, not the browser\'s', () => {
+    const compose = read('docker-compose.yml');
+    const networks = (name: string) => /^ {4}networks: \[([^\]]*)\]/m.exec(service(compose, name))?.[1].split(',').map((x) => x.trim());
+    expect(service(compose, 'sandbox')).toMatch(/^\s*PORTAL_SMTP: mailpit:1025$/m);
+    expect(networks('sandbox')).toEqual(['browser', 'sample-mail']);
+    expect(networks('mailpit')).toEqual(['mail', 'sample-mail']);
+    expect(networks('browser')).toEqual(['browser']);
+    expect(networks('n8n')).not.toContain('sample-mail');
+  });
+
   it('the compose stacks keep Mailpit\'s mail in a volume', () => {
     const compose = read('docker-compose.yml');
     const mailpit = service(compose, 'mailpit');
