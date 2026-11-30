@@ -218,9 +218,9 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
     if (form) throw new ConfigError(`${l.read} ${entry} also matches ${l.submit} ${shown(`${form.method} ${form.host}${form.path}`)}: list a request in one field only`);
   }
   const totp = typeof data.totpSecret === 'string' ? totpSecretFrom(data.totpSecret) : '';
-  // Approvers May Allow Requests (default on, also for a credential saved before the field existed): off, a step's
-  // signed allowed request must be in Forms It May Submit too.
-  const strict = data.approversMayAllowRequests === false;
+  // Approvers May Allow Requests: only an explicit true lets a step's signed allowed request pass without Forms It May
+  // Submit. Missing (a credential saved before the field existed) or false keeps the strict rule.
+  const strict = data.approversMayAllowRequests !== true;
   return {
     policy: {
       startUrl: start.href, navHosts, subresourceHosts, ...(frameHosts.length ? { frameHosts } : {}), login, allowedSubmits, ...(readPosts.length ? { readPosts } : {}),

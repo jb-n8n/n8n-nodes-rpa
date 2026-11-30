@@ -191,7 +191,7 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
     expect(siteLoginConfig(base)).toEqual({
       policy: {
         startUrl: 'https://example.com/login', navHosts: ['example.com'], subresourceHosts: [],
-        login: [{ host: 'example.com', path: '/login' }], allowedSubmits: [],
+        login: [{ host: 'example.com', path: '/login' }], allowedSubmits: [], signedRequestsNeedForms: true,
       },
       secrets: { username: 'site-user', password: ' pass word ' },
     });
@@ -208,13 +208,15 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
       frameHosts: ['www.recaptcha.net'],
       login: [{ host: 'example.com', path: '/login' }, { host: 'example.com', path: '/mfa' }],
       allowedSubmits: [{ host: 'example.com', path: '/reports/export', method: 'POST' }],
+      signedRequestsNeedForms: true,
     });
     expect(s.secrets).toEqual({ username: 'site-user', password: ' pass word ', totpSecret: 'JBSWY3DPEHPK3PXP' });
   });
-  it('Approvers May Allow Requests: on or unset (a credential saved before the field) lets signed requests pass; off asks for Forms It May Submit too', () => {
-    expect(siteLoginConfig(base).policy.signedRequestsNeedForms).toBeUndefined();
-    expect(siteLoginConfig({ ...base, approversMayAllowRequests: true }).policy.signedRequestsNeedForms).toBeUndefined();
+  it('Approvers May Allow Requests: missing (a credential saved before the field) and false keep the strict rule; only true lets signed requests pass', () => {
+    expect(siteLoginConfig(base).policy.signedRequestsNeedForms).toBe(true);
     expect(siteLoginConfig({ ...base, approversMayAllowRequests: false }).policy.signedRequestsNeedForms).toBe(true);
+    expect(siteLoginConfig({ ...base, approversMayAllowRequests: 'true' }).policy.signedRequestsNeedForms).toBe(true);
+    expect(siteLoginConfig({ ...base, approversMayAllowRequests: true }).policy.signedRequestsNeedForms).toBeUndefined();
   });
   it('TOTP Secret takes the key, or a pasted otpauth://totp/ link for SHA-1, 6 digits and 30 s', () => {
     const totp = (totpSecret: string) => siteLoginConfig({ ...base, totpSecret }).secrets.totpSecret;

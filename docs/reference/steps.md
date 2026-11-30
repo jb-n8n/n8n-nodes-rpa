@@ -200,9 +200,9 @@ so such a post is blocked. The import's test run finds them for you:
   When it only reads, list it under the Site Login's **Requests That Only Read** with a `*`, taken on trust.
 - **Not offered:** a post in the sign-in step (add its page to the Site Login's **Pages Where the Password May Be
   Typed**), a post in a step that pages through, and a path with a hidden part.
-- **With an RPA Site Login**, a ticked request needs no line in **Forms It May Submit** while the Site Login's
-  **Approvers May Allow Requests** is on (the default). Turned off, it must be listed there too
-  ([Security](security.md#browser-runs)). Unsigned steps with `allow` need **Allow Unsigned Writes**.
+- **With an RPA Site Login**, a ticked request must also be in the Site Login's **Forms It May Submit**, unless its
+  **Approvers May Allow Requests** is on. That switch is off by default, and off for every Site Login saved before it
+  existed: turn it on to let the approver decide ([Security](security.md#signing-and-approval)). Unsigned steps with `allow` need **Allow Unsigned Writes**.
 - An import removes `allow` from a step document and the page ticks only what the approved version allowed, when its
   signature fits and the step is unchanged. Approval by email signs no allowed requests, and steps that came partly
   replayed are approved on the import form only.

@@ -92,7 +92,7 @@ export const signStepsProperties: INodeProperties[] = [
     placeholder: '7 POST portal.example.com/reports/export',
     hint: 'Browser steps only. Leave empty to allow none.',
     description:
-      "Browser steps only: the requests the approver allowed, one per line as step METHOD host/path. Each may be sent only while its step runs, exactly as written, at most 3 times a run of the step. Signed with the steps. With a Site Login whose Approvers May Allow Requests is off, it must also be in its Forms It May Submit. Map it from the approval answer.",
+      "Browser steps only: the requests the approver allowed, one per line as step METHOD host/path. Each may be sent only while its step runs, exactly as written, at most 3 times a run of the step. Signed with the steps. With a Site Login, it must also be in its Forms It May Submit unless the Site Login's Approvers May Allow Requests is on. Map it from the approval answer.",
     displayOptions: signSteps,
   },
   {

@@ -1121,12 +1121,12 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(rec.hash).toBe(scriptHash(signedSteps));
   });
 
-  it('with a Site Login, Approvers May Allow Requests on (also unset) signs the request; off, it must be in Forms It May Submit', async () => {
+  it('with a Site Login, Approvers May Allow Requests on signs the request; off or unset (a Site Login saved before the field), it must be in Forms It May Submit', async () => {
     const login = (extra: IDataObject) => ({
       ...choose('', '6 POST example.com/report/export'),
       credentials: { ...SIGNING, playwrightSiteLoginApi: { ...SITE_LOGIN, ...extra } }, credentialIds: { playwrightSiteLoginApi: 'site-a' },
     });
-    expect(only(await sign(partlyItem(), login({}))).json.status).toBe('active');
+    expect(only(await sign(partlyItem(), login({}))).json.message).toContain("Forms It May Submit must list it (its Approvers May Allow Requests is off)");
     expect(only(await sign(partlyItem(), login({ approversMayAllowRequests: true }))).json.status).toBe('active');
     const off = only(await sign(partlyItem(), login({ approversMayAllowRequests: false }))).json;
     expect(off.message).toContain("Forms It May Submit must list it (its Approvers May Allow Requests is off)");

@@ -204,8 +204,18 @@ describe('v2 credential types', () => {
       ['approversMayAllowRequests', 'Approvers May Allow Requests'], ['readPosts', 'Requests That Only Read'],
     ]);
     const approvers = props.find((p) => p.name === 'approversMayAllowRequests');
-    // On by default: a credential saved before the field existed reads as on.
-    expect(approvers).toMatchObject({ type: 'boolean', default: true, noDataExpression: true });
+    // Off by default: n8n stores no value left at its default and fills the default in on every run, so a Site Login
+    // saved before the field existed reads as one left untouched (R1, revised): both keep the strict rule.
+    expect(approvers).toMatchObject({ type: 'boolean', default: false, noDataExpression: true });
+    const base = { loginUrl: 'https://example.com/login', username: 'u', password: 'p' };
+    const props2 = new PlaywrightSiteLoginApi().properties;
+    for (const [given, want] of [[undefined, true], [false, true], [true, undefined]] as const) {
+      const data = given === undefined ? base : { ...base, approversMayAllowRequests: given };
+      // As n8n saves it (defaults dropped) and reads it on a run (defaults filled in).
+      const saved = NodeHelpers.getNodeParameters(props2, data, false, false, null, null) ?? {};
+      const read = NodeHelpers.getNodeParameters(props2, saved, true, false, null, null) ?? {};
+      expect(siteLoginConfig(read as never).policy.signedRequestsNeedForms, String(given)).toBe(want);
+    }
     expect(props.find((p) => p.name === 'navHosts')?.description).toContain("Empty means the login page's site only");
     expect(props.find((p) => p.name === 'login')?.description).toBe(
       "Every address of the sign-in, as host/path, one per line: each page the address bar shows (user name, password, code) and each address a sign-in form posts to, which the address bar does not show (the run's error names it). Empty means the login page.",
