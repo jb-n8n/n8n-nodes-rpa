@@ -59,7 +59,8 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import {
-  type Changes, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010, isOwnForm, loadTemplate, namesFor, NODE,
+  type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
+  isOwnForm, loadTemplate, namesFor, NODE,
   siteFormName, siteFormTitle, siteSlug, structuralDifference, templateChanges, templateNodes, updatedNodes, wire, wire010, WORKFLOW_NAMES,
 } from './template.mjs';
 
@@ -465,6 +466,8 @@ interface Closing {
   formPassword?: string;
   /** The signing key when this run made it, else undefined; shown only with showKey. */
   signingKey?: string;
+  /** --code-workflow: the One-Time Code Workflow it names, when Import steps has it now. */
+  codeOn?: Ref;
   /** The RPA Step Signing credential the form signs with, named in the closing lines. */
   signingRef: Ref;
   /** The form's Basic Auth login when this command did not make it (a form RPA 0.1.0 made keeps its own). */
@@ -498,7 +501,7 @@ function madeLine(): string {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn } = closing;
   // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -521,6 +524,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
   }
   const privateOn = nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork === true;
   if (options.allowPrivateNetwork && privateOn) say('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
+  if (codeOn) say(`  One-time codes: from the workflow "${clean(codeOn.name)}" (id ${clean(codeOn.id)}), for imports and in the workflow the form hands over.`);
   if (showKey && signingKey) reveal(`  Signing key: `, signingKey, '   (shown once: keep a copy where you keep recovery secrets)');
   // Made earlier: bots may be approved with it by now, so a new key is no way to keep a copy.
   else if (signingKey === undefined) say(`  Signing key: in ${nameAndId(signingRef)}, made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one until it is approved again.`);
@@ -614,6 +618,9 @@ async function run(inputs: Inputs): Promise<number> {
   let home = projectId ?? (own ? own.ownerProject.id : await personalProject(client, workflows.items, inputs.userId));
   if (own) setProject(projectId ? own.projects.get(projectId) : own.ownerProject, home as string, inputs.userId, !projectId);
   else if (projectId) setProject(await projectOf(client, workflows.items, projectId), projectId, inputs.userId);
+  // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).
+  const code = options.codeWorkflow !== undefined ? codeWorkflowRef(workflows.items, options.codeWorkflow, home) : undefined;
+  if (code && !code.published) say(`Note: the One-Time Code Workflow "${clean(code.ref.name)}" (id ${clean(code.ref.id)}) is not published: publish it in n8n, or a sign-in that asks for a code stops.`);
 
   // The workflow: one of this project's that matches the template.
   const ours = home ? named.filter((w) => ownerProject(w, 'workflow') === home) : [];
@@ -763,6 +770,10 @@ async function run(inputs: Inputs): Promise<number> {
     }
     pathTaken = wantPath ? formPathTaken(workflows.items, wantPath) : "the Site Login's name has no letters or digits for an address";
     nodes = templateNodes(approver as string, options.formLogin, options.allowPrivateNetwork, pathTaken ? undefined : wantPath, siteForm ? siteFormTitle(options.siteLogin as string) : undefined);
+    if (code) {
+      const value = codeWorkflowValue(code.ref);
+      nodes = nodes.map((n) => (n.name === NODE.importSteps ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, codeWorkflowId: value } } } : n));
+    }
     if (!home) {
       made = await createWorkflow(client, workflowName, nodes, projectId);
       halfMade = { client, id: String(made.id) };
@@ -943,13 +954,15 @@ async function run(inputs: Inputs): Promise<number> {
       // A second machine's credential is picked on each bot that runs there, not on the form (the first one's stays).
       runnerRef && !newMachine && String(onImport[RUNNER.type]?.id) !== runnerRef.id ? nameAndId(runnerRef) : ''].filter(Boolean);
     if (toPick.length) say(`Its credentials were left as they are: pick ${toPick.join(', ')} on "${NODE.importSteps}" in n8n, so the workflow file the form hands over carries them.`);
-    // --site-login and --allow-private-network change a workflow only when this run makes it: one it reuses is left as it is.
+    // --site-login, --allow-private-network and --code-workflow change a workflow only when this run makes it: one it
+    // reuses is left as it is.
     const onSign = nodeOf(workflow, NODE.signSteps)?.credentials ?? {};
     const siteOn = (creds: any) => siteRef !== undefined && String(creds?.[CREDENTIALS.siteLogin]?.id) === siteRef.id;
     const wouldSet = [
       siteRef && !(siteOn(onImport) && siteOn(onSign)) ? `pick "${clean(siteRef.name)}" (id ${clean(siteRef.id)}) on "${NODE.importSteps}" and "${NODE.signSteps}"` : '',
       options.allowPrivateNetwork && nodeOf(workflow, NODE.importSteps)?.parameters?.options?.allowPrivateNetwork !== true
         ? `turn on Options → Allow Private Network on "${NODE.importSteps}"` : '',
+      code && codeWorkflowOn(workflow) !== code.ref.id ? `choose "${clean(code.ref.name)}" in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '',
     ].filter(Boolean);
     if (wouldSet.length) say(`The form ${updated ? 'kept what it had' : 'was left as it is'}, without what you asked for: in n8n, ${wouldSet.join(', and ')}, then publish it again.`);
   } else {
@@ -1015,7 +1028,11 @@ async function run(inputs: Inputs): Promise<number> {
   }
 
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
-  closingLines(inputs, { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver: !reused || made010 ? approver : undefined });
+  const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
+  closingLines(inputs, {
+    workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
+    newMachine, approver: !reused || made010 ? approver : undefined, codeOn,
+  });
   return 0;
 }
 

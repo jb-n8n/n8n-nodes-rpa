@@ -844,6 +844,82 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(again.stdout).toContain('Private network: on.');
       expectSiteUntouched(fake, r.out + again.out);
     });
+    describe('--code-workflow: the One-Time Code Workflow on Import steps, picked by name as a literal', () => {
+      const CODE_WF: Wf = {
+        id: 'w-code', name: 'RPA: 6 One-time code', active: true, versionId: 'v', connections: {}, settings: {},
+        nodes: [{ id: 'n-1', name: 'Code requested', type: 'n8n-nodes-base.executeWorkflowTrigger', typeVersion: 1.1, position: [0, 0], parameters: {} }],
+      };
+      const codeArgs = ['--code-workflow', 'RPA: 6 One-time code'];
+      const picked = { __rl: true, mode: 'list', value: 'w-code', cachedResultName: 'RPA: 6 One-time code' };
+
+      it('a new form: Import steps gets it beside the template\'s own options, and the closing says so', async () => {
+        const fake = await n8n({ workflows: [CODE_WF] });
+        const r = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(r.code, r.out).toBe(0);
+        const wf = fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const templateOptions = JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
+        expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, codeWorkflowId: picked });
+        expect(r.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code), for imports and in the workflow the form hands over.');
+        expect(r.stdout).not.toContain('is not published');
+        // The code workflow itself is only read.
+        expect(fake.state.requests.filter((q) => q.method !== 'GET' && q.path.includes('w-code'))).toEqual([]);
+        // Without the flag nothing of this is set or said.
+        const plain = await n8n({ workflows: [CODE_WF] });
+        const p = await run(setup(plain.url), ENV);
+        expect(node(plain.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options).not.toHaveProperty('codeWorkflowId');
+        expect(p.stdout).not.toContain('One-time codes');
+      });
+
+      it('one that is not published is still picked, with a note to publish it', async () => {
+        const fake = await n8n({ workflows: [{ ...CODE_WF, active: false }] });
+        const r = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(r.code, r.out).toBe(0);
+        expect(r.out).toContain('Note: the One-Time Code Workflow "RPA: 6 One-time code" (id w-code) is not published: publish it in n8n, or a sign-in that asks for a code stops.');
+        expect(node(fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
+      });
+
+      it('none of that name in the project, two, another project\'s, or one without an Execute Workflow Trigger: stops before anything is made', async () => {
+        const cases: [Wf[], string][] = [
+          [[OWN_WORK], 'your project has no workflow named "RPA: 6 One-time code". Import packages/n8n-nodes-rpa/templates/6-one-time-code.json, set it up as its notes say, publish it, and give its name. Nothing was changed.'],
+          [[OWN_WORK, { ...CODE_WF, projectId: 'P-other' }], 'your project has no workflow named "RPA: 6 One-time code" (another project has one, which is not used).'],
+          [[CODE_WF, { ...CODE_WF, id: 'w-code-2' }], 'your project has 2 workflows named "RPA: 6 One-time code". Rename all but one. Nothing was changed.'],
+          [[{ ...CODE_WF, nodes: [{ id: 'n-1', name: 'Start', type: 'n8n-nodes-base.manualTrigger', typeVersion: 1, position: [0, 0], parameters: {} }] }], '"RPA: 6 One-time code" has no Execute Workflow Trigger, so the RPA node cannot run it for a code.'],
+        ];
+        for (const [workflows, said] of cases) {
+          const fake = await n8n({ workflows });
+          const r = await run(setup(fake.url, ...codeArgs), ENV);
+          expect(r.code, r.out).toBe(2);
+          expect(r.out).toContain(`--code-workflow: ${said}`);
+          expect(fake.posts()).toEqual([]);
+        }
+        // An archived one is not counted.
+        const archived = await n8n({ workflows: [OWN_WORK, { ...CODE_WF, isArchived: true } as Wf] });
+        expect((await run(setup(archived.url, ...codeArgs), ENV)).code).toBe(2);
+        // Not a name, or an expression.
+        for (const bad of [' ', '={{ $json.workflow }}', '{{ x }}', 'x'.repeat(129)]) {
+          const b = await run(setup(archived.url, '--code-workflow', bad), ENV);
+          expect(b.code, bad).toBe(2);
+          expect(b.out).toContain('--code-workflow must be the name of a workflow as n8n shows it, such as "RPA: 6 One-time code".');
+        }
+      });
+
+      it('a form that is there already is left as it is: it says what it would have set; set by hand, it is named', async () => {
+        const fake = await n8n({ workflows: [CODE_WF] });
+        expect((await run(setup(fake.url), ENV)).code).toBe(0);
+        const wf = fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const before = JSON.stringify(wf);
+        const r = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(r.code, r.out).toBe(0);
+        expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, choose "RPA: 6 One-time code" in Options → One-Time Code Workflow on "Import steps", then publish it again.');
+        expect(r.stdout).not.toContain('One-time codes:');
+        expect(JSON.stringify(fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot'))).toBe(before);
+        node(wf, 'Import steps').parameters.options = { ...node(wf, 'Import steps').parameters.options, codeWorkflowId: { __rl: true, mode: 'id', value: 'w-code' } };
+        const again = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(again.stdout).not.toContain('without what you asked for');
+        expect(again.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code)');
+      });
+    });
+
     describe('--new-workflow --site-login: a form of that Site Login\'s own, beside the first one', () => {
       const ACME = site('c-acme', 'Ünïted Acme Portal');
       const acmeArgs = ['--new-workflow', '--site-login', 'Ünïted Acme Portal'];
@@ -1226,7 +1302,7 @@ describe('npx n8n-nodes-rpa setup', () => {
   it('prints its usage, and names the command', async () => {
     const help = await run(['--help']);
     expect(help.code).toBe(0);
-    for (const flag of ['--api-key', '--no-api-key', '--url', '--approver', '--form-login', '--allow-http', '--show-signing-key', '--replace-signing-key', '--new-form-password', '--browser-url', '--site-login', '--allow-private-network', 'N8N_API_KEY', 'RPA_CONNECTION_LINE']) expect(help.out).toContain(flag);
+    for (const flag of ['--api-key', '--no-api-key', '--url', '--approver', '--form-login', '--allow-http', '--show-signing-key', '--replace-signing-key', '--new-form-password', '--browser-url', '--site-login', '--allow-private-network', '--code-workflow', 'N8N_API_KEY', 'RPA_CONNECTION_LINE']) expect(help.out).toContain(flag);
     // The API key: all scopes and the shortest expiry by default, revoked after; the stricter scope list on one line.
     expect(help.out).toContain('with Scopes All and the shortest expiry, and revoke it when the setup is done.');
     expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read\n');
@@ -1336,6 +1412,9 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
 
   it('n at a terminal: the same; y: its nodes and connections are the template\'s, what the person set is kept, published again', async () => {
     const { fake, wf } = await madeThenChanged(['--allow-private-network']);
+    // Picked by hand in n8n: the One-Time Code Workflow and its timeout stay through the update.
+    const imp = wf.nodes.find((n) => n.name === 'Import steps');
+    imp.parameters.options = { ...imp.parameters.options, codeWorkflowId: { __rl: true, mode: 'list', value: 'w-code', cachedResultName: 'Codes' }, codeTimeout: 45 };
     const QUESTION = /Update this form to this version\? \(y\/N\) /;
     const no = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'n']]);
     expect(no.code, no.out).toBe(0);
@@ -1355,6 +1434,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     expect(n('Sign steps').credentials).toEqual(signing);
     expect(n('Import steps').credentials).toEqual(signing);
     expect(n('Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+    expect(n('Import steps').parameters.options).toMatchObject({ codeWorkflowId: { __rl: true, mode: 'list', value: 'w-code', cachedResultName: 'Codes' }, codeTimeout: 45 });
     expect(n('Import a bot').parameters.options.path).toBe('rpa-import');
     expect(n('Import a bot').parameters.formDescription).toBe(template().nodes.find((x: any) => x.name === 'Import a bot').parameters.formDescription);
     for (const [name, id] of Object.entries(webhooks)) expect(n(name).webhookId, name).toBe(id);
