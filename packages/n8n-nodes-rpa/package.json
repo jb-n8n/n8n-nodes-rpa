@@ -38,6 +38,8 @@
   "files": [
     "dist",
     "templates",
+    "AGENTS.md",
+    "skills/",
     "THIRD-PARTY-NOTICES.md"
   ],
   "n8n": {

@@ -1,10 +1,12 @@
-// The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `guide` and `help`. Only setup
-// reaches n8n; the others work offline. With --json every command but setup prints one envelope (Envelope) and exits
-// with its code (EXIT). What a person typed is never echoed: a secret may have been typed in the wrong place.
+// The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `guide` (guide.mts) and
+// `help`. Only setup reaches n8n; the others work offline. With --json every command but setup prints one envelope
+// (Envelope) and exits with its code (EXIT). What a person typed is never echoed: a secret may have been typed in the
+// wrong place.
 import { parseArgs } from 'node:util';
 import { stepsCheck } from './check.mjs';
+import { guide } from './guide.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
-import { CLI_USAGE, COMMANDS, GUIDE_USAGE, HELP_USAGE } from './options.mjs';
+import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
 
 export { EXIT, respond, type Envelope, type EnvelopeError } from './envelope.mjs';
 
@@ -28,15 +30,6 @@ function help(argv: string[]): Outcome {
   const one = COMMANDS.find((c) => c.name === names || c.name.split(' ')[0] === names);
   if (!one) return usageError('help', 'Unknown command.');
   return { env: { ok: true, command: 'help', data: { commands: commands.filter((c) => c.name === one.name) } }, text: one.help };
-}
-
-function guide(argv: string[]): Outcome {
-  const read = onlyJson('guide', argv, GUIDE_USAGE);
-  if ('env' in read) return read;
-  if (read.help) return { env: { ok: true, command: 'guide', data: { usage: GUIDE_USAGE } }, text: GUIDE_USAGE };
-  if (read.positionals.length) return usageError('guide', 'guide takes no arguments.', GUIDE_USAGE);
-  const text = 'The agent guide arrives in a later version of n8n-nodes-rpa.';
-  return { env: { ok: true, command: 'guide', data: { text } }, text };
 }
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);

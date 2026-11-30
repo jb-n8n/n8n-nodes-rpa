@@ -60,9 +60,9 @@ describe('npx n8n-nodes-rpa <command>', () => {
     expect(out).not.toContain('sk-typed-secret');
   });
 
-  it('guide: a placeholder until the guide arrives', async () => {
+  it('guide prints the guide for agents (test/agents-doc.test.ts checks its text)', async () => {
     expect(await runCli(['guide'])).toBe(EXIT.ok);
-    expect(out).toMatch(/the agent guide arrives in a later version/i);
+    expect(out).toMatch(/^# AGENTS\.md/);
     out = '';
     expect(await runCli(['guide', '--json'])).toBe(EXIT.ok);
     expect(JSON.parse(out)).toMatchObject({ ok: true, command: 'guide' });

@@ -117,7 +117,14 @@ export const STEPS_CHECK_USAGE = [
   '',
   'Exit codes: 0 no errors (warnings may be listed), 1 usage, 2 errors in the document, or a file it cannot read.',
 ].join('\n');
-export const GUIDE_USAGE = ['Usage: npx n8n-nodes-rpa guide [--json]', '', 'Prints the guide for coding agents that build RPA bots.'].join('\n');
+export const GUIDE_USAGE = [
+  'Usage: npx n8n-nodes-rpa guide [--skill] [--json]',
+  '',
+  'Prints the guide for coding agents that build RPA bots (AGENTS.md, which the package also ships).',
+  '',
+  '  --skill                print the builder skill instead (skills/rpa-bot-builder/SKILL.md in the package).',
+  '  --json                 print one JSON object: data.file names the file, data.text holds it.',
+].join('\n');
 export const HELP_USAGE = ['Usage: npx n8n-nodes-rpa help [<command>] [--json]', '', 'Lists the commands, or prints the usage of one.'].join('\n');
 
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */

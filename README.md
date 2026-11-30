@@ -56,6 +56,9 @@ Guide: [Your first Windows desktop bot](docs/guides/desktop-bot.md).
 Power Automate Desktop has no importer: the guide maps its actions to n8n nodes and steps.
 Guide: [Move a bot](docs/guides/move-a-bot.md).
 
+**For agents.** Coding agents (Claude Code, Codex and others) that build bots through the n8n MCP server start at
+[AGENTS.md](AGENTS.md), which `npx n8n-nodes-rpa guide` also prints. A person still approves every bot.
+
 ## How approval works
 
 An import or an AI repair makes a draft. Nothing in it runs until a person approves it. By default, the person who

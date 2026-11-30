@@ -128,7 +128,7 @@ describe('every page', () => {
   });
 
   it('every relative link resolves, to a file and to a heading', () => {
-    const files = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'desktop/README.md', 'packages/n8n-nodes-rpa/README.md',
+    const files = ['README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'desktop/README.md', 'packages/n8n-nodes-rpa/README.md',
       ...['docs', 'docs/guides', 'docs/reference', 'docs/install', 'docs/deploy', 'docs/onboarding']
         .flatMap((d) => readdirSync(new URL(`${d}/`, root)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
     // GitHub's heading anchors: lower case, punctuation removed, spaces as hyphens, a repeat gets -1, -2.
