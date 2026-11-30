@@ -82,7 +82,9 @@ The service, from `docker-compose.yml`:
     networks: [browser]
 ```
 
-The browser is not on the network that holds Mailpit, so a page that took over the browser cannot read approval links.
+The browser is not on the networks that hold Mailpit, so a page that took over the browser cannot read approval links.
+The sample site (`sandbox`) can reach Mailpit, on the `sample-mail` network, to send its sign-in code mails: it is a
+test-only part of the stack, so leave it out of a stack whose Mailpit or mail server holds real approval mail.
 It can still reach the internet and n8n on port 5678. For production, put an egress firewall in front of the browser
 that lets it reach only the sites your runs visit.
 

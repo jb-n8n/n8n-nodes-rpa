@@ -1,7 +1,9 @@
 # RPA for n8n reference stack: n8n with the community node, a pinned browser server (playwright run-server) behind a token gate, the
 # sandbox, and Mailpit for approval emails. Every service has its own network namespace: the browser cannot reach
-# n8n's loopback. Two networks: `browser` (n8n, the browser service, sandbox) and `mail` (n8n, mailpit). The browser is not on
-# `mail`, so a compromised page cannot read approval links from Mailpit. It can still reach n8n:5678 on `browser`
+# n8n's loopback. Three networks: `browser` (n8n, the browser service, sandbox), `mail` (n8n, mailpit) and `sample-mail`
+# (sandbox, mailpit: the sample site's code mails). The browser is on neither mail network, so a compromised page cannot
+# read approval links from Mailpit. The sample site can reach Mailpit, so it is a test-only part of the stack: leave it
+# out of any stack that sends real approval mail. The browser can still reach n8n:5678 on `browser`
 # (n8n has to connect to it); for production, add an egress firewall that lets the browser reach only the sites runs
 # may visit. From inside n8n the browser endpoint is ws://browser:3000/ (turn on Private Network Endpoint and use
 # the token below); the browser opens the sandbox at http://sandbox:8080; n8n sends mail to mailpit:1025.
