@@ -1,7 +1,7 @@
 import { DESKTOP_VERBS, MAX_STEP_TIMEOUT_MS, STEP_VERBS, type DesktopScript, type DesktopVerb, type Script, type Step, type StepVerb } from '../types.js';
 import {
   BROWSER_STEPS_NEED_BROWSER, browserLocatorOnDesktop, browserStepOnDesktop, DESKTOP_STEPS_NEED_RUNNER, desktopLocatorInBrowser, exportDirOnlyInFill,
-  FIRST_STEP_GOTO, reservedTemplate, secretFillValue, varInWriteLocator, varNotRendered, whenVarOnWrite, whenVarSecret,
+  FIRST_STEP_GOTO, groupGuardsWrite, groupNotContiguous, groupVarSecret, reservedTemplate, secretFillValue, varInWriteLocator, varNotRendered, whenVarOnWrite, whenVarSecret,
 } from '../messages.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
@@ -16,7 +16,18 @@ export class ScriptShapeError extends Error {
 }
 
 const SURFACE_INVALID = 'surface must be "browser" or "desktop"';
-const BASE_KEYS = new Set(['intent', 'optional', 'when', 'expect', 'checkpoint', 'timeoutMs']);
+const BASE_KEYS = new Set(['intent', 'optional', 'when', 'expect', 'checkpoint', 'timeoutMs', 'runIf', 'allow']);
+/** The methods a step's `allow` entry may name: writes only (a GET, HEAD or OPTIONS needs no allowing). */
+export const ALLOW_METHODS: readonly string[] = ['POST', 'PUT', 'PATCH', 'DELETE'];
+/** At most this many `allow` entries on one step. */
+export const MAX_ALLOW_PER_STEP = 5;
+/** An exact host as a URL gives it: letters, digits, dots and hyphens, and a port. */
+export const ALLOW_HOST = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+/**
+ * An exact path as a URL gives it: from "/", no query, fragment, wildcard, space or bracket, so neither a masked value
+ * ([secret]) nor a masked session segment ((…)) can be one.
+ */
+export const ALLOW_PATH = /^\/[A-Za-z0-9\-._~!$&'()+=:@%/;]{0,2047}$/;
 const LOCATOR_KINDS = ['role', 'label', 'text', 'testId', 'css'] as const;
 const LOCATOR_KEYS = new Set([...LOCATOR_KINDS, 'name', 'exact', 'within', 'frame', 'fallbacks']);
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -218,6 +229,68 @@ function checkChangePassword(v: unknown, p: string, issues: string[]): Obj | und
   return v;
 }
 
+/** A step's `allow`: 1 to 5 exact `{ method, host, path }` writes, on a top-level step that is not a sign-in or paginate. */
+function checkAllow(v: unknown, path: string, verb: StepVerb, nested: boolean, issues: string[]) {
+  const at = `${path}.allow`;
+  if (nested) { issues.push(`${at} is only for top-level steps`); return; }
+  if (verb === 'signIn') { issues.push(`${at}: a sign-in sends only to the Site Login's Pages Where the Password May Be Typed`); return; }
+  if (verb === 'paginate') { issues.push(`${at} is not for paginate steps`); return; }
+  if (!Array.isArray(v) || v.length === 0 || v.length > MAX_ALLOW_PER_STEP) { issues.push(`${at} must be an array of 1 to ${MAX_ALLOW_PER_STEP} requests`); return; }
+  v.forEach((e, i) => {
+    const p = `${at}[${i}]`;
+    if (!isObj(e)) { issues.push(`${p} must be an object`); return; }
+    checkKeys(e, ['method', 'host', 'path'], p, issues);
+    if (typeof e.method !== 'string' || !ALLOW_METHODS.includes(e.method)) issues.push(`${p}.method must be one of ${ALLOW_METHODS.join(', ')}`);
+    if (typeof e.host !== 'string' || !ALLOW_HOST.test(e.host)) issues.push(`${p}.host must be an exact host, such as portal.example.com`);
+    if (typeof e.path !== 'string' || !ALLOW_PATH.test(e.path)) issues.push(`${p}.path must be an exact path from "/", without a query, a wildcard or a masked value`);
+  });
+}
+
+/** A top-level step's writes: a submit, a download through a form, or an `allow` entry (paginate bodies included). */
+function writesAnything(s: Step): boolean {
+  if ('submit' in s || ('download' in s && s.download.via !== undefined) || (s.allow?.length ?? 0) > 0) return true;
+  return 'paginate' in s && s.paginate.each.some(writesAnything);
+}
+/** A check that may guard a later step: an `expect`, a `waitFor` or a `detect` (paginate bodies included). */
+function checksAnything(s: Step): boolean {
+  if (s.expect !== undefined || 'waitFor' in s || 'detect' in s) return true;
+  return 'paginate' in s && s.paginate.each.some(checksAnything);
+}
+
+/**
+ * Optional groups (`runIf`), on a list that already has the right shape: each name is one contiguous run of top-level
+ * steps; its variable is not one a secret fill types or a password change sets; and a group that holds a check may not
+ * be followed by a write, because skipping the group would remove the guard of that write.
+ */
+function checkGroups(steps: Step[], secret: Set<string>, issues: string[]) {
+  const seen = new Map<string, { from: number; to: number; count: number }>();
+  steps.forEach((s, i) => {
+    if (s.runIf === undefined) return;
+    const g = seen.get(s.runIf);
+    if (g) { g.to = i; g.count++; } else seen.set(s.runIf, { from: i, to: i, count: 1 });
+  });
+  for (const [name, g] of seen) {
+    if (g.to - g.from + 1 !== g.count) { issues.push(groupNotContiguous(name)); continue; }
+    if (secret.has(name)) issues.push(groupVarSecret(name));
+    const inside = steps.slice(g.from, g.to + 1);
+    if (!inside.some(checksAnything)) continue;
+    const write = steps.findIndex((s, i) => i > g.to && writesAnything(s));
+    if (write >= 0) issues.push(groupGuardsWrite(g.from + 1, g.to + 1, write + 1));
+  }
+}
+
+/** The optional groups of parsed steps: each variable name with its first and last step (from 1), in step order. */
+export function optionalGroups(steps: readonly Step[]): { name: string; from: number; to: number }[] {
+  const out: { name: string; from: number; to: number }[] = [];
+  steps.forEach((s, i) => {
+    if (s.runIf === undefined) return;
+    const last = out[out.length - 1];
+    if (last && last.name === s.runIf && last.to === i) last.to = i + 1;
+    else out.push({ name: s.runIf, from: i + 1, to: i + 1 });
+  });
+  return out;
+}
+
 function checkSteps(steps: unknown, path: string, issues: string[], nested: boolean) {
   if (!Array.isArray(steps) || steps.length === 0) { issues.push(`${path} must be a non-empty array`); return; }
   if (steps.length > 200) issues.push(`${path} has more than 200 steps`);
@@ -241,6 +314,12 @@ function checkStep(s: unknown, path: string, issues: string[], nested: boolean) 
   if (s.timeoutMs !== undefined && !isInt(s.timeoutMs, 100, MAX_STEP_TIMEOUT_MS)) issues.push(`${path}.timeoutMs must be an integer between 100 and ${MAX_STEP_TIMEOUT_MS}`);
   const verb = known[0] as StepVerb;
   if (s.when !== undefined) checkWhen(s.when, path, writesWhenRun(s, verb), issues);
+  if (s.runIf !== undefined) {
+    if (nested) issues.push(`${path}.runIf is only for top-level steps`);
+    else if (typeof s.runIf !== 'string' || !VAR_NAME.test(s.runIf)) issues.push(`${path}.runIf must be a variable name: letters, digits and _, not starting with a digit`);
+    if (verb === 'signIn') issues.push(`${path}.runIf: a sign-in is never in an optional group`);
+  }
+  if (s.allow !== undefined) checkAllow(s.allow, path, verb, nested, issues);
   if (s.expect !== undefined) {
     if (!isObj(s.expect)) issues.push(`${path}.expect must be an object`);
     else {
@@ -484,7 +563,11 @@ export function parseScript(input: unknown, opts: { defaultStartUrl?: string } =
     });
   }
   checkSteps(doc.steps, 'steps', issues, false);
-  if (!issues.length) checkWhenSecrets(doc.steps as Step[], secretFillVariables(doc.steps as Step[]), issues);
+  if (!issues.length) {
+    const secret = secretFillVariables(doc.steps as Step[]);
+    checkWhenSecrets(doc.steps as Step[], secret, issues);
+    checkGroups(doc.steps as Step[], secret, issues);
+  }
   if (issues.length) throw new ScriptShapeError(issues);
   return structuredClone({ ...doc, startUrl }) as unknown as Script;
 }

@@ -11,7 +11,8 @@ import { renderVars } from '../secrets/render.js';
 import type { SecretTypingLimit } from '../secrets/secret-targets.js';
 import { ControlNotFound, PolicyError } from './errors.js';
 import { shownMessage } from './urls.js';
-import { BLOCKED_STOP, networkSentence, signedStepMessage } from '../messages.js';
+import { BLOCKED_STOP, groupSkipped, networkSentence, signedStepMessage } from '../messages.js';
+import { allowedRequestsOf } from '../policy/submits.js';
 import { surfaceOf } from '../surface/browser.js';
 import type { Surface } from '../surface/surface.js';
 
@@ -59,6 +60,13 @@ export interface StepContext {
    * click; an allowed submission is admitted only through such a window (at most 3). Absent: none is ever admitted.
    */
   armSubmit?: (target: AllowedSubmit | null) => void;
+  /**
+   * Session.armAllow: runSteps opens the window of a top-level step's signed `allow` entries around the step, until the
+   * network is quiet after it. Absent: such a write is never admitted.
+   */
+  armAllow?: (targets: readonly AllowedSubmit[] | null) => WriteWindow | null;
+  /** Session.noteStep: told the index of each top-level step as it starts (the import's test run attributes writes to it). */
+  noteStep?: (index: number) => void;
   /** Called around each top-level step that runs (Session.stepHooks): named trace groups, and a marker for live views over CDP. */
   stepHooks?: StepHooks;
 }
@@ -159,6 +167,7 @@ export async function runSteps(
     if (!opts.nested) {
       ctx.stepIndex = i;
       ctx.topStep = step;
+      ctx.noteStep?.(i);
       // The marker belongs to the step that set it: a later step never inherits it (RunState.clickedTrigger).
       delete state.clickedTrigger;
     }
@@ -181,6 +190,13 @@ export async function runSteps(
       if (hookLabel !== undefined) await hooks?.end(ctx.page, ok, hookLabel).catch(() => undefined);
     };
     try {
+      // An optional group whose variable is false: skipped before anything else (the lane checked the value before the
+      // browser opened: true or false). Any other value runs the step.
+      if (!opts.nested && step.runIf !== undefined && ctx.vars[step.runIf] === 'false') {
+        log('skipped', 0, { note: groupSkipped(step.runIf) });
+        await opts.afterStep?.(i);
+        continue;
+      }
       // A variable condition is checked first, so a skipped step never needs its own locators' variables.
       const when = step.when;
       const byVar = when !== undefined && 'var' in when;
@@ -205,10 +221,17 @@ export async function runSteps(
       // The write window belongs to one top-level step; nested (paginate) runs never get it.
       ctx.writeStep = !opts.nested && ctx.policy.writeWindow !== undefined && ctx.policy.writeWindow.step === i;
       let candidate: number | void;
+      // A top-level step's signed allowed requests pass only from its start until the network is quiet after it.
+      const allowed = !opts.nested && surface.kind === 'browser' ? allowedRequestsOf(step, ctx.script.startUrl) : [];
+      const allowWin = allowed.length && ctx.armAllow ? { targets: allowed, arm: ctx.armAllow } : undefined;
+      let opened: WriteWindow | null = null;
       try {
-        candidate = await handler(ctx, live, state, timeout);
+        candidate = allowWin
+          ? await withWindow(ctx, { open: () => { opened = allowWin.arm(allowWin.targets); }, close: () => { allowWin.arm(null); } }, () => handler(ctx, live, state, timeout), timeout)
+          : await handler(ctx, live, state, timeout);
       } finally {
         ctx.writeStep = false;
+        if ((opened as WriteWindow | null)?.posts.length) state.submitted = true;
       }
       if (live.expect) await surface.checkExpect(live.expect, timeout);
       if (step.checkpoint && !opts.nested) state.lastCheckpoint = i;
@@ -243,7 +266,7 @@ export async function runSteps(
   return { ok: true, state };
 }
 
-import './handlers/basic.js';
+import { withWindow } from './handlers/basic.js';
 import './handlers/data.js';
 import './handlers/auth.js';
 import './handlers/files.js';

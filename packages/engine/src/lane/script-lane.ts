@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core';
 import { openSession, violationMessage, type Session, type StorageState } from '../browser/session.js';
 import { PolicyError } from '../steps/errors.js';
 import { classifyFailure, DETECTED_PREFIX, shownFailure, stripShownPrefix, toErrorCode } from '../classify/classify.js';
-import { BLOCKED_STOP, CODE_WORKFLOW_NOT_SET, inputTooLong } from '../messages.js';
+import { BLOCKED_STOP, CODE_WORKFLOW_NOT_SET, groupVarInvalid, inputTooLong } from '../messages.js';
 import { effectivePolicy } from '../policy/derive.js';
 import { loginDetectIndex } from '../policy/login-block.js';
 import { loginBlockEnd, validateScript } from '../policy/validate.js';
@@ -17,11 +17,11 @@ import { screenshotMasks } from '../steps/masks.js';
 import { shownMessage } from '../steps/urls.js';
 import { installInterrupts } from '../steps/interrupts.js';
 import { lookAtPage, withPageLook } from '../steps/page-offers.js';
-import { parseScript } from '../steps/parse.js';
+import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, optionalGroups, parseScript } from '../steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import { stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
 import type {
-  BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, MissingControl, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, RunState,
+  BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, FoundRequest, MissingControl, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, RunState,
   Script, StepFailure, StepLogEntry, StepOutput, Violation,
 } from '../types.js';
 import { verifyRows } from '../verify/verify.js';
@@ -94,6 +94,8 @@ export type LaneSuccess = {
   /** True when signIn.changePassword set a new password in this run (the site took it); absent otherwise. */
   passwordChanged?: true;
   durationMs: number; trace?: Buffer;
+  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
+  found?: FoundRequest[];
 };
 export type LaneFailure = {
   ok: false; code: ErrorCode; message: string; failure?: StepFailure; violations: Violation[]; log: StepLogEntry[];
@@ -115,6 +117,8 @@ export type LaneFailure = {
    * (Report Every Missing Control) each later step on the same page whose control was not there either. Masked.
    */
   missingControls?: MissingControl[];
+  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
+  found?: FoundRequest[];
 };
 /**
  * Result of a script-lane run. On success: extracted rows or downloaded files, the masked step log and the
@@ -159,6 +163,24 @@ export function laneMasker(input: {
 export function clampBudget(budgetMs?: number): number {
   const requested = typeof budgetMs === 'number' && Number.isFinite(budgetMs) ? budgetMs : DEFAULT_BUDGET_MS;
   return Math.min(Math.max(requested, 1000), MAX_BUDGET_MS);
+}
+
+/** `{ found }` when the import's test run found writes (masked), else nothing. */
+function foundOf(session: Session, masker: Masker): { found?: FoundRequest[] } {
+  const found = session.found;
+  return found.length ? { found: found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })) } : {};
+}
+
+/**
+ * For a signed run stopped by a write its steps may not send: how to allow it, as a line the review page takes
+ * (`10 POST host/path`). Nothing for a request that cannot be allowed (another method, a path with a masked part).
+ */
+function allowHint(v: Violation, index: number): string {
+  if (v.kind !== 'write' || !v.method || !URL.canParse(v.url)) return '';
+  const u = new URL(v.url);
+  const method = v.method.toUpperCase();
+  if (!ALLOW_METHODS.includes(method) || !ALLOW_HOST.test(u.host) || !ALLOW_PATH.test(u.pathname)) return '';
+  return `. To allow it, sign these steps again on the import form and add "${index + 1} ${method} ${u.host}${u.pathname}" under Other requests to allow`;
 }
 
 /** `passwordChanged: true` for a result when signIn.changePassword set a new password in the run, else nothing. */
@@ -268,7 +290,7 @@ async function executeScript(
 ): Promise<ScriptRun> {
   const { session, masker } = runtime;
   const fail = (code: ErrorCode, message: string, extra: Partial<LaneFailure> = {}) =>
-    laneFailure(t0, masker, code, message, { ...(version !== undefined ? { version } : {}), hash, blockedRequests: session.blockedRequests, ...extra });
+    laneFailure(t0, masker, code, message, { ...(version !== undefined ? { version } : {}), hash, blockedRequests: session.blockedRequests, ...foundOf(session, masker), ...extra });
   const interrupts = await installInterrupts(session.page, script.interrupts);
   // The start page: the document's startUrl, or steps[0] itself when startUrl came from its goto (never loaded twice).
   const plan = startPlan(input.script, script);
@@ -298,6 +320,8 @@ async function executeScript(
     ...(input.output?.emptyPattern ? { emptyPattern: input.output.emptyPattern } : {}),
     ...(session.writeWindow ? { writeWindow: session.writeWindow } : {}),
     armSubmit: (target) => session.armSubmit(target),
+    armAllow: (targets) => session.armAllow(targets),
+    noteStep: (index) => session.noteStep(index),
   };
   // Once a write left the browser (any request the session let through that writes: a window POST, a submit, a download
   // through a form, a plain click on a form posting to an allowed submission), every result says so.
@@ -337,7 +361,8 @@ async function executeScript(
       // any step when the run ended on a private address: the step's own error is only a consequence of it.
       const firstFatal = session.violations.find((v) => v.fatal);
       const detail = res.failure.message === BLOCKED_STOP || firstFatal?.kind === 'private' ? o.message : res.failure.message;
-      return { result: fail(o.code, o.code === 'policy_violation' ? masker.mask(`${res.failure.intent}: ${detail}`) : o.message, { ...base, ...kept }), ...keep };
+      const how = signed && firstFatal ? allowHint(firstFatal, res.failure.index) : '';
+      return { result: fail(o.code, o.code === 'policy_violation' ? masker.mask(`${res.failure.intent}: ${detail}${how}`) : o.message, { ...base, ...kept }), ...keep };
     }
     const pageText = await maskedPageText(ctx.page, masker);
     const loginConfirmed = Object.values(res.state.detected).includes('logged_in');
@@ -387,7 +412,7 @@ async function executeScript(
       blockedRequests: maskRequests(session.blockedRequests, masker),
       page, verified, confirmed,
       writes: (session.writeWindow?.posts ?? []).map((p) => ({ method: p.method, host: masker.mask(p.host), path: masker.mask(p.path) })),
-      submitted: wrote(res.state), ...changed(res.state),
+      submitted: wrote(res.state), ...changed(res.state), ...foundOf(session, masker),
       durationMs: Date.now() - t0,
     },
     ...keep,
@@ -455,6 +480,13 @@ export async function startScriptLane(
     const onlyLimits = policyResult.violations.every((v) => v.startsWith(LIMIT_PREFIX));
     const message = policyResult.violations.map(stripShownPrefix).join('; ');
     return { run: { result: laneFailure(t0, masker, onlyLimits ? 'incomplete' : 'policy_violation', masker.mask(message), { version, hash }) } };
+  }
+  // An optional group's variable is true or false, checked before the browser opens: anything else says how to set it.
+  for (const g of optionalGroups(script.steps)) {
+    const value = input.vars?.[g.name];
+    if (value !== 'true' && value !== 'false') {
+      return { run: { result: laneFailure(t0, masker, 'policy_violation', masker.mask(groupVarInvalid(g.name, g.from, g.to)), { version, hash }) } };
+    }
   }
   for (const [name, value] of Object.entries(input.vars ?? {})) {
     if (typeof value === 'string' && value.length > MAX_RENDERED) {

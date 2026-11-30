@@ -4,7 +4,8 @@
 //
 // The review page's fields, as JSON for the form: the comparison line at the top, the Site Login the steps are signed
 // for, and a warning when the approved version's signature does not fit; then for each step list its flags, what the
-// import left out, the numbered steps, the write steps to tick (desktop) and the decision.
+// import left out, the numbered steps, the write steps to tick (desktop), the requests to allow and the optional groups
+// (browser) and the decision.
 // SIGN_STEPS_JSON and APPROVED_OF_LIST are in snippets.js.
 
 ={{
@@ -244,6 +245,114 @@
                       )
                     ]
                     : [],
+                  desktop
+                    ? []
+                    : (
+                      // Browser steps: the requests the test run blocked, to tick, and the approver's other requests and
+                      // optional groups. Ticks and boxes start from the approved version only when its signature fits
+                      // (approvedOf) and the step is unchanged (same, which leaves allow, runIf and write aside).
+                      (found, was, now) => (
+                        (ok, kept) => [{
+                          fieldType: 'html',
+                          html: (
+                            found.length
+                              ? '<p><b>Requests these steps send that the test run blocked</b> (it never sends one). '
+                                + 'A ticked request may be sent by its own step only, exactly as written, at most 3 times each time the step runs. '
+                                + 'Anything else stays blocked.'
+                                + found.filter((f) => !f.allowable).map(
+                                  (f) => '<br>' + e(f.label) + ': ' + e(f.why) + '.'
+                                ).join('')
+                                + '</p>'
+                              : ''
+                          )
+                            + '<p><em>Optional groups: write each group as first-last variable, one per line, for example 9-14 exportSales. '
+                            + 'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables). '
+                            + 'The import ran every step: a run that skips a group was not tried, and the step after a skipped group goes on from the page the step before the group left. '
+                            + 'A group may not hold a check (a wait, a detect or an expected page) when a later step sends a form or an allowed request. '
+                            + (was ? markNote(l) : '')
+                            + '</em></p>'
+                        }].concat(
+                          ok.length
+                            ? [{
+                              fieldLabel: who + 'Requests to allow',
+                              fieldName: 'allow_' + k,
+                              fieldType: 'checkbox',
+                              fieldOptions: { values: ok.map((f) => ({ option: f.label })) },
+                              defaultValue: ok.filter(
+                                (f) => kept(f.step)
+                                  && [].concat(was[f.step - 1].allow ?? []).some(
+                                    (a) => a && a.method === f.method && a.host === f.host && a.path === f.path
+                                  )
+                              ).map((f) => f.label).join(',')
+                            }]
+                            : [],
+                          [
+                            Object.assign(
+                              {
+                                fieldLabel: who + 'Other requests to allow, from a run\'s error (optional, one per line)',
+                                fieldName: 'moreAllow_' + k,
+                                fieldType: 'textarea',
+                                placeholder: '10 POST portal.example.com/path'
+                              },
+                              (
+                                (lines) => (lines.length ? { defaultValue: lines.join('\n') } : { })
+                              )(
+                                was
+                                  ? was.flatMap(
+                                    (x, i) => (
+                                      kept(i + 1)
+                                        ? [].concat(x.allow ?? []).filter(
+                                          (a) => a && !ok.some(
+                                            (f) => f.step === i + 1 && a.method === f.method && a.host === f.host && a.path === f.path
+                                          )
+                                        ).map((a) => (i + 1) + ' ' + a.method + ' ' + a.host + a.path)
+                                        : []
+                                    )
+                                  )
+                                  : []
+                              )
+                            ),
+                            Object.assign(
+                              {
+                                fieldLabel: who + 'Steps that run only when a variable is true (optional, one group per line)',
+                                fieldName: 'groups_' + k,
+                                fieldType: 'textarea',
+                                placeholder: '9-14 exportSales'
+                              },
+                              (
+                                (lines) => (lines.length ? { defaultValue: lines.join('\n') } : { })
+                              )(
+                                was
+                                  ? was.map((x, i) => i).filter(
+                                    (i) => was[i] && typeof was[i].runIf === 'string'
+                                      && (i === 0 || !was[i - 1] || was[i - 1].runIf !== was[i].runIf)
+                                  ).map(
+                                    (i) => (
+                                      (to) => (
+                                        Array.from({ length: to - i }, (x, j) => i + j + 1).every((n) => kept(n))
+                                          ? (i + 1) + '-' + to + ' ' + was[i].runIf
+                                          : ''
+                                      )
+                                    )(
+                                      was.findIndex((x, j) => j > i && (!x || x.runIf !== was[i].runIf)) === -1
+                                        ? was.length
+                                        : was.findIndex((x, j) => j > i && (!x || x.runIf !== was[i].runIf))
+                                    )
+                                  ).filter((x) => x)
+                                  : []
+                              )
+                            )
+                          ]
+                        )
+                      )(
+                        found.filter((f) => f.allowable === true),
+                        (n) => Boolean(was && was[n - 1] && now[n - 1] && same(was[n - 1], now[n - 1]))
+                      )
+                    )(
+                      Array.isArray(l.requestsFound) ? l.requestsFound : [],
+                      approvedOf(l),
+                      Array.isArray(l.steps?.steps) ? l.steps.steps : []
+                    ),
                   (
                     fit
                       ? [{
@@ -489,7 +598,7 @@
                   ? '[' + x.map(c).join(',') + ']'
                   : x !== null && typeof x === 'object'
                   ? '{'
-                    + Object.keys(x).filter((y) => y !== 'write').sort().map(
+                    + Object.keys(x).filter((y) => !['write', 'allow', 'runIf'].includes(y)).sort().map(
                       (y) => JSON.stringify(y) + ':' + c(x[y])
                     ).join(',')
                     + '}'

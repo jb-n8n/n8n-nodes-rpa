@@ -5,7 +5,7 @@ import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
 import {
-  changeList, DESKTOP_EVIDENCE_LINES, desktopRepairProof, evidenceLine, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
+  allowLine, changeList, DESKTOP_EVIDENCE_LINES, groupLine, desktopRepairProof, evidenceLine, fullSafetyFlags, hasDownloadStep, importAddedSteps, isDesktopProposal, isFileDocument, leftOutList,
   modelSteps, NOT_REPLAYED_EVIDENCE_LINE, POSITION_MARKS, reviewChanges, reviewSteps, safetyLine, type ReviewStep,
 } from '../format.js';
 import { configErrorItem } from '../output.js';
@@ -41,6 +41,9 @@ export const PROVEN_FIRST_VERSION_WRITES =
 export const LEFT_OUT_MALFORMED = 'the left-out steps are not a list of text';
 export const DESKTOP_REPAIR_BASE_NOT_NUMBER = 'the base version of repaired desktop steps must be a number';
 export const REVIEW_STEPS_CHANGED = 'the steps shown for approval are not the steps to sign: import the steps again';
+export const CHOICES_DESKTOP = 'Optional Groups and Allowed Requests apply to browser steps only: clear them for desktop steps.';
+export const PARTLY_EVIDENCE_INVALID =
+  'the evidence says the test run stopped after it blocked a request, but it is not shaped as an import makes it (a first version, no rows or files, the step it stopped at, and a blocked request at or before it)';
 /** Site Login secrets shorter than this are not looked for in records (the engine's MIN_SECRET_LEN_FOR_LITERAL_CHECK). */
 const MIN_SECRET_LEN = 4;
 
@@ -236,7 +239,10 @@ export function signingPolicy(engine: Pick<Engine, 'effectivePolicy'>, script: S
   let result: PolicyResult;
   try {
     if (siteLogin) {
-      result = { ok: true, policy: policyFor({ siteLogin, allowedHosts: [], allowPrivateNetwork: false, operation: 'signSteps' }) };
+      // As Run Steps with this Site Login and signed steps: the listed forms the steps declare, and the steps' allowed
+      // requests on its sites unless its Approvers May Allow Requests is off.
+      const policy = policyFor({ siteLogin, allowedHosts: [], allowPrivateNetwork: false, operation: 'signSteps' });
+      result = { ok: true, policy: engine.effectivePolicy(policy, script, { signed: true, hasSecrets: true }) };
     } else {
       const start = checkUrl(script.startUrl);
       const others = [...new Set(absoluteGotoHosts(script.steps).filter((h) => h !== start.host))];
@@ -319,7 +325,32 @@ function malformedEvidence(e: unknown): boolean {
 /** Not-replayed evidence is exactly empty: no rows, no total, no file, no read-only requests, an empty diff. */
 function notReplayedEvidenceProblem(e: Proposal['evidence']): boolean {
   return e.count !== 0 || e.total !== null || e.file !== undefined || e.files !== undefined || e.screenshots !== undefined || e.readPosts !== undefined
-    || e.diff.missing.length !== 0 || e.diff.extra.length !== 0;
+    || e.blocked !== undefined || e.stoppedAt !== undefined || e.diff.missing.length !== 0 || e.diff.extra.length !== 0;
+}
+
+/** A blocked request as the import writes it: a step of the steps (from 1), a method, a host and a path, all plain text. */
+function malformedBlocked(blocked: unknown, steps: number): boolean {
+  if (blocked === undefined) return false;
+  if (!Array.isArray(blocked) || blocked.length === 0 || blocked.length > 50) return true;
+  return blocked.some((f) => !isObject(f) || Object.keys(f).some((k) => !['step', 'method', 'host', 'path'].includes(k))
+    || !(typeof f.step === 'number' && Number.isInteger(f.step) && f.step >= 1 && f.step <= steps)
+    || !(typeof f.method === 'string' && /^[A-Z]{1,16}$/.test(f.method)) || !plainText(f.host) || !plainText(f.path));
+}
+
+/**
+ * Partly replayed evidence (the import's test run stopped after it blocked a write): a first version, nothing proven (no
+ * rows, total, file, read-only requests or diff), the step it stopped at among the steps, and a blocked request at or
+ * before it. True when it is not shaped so.
+ */
+function partlyEvidenceProblem(p: ParsedProposal, steps: number): boolean {
+  const e = p.evidence;
+  if (p.baseVersion !== null) return true;
+  if (e.count !== 0 || e.total !== null || e.file !== undefined || e.files !== undefined || e.screenshots !== undefined || e.readPosts !== undefined) return true;
+  if (e.diff.missing.length !== 0 || e.diff.extra.length !== 0) return true;
+  const at = e.stoppedAt;
+  if (!(typeof at === 'number' && Number.isInteger(at) && at >= 1 && at <= steps)) return true;
+  if (!Array.isArray(e.blocked) || malformedBlocked(e.blocked, steps)) return true;
+  return !e.blocked.some((f) => f.step <= at);
 }
 
 /** Whether a download check can tell the right file from the wrong one: it sets `name` or `columns` (the engine's rule). */
@@ -422,6 +453,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   let allowlist: string[];
   let approved: boolean;
   let writeStepsText: string;
+  let groupsText: string;
+  let allowText: string;
   try {
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
@@ -449,6 +482,9 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
     approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
     // Desktop steps only: the steps the approver declares writes. An expression (the approval form's answer) is expected.
     writeStepsText = asString(ctx.getNodeParameter('writeSteps', i, '')).trim();
+    // Browser steps only: the approver's optional groups and allowed requests (the approval form's answers).
+    groupsText = asString(ctx.getNodeParameter('optionalGroups', i, '')).trim();
+    allowText = asString(ctx.getNodeParameter('allowedRequests', i, '')).trim();
     key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
     // Signing reads the sites and binds the credential id, it never signs in: a Site Login whose username and password
     // are expressions on the account items resolves to empty values on this approval item, and that is no error.
@@ -490,6 +526,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   if (leftOut) return refuse([leftOut]);
   // Reported after the engine's own reasons (a step edited after review fails the digest check first), never instead.
   const shownSteps = reviewStepsProblem(engine, p, json) ?? reviewChangesProblem(engine, p, json);
+  if (engine.isDesktopDocument(p.steps) && (groupsText || allowText)) return refuse([CHOICES_DESKTOP]);
   if (engine.isDesktopDocument(p.steps)) return signDesktop(engine, p, { key, approverId, writeStepsText, secrets: siteSecrets, at, refuse, record, shownSteps, rawBaseVersion: json.baseVersion });
   if (writeStepsText) return refuse([WRITE_STEPS_BROWSER]);
 
@@ -497,18 +534,29 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
     name: p.name, baseVersion: p.baseVersion, version: p.version, steps: p.steps as Script, hash: p.hash,
     evidence: p.evidence, changes: p.changes, safetyFlags: p.safetyFlags, screenshots: {}, ...leftOutOf(p),
   };
+  const groups = engine.parseOptionalGroups(groupsText);
+  if ('error' in groups) return refuse([groups.error]);
+  const allow = engine.parseAllowedRequests(allowText);
+  if ('error' in allow) return refuse([allow.error]);
   // Browser steps that went to approval without a replay (a step document that writes or types a secret).
   const notReplayed = p.shownText.evidenceLine === NOT_REPLAYED_EVIDENCE_LINE;
+  // Partly replayed: the import's test run stopped after it blocked a request the steps send.
+  const partly = isObject(p.evidence) && p.evidence.stoppedAt !== undefined;
   if (malformedEvidence(p.evidence)) return refuse([EVIDENCE_MALFORMED]);
+  const stepCount = isObject(p.steps) && Array.isArray(p.steps.steps) ? p.steps.steps.length : 0;
+  if (malformedBlocked(p.evidence.blocked, stepCount)) return refuse([EVIDENCE_MALFORMED]);
+  if (partly && (notReplayed || partlyEvidenceProblem(p, stepCount))) return refuse([PARTLY_EVIDENCE_INVALID]);
   // Nothing ran, so there is nothing to show: any count, total, file or read-only request refuses the item.
   if (notReplayed && notReplayedEvidenceProblem(p.evidence)) return refuse([NOT_REPLAYED_EVIDENCE_INVALID]);
   if (readPostsProblem(p.evidence.readPosts, siteLogin)) return refuse([READ_POSTS_NOT_LISTED]);
   // A download that was never run has no file evidence: the evidence line tells the approver the file was never seen.
-  if (!notReplayed && fileEvidenceProblem(engine, p)) return refuse([FILE_EVIDENCE_MISMATCH]);
+  if (!notReplayed && !partly && fileEvidenceProblem(engine, p)) return refuse([FILE_EVIDENCE_MISMATCH]);
   if (shownTextChanged(engine, proposal, p.shownText)) return refuse([SHOWN_TEXT_CHANGED]);
   // shownTextChanged skips a missing text (older items may lack one). The point of a not-replayed approval is that the
   // approver saw every step, so its change list must be there.
-  if (notReplayed && (typeof p.shownText.changeList !== 'string' || p.shownText.changeList === '')) return refuse([SHOWN_TEXT_CHANGED]);
+  if ((notReplayed || partly) && (typeof p.shownText.changeList !== 'string' || p.shownText.changeList === '')) return refuse([SHOWN_TEXT_CHANGED]);
+  // The line the approver read about a partly replayed run is required (shownTextChanged rebuilt it from the evidence).
+  if (partly && typeof p.shownText.evidenceLine !== 'string') return refuse([SHOWN_TEXT_CHANGED]);
   // Parsed once for the checks below; engine.signSteps parses the steps it signs itself.
   let script: Script;
   try {
@@ -525,7 +573,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
     // No first version that writes or types a secret is ever replayed, so it never carries a proven line.
     return refuse([PROVEN_FIRST_VERSION_WRITES]);
   }
-  const flags = safetyFlagsProblem(engine, script, p, notReplayed);
+  const flags = safetyFlagsProblem(engine, script, p, notReplayed || partly);
   if (flags) return refuse([flags]);
   // Sign Steps has no base steps, so it cannot recompute the change list: every entry that says what a step or pop-up
   // handler is now must describe one the steps have, masked as Run Steps masks them. Reported with the engine's
@@ -533,10 +581,21 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   // first version, so their change list must be exactly every step, in order, as added (as for desktop steps).
   // The exact list is masked as the import masks it: Site Login secrets of 4 characters or more (steps that hold one are
   // refused as a record anyway), so a short username such as "jo" does not refuse a step that reads "Open the job list".
-  const changes = notReplayed
+  const changes = notReplayed || partly
     ? (changesExactly(p.changes, engine.stepChanges(undefined, script, (s) => recordMasker.mask(s))) ? undefined : NOT_REPLAYED_CHANGES_MISMATCH)
     : (engine.changeListMatches(script, p.changes, (s) => masker.mask(s)) ? undefined : CHANGE_LIST_MISMATCH);
-  const policy = signingPolicy(engine, script, siteLogin);
+  // The policy is the one the run will use for the steps with the approver's choices (an allowed request needs it).
+  let chosenScript = script;
+  if (groups.length || allow.length) {
+    const chosen = engine.applyChoices(p.steps as Script, groups, allow);
+    if (!chosen.ok) return refuse(chosen.reasons);
+    try {
+      chosenScript = engine.parseScript(chosen.doc);
+    } catch (error) {
+      return refuse([errorMessage(error)]);
+    }
+  }
+  const policy = signingPolicy(engine, chosenScript, siteLogin);
   if (!policy.ok) return refuse([policy.reason]);
   // signSteps returns refusals, but signScript inside it throws for inputs it can never sign (an empty key or
   // approver, or one that spans lines). Those become refusals too, never a raw throw under continue-on-fail.
@@ -544,13 +603,19 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   try {
     result = engine.signSteps({
       proposal, key, approverId, policy: policy.policy, ...(secrets ? { secrets } : {}), ...(siteLoginId ? { siteLoginId } : {}), now: at, reviewedDigest: p.digest,
+      ...(groups.length ? { groups } : {}), ...(allow.length ? { allow } : {}),
     });
   } catch (error) {
     return refuse([errorMessage(error)]);
   }
   const reasons = [...(result.ok ? [] : result.reasons), ...(changes ? [changes] : []), ...(shownSteps ? [shownSteps] : [])];
   if (!result.ok || changes || shownSteps) return refuse(reasons);
-  return record(signedRecord(result.row));
+  // What was signed besides the reviewed steps, in plain words, for the page that confirms the approval.
+  return record({
+    ...signedRecord(result.row),
+    ...(groups.length ? { groupLine: groupLine(engine.optionalGroups(result.row.steps.steps)) } : {}),
+    ...(allow.length ? { allowLine: allowLine(allow) } : {}),
+  });
 }
 
 /**

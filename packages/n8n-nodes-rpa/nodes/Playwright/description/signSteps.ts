@@ -74,6 +74,28 @@ export const signStepsProperties: INodeProperties[] = [
     displayOptions: signSteps,
   },
   {
+    displayName: 'Optional Groups',
+    name: 'optionalGroups',
+    type: 'string',
+    default: '',
+    placeholder: '9-14 exportSales',
+    hint: 'Browser steps only. Leave empty when every step always runs.',
+    description:
+      'Browser steps only: the groups of steps the approver made optional, one per line as first-last variable. Steps 9 to 14 then run only when the run variable exportSales is true (Run Steps → Options → Variables, true or false). Signed with the steps. Map it from the approval answer.',
+    displayOptions: signSteps,
+  },
+  {
+    displayName: 'Allowed Requests',
+    name: 'allowedRequests',
+    type: 'string',
+    default: '',
+    placeholder: '7 POST portal.example.com/reports/export',
+    hint: 'Browser steps only. Leave empty to allow none.',
+    description:
+      "Browser steps only: the requests the approver allowed, one per line as step METHOD host/path. Each may be sent only while its step runs, exactly as written, at most 3 times a run of the step. Signed with the steps. With a Site Login whose Approvers May Allow Requests is off, it must also be in its Forms It May Submit. Map it from the approval answer.",
+    displayOptions: signSteps,
+  },
+  {
     // Shown with every other field: a field hidden by an expression's value would be dropped when n8n saves the node.
     displayName: 'Check Only',
     name: 'checkOnly',

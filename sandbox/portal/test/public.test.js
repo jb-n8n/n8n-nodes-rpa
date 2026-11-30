@@ -294,3 +294,12 @@ test('/public/hover-menu, /public/pick-list and /public/keys, whose note form po
   assert.ok(!body.includes('never-stored'));
   assert.deepEqual((await counters()).posts, [{ path: '/public/keys/note', name: 'first' }]);
 });
+
+test('the search page posts in the background and shows its results; the post is counted', async () => {
+  const html = await (await fetch(`${portal.url}/public/search`)).text();
+  assert.ok(html.includes("fetch('/public/api/search'"));
+  const res = await fetch(`${portal.url}/public/api/search`, { method: 'POST', body: 'q=widgets' });
+  assert.deepEqual(await res.json(), { count: 3 });
+  const counters = await (await fetch(`${portal.url}/public/api/counters`)).json();
+  assert.deepEqual(counters.posts.filter((p) => p.path === '/public/api/search').length, 1);
+});

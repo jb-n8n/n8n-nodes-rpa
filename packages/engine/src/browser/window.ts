@@ -98,3 +98,20 @@ export function submitTargetRule(target: AllowedSubmit): WindowRule {
   };
 }
 
+
+/**
+ * A step's allowed requests (its signed `allow` entries): exactly one of their method, host and path, and only while the
+ * policy active at request time lists it as an allowed submission. The same frames as a declared target.
+ */
+export function allowedRequestsRule(targets: readonly AllowedSubmit[]): WindowRule {
+  const list = targets.map((t) => ({ ...t }));
+  return {
+    matches: (policy, u, method) => list.some((t) => sameSubmit(t, { method, host: u.host, path: u.pathname }) && isAllowedSubmit(policy, t)),
+    frameOk: (policy, frame) => frame === undefined || frame.isMain || policy.navHosts.includes(hostOf(frame.url)),
+  };
+}
+
+/** Whether a write blocked in the import's test run is one the steps' own page sent: a navigation host, from its frames. */
+export function foundOnOwnPage(policy: PortalPolicy, u: URL, frame: RequestFrame | undefined): boolean {
+  return policy.navHosts.includes(u.host) && (frame === undefined || frame.isMain || policy.navHosts.includes(hostOf(frame.url)));
+}

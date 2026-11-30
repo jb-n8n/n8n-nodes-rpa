@@ -3,7 +3,7 @@
 // Parameter: jsonOutput
 //
 // Each imported step list that has a running version of its name (What it replaces) compared with that version, by
-// COMPARE_STEPS (snippets.js) on the steps without their write marks. Two lists of one name are not compared; a list
+// COMPARE_STEPS (snippets.js) on the steps without their write marks, allowed requests and optional groups. Two lists of one name are not compared; a list
 // with no running version gets no line.
 
 ={{
@@ -23,6 +23,11 @@
                         + (
                           /"write"\s*:\s*true/.test(String(r.steps ?? '') + JSON.stringify(l.steps ?? null))
                             ? ' Which steps are writes is not compared: it is chosen again on this page.'
+                            : ''
+                        )
+                        + (
+                          /"(allow|runIf)"\s*:/.test(String(r.steps ?? ''))
+                            ? ' Which requests are allowed and which steps are optional is not compared: it is chosen again on this page.'
                             : ''
                         )
                     })
@@ -53,7 +58,7 @@
       if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { return v; } }
       const strip = (x) => (
         x !== null && typeof x === 'object' && !Array.isArray(x)
-          ? Object.keys(x).filter((k) => k !== 'write').reduce((o, k) => { o[k] = x[k]; return o; }, { })
+          ? Object.keys(x).filter((k) => !['write', 'allow', 'runIf'].includes(k)).reduce((o, k) => { o[k] = x[k]; return o; }, { })
           : x
       );
       if (Array.isArray(d)) return JSON.stringify(d.map(strip));

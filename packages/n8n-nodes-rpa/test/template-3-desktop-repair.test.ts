@@ -107,7 +107,7 @@ describe('template 3: a desktop AI repair', () => {
     // An import is approved as before (template 5 gives it the next version; an approved import may replace a higher one).
     expect(check(1, [2], false)).toBe(true);
     expect(byName(t, 'Record refusal').parameters).toMatchObject({ operation: 'update', columns: { value: { status: 'rejected' } } });
-    expect(String((byName(t, 'Not a higher version').parameters as { errorMessage: string }).errorMessage)).toContain('Not sent for approval: repaired desktop steps version');
+    expect(String((byName(t, 'Not a higher version').parameters as { errorMessage: string }).errorMessage)).toContain("'repaired desktop steps version '");
   });
 
   it('an import\'s desktop email reads as before: no repair line, no step labels, none ticked', () => {

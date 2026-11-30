@@ -8,7 +8,7 @@ import { flattenSteps, validateScript } from '../policy/validate.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { scriptHash } from '../sign.js';
 import { parseScript } from '../steps/parse.js';
-import type { Script, Step } from '../types.js';
+import type { FoundRequest, Script, Step } from '../types.js';
 import { stepChanges, type Proposal } from './proposal.js';
 
 /**
@@ -57,4 +57,21 @@ export function notReplayedProposal(script: Script, mask: (s: string) => string 
     safetyFlags: flags.map(mask),
     screenshots: {},
   };
+}
+
+/**
+ * The reviewable proposal of browser steps the import's test run stopped in after it blocked a write the steps send
+ * (partly replayed): as notReplayedProposal (version 1, no base, every step added, the not-replayed flags), with the
+ * blocked writes and the step it stopped at as its only evidence. Steps from `stoppedAt` on were not run.
+ */
+export function partlyReplayedProposal(script: Script, mask: (s: string) => string, run: { found: FoundRequest[]; stoppedAt: number }): Proposal {
+  const p = notReplayedProposal(script, mask);
+  return { ...p, evidence: { ...p.evidence, blocked: run.found.map((f) => ({ ...f })), stoppedAt: run.stoppedAt } };
+}
+
+/** The found writes of two runs together, each once, in step order (the first run's first). */
+export function foundTogether(a: readonly FoundRequest[] = [], b: readonly FoundRequest[] = []): FoundRequest[] {
+  const seen = new Map<string, FoundRequest>();
+  for (const f of [...a, ...b]) seen.set(`${f.step}|${f.method}|${f.host}|${f.path}`, { step: f.step, method: f.method, host: f.host, path: f.path });
+  return [...seen.values()].sort((x, y) => x.step - y.step);
 }

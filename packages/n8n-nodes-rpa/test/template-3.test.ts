@@ -55,7 +55,11 @@ describe('3-approve-steps.json', () => {
     expect(targets(t, 'Check the approved version')).toEqual([['The active version']]);
     expect(targets(t, 'The active version')).toEqual([]);
     // Desktop steps: one email (its form asks for the writes). Browser steps: the review email with the screenshots, then Approve / Reject.
-    expect(targets(t, 'Desktop steps?')).toEqual([['Higher than the version in use?'], ['Email repaired steps']]);
+    expect(targets(t, 'Desktop steps?')).toEqual([['Higher than the version in use?'], ['Partly replayed?']]);
+    // Browser steps the import's test run stopped in (partly replayed) are approved on the import form only (R3).
+    expect(targets(t, 'Partly replayed?')).toEqual([['Record refusal'], ['Email repaired steps']]);
+    expect(String(JSON.stringify(byName(t, 'Partly replayed?').parameters))).toContain('evidence?.stoppedAt !== undefined');
+    expect(String(byName(t, 'Not a higher version').parameters.errorMessage)).toContain('Approve it on the import form, where the requests it needs can be ticked');
     expect(targets(t, 'Higher than the version in use?')).toEqual([['Ask for approval (desktop steps)'], ['Record refusal']]);
     expect(targets(t, 'Record refusal')).toEqual([['Not a higher version']]);
     expect(targets(t, 'Email repaired steps')).toEqual([['Ask for approval']]);

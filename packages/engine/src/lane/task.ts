@@ -13,7 +13,7 @@ import { shownMessage } from '../steps/urls.js';
 import { newRunState, type StepContext } from '../steps/run.js';
 import {
   CODE_WORKFLOW_NOT_SET, expectedFileInvalid, FIRST_RUN_NEEDS_NAME, FIRST_RUN_NEEDS_TARGET, NO_STEPS_NO_REPAIR, REPAIR_ALREADY_RAN, REPAIR_DOWNLOAD_NEEDS_CHECK, REPAIR_PASSWORD_CHANGE_HALF_DONE, REPAIR_SIGN_IN_HALF_DONE, REPAIR_NEEDS_ID_AND_EXTRACT, REPAIR_NO_CAPTURES,
-  REPAIR_ONE_DOWNLOAD, REPAIR_REFUSED_WRITES,
+  REPAIR_ONE_DOWNLOAD, REPAIR_REFUSED_CHOICES, REPAIR_REFUSED_WRITES,
 } from '../messages.js';
 import type { SaveTrace } from '../trace/trace.js';
 import type {
@@ -28,6 +28,7 @@ import { openStartPage, startPageFailure } from './start-page.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { SecretTargets } from '../secrets/secret-targets.js';
 import { isEmptySteps, type TrustInput } from './trust.js';
+import { learningTasks } from './learning.js';
 
 export { MAX_AGENT_ACTIONS, MAX_AGENT_TOKENS, PROVE_RESERVE_MS } from './agent-lane.js';
 export { MIN_PROVE_MS } from './prove-run.js';
@@ -202,6 +203,7 @@ export function repairPrecondition(raw: unknown, output: OutputSpec | undefined,
   const empty = isEmptySteps(raw);
   const steps = empty ? [] : rawSteps(raw);
   if (repairKind(raw, output, repair) === 'file') {
+    if (steps.some((s) => s.runIf !== undefined || s.allow !== undefined)) return REPAIR_REFUSED_CHOICES;
     if (steps.some((s) => 'submit' in s || downloadOf(s)?.via !== undefined)) return REPAIR_REFUSED_WRITES;
     const top = Array.isArray(raw) ? raw : (raw as { steps?: unknown[] } | undefined)?.steps ?? [];
     const topDownloads = top.filter((s) => s && typeof s === 'object' && downloadOf(s as Record<string, unknown>)).length;
@@ -218,6 +220,7 @@ export function repairPrecondition(raw: unknown, output: OutputSpec | undefined,
     if (empty && !repair.name?.trim()) return FIRST_RUN_NEEDS_NAME;
     return undefined;
   }
+  if (steps.some((s) => s.runIf !== undefined || s.allow !== undefined)) return REPAIR_REFUSED_CHOICES;
   if (empty && !output?.idPattern) return FIRST_RUN_NEEDS_TARGET;
   if (!output?.idPattern || (!empty && !steps.some((s) => 'extract' in s))) return REPAIR_NEEDS_ID_AND_EXTRACT;
   if (steps.some((s) => 'submit' in s)) return REPAIR_REFUSED_WRITES;
@@ -235,8 +238,11 @@ const maskerOf = (input: TaskInput) => laneMasker({ secrets: input.secrets, endp
  * configuration errors checked before anything else. One deadline and one cancel signal cover everything; every
  * returned string is masked. Never throws.
  */
-export async function runTask(input: TaskInput): Promise<TaskResult> {
+export async function runTask(given: TaskInput): Promise<TaskResult> {
   const t0 = Date.now();
+  // Learning the writes the steps send is for the import's test run only (lane/draft.ts): dropped for any other caller.
+  const { learnWrites: _learn, ...ownPolicy } = given.policy;
+  const input: TaskInput = learningTasks.has(given) || given.policy.learnWrites === undefined ? given : { ...given, policy: ownPolicy };
   // Options → Name is trimmed once here; every later use (precondition, first-run steps, repaired steps) sees the trimmed name.
   const name = input.repair?.name?.trim();
   const repair: RepairInput | undefined = input.repair

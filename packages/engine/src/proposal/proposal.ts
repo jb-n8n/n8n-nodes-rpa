@@ -4,7 +4,8 @@ import type { ProveResult } from '../prove/prove.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
 import { parseScript } from '../steps/parse.js';
-import type { Interrupt, PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
+import { applyChoices, CHOICES_PRESET, hasChoices, type AllowChoice, type GroupChoice } from './choices.js';
+import type { FoundRequest, Interrupt, PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
 import { ALSO_CHANGED, changedFields, describeInterrupt, describeStep, withoutBody } from './describe.js';
 import { fileEvidence, type FileEvidence, type StepFileEvidence } from './evidence.js';
 
@@ -36,6 +37,16 @@ export interface Proposal {
      */
     files?: StepFileEvidence[];
     screenshots?: number[];
+    /**
+     * The writes the import's test run blocked from the steps' own page (never sent), each with the top-level step that
+     * was running. Only when there were any; covered by the digest. The approver may allow them on the review page.
+     */
+    blocked?: FoundRequest[];
+    /**
+     * Partly replayed: the import's test run stopped at this step (from 1) after it blocked a write the steps send, so
+     * the steps from here on were not run. Only with `blocked`, on a first version with otherwise empty evidence.
+     */
+    stoppedAt?: number;
   };
   changes: IntentChange[];
   safetyFlags: string[];
@@ -219,6 +230,13 @@ export function signSteps(input: {
   reviewedDigest: string;
   /** Id of the Site Login credential attached to Sign Steps; bound into the signature. */
   siteLoginId?: string;
+  /** The approver's optional groups (Sign Steps' Optional Groups), added to the reviewed steps before signing. */
+  groups?: readonly GroupChoice[];
+  /**
+   * The approver's allowed requests (Sign Steps' Allowed Requests), added the same way. `policy` must be the one the
+   * run will use for the steps with them (its allowedSubmits hold them when they may pass).
+   */
+  allow?: readonly AllowChoice[];
 }): { ok: true; row: SignedStepsRow } | { ok: false; reasons: string[] } {
   const { proposal } = input;
   // Nothing is signed without the digest of what the reviewer saw (callers outside TypeScript may still omit it).
@@ -246,10 +264,27 @@ export function signSteps(input: {
   if (!input.key.trim()) reasons.push('signing key is empty');
   const at = input.now ?? new Date();
   if (Number.isNaN(at.getTime())) reasons.push('approval time is invalid');
+  // The import never carries the approver's choices: a reviewed document with one did not come from it.
+  if (hasChoices(proposal.steps)) reasons.push(CHOICES_PRESET);
+  // What is signed is the reviewed document plus the approver's choices: nothing else changes.
+  let signedDoc: Script = proposal.steps;
+  if (!reasons.length && ((input.groups?.length ?? 0) > 0 || (input.allow?.length ?? 0) > 0)) {
+    const chosen = applyChoices(proposal.steps, input.groups ?? [], input.allow ?? []);
+    if (!chosen.ok) reasons.push(...chosen.reasons);
+    else {
+      try {
+        const marked = parseScript(chosen.doc);
+        reasons.push(...validateScript(marked, { policy: input.policy, secrets: input.secrets, mode: 'load' }).violations);
+        signedDoc = chosen.doc;
+      } catch (err) {
+        reasons.push((err as Error).message);
+      }
+    }
+  }
   if (reasons.length) return { ok: false, reasons: reasons.map((r) => masker.mask(r)) };
   let signed: { hash: string; signature: string };
   try {
-    signed = signScript(proposal.steps, input.key, {
+    signed = signScript(signedDoc, input.key, {
       approvedBy: input.approverId, ...(input.siteLoginId ? { siteLoginId: input.siteLoginId } : {}),
     });
   } catch (err) {
@@ -261,7 +296,7 @@ export function signSteps(input: {
     row: {
       name,
       version,
-      steps: proposal.steps,
+      steps: signedDoc,
       hash,
       signature,
       approvedBy: input.approverId,

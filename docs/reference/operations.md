@@ -173,6 +173,13 @@ No browser opens. Template **RPA: 5 Import a bot** and template **RPA: 3 Approve
 - **Write Steps** (desktop steps only): the numbers of the steps that save, post or submit (`16`, or `7, 9`). Sign
   Steps marks exactly those steps `"write": true` and says so in `writeLine`: `Signed as writes: step 16 (Click Save)`,
   or `Signed as writes: none`.
+- **Optional Groups** (browser steps only): one group per line, as `first-last variable` (`9-14 exportSales`). Those
+  steps are signed with `"runIf"` and run only when the run variable is `true`; the record says so in `groupLine`
+  ([Optional groups](steps.md#optional-groups)).
+- **Allowed Requests** (browser steps only): one request per line, as `step METHOD host/path`
+  (`7 POST portal.example.com/export.asp`, or a ticked label `Step 7 sends POST portal.example.com/export.asp`). Each
+  is signed on its step as `"allow"`, and the record says so in `allowLine` ([Allowed requests](steps.md#allowed-requests)).
+  Steps that already carry `runIf` or `allow` are refused: the approver chooses them.
 - It recomputes the hosts, forms, downloads and pop-up handlers of browser steps from the steps, and refuses an item
   whose steps, flags, change list or left-out lines changed after they were shown. A refusal reads
   `Sign Steps refused: <reasons>`.
@@ -222,7 +229,12 @@ the One-Time Code Workflow, gives the code. A "Stay signed in?" answer right aft
 
 **Imports do not write.** Imported steps that `submit` a form or download through a form post are refused before the
 browser opens. Every session sends no form submissions or writes (**Requests That Only Read** still pass), and no rows
-or files from these runs are delivered. Browser steps run once and are then replayed in a fresh browser, so allow about
+or files from these runs are delivered. A write the steps' own page tries is stopped and recorded with its step,
+method, host and path; one in the background lets the run go on, a form post that would load a new page ends it. The
+review page lists them to allow ([Allowed requests](steps.md#allowed-requests)). When the run stopped after such a
+request, the steps go to approval partly replayed, with the line
+`Partly replayed: steps 1 to 6 ran in the import's test run, which stopped at step 7. …`; a run that passed lists
+them on its evidence line. Browser steps run once and are then replayed in a fresh browser, so allow about
 twice **Max Seconds** per step list. On a site with an authenticator code, the import needs the Site Login's
 **TOTP Secret** or **Options → One-Time Code Workflow**. One input item imports at most 10 step lists.
 
@@ -235,7 +247,8 @@ any import. Browser steps that submit a form, download through a form, type a se
 they go to approval as written, marked
 `Not replayed: these browser steps were never run by the import, because they submit a form, download through a form, type a secret or change a password. Check every step, each form's target and each download before you approve.`
 Desktop steps go to approval without a replay, and a `write` mark in the document is removed for the approver to
-decide. A variable a desktop step types into a password, PIN or secret field is a secret variable, as in a recording:
+decide. Likewise `runIf` and `allow` are removed from browser steps, with a note: the approver chooses them on the
+review page. A variable a desktop step types into a password, PIN or secret field is a secret variable, as in a recording:
 the generated workflow leaves it to **RPA Secret Variables**, and the review page asks about a key pressed in that
 field unticked. Once approved, an import becomes the version that runs under its name, also when a higher version was active.
 

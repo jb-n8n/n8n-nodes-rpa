@@ -105,7 +105,7 @@ Some sites ask for a one-time code at each sign-in. Choose where the bot gets it
 | From an authenticator app on the Windows machine | template 6, `source` `app` | the RPA Desktop Runner, and the app on that machine with an entry per account |
 | To a person, by text message or a phone app | template 6, `source` `typed` | a person who types it on a form while the bot waits |
 
-With a TOTP Secret the run makes the code itself, and you are done. For the other three:
+With a TOTP Secret the run makes the code itself, and you are done (see **Codes without Windows** below). For the other three:
 
 1. Import `packages/n8n-nodes-rpa/templates/6-one-time-code.json` (**RPA: 6 One-time code**).
 2. In its **Settings**, set `source`.
@@ -140,6 +140,36 @@ names are short or common words (`ops`, `admin`), set `mailFor` to the address e
 and the run fails `auth_blocked` with `Several code mails arrived for this sign-in`. If the site's mails do not name
 the user and go to one address, empty `mailFor` and let these logins sign in one after another, never in two workflows
 at the same time. After a rejected code the RPA node asks once for a new code, and never types the rejected one again.
+
+## Codes without Windows: the authenticator's key
+
+When a site asks for a code from an authenticator app that runs on a Windows desktop, you can leave that desktop out.
+An authenticator code is made from a key the app keeps (the TOTP secret, or seed) and the time. Give each account's key
+to the Site Login, and the run makes the same code itself.
+
+**Getting the key.**
+- **When the account is enrolled.** The site shows a QR code, and usually a "Can't scan it? Enter this key instead"
+  link. That text is the key (letters A to Z and digits 2 to 7). The QR code holds an `otpauth://totp/...` link with the
+  key as `secret=`: paste the whole link if that is what you have.
+- **By enrolling the bot as another device.** Many sites let an account have more than one authenticator. Add one
+  for the bot and keep its key: the people's own apps stay as they are.
+- **From the app's export,** where the app offers one (some export each entry as an `otpauth://` link). Check with the
+  owner of the account before you take a key out of an app.
+
+The TOTP Secret takes the key or the `otpauth://totp/` link for codes of 6 digits, every 30 seconds, made with SHA-1,
+as most sites use. A link that asks for other codes is refused, and the message says so without the key.
+
+**Where to keep it.** Not in a plain column of a table many people open: keep it as you keep the passwords.
+- One account: the Site Login's **TOTP Secret**, a password field that n8n stores encrypted.
+- Many accounts: the expression `{{ $json.totpSecret }}` on **TOTP Secret**, read from a store few people can read,
+  as for the passwords (see **What it means for secrets** below).
+
+The RPA node masks the key and every code in its outputs, logs, errors and traces. The key never enters the browser.
+
+**Compared with an app on a shared Windows machine.** There, whoever can sign in as the bot user on that machine can
+open the app and read every code, and often export its keys. The keys live in that user's profile, and are lost with
+it. In the Site Login, who can read the key is who can edit that credential, or who can read the store the expression
+reads from. Choose the way your security team can control best.
 
 ## Codes by email on the sample site
 
@@ -183,6 +213,14 @@ RPA node: for example `exportPassword` with the value `{{ $json.exportPassword }
 ([Steps](../reference/steps.md#variables)), and then it is masked like a secret in the run's logs, output and errors. An **RPA Secret Variables** credential holds one value per name, the same for every account: use it for a value
 all accounts share. Like the passwords, a value in the item is in the execution's data (see **What it means for
 secrets** below).
+
+## Several exports, one sign-in
+
+A bot that exports more than one file signs in once and runs each export in one step list. When an account does not
+need every export, make the exports it may skip optional groups: on the review page, write
+`9-14 exportSales` in **Steps that run only when a variable is true**. Then set `exportSales` in **Options →
+Variables** for each account, from the item: `{{ $json.exportSales }}`, which must give `true` or `false`. An account
+with `false` skips steps 9 to 14 and gets no sales file ([Optional groups](../reference/steps.md#optional-groups)).
 
 ## When one account fails
 

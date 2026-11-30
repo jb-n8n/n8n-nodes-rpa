@@ -52,6 +52,10 @@ export interface StepsRecord {
   writeSteps?: { step: number; intent: string }[];
   /** Desktop steps: one line naming them, `Signed as writes: step 16 (Click Save)`, for the approval's confirmation. Not a table column. */
   writeLine?: string;
+  /** Browser steps signed with optional groups: `Optional groups: steps 9 to 14 run only when exportSales is true`. Not a table column. */
+  groupLine?: string;
+  /** Browser steps signed with allowed requests: `Allowed requests: step 7 POST host/path`. Not a table column. */
+  allowLine?: string;
 }
 
 export function signedRecord(row: SignedStepsRow | SignedDesktopRow): StepsRecord {

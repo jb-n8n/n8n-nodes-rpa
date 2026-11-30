@@ -18,10 +18,10 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 | Screenshot, Get Page, Save as PDF, Extract Data, Download File | The URL's site plus **Also Allow These Sites**. Files for the page (images, styles, scripts) may come from any public site when **Also Allow These Sites** is empty and **Allow Private Network** is off. Otherwise only from the allowed sites. | Nothing. Only GET, HEAD and OPTIONS leave the browser. Blocked background writes are listed in `blockedRequests` and do not fail the run. A write that navigates the page fails `policy_violation`. | None. |
 | Fill and Submit Form | The URL's site plus **Also Allow These Sites**. Files only from those sites. | At most 3 POST requests during the submit click, each to the URL's site or an allowed site. | The values you typed. Password fields are refused. |
 | Run Steps, unsigned, no Site Login | The Start URL's site plus **Also Allow These Sites**. Files for the page may come from any public site when **Also Allow These Sites** is empty and **Allow Private Network** is off. | Nothing, unless the steps declare a `submit` to an allowed site and **Allow Unsigned Writes** is on. That form only while its own step runs, at most 3 times. | None. `signIn` needs a Site Login. |
-| Run Steps, signed, no Site Login | As unsigned. | Only the `submit` and `download.via` targets the signed steps declare, on allowed sites, matched exactly, each only while its own step runs. Any other write fails `policy_violation`. | None. |
-| Run Steps with a Site Login | Only the sites in the credential (**Sites the Browser May Open**, files from **Sites It May Load Files From**, frames from **Sites Allowed in Embedded Frames**). | Only the forms the steps declare that the credential lists (**Forms It May Submit**), matched exactly, each only while its own step runs. POSTs listed in **Requests That Only Read** pass in every run and are listed in the approval evidence: what they send is not checked. | The username, password and TOTP secret reach the page only through a `signIn` step on a page listed under **Pages Where the Password May Be Typed** (with `next`, both of its pages). |
+| Run Steps, signed, no Site Login | As unsigned. | Only the `submit` and `download.via` targets the signed steps declare and the requests the approver allowed on a step (`allow`), on allowed sites, matched exactly, each only while its own step runs. Any other write fails `policy_violation`. | None. |
+| Run Steps with a Site Login | Only the sites in the credential (**Sites the Browser May Open**, files from **Sites It May Load Files From**, frames from **Sites Allowed in Embedded Frames**). | Only the forms the steps declare that the credential lists (**Forms It May Submit**), and the requests the approver allowed on a step (`allow`) on the credential's sites, matched exactly, each only while its own step runs. With the credential's **Approvers May Allow Requests** off, an allowed request must be in **Forms It May Submit** too. POSTs listed in **Requests That Only Read** pass in every run and are listed in the approval evidence: what they send is not checked. | The username, password and TOTP secret reach the page only through a `signIn` step on a page listed under **Pages Where the Password May Be Typed** (with `next`, both of its pages). |
 | Sign Steps | No browser. | Nothing. | The Step Signing key signs. It does not appear in an output. |
-| Import Steps | As Run Steps. | Nothing. Imported steps that submit a form or download through a form post are refused before the browser opens, and every write is blocked. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
+| Import Steps | As Run Steps. | Nothing. Imported steps that submit a form or download through a form post are refused before the browser opens, and every write is blocked. A write from the steps' own sites is recorded (step, method, host, path) for the review page; one in the background lets the run go on. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
 
 **What every browser run does.**
 - It blocks a site on your own network (loopback, private, link-local, shared address space) as a literal address, as
@@ -144,6 +144,20 @@ a file only its user can read, which is removed right after, never in a command'
   browser selector such as `tr:nth-child(1)`). At each run it acts on whatever is in that place then, so a later step
   that saves or posts acts on that too. The
   approval emails show the same sentences and the same marks. Sign Steps refuses to sign when the step sentences shown for approval differ from the steps it is asked to sign.
+- **Allowed requests and optional groups (browser steps).** The review page lists the writes the import's test run
+  blocked, `Step 7 sends POST portal.example.com/export.asp`, unticked, and takes other requests and optional groups
+  as typed lines. Sign Steps signs exactly the ticked and typed ones with the steps, refuses steps that already carry
+  them, and says what it signed on the page that confirms the approval. Ticks and lines start from the approved
+  version only when its signature fits and the step is unchanged ([Steps](steps.md#allowed-requests)).
+  - **Who decides what may be written with a Site Login.** With **Approvers May Allow Requests** on (the default, and
+    how a Site Login saved before the field existed reads), whoever may approve on the import form (the Approver
+    Allowlist) decides which exact requests a step may send on the Site Login's sites. Turned off, the Site Login's
+    owner decides too: an allowed request must also be in **Forms It May Submit**.
+  - A run variable can only skip an approved group (`true` or `false`, checked before the browser opens). A group
+    never holds the sign-in, and a group that holds a check may not come before a write.
+  - Steps the test run stopped in after it blocked a request come to approval partly replayed: the steps from that one
+    on were never run. They are approved on the import form only: **RPA: 3 Approve steps** refuses them, and an
+    approval by email signs no group and no allowed request.
 - **Desktop writes.** The review page asks "Which of these steps save, send or submit?". The ticked steps are signed as
   writes. A write mark only matters where the runner's policy lists the control or key (see [Desktop runs](#desktop-runs)).
 - **A desktop AI repair** comes to approval as a whole new version, as an import does: every step is listed, none is

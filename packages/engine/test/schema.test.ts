@@ -401,6 +401,9 @@ describe('the step-document JSON Schema', () => {
       ['a {{$...}} template', doc({ intent: 'x', fill: { field: loc, value: '{{$now}}' } })],
       // 7. a when variable condition may not test a variable that a secret fill types (a rule across steps)
       ['a condition on a secret fill variable', doc({ intent: 'x', fill: { field: loc, value: '{{var.pw}}', secret: true } }, { intent: 'y', click: loc, when: { var: 'pw', equals: 'x' } })],
+      // 8. optional groups across steps: one contiguous run per name, and no check before a later write
+      ['an optional group split by another step', doc({ intent: 'x', click: loc, runIf: 'g' }, { intent: 'y', click: loc }, { intent: 'z', click: loc, runIf: 'g' })],
+      ['a group that holds a check before a write', doc({ intent: 'x', waitFor: { target: loc }, runIf: 'g' }, { intent: 'y', click: loc, allow: [{ method: 'POST', host: 'example.com', path: '/x' }] })],
       ['a condition on the new-password variable', doc({ intent: 'x', signIn: { username: loc, password: loc, submit: loc, changePassword: { detect: loc, current: loc, new: [loc], submit: loc, value: '{{var.pw}}' } } }, { intent: 'y', click: loc, when: { var: 'pw', equals: 'x' } })],
     ];
     for (const [what, d] of gaps) {

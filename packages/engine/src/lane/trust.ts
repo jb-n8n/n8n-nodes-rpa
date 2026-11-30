@@ -43,11 +43,11 @@ export function hasSignature(t: TrustInput): boolean {
 
 /**
  * Intents of the steps unsigned steps may not contain unless Allow Unsigned Writes is on, inside paginate too: signIn,
- * submit and download with `via`.
+ * submit, download with `via`, and a step with `allow`.
  */
 export function unsignedWrites(steps: Step[]): string[] {
   return flattenSteps(steps)
-    .filter((s) => 'signIn' in s || 'submit' in s || ('download' in s && s.download.via !== undefined))
+    .filter((s) => 'signIn' in s || 'submit' in s || ('download' in s && s.download.via !== undefined) || (s.allow?.length ?? 0) > 0)
     .map((s) => s.intent);
 }
 

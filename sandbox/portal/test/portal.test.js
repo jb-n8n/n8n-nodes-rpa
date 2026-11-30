@@ -42,6 +42,28 @@ test('report export returns a CSV attachment filtered by date', async () => {
   assert.equal((await future.text()).trim().split('\n').length, 1);
 });
 
+test('the report export counts each post it gets', async () => {
+  const cookie = await login();
+  assert.equal(portal.state().exportPosts ?? 0, 0);
+  await fetch(`${portal.url}/acme/reports/export`, { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: '' });
+  assert.equal(portal.state().exportPosts, 1);
+});
+
+test('the exports page offers an inventory and a sales file by link, each counted, behind the sign-in', async () => {
+  const anon = await fetch(`${portal.url}/acme/exports`, { redirect: 'manual' });
+  assert.equal(anon.status, 302);
+  const cookie = await login();
+  const html = await (await fetch(`${portal.url}/acme/exports`, { headers: { cookie } })).text();
+  assert.ok(html.includes('Inventory CSV') && html.includes('Sales CSV'));
+  for (const kind of ['inventory', 'sales']) {
+    const res = await fetch(`${portal.url}/acme/exports/${kind}.csv`, { headers: { cookie } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), new RegExp(`attachment; filename="${kind}-`));
+    assert.equal((await res.text()).trim().split('\n').length, 3);
+  }
+  assert.deepEqual(portal.state().exportDownloads, { inventory: 1, sales: 1 });
+});
+
 test('reports page links from the nav and requires login', async () => {
   const anon = await fetch(`${portal.url}/acme/reports`, { redirect: 'manual' });
   assert.equal(anon.status, 302);
