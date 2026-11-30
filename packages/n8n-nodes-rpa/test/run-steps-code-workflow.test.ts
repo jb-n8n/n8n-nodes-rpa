@@ -149,6 +149,20 @@ describe('One-Time Code Workflow options', () => {
     expect(calls).toEqual([{ info: { id: 'wf-code-1' }, items: [{ json: { requestedAt: '2026-10-30T10:00:00.000Z', account: 'user-1' } }] }]);
   });
 
+  it('each ask runs the workflow again with that ask\'s requestedAt: the retry after a resend asks for the new code', async () => {
+    let n = 0;
+    const { h, calls } = ctx(async () => ({ executionId: `sub-${++n}`, data: [[{ json: { code: n === 1 ? CODE : '135792' } }]] }));
+    const got: string[] = [];
+    const engine = fakeEngine(async (input) => {
+      got.push(await input.codeProvider!({ requestedAt: '2026-10-30T10:00:00.000Z' }));
+      got.push(await input.codeProvider!({ requestedAt: '2026-10-30T10:00:07.000Z' }));
+      return scriptOk();
+    });
+    await executeRunSteps(h, engine);
+    expect(got).toEqual([CODE, '135792']);
+    expect(calls.map((c) => c.items?.[0].json.requestedAt)).toEqual(['2026-10-30T10:00:00.000Z', '2026-10-30T10:00:07.000Z']);
+  });
+
   it('Code Timeout (Seconds) reaches the engine in ms', async () => {
     const { h } = ctx(returning([{ json: { code: CODE } }]), { params: params({ codeWorkflowId: 'wf-code-1', codeTimeout: 45 }) });
     const engine = fakeEngine(() => scriptOk());
@@ -200,6 +214,14 @@ describe('codeProviderFor', () => {
   it('a failing workflow: its first line, with every long number removed', async () => {
     const err = await ask(async () => { throw new Error(`Node "Parse" failed on ${CODE} and 1234\nstack line 5678901`); }).catch((e: Error) => e);
     expect((err as Error).message).toBe('it stopped with an error: Node "Parse" failed on [number] and [number]');
+  });
+
+  it('template 6 stopping on several code mails for one sign-in: its sentence reaches the run whole, with no code in it', async () => {
+    const said = 'Several code mails arrived for this sign-in (2, different codes), so none was used. Let the logins that share this mailbox sign in one after another.';
+    const err = await ask(async () => { throw new Error(said); }).catch((e: Error) => e);
+    expect((err as Error).message).toBe(`it stopped with an error: ${said}`);
+    // The engine keeps the first 200 characters of what the provider says.
+    expect((err as Error).message.length).toBeLessThanOrEqual(200);
   });
 
   it('a workflow n8n will not run because it is not published says so, with n8n\'s words in brackets', async () => {

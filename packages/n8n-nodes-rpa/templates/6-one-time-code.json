@@ -44,6 +44,12 @@
               "type": "string"
             },
             {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000006b4",
+              "name": "mailFor",
+              "value": "={{ $json.account ?? '' }}",
+              "type": "string"
+            },
+            {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000006a5",
               "name": "appSteps",
               "value": "authenticator-code",
@@ -57,8 +63,8 @@
             },
             {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000006a7",
-              "name": "lookBackSeconds",
-              "value": 30,
+              "name": "clockSkewSeconds",
+              "value": 5,
               "type": "number"
             },
             {
@@ -97,7 +103,7 @@
         220,
         0
       ],
-      "notes": "source picks where the code comes from: email, app or typed. A value may depend on the account: make it an expression on $json.account."
+      "notes": "source picks where the code comes from: email, app or typed. A value may depend on the account: make it an expression on $json.account. mailFor ties a code mail to its login: the user name until you change it."
     },
     {
       "parameters": {
@@ -216,13 +222,14 @@
           "subject",
           "bodyPreview",
           "from",
+          "toRecipients",
           "receivedDateTime"
         ],
         "filtersUI": {
           "values": {
             "filterBy": "filters",
             "filters": {
-              "receivedAfter": "={{ new Date(Date.parse($('Settings').first().json.requestedAt) - $('Settings').first().json.lookBackSeconds * 1000).toISOString() }}"
+              "receivedAfter": "={{ new Date(Date.parse($('Settings').first().json.requestedAt) - $('Settings').first().json.clockSkewSeconds * 1000).toISOString() }}"
             }
           }
         },
@@ -242,7 +249,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// One item { code }: the code from the newest mail since the request from a sender in Settings, or '' when none has\n// come yet (notFromSender: how many fitting mails came from another address).\nconst s = $('Settings').first().json;\nconst items = $input.all().map((item) => item.json);\nif (items.some((m) => m.source !== undefined && m.requestedAt !== undefined)) {\n  throw new Error('Read new mail is off. Open it, pick your mail account and turn it on, or change source in Settings.');\n}\n// sender: one address, or a few separated by commas. Compared whole, never as a part of the From text.\nconst senders = String(s.sender ?? '').split(/[\\s,;]+/).map((a) => a.trim().toLowerCase()).filter(Boolean);\nif (!senders.length) throw new Error('In Settings, set sender to the address the site sends its code mail from.');\n// One item per mail (Outlook, Gmail), or one answer that lists them under messages or value (a mail API).\nconst mails = items.flatMap((m) => (Array.isArray(m.messages) ? m.messages : Array.isArray(m.value) ? m.value : [m]));\nconst bare = (v) => (/^[^\\s@<>\"]+@[^\\s@<>\"]+$/.test(v) ? v : '');\n// The sender's address itself: Outlook from.emailAddress.address, Gmail from.value[0].address, a mail API's\n// From.Address, or a From header: the address in its last <...>, else the whole value when it is a bare address.\nconst addressOf = (m) => {\n  const f = m.from ?? m.From;\n  if (f && typeof f === 'object') {\n    const a = f.emailAddress?.address ?? (Array.isArray(f.value) && f.value.length === 1 ? f.value[0]?.address : undefined) ?? f.Address ?? f.address;\n    return typeof a === 'string' ? bare(a.trim().toLowerCase()) : '';\n  }\n  if (typeof f !== 'string') return '';\n  const angle = /<([^<>]*)>\\s*$/.exec(f);\n  return bare((angle ? angle[1] : f).trim().toLowerCase());\n};\nconst since = Date.parse(s.requestedAt) - Number(s.lookBackSeconds) * 1000;\nconst pattern = new RegExp(s.codePattern);\nconst fitting = mails\n  .map((m) => {\n    const when = m.receivedDateTime ?? m.date ?? m.internalDate ?? m.Created;\n    const at = /^\\d+$/.test(String(when)) ? Number(when) : Date.parse(when);\n    const subject = String(m.subject ?? m.Subject ?? '');\n    const body = [m.bodyPreview, m.body?.content, m.snippet, m.Snippet, m.text, m.Text]\n      .filter((v) => typeof v === 'string').join('\\n').replace(/<[^>]*>/g, ' ');\n    return { at, subject, from: addressOf(m), body };\n  })\n  .filter((m) => m.at >= since)\n  .filter((m) => !s.subjectHas || m.subject.toLowerCase().includes(String(s.subjectHas).toLowerCase()));\nconst code = fitting\n  .filter((m) => senders.includes(m.from))\n  .sort((a, b) => b.at - a.at)\n  .map((m) => { const found = `${m.subject}\\n${m.body}`.match(pattern); return found ? (found[1] ?? found[0]) : ''; })\n  .find((c) => c !== '');\nreturn [{ json: { code: code ?? '', notFromSender: fitting.filter((m) => !senders.includes(m.from)).length } }];\n"
+        "jsCode": "// One item { code }: the code of the one mail that fits this sign-in, or code '' while none has come. A mail fits when it\n// came after the request (less clockSkewSeconds), from an address in sender, with subjectHas in its subject, for this\n// login (mailFor), and was not used before. Two or more fitting mails with different codes: none is taken, it stops.\nconst s = $('Settings').first().json;\nconst items = $input.all().map((item) => item.json);\nif (items.some((m) => m.source !== undefined && m.requestedAt !== undefined)) {\n  throw new Error('Read new mail is off. Open it, pick your mail account and turn it on, or change source in Settings.');\n}\n// sender: one address, or a few separated by commas. Compared whole, never as a part of the From text.\nconst senders = String(s.sender ?? '').split(/[\\s,;]+/).map((a) => a.trim().toLowerCase()).filter(Boolean);\nif (!senders.length) throw new Error('In Settings, set sender to the address the site sends its code mail from.');\n// One item per mail (Outlook, Gmail), or one answer that lists them under messages or value (a mail API).\nconst mails = items.flatMap((m) => (Array.isArray(m.messages) ? m.messages : Array.isArray(m.value) ? m.value : [m]));\nconst bare = (v) => (/^[^\\s@<>\"]+@[^\\s@<>\"]+$/.test(v) ? v : '');\n// An address as written in a header: the one in its last <...>, else the whole value when it is a bare address.\nconst inLine = (v) => { const angle = /<([^<>]*)>\\s*$/.exec(v); return bare((angle ? angle[1] : v).trim().toLowerCase()); };\n// The sender's address itself: Outlook from.emailAddress.address, Gmail from.value[0].address, a mail API's\n// From.Address, or a From header: the address in its last <...>, else the whole value when it is a bare address.\nconst addressOf = (m) => {\n  const f = m.from ?? m.From;\n  if (f && typeof f === 'object') {\n    const a = f.emailAddress?.address ?? (Array.isArray(f.value) && f.value.length === 1 ? f.value[0]?.address : undefined) ?? f.Address ?? f.address;\n    return typeof a === 'string' ? bare(a.trim().toLowerCase()) : '';\n  }\n  return typeof f === 'string' ? inLine(f) : '';\n};\n// The recipients' addresses: Outlook's toRecipients, Gmail's to.value or To line, a mail API's To list.\nconst recipientsOf = (m) => {\n  const out = [];\n  const add = (v) => {\n    if (Array.isArray(v)) v.forEach(add);\n    else if (typeof v === 'string') v.split(',').map(inLine).filter(Boolean).forEach((a) => out.push(a));\n    else if (v && typeof v === 'object') {\n      const a = v.emailAddress?.address ?? v.Address ?? v.address;\n      if (typeof a === 'string' && bare(a.trim().toLowerCase())) out.push(a.trim().toLowerCase());\n      if (Array.isArray(v.value)) add(v.value);\n    }\n  };\n  add(m.toRecipients ?? m.to ?? m.To);\n  return out;\n};\n// mailFor ties a mail to this login: its recipient address, or a text its subject or body holds as a whole word (the\n// user name by default). Empty: any login's mail fits, and only the time and the rules below tell them apart.\nconst mailFor = String(s.mailFor ?? '').trim().toLowerCase();\nconst namesLogin = (text) => {\n  for (let i = text.indexOf(mailFor); i !== -1; i = text.indexOf(mailFor, i + 1)) {\n    const before = text[i - 1] ?? ' ';\n    const after = text.slice(i + mailFor.length, i + mailFor.length + 2);\n    if (!/[a-z0-9_.@+-]/.test(before) && !/^([a-z0-9_@+-]|[.-][a-z0-9])/.test(after)) return true;\n  }\n  return false;\n};\n// The mails whose code a sign-in took, by id, kept in this workflow's static data for 7 days: never taken again.\nconst store = $getWorkflowStaticData('global');\nconst used = store.usedCodeMails && typeof store.usedCodeMails === 'object' ? store.usedCodeMails : {};\nconst since = Date.parse(s.requestedAt) - Number(s.clockSkewSeconds) * 1000;\nconst pattern = new RegExp(s.codePattern);\nconst fitting = mails\n  .map((m) => {\n    const when = m.receivedDateTime ?? m.date ?? m.internalDate ?? m.Created;\n    const at = /^\\d+$/.test(String(when)) ? Number(when) : Date.parse(when);\n    const subject = String(m.subject ?? m.Subject ?? '');\n    const body = [m.bodyPreview, m.body?.content, m.snippet, m.Snippet, m.text, m.Text]\n      .filter((v) => typeof v === 'string').join('\\n').replace(/<[^>]*>/g, ' ');\n    const found = `${subject}\\n${body}`.match(pattern);\n    const from = addressOf(m);\n    // A mail without an id: its sender and time (never its subject or text, which may hold the code).\n    const id = String(m.id ?? m.ID ?? m.messageId ?? m.MessageID ?? '') || `${from}|${at}`;\n    return { id, at, subject, from, to: recipientsOf(m), body, code: found ? (found[1] ?? found[0]) : '' };\n  })\n  .filter((m) => m.at >= since)\n  .filter((m) => !s.subjectHas || m.subject.toLowerCase().includes(String(s.subjectHas).toLowerCase()));\nconst fromSender = fitting.filter((m) => senders.includes(m.from) && m.code !== '');\nconst forLogin = fromSender.filter((m) => !mailFor || m.to.includes(mailFor) || namesLogin(`${m.subject}\\n${m.body}`.toLowerCase()));\nconst fresh = forLogin.filter((m) => !Object.hasOwn(used, m.id));\nconst codes = [...new Set(fresh.map((m) => m.code))];\nconst counts = { notFromSender: fitting.filter((m) => !senders.includes(m.from)).length, notForLogin: fromSender.length - forLogin.length };\nif (codes.length > 1) {\n  // Short: the RPA node shows the first 200 characters of its run's error, this sentence after its own words.\n  throw new Error(`Several code mails arrived for this sign-in (${fresh.length}, different codes), so none was used. ${mailFor\n    ? 'Let the logins that share this mailbox sign in one after another.'\n    : 'Set mailFor in Settings to tie each mail to its login.'}`);\n}\nif (!codes.length) return [{ json: { code: '', ...counts } }];\nconst now = Date.now();\nfor (const [id, t] of Object.entries(used)) if (!(now - Number(t) < 7 * 86400000)) delete used[id];\nfor (const m of fresh) used[m.id] = now;\nstore.usedCodeMails = used;\nreturn [{ json: { code: codes[0], ...counts } }];\n"
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000606",
       "name": "Find the code in the mail",
@@ -252,7 +259,7 @@
         880,
         -240
       ],
-      "notes": "Keeps mails since the request (less lookBackSeconds) whose sender address is exactly one in sender, and whose subject has subjectHas; takes codePattern from the newest."
+      "notes": "Keeps mails since the request (less clockSkewSeconds) whose sender address is exactly one in sender, whose subject has subjectHas, that name this login (mailFor) and were not used before. One code: taken, and its mail remembered. Several different codes: none is taken, it stops."
     },
     {
       "parameters": {
@@ -314,7 +321,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Up to giveUpSeconds in all: waits 5 seconds, then the loop looks again. No Wait node: it would pause the bot's run.\nconst s = $('Settings').first().json;\nif (Date.now() - Date.parse(s.startedAt) > Number(s.giveUpSeconds) * 1000) {\n  throw new Error(`No code mail came from ${s.sender} in ${s.giveUpSeconds} seconds.${$input.first().json.notFromSender ? ' Mails from other addresses were left alone.' : ''} Check sender and subjectHas in Settings.`);\n}\nawait new Promise((resolve) => setTimeout(resolve, 5000));\nreturn [{ json: { tryAgain: true } }];\n"
+        "jsCode": "// Up to giveUpSeconds in all: waits 5 seconds, then the loop looks again. No Wait node: it would pause the bot's run.\nconst s = $('Settings').first().json;\nif (Date.now() - Date.parse(s.startedAt) > Number(s.giveUpSeconds) * 1000) {\n  const seen = $input.first().json;\n  const other = seen.notFromSender ? ' Mails from other addresses were left alone.' : '';\n  const notFor = seen.notForLogin ? ` ${seen.notForLogin} code mail${seen.notForLogin === 1 ? '' : 's'} did not name this login.` : '';\n  throw new Error(`No code mail came from ${s.sender} in ${s.giveUpSeconds} seconds.${other}${notFor} Check sender, subjectHas and mailFor in Settings.`);\n}\nawait new Promise((resolve) => setTimeout(resolve, 5000));\nreturn [{ json: { tryAgain: true } }];\n"
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000609",
       "name": "Wait, then read again",
@@ -541,7 +548,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// One item { code, id }: the newest code typed since the request for this account (or for any account), or code ''.\nconst s = $('Settings').first().json;\nconst since = Date.parse(s.requestedAt) - Number(s.lookBackSeconds) * 1000;\nconst account = String(s.account ?? '').trim().toLowerCase();\nconst row = $input.all().map((item) => item.json)\n  .filter((r) => r.id !== undefined && Date.parse(r.createdAt) >= since)\n  .filter((r) => !r.account || !account || String(r.account).trim().toLowerCase() === account)\n  .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];\nreturn [{ json: row ? { code: String(row.code ?? '').replace(/\\s/g, ''), id: row.id } : { code: '' } }];\n"
+        "jsCode": "// One item { code, id }: the newest code typed since the request for this account (or for any account), or code ''.\nconst s = $('Settings').first().json;\nconst since = Date.parse(s.requestedAt) - Number(s.clockSkewSeconds) * 1000;\nconst account = String(s.account ?? '').trim().toLowerCase();\nconst row = $input.all().map((item) => item.json)\n  .filter((r) => r.id !== undefined && Date.parse(r.createdAt) >= since)\n  .filter((r) => !r.account || !account || String(r.account).trim().toLowerCase() === account)\n  .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];\nreturn [{ json: row ? { code: String(row.code ?? '').replace(/\\s/g, ''), id: row.id } : { code: '' } }];\n"
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000610",
       "name": "Find the typed code",
@@ -784,7 +791,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`.\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the app**.\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
+        "content": "### Set once (green)\n1. In **Settings**, set `source`: `email`, `app` or `typed`.\n2. Email: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to the site's mail address, and `subjectHas`. Check `mailFor`: what ties a code mail to its login (see Per account).\n3. App: upload `docs/samples/authenticator-code.steps.json` on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the app**.\n4. Typed: nothing to set. While the bot waits, open the **Type a code** form and type the code.\n5. In **⋯ → Settings**, set **Save successful production executions** to **Do not save**. Publish this workflow.\n6. On the bot's RPA node, choose this workflow in **Options → One-Time Code Workflow**.",
         "height": 300,
         "width": 520,
         "color": 4
@@ -800,7 +807,7 @@
     },
     {
       "parameters": {
-        "content": "### How it works (grey)\nThe RPA node starts this workflow when the site asks for a code, with `requestedAt` and `account` (the user name). It must return one item with `code`, within **Code Timeout** on the RPA node (120 seconds). `giveUpSeconds` ends the search before that. Each source looks again every 5 seconds. A Wait node would pause the bot's run, so there is none. With successful executions not saved (step 5), codes do not stay in them.",
+        "content": "### How it works (grey)\nThe RPA node starts this workflow when the site asks for a code, with `requestedAt` and `account` (the user name). It must return one item with `code`, within **Code Timeout** on the RPA node (120 seconds). `giveUpSeconds` ends the search before that. Each source looks again every 5 seconds. Email takes only a mail that came after the request (`clockSkewSeconds` allows for the mail server's clock), names this login (`mailFor`) and was not used before: a mail whose code was taken is remembered by its id. When two such mails hold different codes, it takes none and stops. A Wait node would pause the bot's run, so there is none. With successful executions not saved (step 5), codes do not stay in them.",
         "height": 300,
         "width": 520,
         "color": 7
@@ -816,8 +823,8 @@
     },
     {
       "parameters": {
-        "content": "### Per account (grey)\nFor the app, `appEntry` is the entry to copy in the authenticator app. It is the account's user name until you change it: make it an expression such as `({ 'user-a': 'Entry A' })[$json.account] ?? $json.account`. `source` may differ per account the same way.",
-        "height": 240,
+        "content": "### Per account (grey)\nFor the app, `appEntry` is the entry to copy in the authenticator app. It is the account's user name until you change it: make it an expression such as `({ 'user-a': 'Entry A' })[$json.account] ?? $json.account`. `source` may differ per account the same way.\n\nEmail: `mailFor` ties a code mail to its login: the address the mail goes to, or a text its subject or body holds, such as the user name (the default). With one mailbox for many logins, keep it: a mail for another login is left alone. Empty: any mail from `sender` fits.",
+        "height": 360,
         "width": 520,
         "color": 7
       },

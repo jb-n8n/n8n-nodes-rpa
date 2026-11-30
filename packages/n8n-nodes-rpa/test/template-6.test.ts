@@ -22,19 +22,32 @@ function settings(trigger: Record<string, unknown>, over: Record<string, unknown
 
 // eslint-disable-next-line @typescript-eslint/no-empty-function
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<{ json: Record<string, unknown> }[]>;
-/** Runs a Code node's JavaScript as n8n's Code node does (Run Once for All Items), with Settings as given. */
-async function runCode(name: string, items: Record<string, unknown>[], s: Record<string, unknown>, sleeps: number[] = []) {
+/**
+ * Runs a Code node's JavaScript as n8n's Code node does (Run Once for All Items), with Settings as given. `staticData` is
+ * the workflow's static data ($getWorkflowStaticData('global')): pass the same object to two runs for one workflow.
+ */
+async function runCode(name: string, items: Record<string, unknown>[], s: Record<string, unknown>, sleeps: number[] = [], staticData: Record<string, unknown> = {}) {
   const code = String(byName(t, name).parameters.jsCode);
   const $ = (node: string) => {
     if (node !== 'Settings') throw new Error(`the code reads ${node}`);
     return { first: () => ({ json: s }) };
   };
   const setTimeoutFake = (resolve: () => void, ms: number) => { sleeps.push(ms); resolve(); };
-  return await new AsyncFunction('$input', '$', 'setTimeout', code)({ all: () => items.map((json) => ({ json })), first: () => ({ json: items[0] }) }, $, setTimeoutFake);
+  const $getWorkflowStaticData = (type: string) => {
+    if (type !== 'global') throw new Error(`static data ${type}`);
+    return staticData;
+  };
+  return await new AsyncFunction('$input', '$', 'setTimeout', '$getWorkflowStaticData', code)(
+    { all: () => items.map((json) => ({ json })), first: () => ({ json: items[0] }) }, $, setTimeoutFake, $getWorkflowStaticData,
+  );
 }
+/** The output of Find the code in the mail: the code, and the counts its timeout message reads. */
+const found = (code: string, notFromSender = 0, notForLogin = 0) => [{ json: { code, notFromSender, notForLogin } }];
 
-const outlook = (o: { subject: string; body: string; from?: string; seconds: number }) => ({
-  subject: o.subject, bodyPreview: o.body, from: { emailAddress: { address: o.from ?? 'no-reply@example.com', name: 'Example' } }, receivedDateTime: at(o.seconds),
+let mailId = 0;
+const outlook = (o: { subject: string; body: string; from?: string; to?: string; seconds: number; id?: string }) => ({
+  id: o.id ?? `mail-${++mailId}`, subject: o.subject, bodyPreview: o.body, from: { emailAddress: { address: o.from ?? 'no-reply@example.com', name: 'Example' } },
+  toRecipients: [{ emailAddress: { address: o.to ?? 'shared@example.com', name: 'Shared' } }], receivedDateTime: at(o.seconds),
 });
 
 describe('6-one-time-code.json: the contract of a One-Time Code Workflow', () => {
@@ -79,9 +92,9 @@ describe('6-one-time-code.json: the contract of a One-Time Code Workflow', () =>
 
   it('Settings takes requestedAt and account from the request, and the app entry is the account until changed', () => {
     const s = settings({ requestedAt: REQUESTED, account: 'user-a' });
-    expect(s).toMatchObject({ requestedAt: REQUESTED, account: 'user-a', appEntry: 'user-a', appSteps: 'authenticator-code', lookBackSeconds: 30, giveUpSeconds: 100 });
+    expect(s).toMatchObject({ requestedAt: REQUESTED, account: 'user-a', appEntry: 'user-a', mailFor: 'user-a', appSteps: 'authenticator-code', clockSkewSeconds: 5, giveUpSeconds: 100 });
     // Executed by hand in the editor, the trigger has no item: the request is now, and there is no account.
-    expect(settings({})).toMatchObject({ requestedAt: REQUESTED, account: '', appEntry: '' });
+    expect(settings({})).toMatchObject({ requestedAt: REQUESTED, account: '', appEntry: '', mailFor: '' });
   });
 
   it('gives up before the RPA node\'s Code Timeout (120 seconds by default)', () => {
@@ -90,31 +103,32 @@ describe('6-one-time-code.json: the contract of a One-Time Code Workflow', () =>
 });
 
 describe('6-one-time-code.json: a code from an email', () => {
-  const s = settings({ requestedAt: REQUESTED, account: 'user-a' }, { sender: 'no-reply@example.com' });
+  // mailFor empty here: these cases are about the sender, the time and the shapes; mailFor has its own below.
+  const s = settings({ requestedAt: REQUESTED, account: 'user-a' }, { sender: 'no-reply@example.com', mailFor: '' });
 
   it('Read new mail is n8n\'s Microsoft Outlook Get Many, off until a person picks a mail account, and lists mail since the request', () => {
     const n = byName(t, 'Read new mail');
     expect(n).toMatchObject({ type: 'n8n-nodes-base.microsoftOutlook', typeVersion: 2, disabled: true, alwaysOutputData: true });
     expect(n).not.toHaveProperty('credentials');
     expect(n.parameters).toMatchObject({ resource: 'message', operation: 'getAll', returnAll: false, limit: 10, output: 'fields' });
-    expect(n.parameters.fields).toEqual(expect.arrayContaining(['subject', 'bodyPreview', 'from', 'receivedDateTime']));
+    expect(n.parameters.fields).toEqual(expect.arrayContaining(['subject', 'bodyPreview', 'from', 'toRecipients', 'receivedDateTime']));
     const f = (n.parameters.filtersUI as { values: { filterBy: string; filters: { receivedAfter: string; sender: string } } }).values;
     expect(f.filterBy).toBe('filters');
     const $ = () => ({ first: () => ({ json: s }) });
-    expect(evaluate(f.filters.receivedAfter, { $ })).toBe(at(-30));
+    expect(evaluate(f.filters.receivedAfter, { $ })).toBe(at(-5));
     // No sender filter there: Outlook matches it against the display name too. The address is checked whole after it.
     expect(Object.keys(f.filters)).toEqual(['receivedAfter']);
     expect(targets(t, 'Read new mail')).toEqual([['Find the code in the mail']]);
   });
 
-  it('takes the code from the newest mail since the request whose subject has subjectHas', async () => {
+  it('takes the code from the mail since the request whose subject has subjectHas', async () => {
     const mails = [
       outlook({ subject: 'Your sign-in code', body: 'Your code is 111111.', seconds: -120 }),
       outlook({ subject: 'Your sign-in code', body: 'Your code is 222222. It expires in 10 minutes.', seconds: 3 }),
       outlook({ subject: 'Your sign-in code', body: 'Your code is 333333.', seconds: -20 }),
       outlook({ subject: 'Newsletter', body: 'Order 444444 shipped', seconds: 5 }),
     ];
-    expect(await runCode('Find the code in the mail', mails, s)).toEqual([{ json: { code: '222222', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', mails, s)).toEqual(found('222222'));
   });
 
   it('the sender is required: with sender empty the email source stops with one sentence', async () => {
@@ -130,8 +144,8 @@ describe('6-one-time-code.json: a code from an email', () => {
       outlook({ subject: 'Your code', body: '555555', from: 'other@example.net', seconds: 4 }),
       outlook({ subject: 'Your code', body: '666666', from: 'No-Reply@Example.com', seconds: 2 }),
     ];
-    expect(await runCode('Find the code in the mail', mails, { ...s, sender: 'NO-REPLY@example.com' })).toEqual([{ json: { code: '666666', notFromSender: 1 } }]);
-    expect(await runCode('Find the code in the mail', mails, { ...s, sender: 'alerts@example.com, other@example.net' })).toEqual([{ json: { code: '555555', notFromSender: 1 } }]);
+    expect(await runCode('Find the code in the mail', mails, { ...s, sender: 'NO-REPLY@example.com' })).toEqual(found('666666', 1));
+    expect(await runCode('Find the code in the mail', mails, { ...s, sender: 'alerts@example.com, other@example.net' })).toEqual(found('555555', 1));
   });
 
   it('refuses a lookalike: a display name or a From text that holds the address, an address that only contains it', async () => {
@@ -149,41 +163,43 @@ describe('6-one-time-code.json: a code from an email', () => {
       // Gmail's full shape with two addresses in From: none is taken.
       { subject: 'Your code', text: '999999', date: at(3), from: { value: [{ address: 'no-reply@example.com' }, { address: 'someone@attacker.example' }] } },
     ];
-    for (const mail of lookalikes) expect(await runCode('Find the code in the mail', [mail], s), JSON.stringify(mail)).toEqual([{ json: { code: '', notFromSender: 1 } }]);
+    for (const mail of lookalikes) expect(await runCode('Find the code in the mail', [mail], s), JSON.stringify(mail)).toEqual(found('', 1));
     // The same shapes from the address itself are taken.
     for (const from of ['Example <no-reply@example.com>', 'no-reply@example.com', '"Example, Inc." <NO-REPLY@example.com>']) {
       expect(await runCode('Find the code in the mail', [{ Subject: 'Your code', snippet: '424242', internalDate: String(Date.parse(at(3))), From: from }], s), from)
-        .toEqual([{ json: { code: '424242', notFromSender: 0 } }]);
+        .toEqual(found('424242'));
     }
     expect(await runCode('Find the code in the mail', [{ subject: 'Your code', text: '434343', date: at(3), from: { value: [{ address: 'no-reply@example.com' }] } }], s))
-      .toEqual([{ json: { code: '434343', notFromSender: 0 } }]);
+      .toEqual(found('434343'));
   });
 
-  it('ignores a mail from the sender received before the request, less lookBackSeconds', async () => {
-    const old = outlook({ subject: 'Your code', body: '313131', seconds: -31 });
-    expect(await runCode('Find the code in the mail', [old], s)).toEqual([{ json: { code: '', notFromSender: 0 } }]);
-    expect(await runCode('Find the code in the mail', [old, outlook({ subject: 'Your code', body: '323232', seconds: -29 })], s)).toEqual([{ json: { code: '323232', notFromSender: 0 } }]);
+  it('ignores a mail from the sender received before the request, less clockSkewSeconds (5): a late mail of an earlier sign-in', async () => {
+    const old = outlook({ subject: 'Your code', body: '313131', seconds: -6 });
+    expect(await runCode('Find the code in the mail', [old], s)).toEqual(found(''));
+    expect(await runCode('Find the code in the mail', [old, outlook({ subject: 'Your code', body: '323232', seconds: -4 })], s)).toEqual(found('323232'));
+    // The earlier sign-in's mail 25 s before this request (inside the 30 s the template looked back before): left alone.
+    expect(await runCode('Find the code in the mail', [outlook({ subject: 'Your code', body: '333444', seconds: -25 })], s)).toEqual(found(''));
   });
 
   it('reads the shapes of Gmail\'s Get Many and of a mail API\'s list too', async () => {
     const gmail = { Subject: 'Your code', snippet: 'Use 777777 to sign in', From: 'Example <no-reply@example.com>', internalDate: String(Date.parse(at(1))) };
-    expect(await runCode('Find the code in the mail', [gmail], s)).toEqual([{ json: { code: '777777', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [gmail], s)).toEqual(found('777777'));
     const plain = { Subject: 'Your code', Snippet: 'Use 888888 to sign in', From: { Address: 'no-reply@example.com' }, Created: at(1) };
-    expect(await runCode('Find the code in the mail', [plain], s)).toEqual([{ json: { code: '888888', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [plain], s)).toEqual(found('888888'));
     // A mail API's answer through an HTTP Request: one item that lists the mails under messages, or under value (Graph).
-    expect(await runCode('Find the code in the mail', [{ total: 2, messages: [{ ...plain, Created: at(-200) }, plain] }], s)).toEqual([{ json: { code: '888888', notFromSender: 0 } }]);
-    expect(await runCode('Find the code in the mail', [{ value: [outlook({ subject: 'Your code', body: '135790', seconds: 2 })] }], s)).toEqual([{ json: { code: '135790', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [{ total: 2, messages: [{ ...plain, Created: at(-200) }, plain] }], s)).toEqual(found('888888'));
+    expect(await runCode('Find the code in the mail', [{ value: [outlook({ subject: 'Your code', body: '135790', seconds: 2 })] }], s)).toEqual(found('135790'));
   });
 
   it('a code in an HTML body, and a pattern with a group: the group is the code', async () => {
     const mail = { ...outlook({ subject: 'Your code', body: '', seconds: 1 }), body: { content: '<p>Code:</p><b>123456</b>' } };
-    expect(await runCode('Find the code in the mail', [mail], s)).toEqual([{ json: { code: '123456', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [mail], s)).toEqual(found('123456'));
     const both = outlook({ subject: 'Your code', body: 'Ref 000001 code: 24681357', seconds: 1 });
-    expect(await runCode('Find the code in the mail', [both], { ...s, codePattern: 'code: (\\d{8})' })).toEqual([{ json: { code: '24681357', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [both], { ...s, codePattern: 'code: (\\d{8})' })).toEqual(found('24681357'));
   });
 
   it('no fitting mail yet: code is empty, and Mail code found? sends the loop round again', async () => {
-    expect(await runCode('Find the code in the mail', [{}], s)).toEqual([{ json: { code: '', notFromSender: 0 } }]);
+    expect(await runCode('Find the code in the mail', [{}], s)).toEqual(found(''));
     expect(targets(t, 'Mail code found?')).toEqual([['Return the mail code'], ['Wait, then read again']]);
     expect(targets(t, 'Wait, then read again')).toEqual([['Read new mail']]);
   });
@@ -197,12 +213,105 @@ describe('6-one-time-code.json: a code from an email', () => {
     expect(await runCode('Wait, then read again', [{ code: '' }], { ...s, startedAt: new Date().toISOString() }, sleeps)).toEqual([{ json: { tryAgain: true } }]);
     expect(sleeps).toEqual([5000]);
     const late = { ...s, startedAt: new Date(Date.now() - 101_000).toISOString() };
-    await expect(runCode('Wait, then read again', [{ code: '', notFromSender: 0 }], late)).rejects.toThrow(
-      'No code mail came from no-reply@example.com in 100 seconds. Check sender and subjectHas in Settings.',
+    await expect(runCode('Wait, then read again', [{ code: '', notFromSender: 0, notForLogin: 0 }], late)).rejects.toThrow(
+      'No code mail came from no-reply@example.com in 100 seconds. Check sender, subjectHas and mailFor in Settings.',
     );
-    await expect(runCode('Wait, then read again', [{ code: '', notFromSender: 2 }], late)).rejects.toThrow(
-      'No code mail came from no-reply@example.com in 100 seconds. Mails from other addresses were left alone. Check sender and subjectHas in Settings.',
+    await expect(runCode('Wait, then read again', [{ code: '', notFromSender: 2, notForLogin: 0 }], late)).rejects.toThrow(
+      'No code mail came from no-reply@example.com in 100 seconds. Mails from other addresses were left alone. Check sender, subjectHas and mailFor in Settings.',
     );
+    // Mails that did not name this login: counted, never named (the message reaches the RPA node's error, which names no user).
+    const notFor = await runCode('Wait, then read again', [{ code: '', notFromSender: 0, notForLogin: 1 }], { ...late, mailFor: 'user-a' }).catch((e: Error) => e.message);
+    expect(notFor).toBe('No code mail came from no-reply@example.com in 100 seconds. 1 code mail did not name this login. Check sender, subjectHas and mailFor in Settings.');
+    expect(notFor).not.toContain('user-a');
+  });
+});
+
+describe('6-one-time-code.json: one mailbox for many logins', () => {
+  const s = settings({ requestedAt: REQUESTED, account: 'user-a' }, { sender: 'no-reply@example.com' });
+  const find = (mails: Record<string, unknown>[], over: Record<string, unknown> = {}, staticData: Record<string, unknown> = {}) =>
+    runCode('Find the code in the mail', mails, { ...s, ...over }, [], staticData);
+
+  it('mailFor is the login\'s user name until changed; a mail that names another login is left alone and counted', async () => {
+    expect(s.mailFor).toBe('user-a');
+    const mine = outlook({ subject: 'Your code', body: 'Hello user-a, your code is 111222.', seconds: 3 });
+    const theirs = outlook({ subject: 'Your code', body: 'Hello user-b, your code is 333444.', seconds: 2 });
+    expect(await find([theirs, mine])).toEqual(found('111222', 0, 1));
+    expect(await find([theirs])).toEqual(found('', 0, 1));
+  });
+
+  it('the user name counts as a whole word, without case: not inside a longer name or address', async () => {
+    for (const body of ['Code for USER-A: 121212', 'user-a. Code 121212', '(user-a) 121212', 'Account "user-a" code 121212']) {
+      expect(await find([outlook({ subject: 'Your code', body, seconds: 1 })]), body).toEqual(found('121212'));
+    }
+    for (const body of ['Code for user-a2: 131313', 'Code for xuser-a: 131313', 'Code for user-a.b: 131313', 'Sent to user-a@example.com: 131313', 'Code for user-ab 131313']) {
+      expect(await find([outlook({ subject: 'Your code', body, seconds: 1 })]), body).toEqual(found('', 0, 1));
+    }
+    // In the subject too.
+    expect(await find([outlook({ subject: 'Your code, user-a', body: '141414', seconds: 1 })])).toEqual(found('141414'));
+  });
+
+  it('mailFor may be the address the mail goes to: compared whole with each recipient, in every mail shape', async () => {
+    const over = { mailFor: 'Dealer-A@Example.com' };
+    expect(await find([outlook({ subject: 'Your code', body: '151515', to: 'dealer-b@example.com', seconds: 1 }), outlook({ subject: 'Your code', body: '161616', to: 'dealer-a@example.com', seconds: 2 })], over))
+      .toEqual(found('161616', 0, 1));
+    // A mail API's list (To: [{ Address }]), Gmail's To line and to.value.
+    const api = { ID: 'p-1', Subject: 'Your code', Snippet: '171717', From: { Address: 'no-reply@example.com' }, To: [{ Name: 'A', Address: 'dealer-a@example.com' }], Created: at(1) };
+    expect(await find([{ messages: [api, { ...api, ID: 'p-2', Snippet: '181818', To: [{ Address: 'dealer-b@example.com' }] }] }], over)).toEqual(found('171717', 0, 1));
+    expect(await find([{ Subject: 'Your code', snippet: '191919', From: 'no-reply@example.com', To: '"Dealer, A" <dealer-a@example.com>, other@example.com', internalDate: String(Date.parse(at(1))) }], over)).toEqual(found('191919'));
+    expect(await find([{ subject: 'Your code', text: '202020', from: { value: [{ address: 'no-reply@example.com' }] }, to: { value: [{ address: 'dealer-a@example.com' }] }, date: at(1) }], over)).toEqual(found('202020'));
+    // An address that only contains it is another address.
+    expect(await find([outlook({ subject: 'Your code', body: '212121', to: 'x.dealer-a@example.com', seconds: 1 })], over)).toEqual(found('', 0, 1));
+  });
+
+  it('mailFor empty: any mail from sender fits, as before', async () => {
+    expect(await find([outlook({ subject: 'Your code', body: 'Hello user-b, 222333', seconds: 1 })], { mailFor: '' })).toEqual(found('222333'));
+  });
+
+  it('a mail whose code was taken is remembered by its id and never taken again, by this sign-in or the next', async () => {
+    const store: Record<string, unknown> = {};
+    const mail = outlook({ subject: 'Your code', body: 'user-a 232323', seconds: 2, id: 'AAMk-1' });
+    expect(await find([mail], {}, store)).toEqual(found('232323'));
+    expect(Object.keys(store.usedCodeMails as object)).toEqual(['AAMk-1']);
+    // The site rejected it: the retry, with the same request, does not take it again and waits for a new mail.
+    expect(await find([mail], {}, store)).toEqual(found(''));
+    const next = outlook({ subject: 'Your code', body: 'user-a 242424', seconds: 9, id: 'AAMk-2' });
+    expect(await find([mail, next], {}, store)).toEqual(found('242424'));
+    // A mail without an id is remembered by its sender and time, never by its text: no code is kept.
+    const plain = { Subject: 'Your code 252525', snippet: 'user-a 252525', From: 'no-reply@example.com', internalDate: String(Date.parse(at(3))) };
+    expect(await find([plain], {}, store)).toEqual(found('252525'));
+    expect(await find([plain], {}, store)).toEqual(found(''));
+    expect(JSON.stringify(store)).not.toMatch(/232323|242424|252525/);
+  });
+
+  it('remembers a used mail for 7 days: older entries are dropped when the next code is taken', async () => {
+    const old = Date.now() - 8 * 86400000;
+    const store: Record<string, unknown> = { usedCodeMails: { 'gone-1': old, 'kept-1': Date.now() - 86400000 } };
+    expect(await find([outlook({ subject: 'Your code', body: 'user-a 262626', seconds: 1, id: 'new-1' })], {}, store)).toEqual(found('262626'));
+    expect(Object.keys(store.usedCodeMails as object).sort()).toEqual(['kept-1', 'new-1']);
+  });
+
+  it('two fitting mails with different codes: none is taken, it stops with a sentence that holds no code', async () => {
+    const store: Record<string, unknown> = {};
+    const mails = [outlook({ subject: 'Your code', body: 'user-a 272727', seconds: 2 }), outlook({ subject: 'Your code', body: 'user-a 282828', seconds: 4 })];
+    const why = await find(mails, {}, store).catch((e: Error) => e.message);
+    expect(why).toBe('Several code mails arrived for this sign-in (2, different codes), so none was used. Let the logins that share this mailbox sign in one after another.');
+    // The RPA node shows the first 200 characters of its error, after "the one-time code workflow failed: it stopped with an error: ".
+    expect(why.length).toBeLessThan(150);
+    expect(store.usedCodeMails).toBeUndefined();
+    // Without mailFor the sentence says to set it.
+    expect(await find(mails, { mailFor: '' }).catch((e: Error) => e.message)).toBe(
+      'Several code mails arrived for this sign-in (2, different codes), so none was used. Set mailFor in Settings to tie each mail to its login.',
+    );
+    // The same code twice (the site sent it again): one code, taken, and both mails remembered.
+    const twice = [outlook({ subject: 'Your code', body: 'user-a 292929', seconds: 2 }), outlook({ subject: 'Your code', body: 'user-a 292929', seconds: 3 })];
+    expect(await find(twice, {}, store)).toEqual(found('292929'));
+    expect(Object.keys(store.usedCodeMails as object)).toHaveLength(2);
+  });
+
+  it('the late mail of the login before, sent after this request, is left alone: it names that login', async () => {
+    const late = outlook({ subject: 'Your code', body: 'Hello user-b, your code is 303030.', seconds: 1 });
+    expect(await find([late])).toEqual(found('', 0, 1));
+    expect(await find([late, outlook({ subject: 'Your code', body: 'Hello user-a, your code is 313131.', seconds: 6 })])).toEqual(found('313131', 0, 1));
   });
 });
 
