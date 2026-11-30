@@ -244,12 +244,8 @@ export const OTPAUTH_NOT_TOTP = 'the TOTP Secret is an otpauth:// link that is n
 export function totpSecretFrom(text: string): string {
   const typed = text.trim();
   if (!/^otpauth:/i.test(typed)) return typed.replace(/\s+/g, '');
-  let u: URL;
-  try {
-    u = new URL(typed);
-  } catch {
-    throw new ConfigError(OTPAUTH_NOT_TOTP);
-  }
+  if (!URL.canParse(typed)) throw new ConfigError(OTPAUTH_NOT_TOTP);
+  const u = new URL(typed);
   if (u.hostname.toLowerCase() !== 'totp') throw new ConfigError(OTPAUTH_NOT_TOTP);
   const secret = (u.searchParams.get('secret') ?? '').replace(/\s+/g, '');
   if (!secret) throw new ConfigError(OTPAUTH_NO_SECRET);
