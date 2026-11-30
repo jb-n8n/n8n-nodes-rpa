@@ -24,7 +24,7 @@ const QUIET_MS = 500;
  * cannot close before the session has decided on it. A navigation stays in flight until its document arrives, so this
  * also covers "waits for the next page load".
  */
-function watchNetwork(context: BrowserContext) {
+export function watchNetwork(context: BrowserContext) {
   const inFlight = new Set<Request>();
   let lastChange = Date.now();
   let closed = false;

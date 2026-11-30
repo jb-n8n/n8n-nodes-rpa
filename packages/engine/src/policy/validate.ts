@@ -4,7 +4,7 @@ import { secretInLocation, SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, whenVarOn
 import { createMasker } from '../secrets/mask.js';
 import { canonicalize } from '../sign.js';
 import { interruptAction } from '../proposal/describe.js';
-import { declaredTarget, isAllowedSubmit, submitKey, submitLabel } from './submits.js';
+import { allowedRequestsOf, declaredTarget, isAllowedSubmit, submitKey, submitLabel } from './submits.js';
 import { signInIndex } from './login-block.js';
 
 export interface PolicyContext {
@@ -155,8 +155,7 @@ function collect(script: Script) {
       if (u) { hosts.add(u.host); gotos.add(pageKey(u)); }
     }
     const target = declaredTarget(s);
-    if (target) {
-      const k = submitKey(target, script.startUrl);
+    for (const k of [...(target ? [submitKey(target, script.startUrl)] : []), ...allowedRequestsOf(s, script.startUrl)]) {
       hosts.add(k.host);
       submits.add(submitLabel(k));
     }
@@ -273,6 +272,10 @@ export function validateScript(script: Script, ctx: PolicyContext): PolicyResult
     if (target) {
       const k = submitKey(target, script.startUrl);
       if (!isAllowedSubmit(policy, k)) violations.push(`${where}: ${submitLabel(k)} is not an allowed submission`);
+    }
+    for (const k of allowedRequestsOf(s, script.startUrl)) {
+      if (isAllowedSubmit(policy, k)) continue;
+      violations.push(`${where}: the allowed request ${submitLabel(k)} is not one this run may send: its host must be a site the run may open${policy.signedRequestsNeedForms ? ", and the Site Login's Forms It May Submit must list it (its Approvers May Allow Requests is off)" : ''}`);
     }
   }
   if (signIns > 1) violations.push('the steps have more than one signIn step');

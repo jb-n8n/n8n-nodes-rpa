@@ -1,10 +1,10 @@
 import type { IBinaryKeyData, IDataObject, INodeExecutionData, IPairedItemData } from 'n8n-workflow';
-import type { DesktopProposal, DownloadedFile, ErrorCode, Proposal, RequestRecord, TaskResult } from 'n8n-rpa-engine';
+import type { DesktopProposal, DownloadedFile, ErrorCode, FoundRequest, Proposal, RequestRecord, Step, TaskResult } from 'n8n-rpa-engine';
 import type { NodeContext } from './context.js';
 import type { Compiled, LaneSuccess } from './operations/quick/shared.js';
 import type { Engine } from './engine.js';
 import { CONFIG_GUIDANCE, errorJson, guidanceFor, shownMessage, type FailureDetails } from './errors.js';
-import { changeList, DESKTOP_EVIDENCE_LINE, desktopRepairEvidenceLine, desktopRepairProof, evidenceLine, fullSafetyFlags, leftOutList, modelSteps, NOT_REPLAYED_EVIDENCE_LINE, reviewChanges, reviewSteps, safetyLine } from './format.js';
+import { changeList, requestLabel, DESKTOP_EVIDENCE_LINE, desktopRepairEvidenceLine, desktopRepairProof, evidenceLine, fullSafetyFlags, leftOutList, modelSteps, NOT_REPLAYED_EVIDENCE_LINE, reviewChanges, reviewSteps, safetyLine } from './format.js';
 
 /** A file-name-safe form of a name (lowercase, dashes), 'rpa' when nothing is left. */
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'rpa';
@@ -116,7 +116,9 @@ export async function repairedStepsItem(ctx: NodeContext, engine: Engine, p: Pro
  * built or repaired these steps, so a description on a step it wrote is labelled as the AI's (modelSteps).
  */
 export function repairedStepsJson(engine: Engine, proposal: Proposal, attachmentNames = '', o: { notReplayed?: boolean; byModel?: boolean } = {}): IDataObject {
-  const safetyFlags = fullSafetyFlags(engine, engine.parseScript(proposal.steps), o.notReplayed
+  // Partly replayed (the test run stopped after it blocked a write): flagged as steps that were not run.
+  const partly = proposal.evidence.stoppedAt !== undefined;
+  const safetyFlags = fullSafetyFlags(engine, engine.parseScript(proposal.steps), o.notReplayed || partly
     ? { unverifiedCount: false, fieldsDropped: false, notReplayed: true }
     : { unverifiedCount: proposal.safetyFlags.includes(engine.UNVERIFIED_COUNT_FLAG), fieldsDropped: proposal.safetyFlags.includes(engine.EXTRACT_FIELDS_DROPPED) });
   const p: Proposal = withLeftOut({ ...proposal, safetyFlags });
@@ -134,6 +136,9 @@ export function repairedStepsJson(engine: Engine, proposal: Proposal, attachment
         files: p.evidence.files.map((f) => ({ ...f, columns: f.columns ? [...f.columns] : null })),
         screenshots: [...(p.evidence.screenshots ?? [])],
       } : {}),
+      ...(p.evidence.blocked?.length ? { blocked: p.evidence.blocked.map((f) => ({ step: f.step, method: f.method, host: f.host, path: f.path })) } : {}),
+      ...(p.evidence.blockedMore ? { blockedMore: p.evidence.blockedMore } : {}),
+      ...(p.evidence.stoppedAt !== undefined ? { stoppedAt: p.evidence.stoppedAt } : {}),
     },
     changes: p.changes.map((c) => ({ was: c.was, now: c.now })),
     safetyFlags: [...safetyFlags],
@@ -149,6 +154,7 @@ export function repairedStepsJson(engine: Engine, proposal: Proposal, attachment
     reviewSteps: reviewSteps(p.steps.steps, {
       desktop: false, shownUrl: engine.shownUrl, startUrl: p.steps.startUrl, ...(o.byModel ? { byAi: modelSteps(engine, p.steps.steps, p.changes) } : {}),
     }) as unknown as IDataObject[],
+    ...(p.evidence.blocked?.length ? { requestsFound: requestsFound(engine, p.steps.steps, p.evidence.blocked) as unknown as IDataObject[] } : {}),
     attachmentNames,
   };
 }
@@ -189,6 +195,25 @@ export function desktopRepairedStepsJson(engine: Engine, proposal: DesktopPropos
     ...(proof ? { reviewSteps: reviewSteps(p.steps.steps, { desktop: true, secretVariables }) as unknown as IDataObject[] } : {}),
     attachmentNames: '',
   };
+}
+
+/**
+ * For the review page only (shown, never signed): each write the test run blocked, with its label and whether the
+ * approver may allow it. Not a sign-in step (its page goes on the Site Login), not a paginate step, and a method, host
+ * and path an allowed request can have (none with a masked part); `why` says what to do instead.
+ */
+export function requestsFound(engine: Pick<Engine, 'ALLOW_METHODS' | 'ALLOW_HOST' | 'ALLOW_PATH'>, steps: readonly Step[], found: readonly FoundRequest[]) {
+  return found.map((f) => {
+    const step = steps[f.step - 1] as unknown as Record<string, unknown> | undefined;
+    const why = step && 'signIn' in step
+      ? "a sign-in sends it: add that page to the Site Login's Pages Where the Password May Be Typed"
+      : step && 'paginate' in step
+      ? 'a step that pages through sends it: it cannot be allowed yet'
+      : !engine.ALLOW_METHODS.includes(f.method) || !engine.ALLOW_HOST.test(f.host) || !engine.ALLOW_PATH.test(f.path)
+      ? 'its address has a part that changes or is hidden: it cannot be allowed'
+      : undefined;
+    return { step: f.step, method: f.method, host: f.host, path: f.path, label: requestLabel(f), allowable: why === undefined, ...(why ? { why } : {}) };
+  });
 }
 
 /** The proposal with `leftOut` only when it has lines: an empty list is no field, so the digest stays as it was. */

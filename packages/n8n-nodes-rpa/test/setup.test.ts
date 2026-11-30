@@ -2278,7 +2278,7 @@ describe('--sample-site: the sample site\'s Site Login (entry 1)', () => {
     const s = f.state();
     const site = s.credentials.filter((c) => c.type === 'playwrightSiteLoginApi');
     expect(site).toHaveLength(1);
-    expect(site[0]).toMatchObject({ name: 'RPA Site Login (sample site)', projectId: 'P-owner', data: { loginUrl: 'http://sandbox:8080/acme/login', username: 'summit-ops', login: 'sandbox:8080/acme/login\nsandbox:8080/acme/mfa' } });
+    expect(site[0]).toMatchObject({ name: 'RPA Site Login (sample site)', projectId: 'P-owner', data: { loginUrl: 'http://sandbox:8080/acme/login', username: 'summit-ops', login: 'sandbox:8080/acme/login\nsandbox:8080/acme/mfa', approversMayAllowRequests: true } });
     const [wf] = s.workflows;
     const node = (name: string) => wf.nodes.find((n: any) => n.name === name);
     for (const name of ['Import steps', 'Sign steps']) expect(node(name).credentials.playwrightSiteLoginApi).toEqual({ id: site[0].id, name: 'RPA Site Login (sample site)' });

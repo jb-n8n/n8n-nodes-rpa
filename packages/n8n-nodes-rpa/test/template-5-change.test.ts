@@ -992,6 +992,58 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     expect(targets(t, 'Record rejection')).toEqual([]);
   });
 
+  it('browser steps: the requests the test run blocked to tick, and the boxes for other requests and groups, start from the approved version only when its signature fits and the step is unchanged', async () => {
+    const KEY = 'k'.repeat(32);
+    const SHOP = { id: 'site-a', name: 'Shop' };
+    const host = new URL(SITE.url).host;
+    const POSTED = { method: 'POST', host, path: '/export' };
+    const steps = [
+      { intent: 'Open the list', goto: `${SITE.url}/list` },
+      { intent: 'Open the sales', goto: `${SITE.url}/sales` },
+      { intent: 'Get the sales', download: { trigger: { text: 'Sales' }, check: { name: '^sales' } } },
+      { intent: 'Export', click: { role: 'button', name: 'Export' } },
+    ];
+    // The approved version: steps 2 and 3 a group, step 4 allowed the export and one more request found in a run's error.
+    const approved = {
+      startUrl: `${SITE.url}/list`, name: 'feed', version: 4,
+      steps: steps.map((st, i) => (i === 1 || i === 2 ? { ...st, runIf: 'exportSales' } : i === 3 ? { ...st, allow: [POSTED, { ...POSTED, path: '/later' }] } : st)),
+    };
+    const row = (key: string, siteLoginId: string, doc: IDataObject = approved): IDataObject => ({
+      id: 9, name: 'feed', version: 4, steps: JSON.stringify(doc), signature: signScript(doc, key, { approvedBy: APPROVER, siteLoginId }).signature, approvedBy: APPROVER, status: 'active',
+    });
+    // What Import steps hands the page: the steps without the choices, and the request its test run blocked at step 4.
+    const next = (now = steps) => ({
+      json: {
+        name: 'feed', version: 5, baseVersion: null, steps: { startUrl: `${SITE.url}/list`, name: 'feed', version: 5, steps: now }, reviewSteps: [], safetyFlags: [],
+        requestsFound: [
+          { step: 4, ...POSTED, label: `Step 4 sends POST ${host}/export`, allowable: true },
+          { step: 1, method: 'POST', host, path: '/login-hop', label: `Step 1 sends POST ${host}/login-hop`, allowable: false, why: "a sign-in sends it: add that page to the Site Login's Pages Where the Password May Be Typed" },
+        ],
+      },
+    });
+    const fieldsOf = async (r: IDataObject, now = steps) => {
+      const { ran } = changePath('feed', [r]);
+      const checkedRan = await checkBeforeReview({ ...ran, 'Change or sign again': [[{ json: { changedSteps: '' } }]], [COMPARED]: [[{ json: compared(ran, '') }]], 'Import steps': [[{ json: {} }], [next(now)]] }, KEY, SHOP);
+      return reviewFields({ $: nodesRan(checkedRan) });
+    };
+    const fits = await fieldsOf(row(KEY, SHOP.id));
+    expect(fits.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'allow_0', 'moreAllow_0', 'groups_0', 'decision_0']);
+    expect(String(fits[1].html)).toContain('Requests these steps send that the test run blocked');
+    expect(String(fits[1].html)).toContain(`Step 1 sends POST ${host}/login-hop: a sign-in sends it: add that page to the Site Login&#39;s Pages Where the Password May Be Typed.`);
+    expect(fits[2]).toMatchObject({ fieldType: 'checkbox', fieldOptions: { values: [{ option: `Step 4 sends POST ${host}/export` }] }, defaultValue: `Step 4 sends POST ${host}/export` });
+    expect(fits[3]).toMatchObject({ fieldType: 'textarea', defaultValue: `4 POST ${host}/later` });
+    expect(fits[4]).toMatchObject({ fieldType: 'textarea', defaultValue: '2-3 exportSales' });
+    // Its signature does not fit (another Site Login, or the row edited): everything starts empty.
+    const other = await fieldsOf(row(KEY, 'site-b'));
+    expect(other.find((f) => f.fieldName === 'allow_0')?.defaultValue).toBe('');
+    expect(other.find((f) => f.fieldName === 'moreAllow_0')).not.toHaveProperty('defaultValue');
+    expect(other.find((f) => f.fieldName === 'groups_0')).not.toHaveProperty('defaultValue');
+    // A step changed since the approved version: its request and the group it is in start empty; the rest stay.
+    const changed = await fieldsOf(row(KEY, SHOP.id), steps.map((st, i) => (i === 2 ? { ...st, intent: 'Get the sales file' } : st)));
+    expect(changed.find((f) => f.fieldName === 'groups_0')).not.toHaveProperty('defaultValue');
+    expect(changed.find((f) => f.fieldName === 'allow_0')?.defaultValue).toBe(`Step 4 sends POST ${host}/export`);
+  });
+
   it('the review page names the Site Login Sign steps signs for; on a change or sign again, a warning when the approved version does not fit its key and Site Login', async () => {
     const KEY = 'k'.repeat(32);
     const doc = { startUrl: `${SITE.url}/list`, name: 'feed', version: 4, steps: [{ intent: 'Open the list', goto: `${SITE.url}/list` }] };
@@ -1028,10 +1080,10 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // The comparison is with the stored row, whose signature does not fit: it is not called approved, nor unchanged (IB-3).
     const STORED = '<p><b>feed: these are the steps of the stored version 4, whose signature does not fit this form (the warning says what that can mean).</b></p>';
     expect(await head(row(KEY, 'site-b'), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
-    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'decision_0']);
-    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP))[1].html).toBe(`<p><strong>${FIT} The warning at the top says what to do.</strong></p>`);
+    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'html', 'decision_0']);
+    expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP))[4].html).toBe(`<p><strong>${FIT} The warning at the top says what to do.</strong></p>`);
     // It fits: no line above the Decision either.
-    expect((await fieldsOf(row(KEY, SHOP.id), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'decision_0']);
+    expect((await fieldsOf(row(KEY, SHOP.id), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'decision_0']);
     // Signed with another key: the same warning (the row alone cannot tell the two apart), and it does not refuse.
     expect(await head(row('o'.repeat(32), SHOP.id), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
     // The row edited in the Data Table after it was approved (a value changed, the signature kept): the same.
@@ -1449,7 +1501,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // After rejected attempts: the next number, replacing the version that runs (not the number minus one).
     expect(title({ ...again, 'Import steps': [[{ json: {} }], [list('line-item-export', 7)]] })).toBe('line-item-export, version 7, replacing version 4');
     const blocks = reviewFields({ $: nodesRan({ ...many, 'Import steps': [[{ json: {} }], [list('line-item-export-1', 8), list('line-item-export-3', 8)]] }) })
-      .filter((f) => f.fieldType === 'html').map((f) => /<h3>(.*?)<\/h3>/.exec(String(f.html))?.[1]);
+      .filter((f) => f.fieldType === 'html').map((f) => /<h3>(.*?)<\/h3>/.exec(String(f.html))?.[1]).filter((h) => h !== undefined);
     expect(blocks).toEqual(['1 of 2: line-item-export-1, version 8, replacing version 3', '2 of 2: line-item-export-3, version 8']);
     // Each step list's part of the review page says how that list differs from its own running version, with the change
     // path's words and its name: the same comparison (one function body, called per list with its running row and the

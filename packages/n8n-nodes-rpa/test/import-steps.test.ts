@@ -1615,3 +1615,24 @@ describe('Import Steps: what an import left out', () => {
     expect(notReplayed[0].json).not.toHaveProperty('leftOutList');
   });
 });
+
+describe('Import Steps: steps the test run stopped in at a request they send (partly replayed)', () => {
+  it('goes to approval with the requests found, as a list for approval, not as passed', async () => {
+    const engine = importEngine((input) => {
+      const script: Script = { ...input.draft, version: 1 };
+      const proposal = real.partlyReplayedProposal(script, (s) => s, { found: [{ step: 2, method: 'POST', host: 'erp.example.com', path: '/export' }], stoppedAt: 2 });
+      return { ok: true, lane: 'script', proposal, digest: real.proposalDigest(proposal), llmCalls: 0, durationMs: 1000 };
+    });
+    const [data, repaired] = await run(engine);
+    expect(drafts(data[0])[0]).toMatchObject({
+      adopted: false, forApproval: true,
+      reason: "The import's test run stopped at step 2, at a request these steps send that an import never sends: they go to approval partly replayed. Tick the requests they need on the review page, and check every step from step 2 on.",
+    });
+    expect(repaired).toHaveLength(1);
+    expect(repaired[0].json).toMatchObject({
+      evidence: { stoppedAt: 2, blocked: [{ step: 2, method: 'POST', host: 'erp.example.com', path: '/export' }] },
+      requestsFound: [{ step: 2, label: 'Step 2 sends POST erp.example.com/export' }],
+    });
+    expect(String(repaired[0].json.evidenceLine)).toMatch(/^Partly replayed: step 1 ran in the import's test run, which stopped at step 2\./);
+  });
+});

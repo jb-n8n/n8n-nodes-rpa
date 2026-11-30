@@ -191,7 +191,7 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
     expect(siteLoginConfig(base)).toEqual({
       policy: {
         startUrl: 'https://example.com/login', navHosts: ['example.com'], subresourceHosts: [],
-        login: [{ host: 'example.com', path: '/login' }], allowedSubmits: [],
+        login: [{ host: 'example.com', path: '/login' }], allowedSubmits: [], signedRequestsNeedForms: true,
       },
       secrets: { username: 'site-user', password: ' pass word ' },
     });
@@ -208,8 +208,27 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
       frameHosts: ['www.recaptcha.net'],
       login: [{ host: 'example.com', path: '/login' }, { host: 'example.com', path: '/mfa' }],
       allowedSubmits: [{ host: 'example.com', path: '/reports/export', method: 'POST' }],
+      signedRequestsNeedForms: true,
     });
     expect(s.secrets).toEqual({ username: 'site-user', password: ' pass word ', totpSecret: 'JBSWY3DPEHPK3PXP' });
+  });
+  it('Approvers May Allow Requests: missing (a credential saved before the field) and false keep the strict rule; only true lets signed requests pass', () => {
+    expect(siteLoginConfig(base).policy.signedRequestsNeedForms).toBe(true);
+    expect(siteLoginConfig({ ...base, approversMayAllowRequests: false }).policy.signedRequestsNeedForms).toBe(true);
+    expect(siteLoginConfig({ ...base, approversMayAllowRequests: 'true' }).policy.signedRequestsNeedForms).toBe(true);
+    expect(siteLoginConfig({ ...base, approversMayAllowRequests: true }).policy.signedRequestsNeedForms).toBeUndefined();
+  });
+  it('TOTP Secret takes the key, or a pasted otpauth://totp/ link for SHA-1, 6 digits and 30 s', () => {
+    const totp = (totpSecret: string) => siteLoginConfig({ ...base, totpSecret }).secrets.totpSecret;
+    expect(totp('otpauth://totp/Portal:summit-ops?secret=JBSWY3DPEHPK3PXP&issuer=Portal')).toBe('JBSWY3DPEHPK3PXP');
+    expect(totp(' otpauth://totp/x?secret=JBSW%20Y3DP&algorithm=SHA1&digits=6&period=30 ')).toBe('JBSWY3DP');
+    expect(() => totp('otpauth://totp/x?secret=JBSWY3DP&algorithm=SHA256')).toThrow('the TOTP Secret is an otpauth:// link for codes the run cannot make: it makes SHA-1 codes of 6 digits every 30 seconds');
+    expect(() => totp('otpauth://totp/x?secret=JBSWY3DP&digits=8')).toThrow(ConfigError);
+    expect(() => totp('otpauth://totp/x?secret=JBSWY3DP&period=60')).toThrow(ConfigError);
+    expect(() => totp('otpauth://hotp/x?secret=JBSWY3DP&counter=1')).toThrow('the TOTP Secret is an otpauth:// link that is not for time-based codes (otpauth://totp/...)');
+    expect(() => totp('otpauth://totp/x?issuer=Portal')).toThrow('the TOTP Secret is an otpauth://totp/ link without a secret= key');
+    // The message never quotes the key.
+    try { totp('otpauth://totp/x?secret=SECRETKEYABC&digits=8'); } catch (e) { expect(String(e)).not.toContain('SECRETKEYABC'); }
   });
   it('names the v2 fields in its errors', () => {
     expect(() => siteLoginConfig({ ...base, loginUrl: 'example.com' })).toThrow('Login Page URL must be a full URL such as https://example.com/login');

@@ -287,6 +287,25 @@ export const varInWriteLocator = (at: string): string => `${at}: {{var.*}} is no
 export const whenVarOnWrite = (at: string): string => `${at}.when may not use a variable on a step that signs in or writes`;
 /** A `when` on a variable that a secret fill types: whether the step ran would tell whether the secret equals a literal. */
 export const whenVarSecret = (at: string): string => `${at}.when may not test a variable that a secret fill types`;
+/** "step 9" or "steps 9 to 14" (numbers from 1). */
+export const stepRange = (from: number, to: number): string => (from === to ? `step ${from}` : `steps ${from} to ${to}`);
+/** An optional group whose steps are not one contiguous run of top-level steps. */
+export const groupNotContiguous = (name: string): string => `the steps that run only when ${name} is true must follow one another`;
+/** An optional group that holds step 1: the start page opens before the steps run, so the first step always runs. */
+export const groupFirstStep = (name: string): string => `the optional group ${name} may not hold step 1: the first step opens the start page and always runs`;
+/** An optional group with a variable that a secret fill types or a password change sets. */
+export const groupVarSecret = (name: string): string => `an optional group may not use ${name}: a secret fill types it or a password change sets it`;
+/** R4: skipping a group must never remove a check that guards a later write. */
+export const groupGuardsWrite = (from: number, to: number, write: number): string =>
+  `${stepRange(from, to)} ${from === to ? 'includes' : 'include'} a check that guards the write at step ${write}: it cannot be skipped`;
+/** The run variable of an optional group is not `true` or `false` (checked before the browser opens). */
+export const groupVarInvalid = (name: string, from: number, to: number): string =>
+  `${stepRange(from, to)} run only when ${name} is true: set the variable ${name} to true or false in Options → Variables`;
+/** The log note of a step an optional group skipped. */
+export const groupSkipped = (name: string): string => `${name} is false`;
+/** AI repair and optional groups or allowed requests. */
+export const REPAIR_REFUSED_CHOICES =
+  'AI repair does not work yet on steps with optional groups (runIf) or allowed requests (allow): turn AI Repair off for these steps';
 /**
  * A {{var.x}} in a locator key the run never renders (label, testId, css, frame, role, a window selector, a UI Automation
  * controlType, automationId or className, any key of a pop-up handler): it would be matched as literal text.

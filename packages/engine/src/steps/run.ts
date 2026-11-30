@@ -11,7 +11,8 @@ import { renderVars } from '../secrets/render.js';
 import type { SecretTypingLimit } from '../secrets/secret-targets.js';
 import { ControlNotFound, PolicyError } from './errors.js';
 import { shownMessage } from './urls.js';
-import { BLOCKED_STOP, networkSentence, signedStepMessage } from '../messages.js';
+import { BLOCKED_STOP, groupSkipped, networkSentence, signedStepMessage } from '../messages.js';
+import { allowedRequestsOf } from '../policy/submits.js';
 import { surfaceOf } from '../surface/browser.js';
 import type { Surface } from '../surface/surface.js';
 
@@ -59,6 +60,13 @@ export interface StepContext {
    * click; an allowed submission is admitted only through such a window (at most 3). Absent: none is ever admitted.
    */
   armSubmit?: (target: AllowedSubmit | null) => void;
+  /**
+   * Session.armAllow: runSteps opens the window of a top-level step's signed `allow` entries around the step, until the
+   * network is quiet after it. Absent: such a write is never admitted.
+   */
+  armAllow?: (targets: readonly AllowedSubmit[] | null) => WriteWindow | null;
+  /** Session.noteStep: told the index of each top-level step as it starts (the import's test run attributes writes to it). */
+  noteStep?: (index: number) => void;
   /** Called around each top-level step that runs (Session.stepHooks): named trace groups, and a marker for live views over CDP. */
   stepHooks?: StepHooks;
 }
@@ -159,6 +167,7 @@ export async function runSteps(
     if (!opts.nested) {
       ctx.stepIndex = i;
       ctx.topStep = step;
+      ctx.noteStep?.(i);
       // The marker belongs to the step that set it: a later step never inherits it (RunState.clickedTrigger).
       delete state.clickedTrigger;
     }
@@ -180,7 +189,36 @@ export async function runSteps(
     const endHook = async (ok: boolean) => {
       if (hookLabel !== undefined) await hooks?.end(ctx.page, ok, hookLabel).catch(() => undefined);
     };
+    // A top-level step's signed allowed requests pass only once the step really runs (its group and conditions held),
+    // from right before its handler until the network is quiet after it, so a request its click starts late still
+    // belongs to it. A skipped step admits nothing. The import's test run watches the network from the step's start
+    // (no window: it allows nothing) and waits for quiet after the step, so a late request is recorded against it.
+    const allowed = !opts.nested && surface.kind === 'browser' ? allowedRequestsOf(step, ctx.script.startUrl) : [];
+    const learning = !opts.nested && surface.kind === 'browser' && ctx.policy.learnWrites === true;
+    let net = learning ? watchNetwork(ctx.page.context()) : undefined;
+    let allowWin: WriteWindow | null = null;
+    const arm = () => {
+      if (!allowed.length || !ctx.armAllow) return;
+      net ??= watchNetwork(ctx.page.context());
+      allowWin = ctx.armAllow(allowed);
+    };
+    const disarm = () => {
+      const opened = allowWin as WriteWindow | null;
+      if (!opened) return;
+      allowWin = null;
+      ctx.armAllow?.(null);
+      if (opened.posts.length) state.submitted = true;
+    };
+    const quietAfter = async () => { await net?.quiet(timeout).catch(() => undefined); };
     try {
+    try {
+      // An optional group whose variable is false: skipped before anything else (the lane checked the value before the
+      // browser opened: true or false). Any other value runs the step.
+      if (!opts.nested && step.runIf !== undefined && ctx.vars[step.runIf] === 'false') {
+        log('skipped', 0, { note: groupSkipped(step.runIf) });
+        await opts.afterStep?.(i);
+        continue;
+      }
       // A variable condition is checked first, so a skipped step never needs its own locators' variables.
       const when = step.when;
       const byVar = when !== undefined && 'var' in when;
@@ -205,11 +243,15 @@ export async function runSteps(
       // The write window belongs to one top-level step; nested (paginate) runs never get it.
       ctx.writeStep = !opts.nested && ctx.policy.writeWindow !== undefined && ctx.policy.writeWindow.step === i;
       let candidate: number | void;
+      arm();
       try {
         candidate = await handler(ctx, live, state, timeout);
       } finally {
         ctx.writeStep = false;
       }
+      // Open until the network is quiet after the handler: a request the step started late still passes.
+      await quietAfter();
+      disarm();
       if (live.expect) await surface.checkExpect(live.expect, timeout);
       if (step.checkpoint && !opts.nested) state.lastCheckpoint = i;
       const output = logOutput(state, verb, outputsBefore, downloadsBefore);
@@ -217,6 +259,9 @@ export async function runSteps(
       await endHook(true);
     } catch (err) {
       lastError = err;
+      // A failed step's window closes first: nothing more passes while the run waits for its requests to settle.
+      disarm();
+      await quietAfter();
       await endHook(false);
       // Signed steps: no Find-by advice, their owner cannot edit the step (signedStepMessage).
       const message = ctx.signed ? signedStepMessage(messageOf(err, ctx.masker)) : messageOf(err, ctx.masker);
@@ -238,12 +283,16 @@ export async function runSteps(
       else log('failed', Date.now() - t0, { note: message });
       return { ok: false, state, failure: { index: i, intent: step.intent, message } };
     }
+    } finally {
+      disarm();
+      net?.stop();
+    }
     if (!opts.nested) await opts.afterStep?.(i);
   }
   return { ok: true, state };
 }
 
-import './handlers/basic.js';
+import { watchNetwork } from './handlers/basic.js';
 import './handlers/data.js';
 import './handlers/auth.js';
 import './handlers/files.js';

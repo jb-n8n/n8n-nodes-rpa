@@ -7,7 +7,8 @@ and its fields. [Operations](operations.md#run-steps) lists the fields of the Ru
 There is no free-form JavaScript step: JavaScript cannot be signed or held to the list of allowed sites.
 
 **Contents:** [Step document](#step-document) · [Browser steps](#browser-steps) · [Locators](#locators) ·
-[ID Pattern](#id-pattern) · [Conditions](#conditions) · [Sign-in](#sign-in) · [File checks](#file-checks) ·
+[ID Pattern](#id-pattern) · [Conditions](#conditions) · [Optional groups](#optional-groups) ·
+[Allowed requests](#allowed-requests) · [Sign-in](#sign-in) · [File checks](#file-checks) ·
 [Variables](#variables) · [AI Repair](#ai-repair) · [Output](#output) · [Desktop steps](#desktop-steps) ·
 [Step schema](#step-schema)
 
@@ -29,7 +30,8 @@ A step document is `{ name?, version?, startUrl?, steps: [...] }`, or a bare arr
 Every step has an `intent` (plain words, shown in logs and errors) and one verb. Optional fields on every step:
 `optional`, `when` (see [Conditions](#conditions)), `expect: { url?, heading?, visible? }`, `checkpoint`, and
 `timeoutMs` (100 to 300000 milliseconds for a browser step). A top-level `interrupts` list (`{ target, click }`)
-dismisses pop-ups whenever they appear.
+dismisses pop-ups whenever they appear. Two more keys are chosen by the approver on the review page and signed with the
+steps: `runIf` ([Optional groups](#optional-groups)) and `allow` ([Allowed requests](#allowed-requests)).
 
 ## Browser steps
 
@@ -144,8 +146,73 @@ once, without waiting: put a `waitFor` before it while the page loads. A variabl
 ```
 
 A variable condition is refused on `signIn`, `submit` and `download` steps, on a `paginate` that holds a `submit` or a
-`download`, and on the click that opens a write window. No condition may test a variable that a secret `fill` types
-or that `signIn.changePassword` sets. Desktop steps take `when: { "visible": <locator> }` only.
+`download`, and on the click that opens a write window. To skip a download or an export by a value, use an
+[optional group](#optional-groups). No condition may test a variable that a secret `fill` types or that
+`signIn.changePassword` sets. Desktop steps take `when: { "visible": <locator> }` only.
+
+## Optional groups
+
+One sign-in can serve several exports, and a run can skip the ones an account does not need. On the review page, the
+approver writes each group as `first-last variable` in **Steps that run only when a variable is true**, for example
+`9-14 exportSales`. Steps 9 to 14 then run only when the run variable `exportSales` is `true`. The page that confirms
+the approval says it in words: `Optional groups: steps 9 to 14 run only when exportSales is true`. Each step of the
+group is signed with `"runIf": "exportSales"`.
+
+- Set the variable in **Run Steps → Options → Variables**, to `true` or `false`, for example
+  `exportSales` = `{{ $json.exportSales }}` for each account. Anything else, or no value, stops the run before the
+  browser opens: `steps 9 to 14 run only when exportSales is true: set the variable exportSales to true or false in Options → Variables`.
+- `false` skips the steps of the group. The log notes each one `skipped` with `exportSales is false`, and a skipped
+  download returns no file. Skipping never adds, moves or changes a step, and a write in the group is still a write.
+- A group is top-level steps that follow one another, one group per variable, never step 1 (the start page opens
+  before the steps run). It never holds the sign-in, and it may
+  not use a variable that a secret `fill` types or that a password change sets.
+- A group that holds a check (a step with `expect`, a `waitFor`, a `detect`) may not come before a write (a `submit`,
+  a `download` with `via`, a step with `allow`): skipping it would remove that write's guard. Sign Steps refuses it:
+  `steps 9 to 14 include a check that guards the write at step 17: it cannot be skipped`.
+- The import runs every step. A run that skips a group was not tried, and the step after a skipped group goes on from
+  the page the step before the group left: start the next part with a step that opens its page.
+- An import removes `runIf` from a step document; the review page fills the box from the approved version only when
+  its signature fits and the steps are unchanged. AI repair is not tried on steps with groups (a configuration error).
+- Browser steps only, for now.
+
+## Allowed requests
+
+A portal often posts to search, to export or between screens. By default only GET, HEAD and OPTIONS leave the browser,
+so such a post is blocked. The import's test run finds them for you:
+
+- **The test run.** The browser sees every request before it leaves. A write the policy blocks, from the steps' own
+  sites, is stopped and recorded with the step that was running, its method, host and path (never its query or what it
+  sends). A write in the background (a search that posts) is stopped and the run goes on, so one run finds several. A
+  form post that would load a new page stops the run there. Nothing is sent.
+- **The review page** lists each one, `Step 7 sends POST portal.example.com/export.asp`, under **Requests to allow**.
+  Tick the ones the bot needs. A signed run stops at each one left unticked. When a form post that would load a new
+  page stopped the run, the steps come to approval partly replayed: `Partly replayed: steps 1 to 6 ran in the import's
+  test run, which stopped at step 7. … Steps 7 to 12 were not run: check them before you approve.` When the run stops
+  for any other reason (a step that fails after a background post was blocked, for example), the import fails as
+  before, and its message lists the requests the test run blocked. A run that passed without them says
+  `the test run blocked 2 requests the steps send; a signed run stops at each one you leave unticked`. At most 50
+  are listed; the page says how many more there were. Only POST, PUT, PATCH and DELETE are listed: a GET the run
+  refuses (an address that reads like delete or cancel) stops the import as before.
+- **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
+  "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
+  checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
+  start until the network is quiet after it), at most 3 times each time the step runs, from the page or a frame on its
+  sites. Any other write fails `policy_violation`.
+- **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
+  When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
+  form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to
+  allow** on the review page.
+- **Paths that change.** A path with an id in it (`/orders/48213/export`) is allowed exactly as the test run saw it.
+  The next run sends another id, is blocked, and its error names the new path. Such a request cannot be allowed here.
+  When it only reads, list it under the Site Login's **Requests That Only Read** with a `*`, taken on trust.
+- **Not offered:** a post in the sign-in step (add its page to the Site Login's **Pages Where the Password May Be
+  Typed**), a post in a step that pages through, and a path with a hidden part.
+- **With an RPA Site Login**, a ticked request must also be in the Site Login's **Forms It May Submit**, unless its
+  **Approvers May Allow Requests** is on. That switch is off by default, and off for every Site Login saved before it
+  existed: turn it on to let the approver decide ([Security](security.md#signing-and-approval)). Unsigned steps with `allow` need **Allow Unsigned Writes**.
+- An import removes `allow` from a step document and the page ticks only what the approved version allowed, when its
+  signature fits and the step is unchanged. Approval by email signs no allowed requests, and steps that came partly
+  replayed are approved on the import form only.
 
 ## Sign-in
 
@@ -429,9 +496,10 @@ key, because Run Steps refuses keys it does not know. In VS Code, `json.schemas`
 "json.schemas": [{ "fileMatch": ["*.steps.json"], "url": "./packages/engine/schema/steps.schema.json" }]
 ```
 
-The schema checks what Run Steps checks, except seven rules it cannot express: that a regular expression compiles,
+The schema checks what Run Steps checks, except eight rules it cannot express: that a regular expression compiles,
 that `detect.require` names one of the checks, that a document without `startUrl` begins with an absolute `goto`, that
 `startUrl` parses as a URL (and the schema is stricter than Run Steps in one case: it refuses `http:host` without the
-two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` template, and that no `when` tests a
-variable that a secret `fill` types or that `signIn.changePassword` sets. A desktop step set does not validate against
+two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` template, that no `when` tests a
+variable that a secret `fill` types or that `signIn.changePassword` sets, and the rules of optional groups across steps
+(one group per variable, steps that follow one another, no check before a later write). A desktop step set does not validate against
 it.

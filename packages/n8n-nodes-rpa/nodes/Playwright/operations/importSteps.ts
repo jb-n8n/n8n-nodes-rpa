@@ -68,6 +68,9 @@ export const DESKTOP_FOR_APPROVAL =
 /** A browser step document on Data that goes to approval without a run or a replay (it writes or types a secret). */
 export const WRITES_FOR_APPROVAL =
   "These browser steps are not replayed at import, because they submit a form, download through a form, type a secret or change a password: they go to approval as written. Review every step, each form's target and each download, and supply the variables in Run steps.";
+/** A step list the test run stopped in at a request it sends (partly replayed): it goes to approval, where the request may be allowed. */
+export const PARTLY_FOR_APPROVAL = (step: number) =>
+  `The import's test run stopped at step ${step}, at a request these steps send that an import never sends: they go to approval partly replayed. Tick the requests they need on the review page, and check every step from step ${step} on.`;
 /** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make: nothing ran. */
 export const CHECKED_NOT_RUN =
   "The steps were checked against the rules that Sign Steps and Run Steps apply, and were not run: the message says which rule they break. Correct the step document, or the Site Login's settings, and import it again.";
@@ -411,7 +414,9 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
   }
   const entries: IDataObject[] = outcomes.map((o, k) => {
     const withheld = containsSecret(o.draft.script);
-    const reason = o.kind === 'forApproval' ? WRITES_FOR_APPROVAL : o.kind !== 'adopted' ? withReplayVariableHint(shownMessage(mask(o.reason))) : undefined;
+    const stoppedAt = o.kind === 'adopted' ? o.proposal.evidence.stoppedAt : undefined;
+    const reason = o.kind === 'forApproval' ? WRITES_FOR_APPROVAL : stoppedAt !== undefined ? PARTLY_FOR_APPROVAL(stoppedAt)
+      : o.kind !== 'adopted' ? withReplayVariableHint(shownMessage(mask(o.reason))) : undefined;
     const why = withheld ? (reason ? `${reason} ${STEPS_WITHHELD}` : STEPS_WITHHELD) : reason;
     // The variables a secret fill or a password change types, and the start site's host, for the last page's copy block.
     const secret = stepVariables(o.draft.script).secret;
@@ -420,8 +425,8 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     return {
       name: o.draft.name,
       steps: withheld ? null : (plain(o.draft.script) as unknown as IDataObject),
-      adopted: o.kind === 'adopted',
-      ...(o.kind === 'forApproval' ? { forApproval: true } : {}),
+      adopted: o.kind === 'adopted' && stoppedAt === undefined,
+      ...(o.kind === 'forApproval' || stoppedAt !== undefined ? { forApproval: true } : {}),
       ...((o.kind === 'notAdoptable' || o.kind === 'failed') && o.code ? { code: o.code } : {}),
       ...(why !== undefined ? { reason: why } : {}),
       ...(traceRefs.has(k) ? { traceRef: traceRefs.get(k) } : {}),

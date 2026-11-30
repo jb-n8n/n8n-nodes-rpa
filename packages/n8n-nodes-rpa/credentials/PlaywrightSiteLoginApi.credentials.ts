@@ -45,7 +45,7 @@ export class PlaywrightSiteLoginApi implements ICredentialType {
       type: 'string',
       typeOptions: { password: true },
       default: '',
-      description: 'Base32 seed of the authenticator app, if the site asks for one-time codes. It never enters the browser.',
+      description: 'The authenticator key (base32), or the otpauth://totp/ link of its QR code, if the site asks for one-time codes. It never enters the browser.',
     },
     {
       displayName: 'Sites the Browser May Open',
@@ -98,6 +98,18 @@ export class PlaywrightSiteLoginApi implements ICredentialType {
       default: '',
       placeholder: 'POST example.com/reports/export',
       description: 'Form submissions the steps may make, as METHOD host/path, one per line. Everything else stays read-only.',
+    },
+    {
+      displayName: 'Approvers May Allow Requests',
+      name: 'approversMayAllowRequests',
+      // Decides what approved steps may post: set by the credential's owner, never read from an item.
+      noDataExpression: true,
+      type: 'boolean',
+      // Off by default: n8n stores no value left at its default and fills the default in on every run, so a Site Login
+      // saved before this field existed reads exactly as one left untouched. Both keep the strict rule.
+      default: false,
+      description:
+        "Whether a request the approver ticked on the review page (exact method, host and path, signed with the steps) may be sent on these sites without being listed in Forms It May Submit. Off (the default, and every Site Login saved before this field): it must be listed there too.",
     },
     {
       displayName: 'Requests That Only Read',

@@ -14,7 +14,7 @@ import { screenshotMasks } from '../steps/masks.js';
 import { sleep } from '../steps/poll.js';
 import { hostOf, isLoginPage, shownMessage } from '../steps/urls.js';
 import { CONDITION_NOT_MET, runSteps, type StepContext } from '../steps/run.js';
-import type { BrowserEndpoint, CodeProvider, OutputSpec, ErrorCode, PortalPolicy, PortalSecrets, Row, Script, StepLogEntry, Violation } from '../types.js';
+import type { BrowserEndpoint, CodeProvider, FoundRequest, OutputSpec, ErrorCode, PortalPolicy, PortalSecrets, Row, Script, StepLogEntry, Violation } from '../types.js';
 import { verifyRows } from '../verify/verify.js';
 
 const TOTP_WINDOW_MS = 30_000;
@@ -95,6 +95,10 @@ export interface ProveResult {
   files?: StepFileEvidence[];
   /** An expectFiles proof: the numbers of the steps that took a screenshot. */
   screenshots?: number[];
+  /** The import's proof only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
+  found?: FoundRequest[];
+  /** How many more it blocked beyond those 50. */
+  foundMore?: number;
 }
 
 
@@ -134,6 +138,12 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       ...(blocked ? { violations: maskViolations(blocked, masker) } : {}),
       ...(file ? { file } : {}),
       ...(files ? files : {}),
+      ...(proofSession && proofSession.found.length
+        ? {
+          found: proofSession.found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })),
+          ...(proofSession.foundMore ? { foundMore: proofSession.foundMore } : {}),
+        }
+        : {}),
     };
   };
   /** Records the session's fatal violations; true when there was one. */
@@ -230,6 +240,8 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       page: session.page, script, policy, secrets: input.secrets, vars: input.vars ?? {}, masker,
       ...(input.codeProvider ? { codeProvider: input.codeProvider } : {}), ...(input.codeTimeoutMs !== undefined ? { codeTimeoutMs: input.codeTimeoutMs } : {}),
       defaultTimeoutMs: input.defaultStepTimeoutMs ?? 8000, violations: session.violations, interrupts, stepHooks: session.stepHooks,
+      // The import's proof learns the writes its steps send, by the step's number in the whole list.
+      noteStep: (i) => session.noteStep(i + (steps === script.steps ? 0 : resumeAt)),
     };
     const run = await runSteps(ctx, steps, undefined, { label: 'Proof' });
     await session.idle();

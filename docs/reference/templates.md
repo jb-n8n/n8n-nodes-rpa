@@ -128,7 +128,12 @@ first, before anything reads or writes them.
   been edited in the table): the rule, an empty numbers box, and a sentence saying why. A step that differs from the
   approved one always falls back to the rule, a value changed on the values page included; when that moves its tick
   or number, the page names the step (`Step 6 changed since the approved version, so whether it may save or send
-  starts from the rule: check it.`). The
+  starts from the rule: check it.`). For browser steps it lists the requests the test run blocked
+  (`Step 7 sends POST portal.example.com/export.asp`) to tick under **Requests to allow**, and takes **Other requests
+  to allow** and **Steps that run only when a variable is true** as lines (`10 POST portal.example.com/path`,
+  `9-14 exportSales`). Ticks and lines start empty, or from the approved version under the same rule as the desktop
+  marks; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
+  ([Steps](steps.md#allowed-requests)). The
   **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
   signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
@@ -242,6 +247,9 @@ after `approvalTimeoutHours` (72), then:
   even when its intent reads the same. For an import, where every entry is a step added, the emails leave it out: it
   would repeat the steps. Sign Steps builds the steps and that list again and refuses to sign when they differ; it
   never reads the stored row the emails compare with.
+  By email no optional group and no allowed request is signed. Steps an import's test run stopped in after it blocked a
+  request they send (partly replayed) are not sent for approval: **Partly replayed?** marks the row rejected and the run
+  stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
 - **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
   **Review and decide** button, to a form with **Decision** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the

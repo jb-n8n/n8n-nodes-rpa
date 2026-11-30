@@ -1,4 +1,4 @@
-import type { DesktopProposal, DesktopStep, DownloadTemplate, PortalPolicy, Proposal, Script, Step } from 'n8n-rpa-engine';
+import type { DesktopProposal, DesktopStep, DownloadTemplate, FoundRequest, PortalPolicy, Proposal, Script, Step } from 'n8n-rpa-engine';
 import type { Engine } from './engine.js';
 
 /**
@@ -59,8 +59,11 @@ const oneLine = (s: string): string =>
  */
 export function evidenceLine(p: Proposal | DesktopProposal, engine: Pick<Engine, 'describeCheck' | 'filesEvidenceText'>): string {
   if (isDesktopProposal(p)) return desktopRepairProof(p) !== undefined ? desktopRepairEvidenceLine(p) : DESKTOP_EVIDENCE_LINE;
+  const blocked = (p.evidence.blocked?.length ?? 0) + (p.evidence.blockedMore ?? 0);
+  if (p.evidence.stoppedAt !== undefined) return partlyReplayedLine(p.evidence.stoppedAt, p.steps.steps.length, blocked);
   const { count, total, diff, file: f } = p.evidence;
-  const reads = p.evidence.readPosts?.length ? `; read-only requests the Site Login allowed: ${p.evidence.readPosts.join(', ')}` : '';
+  const reads = (p.evidence.readPosts?.length ? `; read-only requests the Site Login allowed: ${p.evidence.readPosts.join(', ')}` : '')
+    + (blocked ? `; ${blockedNote(blocked)}` : '');
   // Several files or a screenshot (an import): every file and screenshot before the first "; ", which the review page shows.
   if (p.evidence.files) return oneLine(`${engine.filesEvidenceText({ files: p.evidence.files, screenshots: p.evidence.screenshots ?? [] })}${reads}`);
   if (f) {
@@ -70,6 +73,38 @@ export function evidenceLine(p: Proposal | DesktopProposal, engine: Pick<Engine,
   const head = total === null ? `Proven in a fresh browser: ${count} rows (the page states no total)` : `Proven in a fresh browser: ${count} of ${total} rows`;
   const delta = diff.missing.length || diff.extra.length ? `; compared with the repair run: ${diff.missing.length} missing, ${diff.extra.length} extra` : '';
   return oneLine(`${head}${delta}${reads}`);
+}
+
+/**
+ * The evidence line of browser steps the import's test run stopped in after it blocked a write they send (partly
+ * replayed): which steps ran, where it stopped, and which steps were not run. Sign Steps rebuilds it from the evidence.
+ */
+export function partlyReplayedLine(stoppedAt: number, steps: number, blocked: number): string {
+  const ran = stoppedAt <= 1 ? 'no step ran in the import\'s test run before it stopped at step 1' : `${stoppedAt === 2 ? 'step 1' : `steps 1 to ${stoppedAt - 1}`} ran in the import's test run, which stopped at step ${stoppedAt}`;
+  const notRun = stoppedAt >= steps ? `Step ${stoppedAt} was not run: check it` : `Steps ${stoppedAt} to ${steps} were not run: check them`;
+  return `Partly replayed: ${ran}. It blocked ${blocked === 1 ? 'a request' : `${blocked} requests`} the steps send, listed for you to allow. ${notRun} before you approve.`;
+}
+
+/**
+ * What a proven run that blocked requests in the background means for the approver: the steps passed without them in
+ * the test, and a signed run stops at each one left unticked.
+ */
+export const blockedNote = (n: number): string =>
+  `the test run blocked ${n === 1 ? 'a request' : `${n} requests`} the steps send; a signed run stops at each one you leave unticked`;
+
+/** A write the import's test run blocked, as the review page offers it: `Step 7 sends POST portal.example.com/export`. */
+export const requestLabel = (f: Pick<FoundRequest, 'step' | 'method' | 'host' | 'path'>): string => `Step ${f.step} sends ${f.method} ${f.host}${f.path}`;
+
+/** The optional groups signed with the steps, in plain words: `Steps 9 to 14 run only when exportSales is true.` */
+export function groupLine(groups: readonly { name: string; from: number; to: number }[]): string {
+  if (!groups.length) return 'Optional groups: none';
+  return `Optional groups: ${groups.map((g) => `${g.from === g.to ? `step ${g.from} runs` : `steps ${g.from} to ${g.to} run`} only when ${g.name} is true`).join('; ')}`;
+}
+
+/** The requests signed with the steps: `Allowed requests: step 7 POST portal.example.com/export`. */
+export function allowLine(allow: readonly { step: number; method: string; host: string; path: string }[]): string {
+  if (!allow.length) return 'Allowed requests: none';
+  return `Allowed requests: ${[...allow].sort((a, b) => a.step - b.step).map((a) => `step ${a.step} ${a.method} ${a.host}${a.path}`).join(', ')}`;
 }
 
 /** The evidence line of desktop steps from a UiPath import: nothing was replayed, so the approver reviews the steps as written. */

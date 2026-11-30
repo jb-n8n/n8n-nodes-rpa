@@ -12,6 +12,11 @@ export function declaredTarget(s: Step) {
   return 'submit' in s ? s.submit : 'download' in s ? s.download.via : undefined;
 }
 
+/** The writes the approver allowed this step to send (`allow`), as submissions; [] for a step without them. */
+export function allowedRequestsOf(s: Step, startUrl: string): AllowedSubmit[] {
+  return (s.allow ?? []).map((t) => submitKey(t, startUrl));
+}
+
 /** A declared submit or download.via target as a submission: the host defaults to the start URL's, the method to POST (uppercased). */
 export function submitKey(t: { path: string; host?: string; method?: string }, startUrl: string): AllowedSubmit {
   return { host: t.host ?? new URL(startUrl).host, path: t.path, method: (t.method ?? 'POST').toUpperCase() };

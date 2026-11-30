@@ -195,14 +195,27 @@ describe('v2 credential types', () => {
       "Where these values may be typed, one per line: an app's program file name for desktop steps (ErpDemo.exe), or a site's exact host for browser steps (erp.example.com). A desktop run of an app not listed is refused before the app starts, and a browser step is refused before it types a value on a site not listed. Empty means the values may be typed into any app or site the signed steps use.",
     );
   });
-  it('RPA Site Login: the login page, the secrets and the six allowlist fields, in order', () => {
+  it('RPA Site Login: the login page, the secrets, the six allowlist fields and the switch for approved requests, in order', () => {
     const props = new PlaywrightSiteLoginApi().properties.filter((p) => p.type !== 'notice');
     expect(props.map((p) => [p.name, p.displayName])).toEqual([
       ['loginUrl', 'Login Page URL'], ['username', 'Username'], ['password', 'Password'], ['totpSecret', 'TOTP Secret'],
       ['navHosts', 'Sites the Browser May Open'], ['subresourceHosts', 'Sites It May Load Files From'],
       ['frameHosts', 'Sites Allowed in Embedded Frames'], ['login', 'Pages Where the Password May Be Typed'], ['allowedSubmits', 'Forms It May Submit'],
-      ['readPosts', 'Requests That Only Read'],
+      ['approversMayAllowRequests', 'Approvers May Allow Requests'], ['readPosts', 'Requests That Only Read'],
     ]);
+    const approvers = props.find((p) => p.name === 'approversMayAllowRequests');
+    // Off by default: n8n stores no value left at its default and fills the default in on every run, so a Site Login
+    // saved before the field existed reads as one left untouched (R1, revised): both keep the strict rule.
+    expect(approvers).toMatchObject({ type: 'boolean', default: false, noDataExpression: true });
+    const base = { loginUrl: 'https://example.com/login', username: 'u', password: 'p' };
+    const props2 = new PlaywrightSiteLoginApi().properties;
+    for (const [given, want] of [[undefined, true], [false, true], [true, undefined]] as const) {
+      const data = given === undefined ? base : { ...base, approversMayAllowRequests: given };
+      // As n8n saves it (defaults dropped) and reads it on a run (defaults filled in).
+      const saved = NodeHelpers.getNodeParameters(props2, data, false, false, null, null) ?? {};
+      const read = NodeHelpers.getNodeParameters(props2, saved, true, false, null, null) ?? {};
+      expect(siteLoginConfig(read as never).policy.signedRequestsNeedForms, String(given)).toBe(want);
+    }
     expect(props.find((p) => p.name === 'navHosts')?.description).toContain("Empty means the login page's site only");
     expect(props.find((p) => p.name === 'login')?.description).toBe(
       "Every address of the sign-in, as host/path, one per line: each page the address bar shows (user name, password, code) and each address a sign-in form posts to, which the address bar does not show (the run's error names it). Empty means the login page.",
@@ -215,7 +228,7 @@ describe('v2 credential types', () => {
   });
   it('RPA Site Login: the fields that decide where steps may go and what they may post take no expression', () => {
     const props = new PlaywrightSiteLoginApi().properties;
-    const fixed = ['loginUrl', 'navHosts', 'subresourceHosts', 'frameHosts', 'login', 'allowedSubmits', 'readPosts'];
+    const fixed = ['loginUrl', 'navHosts', 'subresourceHosts', 'frameHosts', 'login', 'allowedSubmits', 'approversMayAllowRequests', 'readPosts'];
     for (const name of fixed) expect(props.find((p) => p.name === name)?.noDataExpression, name).toBe(true);
     // The account's values may come from items (one Site Login, many accounts).
     for (const name of ['username', 'password', 'totpSecret']) expect(props.find((p) => p.name === name)?.noDataExpression, name).toBeUndefined();

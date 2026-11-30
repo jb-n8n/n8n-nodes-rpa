@@ -193,7 +193,20 @@
           "description": "What the page shows after the step."
         },
         "checkpoint": { "type": "boolean" },
-        "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 300000 }
+        "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 300000 },
+        "runIf": { "$ref": "#/definitions/varName", "description": "An optional group: the step runs only when this run variable is true (it must be true or false). The steps of one name follow one another, top-level only. Chosen on the review page; an import removes it." },
+        "allow": {
+          "type": "array", "minItems": 1, "maxItems": 5,
+          "description": "Writes the approver allowed this step to send, exactly as written, only while it runs. Chosen on the review page; an import removes it.",
+          "items": {
+            "type": "object", "required": ["method", "host", "path"], "additionalProperties": false,
+            "properties": {
+              "method": { "enum": ["POST", "PUT", "PATCH", "DELETE"] },
+              "host": { "type": "string", "pattern": "^[A-Za-z0-9.-]+(:[0-9]{1,5})?$" },
+              "path": { "type": "string", "pattern": "^/[A-Za-z0-9\\-._~!$&'()+=:@%/;]{0,2047}$" }
+            }
+          }
+        }
       },
       "oneOf": [
         { "$ref": "#/definitions/verb-goto" },
@@ -220,13 +233,15 @@
     },
     "nestedStep": {
       "type": "object",
-      "description": "A step inside paginate.each: no signIn and no paginate.",
+      "description": "A step inside paginate.each: no signIn, no paginate, no optional group and no allowed request.",
       "required": ["intent"],
       "allOf": [{ "$ref": "#/definitions/step" }],
       "not": {
         "anyOf": [
           { "required": ["signIn"] },
-          { "required": ["paginate"] }
+          { "required": ["paginate"] },
+          { "required": ["runIf"] },
+          { "required": ["allow"] }
         ]
       }
     },
@@ -234,7 +249,7 @@
       "type": "object",
       "required": ["goto"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "goto": { "type": "string", "minLength": 1, "description": "A URL or a path to open." },
         "waitUntil": { "enum": ["load", "domcontentloaded", "networkidle"] }
       },
@@ -298,7 +313,7 @@
       "type": "object",
       "required": ["click"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "click": { "$ref": "#/definitions/locator" },
         "modifiers": {
           "type": "array",
@@ -314,7 +329,7 @@
       "type": "object",
       "required": ["fill"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "fill": {
           "type": "object",
           "required": ["field", "value"],
@@ -334,7 +349,7 @@
       "type": "object",
       "required": ["select"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "select": {
           "type": "object",
           "required": ["field", "value"],
@@ -357,7 +372,7 @@
       "type": "object",
       "required": ["check"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "check": {
           "type": "object",
           "required": ["field"],
@@ -374,7 +389,7 @@
       "type": "object",
       "required": ["clickAll"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "clickAll": {
           "type": "object",
           "required": ["target", "max"],
@@ -391,7 +406,7 @@
       "type": "object",
       "required": ["waitFor"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "waitFor": {
           "type": "object",
           "properties": {
@@ -419,7 +434,7 @@
       "type": "object",
       "required": ["paginate"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true,
         "paginate": {
           "type": "object",
           "required": ["next", "until", "max", "each"],
@@ -457,7 +472,7 @@
       "type": "object",
       "required": ["extract"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "extract": {
           "type": "object",
           "description": "Rows from a page or a list. Needs an idPattern or an item locator.",
@@ -482,7 +497,7 @@
       "type": "object",
       "required": ["submit"],
       "properties": {
-        "intent": true, "optional": true, "when": { "$ref": "#/definitions/writeWhen" }, "expect": { "$ref": "#/definitions/writeExpect" }, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": { "$ref": "#/definitions/writeWhen" }, "expect": { "$ref": "#/definitions/writeExpect" }, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "submit": {
           "type": "object",
           "description": "A declared write: the only write target allowed, and only while this step runs.",
@@ -502,7 +517,7 @@
       "type": "object",
       "required": ["download"],
       "properties": {
-        "intent": true, "optional": true, "when": { "$ref": "#/definitions/writeWhen" }, "expect": { "$ref": "#/definitions/writeExpect" }, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": { "$ref": "#/definitions/writeWhen" }, "expect": { "$ref": "#/definitions/writeExpect" }, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "download": {
           "type": "object",
           "required": ["trigger"],
@@ -532,7 +547,7 @@
       "type": "object",
       "required": ["popup"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "popup": {
           "type": "object",
           "required": ["trigger"],
@@ -546,7 +561,7 @@
       "type": "object",
       "required": ["detect"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "detect": {
           "type": "object",
           "required": ["name", "checks"],
@@ -564,7 +579,7 @@
       "type": "object",
       "required": ["screenshot"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "screenshot": {
           "type": "object",
           "required": ["capture"],
@@ -584,7 +599,7 @@
       "type": "object",
       "required": ["pdf"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "pdf": {
           "type": "object",
           "properties": {
@@ -600,7 +615,7 @@
       "type": "object",
       "required": ["read"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "read": {
           "type": "object",
           "required": ["what"],
@@ -614,7 +629,7 @@
       "type": "object",
       "required": ["extractTable"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "extractTable": {
           "type": "object",
           "required": ["table"],
@@ -631,7 +646,7 @@
       "type": "object",
       "required": ["press"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "press": {
           "type": "object",
           "description": "Presses one key chord on target, or with no target on the element that has the focus. Refused on a password field. Not a declared write: a key that would post a form is refused like a click on its button.",
@@ -653,7 +668,7 @@
       "type": "object",
       "required": ["hover"],
       "properties": {
-        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true,
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "hover": { "$ref": "#/definitions/locator", "description": "Moves the mouse over one element, for a menu that opens on hover." }
       },
       "additionalProperties": false

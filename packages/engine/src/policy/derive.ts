@@ -1,5 +1,5 @@
 import type { PortalPolicy, Script } from '../types.js';
-import { declaredTarget, submitKey, submitLabel, type AllowedSubmit } from './submits.js';
+import { allowedRequestsOf, declaredTarget, submitKey, submitLabel, type AllowedSubmit } from './submits.js';
 import { flattenSteps } from './validate.js';
 
 /**
@@ -10,6 +10,12 @@ import { flattenSteps } from './validate.js';
 export function noWritePolicy(p: PortalPolicy): PortalPolicy {
   const { writeWindow: _dropped, ...rest } = p;
   return { ...rest, allowedSubmits: [], writeMode: 'fatal', frameHostWrites: false, submitsFromSteps: false, refuseDestructiveNavigation: true };
+}
+
+/** The policy without learnWrites: a repair's session and proof never learn the writes the steps send. */
+export function withoutLearning(p: PortalPolicy): PortalPolicy {
+  const { learnWrites: _learn, ...rest } = p;
+  return rest;
 }
 
 /** 'block' only when asked for and the steps are unsigned and run without a Site Login; otherwise 'fatal'. */
@@ -28,14 +34,28 @@ export function effectiveWriteMode(p: PortalPolicy, ctx: { signed: boolean; hasS
 export function effectivePolicy(p: PortalPolicy, script: Script, ctx: { signed: boolean; hasSecrets: boolean }): PortalPolicy {
   const out: PortalPolicy = { ...p, writeMode: effectiveWriteMode(p, ctx) };
   const declared = new Map<string, AllowedSubmit>();
+  const allowed = new Map<string, AllowedSubmit>();
   for (const s of flattenSteps(script.steps)) {
     const t = declaredTarget(s);
-    if (!t) continue;
-    const k = submitKey(t, script.startUrl);
-    declared.set(submitLabel(k), k);
+    if (t) {
+      const k = submitKey(t, script.startUrl);
+      declared.set(submitLabel(k), k);
+    }
+    for (const k of allowedRequestsOf(s, script.startUrl)) allowed.set(submitLabel(k), k);
   }
-  out.allowedSubmits = p.submitsFromSteps && !ctx.hasSecrets
-    ? [...declared.values()].filter((t) => p.navHosts.includes(t.host))
-    : p.allowedSubmits.filter((a) => declared.has(submitLabel(a)));
+  const onNav = (t: AllowedSubmit) => p.navHosts.includes(t.host);
+  let list: AllowedSubmit[];
+  if (p.submitsFromSteps && !ctx.hasSecrets) {
+    list = [...declared.values(), ...allowed.values()].filter(onNav);
+  } else {
+    // A Site Login: the forms it lists that the steps declare (a submit, a download through a form, an allowed request);
+    // with Approvers May Allow Requests on (signedRequestsNeedForms unset), a signed step's allowed requests on its sites without the list.
+    list = p.allowedSubmits.filter((a) => declared.has(submitLabel(a)) || allowed.has(submitLabel(a)));
+    // Never in a no-write session (noWritePolicy: agent, proof, import), which admits no submission at all.
+    if (ctx.signed && !p.signedRequestsNeedForms && !p.refuseDestructiveNavigation) list.push(...[...allowed.values()].filter(onNav));
+  }
+  const unique = new Map<string, AllowedSubmit>();
+  for (const t of list) unique.set(submitLabel(t), t);
+  out.allowedSubmits = [...unique.values()];
   return out;
 }

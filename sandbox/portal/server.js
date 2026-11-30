@@ -606,7 +606,24 @@ async function portalRoute(req, res, rest, url) {
       <label for="to">To</label><input id="to" name="to" type="date">
       <button id="export" type="submit">Export CSV</button></form>`, { dataPage: 'reports' }));
   }
+  // Two exports by plain link on one page (one sign-in, several downloads): an inventory and a sales file.
+  if (rest === '/exports' && req.method === 'GET') {
+    return send(res, 200, page('Exports', `<h2>Exports</h2><ul>
+      <li><a id="inventory" href="/${BRAND}/exports/inventory.csv">Inventory CSV</a></li>
+      <li><a id="sales" href="/${BRAND}/exports/sales.csv">Sales CSV</a></li></ul>`, { dataPage: 'exports' }));
+  }
+  const exported = rest.match(/^\/exports\/(inventory|sales)\.csv$/);
+  if (exported && req.method === 'GET') {
+    const kind = exported[1];
+    state.exportDownloads = { ...(state.exportDownloads || {}), [kind]: ((state.exportDownloads || {})[kind] || 0) + 1 }; saveState();
+    const csv = kind === 'inventory'
+      ? 'Vehicle,Model,Status\nVIN-1001,Roadster,In stock\nVIN-1002,Tourer,In transit\n'
+      : 'Order,Model,Retail Date\nSO-2001,Roadster,2026-11-02\nSO-2002,Tourer,2026-11-09\n';
+    return send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${kind}-${DEALER}.csv"` });
+  }
   if (rest === '/reports/export' && req.method === 'POST') {
+    // Counted: a test can tell an export post that was sent from one that was blocked.
+    state.exportPosts = (state.exportPosts || 0) + 1; saveState();
     const f = await readBody(req);
     const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '');
     const from = day(f.from);

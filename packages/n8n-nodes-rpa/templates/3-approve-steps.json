@@ -216,6 +216,29 @@
           "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
           "conditions": [
             {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b7",
+              "leftValue": "={{ $('Repaired steps received').item.json.evidence?.stoppedAt !== undefined }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000327",
+      "name": "Partly replayed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [770, 200],
+      "notes": "Browser steps the import's test run stopped in after it blocked a request they send are never approved by email: they would fail at their first run. Approve them on the import form, where the requests they need can be ticked."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b3",
               "leftValue": "={{ $('Repaired steps received').item.json.steps?.surface === 'desktop' }}",
               "rightValue": "",
@@ -589,7 +612,7 @@
     {
       "parameters": {
         "errorType": "errorMessage",
-        "errorMessage": "=Not sent for approval: repaired desktop steps version {{ $('Repaired steps received').item.json.version }} for {{ $('Settings').item.json.name }} are not higher than the version in use. Nothing was signed."
+        "errorMessage": "=Not sent for approval: {{ $('Repaired steps received').item.json.evidence?.stoppedAt !== undefined ? 'steps version ' + $('Repaired steps received').item.json.version + ' for ' + $('Settings').item.json.name + ' stopped in the import\\'s test run at a request they send. Approve it on the import form, where the requests it needs can be ticked' : 'repaired desktop steps version ' + $('Repaired steps received').item.json.version + ' for ' + $('Settings').item.json.name + ' are not higher than the version in use' }}. Nothing was signed."
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000334",
       "name": "Not a higher version",
@@ -614,7 +637,10 @@
     "Save signed steps": { "main": [[{ "node": "Supersede older versions", "type": "main", "index": 0 }, { "node": "Email signed steps", "type": "main", "index": 0 }]] },
     "Signed?": { "main": [[{ "node": "Save signed steps", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
     "Desktop steps?": {
-      "main": [[{ "node": "Higher than the version in use?", "type": "main", "index": 0 }], [{ "node": "Email repaired steps", "type": "main", "index": 0 }]]
+      "main": [[{ "node": "Higher than the version in use?", "type": "main", "index": 0 }], [{ "node": "Partly replayed?", "type": "main", "index": 0 }]]
+    },
+    "Partly replayed?": {
+      "main": [[{ "node": "Record refusal", "type": "main", "index": 0 }], [{ "node": "Email repaired steps", "type": "main", "index": 0 }]]
     },
     "Higher than the version in use?": {
       "main": [[{ "node": "Ask for approval (desktop steps)", "type": "main", "index": 0 }], [{ "node": "Record refusal", "type": "main", "index": 0 }]]

@@ -27,6 +27,8 @@ const SIGNATURE_DROPPED =
   'imported steps are a first version for approval, so the signature and Approved By the document carried were not imported: Sign Steps signs the steps when a person approves them';
 const RENAMED = (name: string, version: number) =>
   `the steps are named ${JSON.stringify(name)}, version ${version}: imported steps are a first version under the import's Name`;
+const CHOICES_REMOVED =
+  'optional groups (runIf) and allowed requests (allow) are chosen on the review page, so the import removed them from the steps';
 const EXPECTED_FILE_UNUSED = 'the download steps of a step document carry their own checks: Expected File is not used';
 
 /**
@@ -97,9 +99,20 @@ export function importStepsDocument(data: unknown, opts: ImportOptions, report: 
     return { drafts: [], desktopDrafts: [desktopDraftOf(opts.name, script, report, { authorMarked: declared, secretVariables: secretFieldVariables(script) })], report };
   }
 
+  // The approver's choices are made again on the review page: removed from the steps, with a note.
+  let chosen = false;
+  const steps = Array.isArray(named.steps)
+    ? named.steps.map((st) => {
+      if (!isObject(st) || !(Object.hasOwn(st, 'runIf') || Object.hasOwn(st, 'allow'))) return st;
+      chosen = true;
+      const { runIf: _runIf, allow: _allow, ...rest } = st;
+      return rest;
+    })
+    : named.steps;
+  if (chosen) report.items.push({ at: '', kind: 'converted', what: 'Optional groups and allowed requests', reason: CHOICES_REMOVED });
   let script: Script;
   try {
-    script = parseScript(named, opts.startUrl ? { defaultStartUrl: opts.startUrl } : {});
+    script = parseScript({ ...named, steps }, opts.startUrl ? { defaultStartUrl: opts.startUrl } : {});
   } catch (err) {
     return fail(NOT_STEPS(typeof doc.steps === 'string' ? [LOOKS_LIKE_ROW, ...issuesOf(err)] : issuesOf(err)));
   }

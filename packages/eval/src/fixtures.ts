@@ -19,6 +19,8 @@ export function policyFor(portal: { url: string; host: string }): PortalPolicy {
     login: [{ host: portal.host, path: '/acme/login' }, { host: portal.host, path: '/acme/mfa' }],
     allowedSubmits: [{ host: portal.host, path: '/acme/reports/export', method: 'POST' }],
     allowPrivateNetwork: true,
+    // As the node reads a Site Login saved without Approvers May Allow Requests: the strict rule.
+    signedRequestsNeedForms: true,
   };
 }
 

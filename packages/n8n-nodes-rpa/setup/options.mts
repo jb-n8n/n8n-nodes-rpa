@@ -29,6 +29,8 @@ export const SAMPLE_SITE = {
     totpSecret: 'JBSWY3DPEHPK3PXP',
     login: 'sandbox:8080/acme/login\nsandbox:8080/acme/mfa',
     readPosts: 'POST sandbox:8080/sap*/bc/gui/sap/its/webgui',
+    // A Site Login this command makes lets approvers allow the requests they tick (the field is off by default).
+    approversMayAllowRequests: true,
   },
 };
 // The names of what this command makes: --site-login names a credential it only picks, never one of these.

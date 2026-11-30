@@ -7,10 +7,11 @@ import { flattenSteps, validateScript } from '../policy/validate.js';
 import { buildProposal, proposalDigest, stepChanges, type Proposal } from '../proposal/proposal.js';
 import { proveScript } from '../prove/prove.js';
 import { scriptHash } from '../sign.js';
+import { allowableFound, foundTogether, partlyReplayedProposal } from '../proposal/not-replayed.js';
 import { parseScript } from '../steps/parse.js';
 import { DEFAULT_MIME, sanitizeFileName } from '../steps/handlers/files.js';
 import { shownMessage } from '../steps/urls.js';
-import type { ErrorCode, OutputSpec, Script, Step } from '../types.js';
+import type { ErrorCode, FoundRequest, OutputSpec, Script, Step } from '../types.js';
 import { CANCELLED, clampBudget, codeSettings, laneFailure, laneMasker, traceOn } from '../lane/script-lane.js';
 import { draftWrites, runDraft } from '../lane/draft.js';
 import { repairPrecondition, type TaskFailure, type TaskInput, type TaskResult } from '../lane/task.js';
@@ -157,6 +158,41 @@ export function filesEvidenceProblem(raw: unknown, files: unknown, screenshots: 
   return undefined;
 }
 
+/** Whether the found write is in a sign-in step (its page belongs on the Site Login's Pages Where the Password May Be Typed). */
+const inSignIn = (script: Script, f: FoundRequest): boolean => { const s = script.steps[f.step - 1]; return s !== undefined && 'signIn' in s; };
+
+/**
+ * The partly replayed proposal of a draft run, only when the run's stop is itself a learned write: its fatal violation
+ * is a write of an allowable method that left the page, and the run recorded it at the step it stopped at, as a request
+ * an approver may allow (allowableFound). Anything else (a drift after a background write, a destructive-sounding GET,
+ * a sign-in's post, a masked address) is undefined: the import fails as before.
+ */
+function partlyReplayed(draft: Script, r: Extract<TaskResult, { ok: false }>, mask: (s: string) => string): AdoptResult | undefined {
+  if (r.configError || r.lane !== 'script' || r.code !== 'policy_violation' || !r.found?.length) return undefined;
+  const failedAt = r.failure?.index ?? [...r.log].reverse().find((e) => e.status === 'failed')?.index;
+  if (failedAt === undefined) return undefined;
+  const stoppedAt = failedAt + 1;
+  const fatal = r.violations.find((v) => v.fatal);
+  if (!fatal || fatal.kind !== 'write' || !fatal.method || !URL.canParse(fatal.url)) return undefined;
+  const at = new URL(fatal.url);
+  const stop = r.found.find((f) => f.step === stoppedAt && f.method === fatal.method!.toUpperCase() && f.host === at.host && f.path === at.pathname);
+  if (!stop || !allowableFound(draft.steps, stop)) return undefined;
+  const script: Script = { ...draft, version: draft.version ?? 1 };
+  const { found, more } = foundTogether(r.found.filter((f) => f.step >= 1 && f.step <= draft.steps.length), [], r.foundMore ?? 0);
+  const proposal = partlyReplayedProposal(script, mask, { found, more, stoppedAt });
+  const withShot = r.screenshot ? { ...proposal, screenshots: { after: r.screenshot } } : proposal;
+  return { ok: true, lane: 'script', proposal: withShot, digest: proposalDigest(withShot), llmCalls: 0, durationMs: r.durationMs };
+}
+
+/** What a failed import adds about the writes its test run blocked: each one, and a sign-in's page to add to the Site Login. */
+function foundNote(draft: Script, found: FoundRequest[], more = 0): string {
+  const shown = found.slice(0, 10).map((f) => `step ${f.step} ${f.method} ${f.host}${f.path}`).join(', ');
+  const rest = found.length - Math.min(found.length, 10) + more;
+  const signIn = found.filter((f) => inSignIn(draft, f));
+  return `. The test run blocked ${found.length + more === 1 ? 'a request' : 'requests'} the steps send (it never sends one): ${shown}${rest ? `, and ${rest} more` : ''}`
+    + (signIn.length ? `. The sign-in (step ${signIn[0].step}) sends ${signIn.map((f) => `${f.method} ${f.host}${f.path}`).join(', ')}: add ${signIn.length === 1 ? 'that page' : 'those pages'} to the Site Login's Pages Where the Password May Be Typed` : '');
+}
+
 /**
  * An adoption failure without the agent's transcript and action log: they quote page snapshots, and an import's
  * failure only needs to say what went wrong (code, message, failing step, violations, screenshot, trace).
@@ -214,7 +250,8 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   const adoptable = adoptableKind(draft, output);
   if ('refused' in adoptable) return { ...fail('policy_violation', adoptable.refused, { configError: true }), adoptable: false };
   const { kind } = adoptable;
-  const policy = noWritePolicy(input.policy);
+  // The proof learns the writes the steps send, as the draft run does (never sends one).
+  const policy: typeof input.policy = { ...noWritePolicy(input.policy), learnWrites: true };
   const checked = validateScript(draft, { policy, secrets: input.secrets, mode: 'load' });
   if (!checked.ok) return fail('policy_violation', checked.violations.join('; '), { configError: true });
 
@@ -227,6 +264,11 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   const llmCalls = (r as { llmCalls?: number }).llmCalls ?? 0;
   if (!r.ok) {
     const failed = withoutPages(r);
+    // The test run stopped after it blocked a write the steps send: the steps go to approval partly replayed, where the
+    // approver may allow it. A sign-in step's write is named in the failure instead (its page goes on the Site Login).
+    const partly = partlyReplayed(draft, r, masker.mask);
+    if (partly) return partly;
+    if (r.found?.length) return { ...failed, message: masker.mask(`${failed.message}${foundNote(draft, r.found, r.foundMore ?? 0)}`) };
     if (refusedRepair && r.code === 'drift_detected') return { ...failed, message: masker.mask(`${r.message} (${refusedRepair})`) };
     // A repair whose proof did not pass: nothing was going to be delivered, so the message names the proof, not the option.
     const withheld = [ROWS_WITHHELD, FILE_WITHHELD].find((w) => r.message.startsWith(w));
@@ -269,10 +311,14 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   const unfit = kind === 'files' ? filesEvidenceProblem(script, prove.files, prove.screenshots) : undefined;
   if (unfit) return fail('incomplete', `${IMPORT_PROOF_FAILED}. Reason: ${unfit}`);
   // The proof is the only run whose rows are judged: there are no agent rows to compare with, so no ID list is shown.
-  const proposal = buildProposal({
+  const ran = r as { found?: FoundRequest[]; foundMore?: number };
+  const { found: blocked, more: blockedMore } = foundTogether(ran.found, prove.found, ran.foundMore ?? 0, prove.foundMore ?? 0);
+  const proven = buildProposal({
     script, prove: { ...prove, diff: { missing: [], extra: [] } },
     safetyFlags: validateScript(script, { policy: input.policy, secrets: input.secrets, mode: 'proposal' }).safetyFlags, masker,
     ...(prove.screenshot ? { afterScreenshot: prove.screenshot } : {}), ...(prove.trace ? { proofTrace: prove.trace } : {}),
   });
+  // The writes the runs blocked and passed without: listed for the approver, who may still allow one.
+  const proposal = blocked.length ? { ...proven, evidence: { ...proven.evidence, blocked, ...(blockedMore ? { blockedMore } : {}) } } : proven;
   return { ok: true, lane: 'script', proposal, digest: proposalDigest(proposal), llmCalls, durationMs: Date.now() - t0 };
 }

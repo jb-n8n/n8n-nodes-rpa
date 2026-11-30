@@ -7,8 +7,8 @@ import { hasChangePassword, hasSecretFill } from '../lane/trust.js';
 import { flattenSteps, validateScript } from '../policy/validate.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { scriptHash } from '../sign.js';
-import { parseScript } from '../steps/parse.js';
-import type { Script, Step } from '../types.js';
+import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, parseScript } from '../steps/parse.js';
+import type { FoundRequest, Script, Step } from '../types.js';
 import { stepChanges, type Proposal } from './proposal.js';
 
 /**
@@ -57,4 +57,46 @@ export function notReplayedProposal(script: Script, mask: (s: string) => string 
     safetyFlags: flags.map(mask),
     screenshots: {},
   };
+}
+
+/** The most blocked requests a proposal lists (as the session records them: browser/session.ts MAX_FOUND). */
+export const MAX_BLOCKED = 50;
+
+/**
+ * Whether a blocked request is one an approver may allow: a write method (ALLOW_METHODS), an exact host and path with no
+ * masked part (ALLOW_HOST, ALLOW_PATH), on a top-level step of the steps that is not a sign-in or a paginate.
+ */
+export function allowableFound(steps: readonly Step[], f: FoundRequest): boolean {
+  const step = Number.isInteger(f.step) && f.step >= 1 ? steps[f.step - 1] : undefined;
+  return step !== undefined && !('signIn' in step) && !('paginate' in step)
+    && ALLOW_METHODS.includes(f.method) && ALLOW_HOST.test(f.host) && ALLOW_PATH.test(f.path);
+}
+
+/**
+ * The reviewable proposal of browser steps the import's test run stopped in when a write the steps send would have
+ * left the page (partly replayed): as notReplayedProposal (version 1, no base, every step added, the not-replayed
+ * flags), with the blocked writes and the step it stopped at as its only evidence. Steps from `stoppedAt` on were not run.
+ */
+export function partlyReplayedProposal(script: Script, mask: (s: string) => string, run: { found: FoundRequest[]; more?: number; stoppedAt: number }): Proposal {
+  const p = notReplayedProposal(script, mask);
+  return {
+    ...p,
+    evidence: { ...p.evidence, blocked: run.found.map((f) => ({ ...f })), ...(run.more ? { blockedMore: run.more } : {}), stoppedAt: run.stoppedAt },
+  };
+}
+
+/**
+ * The found writes of two runs together, each once, in step order, at most MAX_BLOCKED: `more` estimates how many
+ * distinct ones were left out (the largest of either run's own total and the union's size, less those listed).
+ */
+export function foundTogether(
+  a: readonly FoundRequest[] = [], b: readonly FoundRequest[] = [], moreA = 0, moreB = 0,
+): { found: FoundRequest[]; more: number } {
+  const seen = new Map<string, FoundRequest>();
+  for (const f of [...a, ...b]) seen.set(`${f.step}|${f.method}|${f.host}|${f.path}`, { step: f.step, method: f.method, host: f.host, path: f.path });
+  const all = [...seen.values()].sort((x, y) => x.step - y.step);
+  // Both runs see mostly the same requests: the distinct total is at least each run's own total and the union's size.
+  const total = Math.max(a.length + moreA, b.length + moreB, all.length);
+  const found = all.slice(0, MAX_BLOCKED);
+  return { found, more: Math.max(0, total - found.length) };
 }

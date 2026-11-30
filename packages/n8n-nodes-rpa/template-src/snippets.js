@@ -437,6 +437,8 @@ const IMPORTED_RESULT =
                     + '.'
               )
                 + (s.writeLine ? ' ' + e(s.writeLine) + '.' : '')
+                + (s.groupLine ? ' ' + e(s.groupLine) + '.' : '')
+                + (s.allowLine ? ' ' + e(s.allowLine) + '.' : '')
               : !b
               ? 'Rejected: '
                 + e(s.name)

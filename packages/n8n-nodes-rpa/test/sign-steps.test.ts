@@ -1086,3 +1086,106 @@ describe('Sign Steps: the whole repaired bot the approval emails showed (reviewS
     for (const key of ['steps', 'hash', 'signature']) expect(records.map((r) => r[key])).toEqual([records[0][key], records[0][key], records[0][key]]);
   });
 });
+
+describe('Sign Steps: optional groups, allowed requests and partly replayed steps', () => {
+  const EXPORTS: Script = {
+    name: 'exports', version: 1, startUrl: 'https://example.com/exports',
+    steps: [
+      { intent: 'Open the exports', goto: 'https://example.com/exports' },
+      { intent: 'Get the inventory', download: { trigger: { text: 'Inventory CSV' }, check: { name: '^inventory' } } },
+      { intent: 'Open the exports', goto: 'https://example.com/exports' },
+      { intent: 'Get the sales', download: { trigger: { text: 'Sales CSV' }, check: { name: '^sales' } } },
+      { intent: 'Open the export form', goto: 'https://example.com/report' },
+      { intent: 'Export', download: { trigger: { role: 'button', name: 'Export CSV' }, check: { name: '^report' } } },
+    ],
+  };
+  const FOUND = [{ step: 6, method: 'POST', host: 'example.com', path: '/report/export' }];
+  const PARTLY = 'Partly replayed: steps 1 to 5 ran in the import\'s test run, which stopped at step 6. It blocked a request the steps send, listed for you to allow. Step 6 was not run: check it before you approve.';
+  /** A partly replayed item as Import Steps emits it (engine partlyReplayedProposal, output.ts repairedStepsJson). */
+  const partlyItem = (steps: Script = EXPORTS, run = { found: FOUND, stoppedAt: 6 }): IDataObject =>
+    repairedStepsJson(engine, engine.partlyReplayedProposal(steps, (s) => s, run));
+  const choose = (groups: string, allowed: string) => ({ params: params({ optionalGroups: groups, allowedRequests: allowed }) });
+
+  it('a partly replayed item shows its line and the requests found, and signs with the ticked request and a group', async () => {
+    const item = partlyItem();
+    expect(item.evidenceLine).toBe(PARTLY);
+    expect(item.requestsFound).toEqual([{ ...FOUND[0], label: 'Step 6 sends POST example.com/report/export', allowable: true }]);
+    const rec = only(await sign(item, choose('3-4 exportSales', 'Step 6 sends POST example.com/report/export'))).json;
+    expect(rec.status, String(rec.message)).toBe('active');
+    expect(rec.groupLine).toBe('Optional groups: steps 3 to 4 run only when exportSales is true');
+    expect(rec.allowLine).toBe('Allowed requests: step 6 POST example.com/report/export');
+    const signedSteps = JSON.parse(rec.steps as string) as Script;
+    expect(signedSteps.steps.map((s) => s.runIf ?? null)).toEqual([null, null, 'exportSales', 'exportSales', null, null]);
+    expect(signedSteps.steps[5].allow).toEqual([{ method: 'POST', host: 'example.com', path: '/report/export' }]);
+    expect(verifyScript(signedSteps, KEY, { approvedBy: APPROVER, signature: rec.signature as string })).toBe(true);
+    expect(rec.hash).toBe(scriptHash(signedSteps));
+  });
+
+  it('with a Site Login, Approvers May Allow Requests on signs the request; off or unset (a Site Login saved before the field), it must be in Forms It May Submit', async () => {
+    const login = (extra: IDataObject) => ({
+      ...choose('', '6 POST example.com/report/export'),
+      credentials: { ...SIGNING, playwrightSiteLoginApi: { ...SITE_LOGIN, ...extra } }, credentialIds: { playwrightSiteLoginApi: 'site-a' },
+    });
+    expect(only(await sign(partlyItem(), login({}))).json.message).toContain("Forms It May Submit must list it (its Approvers May Allow Requests is off)");
+    expect(only(await sign(partlyItem(), login({ approversMayAllowRequests: true }))).json.status).toBe('active');
+    const off = only(await sign(partlyItem(), login({ approversMayAllowRequests: false }))).json;
+    expect(off.message).toContain("Forms It May Submit must list it (its Approvers May Allow Requests is off)");
+    expect(only(await sign(partlyItem(), login({ approversMayAllowRequests: false, allowedSubmits: 'POST example.com/report/export' }))).json.status).toBe('active');
+  });
+
+  it('R4: a group that holds a check before a write is refused with its sentence', async () => {
+    const guarded: Script = { ...EXPORTS, steps: [...EXPORTS.steps.slice(0, 3), { intent: 'Wait for the list', waitFor: { target: { text: 'Sales CSV' } } }, ...EXPORTS.steps.slice(3)] };
+    const e = only(await sign(partlyItem(guarded, { found: [{ ...FOUND[0], step: 7 }], stoppedAt: 7 }), choose('3-4 exportSales', '7 POST example.com/report/export'))).json;
+    expect(e.message).toContain('steps 3 to 4 include a check that guards the write at step 7: it cannot be skipped');
+  });
+
+  it('answers that do not read, a step out of range and choices on desktop steps are refused', async () => {
+    expect(only(await sign(partlyItem(), choose('3-4', ''))).json.message).toContain('Optional Groups must list one group per line');
+    expect(only(await sign(partlyItem(), choose('', '6 GET example.com/report'))).json.message).toContain('Allowed Requests must list one request per line');
+    expect(only(await sign(partlyItem(), choose('5-9 g', ''))).json.message).toContain('the optional group g names a step the steps do not have (they have 6)');
+    // A host the steps never open is not one the run may send to.
+    expect(only(await sign(partlyItem(), choose('', '6 POST other.example.net/x'))).json.message).toContain('the allowed request POST other.example.net/x is not one this run may send');
+  });
+
+  it('steps that already carry runIf or allow did not come from an import and are refused', async () => {
+    const preset: Script = { ...EXPORTS, steps: EXPORTS.steps.map((s, i) => (i === 3 ? { ...s, runIf: 'exportSales' } : s)) };
+    expect(only(await sign(partlyItem(preset))).json.message).toContain('the reviewed steps already carry an optional group (runIf) or an allowed request (allow)');
+  });
+
+  it('partly replayed evidence that is not as an import makes it is refused', async () => {
+    const tamper = async (evidence: IDataObject) => only(await sign({ ...partlyItem(), evidence: { ...(partlyItem().evidence as IDataObject), ...evidence } })).json.message;
+    const PARTLY_BAD = 'the evidence says the test run stopped after it blocked a request';
+    expect(await tamper({ stoppedAt: 9 })).toContain(PARTLY_BAD);
+    expect(await tamper({ stoppedAt: 2 })).toContain(PARTLY_BAD);
+    expect(await tamper({ count: 4 })).toContain(PARTLY_BAD);
+    // H1, H2: the stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
+    const restamp = async (blocked: IDataObject[], stoppedAt = 6) => {
+      const item = repairedStepsJson(engine, engine.partlyReplayedProposal(EXPORTS, (x) => x, { found: blocked as never, stoppedAt }));
+      return only(await sign(item)).json;
+    };
+    expect((await restamp([{ ...FOUND[0], step: 5 }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], method: 'GET' }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], path: '/report/[secret]' }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], step: 5 }, FOUND[0]])).status).toBe('active');
+    // "and N more" only past a full list of 50.
+    expect(await tamper({ blockedMore: 3 })).toContain('the Repaired steps item has malformed evidence');
+    expect(await tamper({ blocked: [{ ...FOUND[0], step: 0 }] })).toContain('the Repaired steps item has malformed evidence');
+    // A changed line or stop step without a new digest fails the digest check too.
+    const line = only(await sign({ ...partlyItem(), evidenceLine: PARTLY.replace('steps 1 to 5', 'steps 1 to 6') })).json.message;
+    expect(line).toContain('the evidence, change list or safety line changed after it was reviewed');
+    // A not-replayed item may not carry them.
+    const notReplayed = repairedStepsJson(engine, { ...engine.notReplayedProposal(EXPORTS), evidence: { count: 0, total: null, diff: { missing: [], extra: [] }, blocked: FOUND } }, '', { notReplayed: true });
+    expect(only(await sign(notReplayed)).json.status).not.toBe('active');
+  });
+
+  it('a proven item lists the requests the steps passed without in its line and signs as before', async () => {
+    const proven = repairedStepsJson(engine, { ...proposalFor(STEPS), evidence: { ...EVIDENCE, blocked: [{ step: 1, method: 'POST', host: 'example.com', path: '/collect' }] } });
+    expect(proven.evidenceLine).toBe('Proven in a fresh browser: 3 of 3 rows; the test run blocked a request the steps send; a signed run stops at each one you leave unticked');
+    expect(only(await sign(proven)).json.status).toBe('active');
+  });
+
+  it('desktop steps refuse optional groups and allowed requests', async () => {
+    const desktop = desktopRepairedStepsJson(engine, engine.desktopProposal({ surface: 'desktop', name: 'erp', version: 1, app: { exe: 'Erp.exe' }, steps: [{ intent: 'Save', click: { uia: { path: [{ controlType: 'Button', automationId: 'save' }] } } }] }), 'Not replayed: desktop steps from a step document are reviewed as written (there is no desktop proof yet). Check every step, and mark each step that saves, posts or submits as a write.');
+    expect(only(await sign(desktop, choose('1 g', ''))).json.message).toContain('Optional Groups and Allowed Requests apply to browser steps only');
+  });
+});

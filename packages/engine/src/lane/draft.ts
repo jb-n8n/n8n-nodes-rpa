@@ -8,6 +8,7 @@ import type { Script } from '../types.js';
 import { codeSettings, laneFailure, laneMasker } from './script-lane.js';
 import { runTask, type TaskFailure, type TaskInput, type TaskResult } from './task.js';
 import { isEmptySteps } from './trust.js';
+import { learningTasks } from './learning.js';
 
 /** A draft-mode run: a task without trust (draft mode has its own) and without a start-status mode. */
 export type DraftTaskInput = Omit<TaskInput, 'trust' | 'startStatus'>;
@@ -44,7 +45,7 @@ export async function runDraft(input: DraftTaskInput): Promise<TaskResult> {
   if (draftWrites(script.steps).length > 0) return refuse(IMPORT_REFUSES_WRITES);
   // Built key by key: nothing else from the caller reaches the task (a stray trust or startStatus included).
   const task: TaskInput = {
-    script: raw, trust: { required: false, allowUnsignedWrites: true }, policy: noWritePolicy(input.policy), endpoint: input.endpoint,
+    script: raw, trust: { required: false, allowUnsignedWrites: true }, policy: { ...noWritePolicy(input.policy), learnWrites: true }, endpoint: input.endpoint,
     ...(input.secrets ? { secrets: input.secrets } : {}), ...codeSettings(input), ...(input.output ? { output: input.output } : {}), ...(input.vars ? { vars: input.vars } : {}),
     ...(input.budgetMs !== undefined ? { budgetMs: input.budgetMs } : {}),
     ...(input.defaultStepTimeoutMs !== undefined ? { defaultStepTimeoutMs: input.defaultStepTimeoutMs } : {}),
@@ -53,6 +54,8 @@ export async function runDraft(input: DraftTaskInput): Promise<TaskResult> {
     // Nothing is signed yet and writes are blocked: a missing control also names the later steps' missing controls on that page.
     reportEveryMissing: true,
   };
+  // The test run learns the writes the steps send (never sends one): the only task runTask lets keep learnWrites.
+  learningTasks.add(task);
   const r = await runTask(task);
   // A control not found: the advice is for the person on the form (the step's own failure, which self-repair reads, is kept).
   if (r.ok) return { ...r, rows: [], files: [], outputs: [] };

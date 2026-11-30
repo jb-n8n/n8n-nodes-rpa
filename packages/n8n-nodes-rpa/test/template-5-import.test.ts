@@ -2,10 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { changeList, reviewSteps } from '../nodes/Playwright/format.js';
+import { repairedStepsJson } from '../nodes/Playwright/output.js';
+import * as engineModule from 'n8n-rpa-engine';
 import { shownUrl } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
 import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
+import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, verifyScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { template5 as t, CHROME, COMPARED, COMPLETION, type FormField, LEFT_OUT_HEADING, NODE_TYPE, NOT_ADOPTABLE, NOT_REPLAYED_LINE, REVIEW, SITE, STICKY, byName, changePath, changedUpload, compared, completion, escapeHtml, evaluate, failure, fields, form, formItem, imp, importedRecording, jsonFormFields, line, load, loadInN8n, nodesRan, render, resolved, review, reviewFields, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, uipathZip } from './template-harness.js';
@@ -369,7 +371,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     expect(repaired).toHaveLength(1);
     // The review page and Sign steps, as the template wires them: approved, it is signed as the active version 1.
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [data, repaired] } as Record<string, INodeExecutionData[][]>;
-    expect(reviewFields({ $: nodesRan(ran) }).map((f) => f.fieldType)).toEqual(['html', 'radio']);
+    expect(reviewFields({ $: nodesRan(ran) }).map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
     // Sign steps holds the same Site Login as Import steps (the Set once note says so).
     const approved = await signAfterReview(ran, { decision_0: 'Approve and sign' }, {}, true);
     expect(approved.errors).toEqual([]);
@@ -401,7 +403,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // The review page shows the steps and the proof's rows, and Sign steps signs them as version 1.
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [data, repaired] } as Record<string, INodeExecutionData[][]>;
     const shown = reviewFields({ $: nodesRan(ran) });
-    expect(shown.map((f) => f.fieldType)).toEqual(['html', 'radio']);
+    expect(shown.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
     expect(String(shown[0].html)).toContain('On each page: Read the notices table on this page');
     expect(String(shown[0].html)).toContain('Proven in a fresh browser:');
     const approved = await signAfterReview(ran, { decision_0: 'Approve and sign' }, {}, true);
@@ -674,7 +676,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const withLines = { ...item, reviewSteps: reviewSteps(item.steps.steps, { desktop: false, shownUrl }) };
     const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [[{ json: { report: { steps: 2, items: [] }, drafts: [] } }], [{ json: withLines }]] } as Record<string, INodeExecutionData[][]>;
     const fields = reviewFields({ $: nodesRan(ran) });
-    expect(fields.map((f) => f.fieldType)).toEqual(['html', 'radio']);
+    expect(fields.map((f) => f.fieldType)).toEqual(['html', 'html', 'textarea', 'textarea', 'radio']);
     const POINTER = '<p><em>How each step finds its control is in this run\'s execution in n8n (the Import steps node\'s output), and in the approval email when approval is by email.</em></p>';
     expect(fields[0].html).toBe('<p>Opens a.example&#39; &lt;script&gt;.<br>Signs in with the RPA Site Login.<br>Submits a form: POST a.example/send.<br>Returns a file to n8n: step 5.<br>'
       + 'Types a secret: the run variable {{var.exportPassword}}.<br>7 rows &lt;img src=x onerror=alert(1)&gt;.</p>'
@@ -1314,5 +1316,39 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     expect(render(page.completionMessage, { $json: { error: 'config_error: <a href="https://evil.example/">x</a>' }, $: nodesRan({}) }).split('\n')[0])
       .toBe('config_error: &lt;a href=&quot;https://evil.example/&quot;&gt;x&lt;/a&gt;');
     expect(shown).toContain('\nDetails, including the import report when there is one, are in the error output of Import steps in this execution.');
+  });
+
+  it('a partly replayed list: the ticked request, a typed one and a group reach Sign steps as the template wires them, and are signed with the steps', async () => {
+    const host = new URL(SITE.url).host;
+    const doc: Script = {
+      name: 'two-exports', version: 1, startUrl: `${SITE.url}/list`,
+      steps: [
+        { intent: 'Open the list', goto: `${SITE.url}/list` },
+        { intent: 'Get the sales', download: { trigger: { text: 'Sales' }, check: { name: '^sales' } } },
+        { intent: 'Export', download: { trigger: { role: 'button', name: 'Export' }, check: { name: '^export' } } },
+      ],
+    };
+    const item = repairedStepsJson(engineModule, partlyReplayedProposal(doc, (x) => x, { found: [{ step: 3, method: 'POST', host, path: '/export' }], stoppedAt: 3 }));
+    const ran = { Settings: [[{ json: settingsJson() }]], 'Import steps': [[{ json: { report: { steps: 3, items: [] }, drafts: [] } }], [{ json: item }]] } as Record<string, INodeExecutionData[][]>;
+    const shown = reviewFields({ $: nodesRan(ran) });
+    expect(String(shown[0].html)).toContain('Partly replayed: steps 1 to 2 ran in the import&#39;s test run, which stopped at step 3.');
+    expect(shown.find((f) => f.fieldName === 'allow_0')).toMatchObject({ fieldType: 'checkbox', fieldOptions: { values: [{ option: `Step 3 sends POST ${host}/export` }] }, defaultValue: '' });
+    const approved = await signAfterReview(ran, {
+      allow_0: [`Step 3 sends POST ${host}/export`], moreAllow_0: `3 POST ${host}/export/done\n`, groups_0: '2 exportSales', decision_0: 'Approve and sign',
+    });
+    expect(approved.errors).toEqual([]);
+    const rec = approved.signed[0];
+    expect(rec).toMatchObject({
+      status: 'active', groupLine: 'Optional groups: step 2 runs only when exportSales is true',
+      allowLine: `Allowed requests: step 3 POST ${host}/export, step 3 POST ${host}/export/done`,
+    });
+    const signedSteps = JSON.parse(String(rec.steps)) as Script;
+    expect(signedSteps.steps[1].runIf).toBe('exportSales');
+    expect(signedSteps.steps[2].allow).toEqual([{ method: 'POST', host, path: '/export' }, { method: 'POST', host, path: '/export/done' }]);
+    expect(verifyScript(signedSteps, 'k'.repeat(32), { approvedBy: APPROVER, signature: String(rec.signature) })).toBe(true);
+    // Nothing ticked or typed: signed as reviewed, the request stays blocked.
+    const plain = await signAfterReview(ran, { decision_0: 'Approve and sign' });
+    expect(plain.errors).toEqual([]);
+    expect(JSON.parse(String(plain.signed[0].steps))).toEqual(JSON.parse(JSON.stringify(doc)));
   });
 });

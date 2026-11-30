@@ -15,13 +15,14 @@ import type { Masker } from '../secrets/mask.js';
 import { PolicyError } from '../steps/errors.js';
 import type { StepHooks } from '../steps/run.js';
 import { isLoginPage, maskSessionSegments, shownUrl } from '../steps/urls.js';
+import { ALLOW_METHODS } from '../steps/parse.js';
 import { matchingReadPost, readPostLabel, readPostsProblem } from '../policy/read-posts.js';
-import type { BrowserEndpoint, PortalPolicy, RequestRecord, Violation } from '../types.js';
+import type { BrowserEndpoint, FoundRequest, PortalPolicy, RequestRecord, Violation } from '../types.js';
 import { createAddressGuard, defaultResolveHost, hostnameOf, isPrivateAddress, type AddressGuard, type ResolveHost } from './address.js';
 import { HARDEN_SCRIPT } from './harden.js';
 import { openPinnedTunnel, pinnedFingerprint } from './pinned-tunnel.js';
 import { startRedirectGuard, type HopVerdict, type RedirectGuard } from './redirects.js';
-import { createWindow, FILL_AND_SUBMIT, submitTargetRule, type RequestFrame, type WriteWindow } from './window.js';
+import { allowedRequestsRule, createWindow, FILL_AND_SUBMIT, foundOnOwnPage, submitTargetRule, type RequestFrame, type WriteWindow } from './window.js';
 import type { AllowedSubmit } from '../policy/submits.js';
 
 export type { RequestFrame, WriteWindow } from './window.js';
@@ -77,6 +78,10 @@ export class InvalidPolicyError extends PolicyError {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** At most this many distinct blocked requests, and this many distinct non-fatal violations, are kept per session. */
 const MAX_LOGGED = 100;
+/** The most writes the import's test run lists for the approver (the rest are counted). */
+export const MAX_FOUND = 50;
+/** The most distinct writes the test run remembers, to count each one once past MAX_FOUND. */
+const MAX_FOUND_KEYS = 2_000;
 /** Request methods come from page script: shown at most this long. */
 const MAX_METHOD = 16;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -229,6 +234,18 @@ export interface Session {
    * it as an allowed submission: it never adds one.
    */
   armSubmit(target: AllowedSubmit | null): void;
+  /**
+   * Opens the window of the running step's allowed requests (its signed `allow` entries), closing the previous one; null
+   * closes it. It admits at most 3 writes, each exactly one of those requests, and only while the policy lists it as an
+   * allowed submission. Returns the window, whose posts say what it let through.
+   */
+  armAllow(targets: readonly AllowedSubmit[] | null): WriteWindow | null;
+  /** The top-level step now running (from 0): what a write found in the import's test run is attributed to. */
+  noteStep(index: number): void;
+  /** The import's test run (policy.learnWrites): the writes it blocked from the steps' own page, deduped, at most 50 (MAX_FOUND). */
+  readonly found: FoundRequest[];
+  /** How many more distinct writes it blocked beyond those 50. */
+  readonly foundMore: number;
   /** The Fill and Submit window; non-null exactly when the session's policy had a writeWindow when it opened. */
   writeWindow: WriteWindow | null;
   readonly closed: boolean;
@@ -566,14 +583,25 @@ async function setup(
   const win = policy.writeWindow ? createWindow(FILL_AND_SUBMIT) : null;
   /** The running submit or download step's own window (armSubmit); restrict() closes it. */
   let stepWin: ReturnType<typeof createWindow> | null = null;
-  /** Whether an open window lets this refused write through, taking one of its slots: the step's window first. */
+  /** The running step's allowed requests (armAllow); restrict() closes it. */
+  let allowWin: ReturnType<typeof createWindow> | null = null;
+  /** Whether an open window lets this refused write through, taking one of its slots: the step's windows first. */
   const admit = (used: PortalPolicy, url: string, method: string, frame: RequestFrame | undefined) =>
-    (stepWin?.admit(used, url, method, frame) ?? false) || (win?.admit(used, url, method, frame) ?? false);
+    (stepWin?.admit(used, url, method, frame) ?? false) || (allowWin?.admit(used, url, method, frame) ?? false)
+    || (win?.admit(used, url, method, frame) ?? false);
   const closeWindows = () => {
     win?.handle.close();
     stepWin?.handle.close();
     stepWin = null;
+    allowWin?.handle.close();
+    allowWin = null;
   };
+  /** The import's test run: the writes it blocked from the steps' own page, and the step that was running. */
+  const found: FoundRequest[] = [];
+  const loggedFound = new Set<string>();
+  /** How many more distinct writes were learned once `found` held MAX_FOUND. */
+  let foundMore = 0;
+  let currentStep = 0;
   const navigations = new Set<string>();
   let writesSent = 0;
   const readPostsUsed = new Set<string>();
@@ -678,6 +706,26 @@ async function setup(
     loggedBlocked.add(key);
     blockedRequests.push(entry);
   };
+  /** The import's test run: a write from the steps' own page is recorded (never its body or query), deduped and capped. */
+  const learnable = (used: PortalPolicy, url: string, method: string, frame: RequestFrame | undefined): URL | undefined => {
+    // Only a write an approver could allow (POST, PUT, PATCH, DELETE): a refused GET (a destructive-sounding address)
+    // is never learned, and stays the stop it always was.
+    if (!used.learnWrites || !ALLOW_METHODS.includes(method) || !URL.canParse(url)) return undefined;
+    const u = new URL(url);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && foundOnOwnPage(used, u, frame) ? u : undefined;
+  };
+  const recordFound = (method: string, u: URL) => {
+    const entry: FoundRequest = {
+      step: currentStep + 1, method: scrub(method).toUpperCase().slice(0, MAX_METHOD), host: cap(scrub(u.host)), path: cap(scrub(maskSessionSegments(u.pathname))),
+    };
+    const key = `${entry.step}|${entry.method}|${entry.host}|${entry.path}`;
+    // Keys are kept up to MAX_FOUND_KEYS, so a page that posts without end cannot grow the set; past that, a repeat
+    // counts again (the count is then approximate).
+    if (loggedFound.has(key)) return;
+    if (loggedFound.size < MAX_FOUND_KEYS) loggedFound.add(key);
+    if (found.length >= MAX_FOUND) { foundMore++; return; }
+    found.push(entry);
+  };
   /** null: fine. 'unresolved': the name does not resolve. Otherwise: the private-address violation to record. */
   const addressCheck = async (url: string): Promise<Omit<Violation, 'fatal'> | 'unresolved' | null> => {
     let u: URL;
@@ -739,9 +787,13 @@ async function setup(
         v = null;
       }
       if (v) {
+        // The import's test run learns a write from the steps' own page: never sent, recorded with its step, and only one
+        // that would navigate the main frame (or a redirect hop) ends the run.
+        const learned = v.kind === 'write' && attributed && !hop ? learnable(used, url, method, frame) : undefined;
+        if (learned) recordFound(method, learned);
         // A blocked main-frame navigation or redirect hop always ends the run; a blocked write ends it unless writeMode is
-        // 'block'; anything else (sub-resources, sub-frame navigations) is logged and the run goes on.
-        const fatal = hop || mainNav || (v.kind === 'write' && used.writeMode !== 'block');
+        // 'block' (or the test run learns it); anything else (sub-resources, sub-frame navigations) is logged and the run goes on.
+        const fatal = hop || mainNav || (v.kind === 'write' && used.writeMode !== 'block' && !learned);
         if (attributed) record(v, fatal, url);
         if (attributed && !fatal && !SAFE_METHODS.has(method)) recordBlocked(method, url);
         return 'blocked';
@@ -917,6 +969,17 @@ async function setup(
       stepWin = target ? createWindow(submitTargetRule({ ...target })) : null;
       stepWin?.handle.open();
     },
+    armAllow(targets: readonly AllowedSubmit[] | null) {
+      allowWin?.handle.close();
+      allowWin = targets && targets.length ? createWindow(allowedRequestsRule(targets)) : null;
+      allowWin?.handle.open();
+      return allowWin?.handle ?? null;
+    },
+    noteStep(index: number) {
+      currentStep = index;
+    },
+    get found() { return found.map((f) => ({ ...f })); },
+    get foundMore() { return foundMore; },
     restrict(next: PortalPolicy) {
       closeWindows();
       current = next;

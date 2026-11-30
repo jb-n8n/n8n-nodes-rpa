@@ -39,6 +39,35 @@ export interface StepBase {
   expect?: Expect;
   checkpoint?: boolean;
   timeoutMs?: number;
+  /**
+   * An optional group: the step runs only when the run variable of this name is `true` (it must be `true` or `false`).
+   * The steps of one name are one contiguous run of top-level steps. Chosen by the approver on the review page and
+   * signed with the steps (Sign Steps' Optional Groups); an import removes it.
+   */
+  runIf?: string;
+  /**
+   * Writes the approver allowed this step to send (Sign Steps' Allowed Requests), matched exactly, only while this
+   * top-level step runs and until the network is quiet after it, at most 3 per run of the step. An import removes it.
+   */
+  allow?: AllowedRequest[];
+}
+
+/** A write a step may send: method (POST, PUT, PATCH or DELETE), exact host and path, never a query or a wildcard. */
+export interface AllowedRequest {
+  method: string;
+  host: string;
+  path: string;
+}
+
+/**
+ * A write the import's test run blocked (never sent): the top-level step (from 1) that was running, the method, and the
+ * masked host and path without the query string.
+ */
+export interface FoundRequest {
+  step: number;
+  method: string;
+  host: string;
+  path: string;
 }
 
 export type FieldAttribute = 'text' | 'href' | 'src' | 'title' | 'alt' | 'aria-label';
@@ -244,6 +273,17 @@ export interface PortalPolicy {
    * destructive action (policy/destructive.ts) is a fatal violation. The start URL and the login pages are exempt.
    */
   refuseDestructiveNavigation?: boolean;
+  /**
+   * With a Site Login: a step's signed `allow` entries pass only when the Site Login's Forms It May Submit lists them too
+   * (its Approvers May Allow Requests off). Absent or false: they pass on its navigation hosts without that list.
+   */
+  signedRequestsNeedForms?: boolean;
+  /**
+   * The import's test run only (lane/draft.ts and adoptDraft's proof; runTask drops it for every other caller): a write
+   * the policy blocks from the steps' own page (a navigation host, the main frame or a navigation-host frame) is never
+   * sent, is recorded as a FoundRequest, and only a write that would navigate the main frame ends the run.
+   */
+  learnWrites?: boolean;
 }
 /** A blocked or allowed write, as reported to the user. Host and path are masked; no query string. */
 export interface RequestRecord {

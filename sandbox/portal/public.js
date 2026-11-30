@@ -254,11 +254,41 @@ export async function publicRoute(req, res, url) {
   }
   if (p === '/public/files/export' && req.method === 'POST') {
     for await (const _chunk of req) { /* drain */ }
+    publicCounters.posts.push({ path: p, name: '' });
     return attachment(res, 'export.csv', 'text/csv', Buffer.from('code,name\nSKU-1,Widget\n'));
   }
   const file = /^\/public\/files\/([^/]+)$/.exec(p)?.[1];
   if (file && Object.hasOwn(FILES, file)) return attachment(res, file, FILES[file].type, FILES[file].body);
 
+  // A search that posts in the background (fetch), then shows its results: a write a read-only page sends.
+  if (p === '/public/search') {
+    const script = "document.getElementById('go').addEventListener('click', () => { fetch('/public/api/search', { method: 'POST', body: 'q=widgets' })"
+      + ".then((r) => r.json()).then((j) => { document.getElementById('results').textContent = j.count + ' results'; })"
+      + ".catch(() => { document.getElementById('results').textContent = 'search failed'; }); });";
+    return send(res, 200, publicPage('Search', '<h1>Search</h1><button id="go" type="button">Search</button><p id="results"></p>', script));
+  }
+  // The same search, started 50 ms after the click: a request a step sends late.
+  if (p === '/public/search-late') {
+    const script = "document.getElementById('go').addEventListener('click', () => { setTimeout(() => { fetch('/public/api/search', { method: 'POST', body: 'q=widgets' })"
+      + ".then((r) => r.json()).then((j) => { document.getElementById('results').textContent = j.count + ' results'; })"
+      + ".catch(() => { document.getElementById('results').textContent = 'search failed'; }); }, 50); });";
+    return send(res, 200, publicPage('Search', '<h1>Search</h1><button id="go" type="button">Search</button><p id="results"></p>', script));
+  }
+  // A page that posts 60 different requests in the background as it loads (the test run lists 50 and counts the rest).
+  if (p === '/public/many-posts') {
+    const script = "for (let k = 0; k < 60; k++) fetch('/public/api/item/' + k, { method: 'POST' }).catch(() => {});";
+    return send(res, 200, publicPage('Many posts', '<h1>Many posts</h1>', script));
+  }
+  if (p.startsWith('/public/api/item/') && req.method === 'POST') {
+    for await (const _chunk of req) { /* drain */ }
+    publicCounters.posts.push({ path: p, name: '' });
+    return json(res, 200, { ok: true });
+  }
+  if (p === '/public/api/search' && req.method === 'POST') {
+    for await (const _chunk of req) { /* drain */ }
+    publicCounters.posts.push({ path: p, name: '' });
+    return json(res, 200, { count: 3 });
+  }
   if (p === '/public/beacon') {
     const script = `navigator.sendBeacon('http://${other}/public/collect', 'x'); `
       + `fetch('http://${other}/public/collect', { method: 'POST', body: 'y', keepalive: true, mode: 'no-cors' }).catch(() => {}); `

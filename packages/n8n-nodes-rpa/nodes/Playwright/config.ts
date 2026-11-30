@@ -217,11 +217,45 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
     const form = allowedSubmits.find((s) => s.host === r.host && readPathMatchesLocal(r.path, s.path));
     if (form) throw new ConfigError(`${l.read} ${entry} also matches ${l.submit} ${shown(`${form.method} ${form.host}${form.path}`)}: list a request in one field only`);
   }
-  const totp = typeof data.totpSecret === 'string' ? data.totpSecret.replace(/\s+/g, '') : '';
+  const totp = typeof data.totpSecret === 'string' ? totpSecretFrom(data.totpSecret) : '';
+  // Approvers May Allow Requests: only an explicit true lets a step's signed allowed request pass without Forms It May
+  // Submit. Missing (a credential saved before the field existed) or false keeps the strict rule.
+  const strict = data.approversMayAllowRequests !== true;
   return {
-    policy: { startUrl: start.href, navHosts, subresourceHosts, ...(frameHosts.length ? { frameHosts } : {}), login, allowedSubmits, ...(readPosts.length ? { readPosts } : {}) },
+    policy: {
+      startUrl: start.href, navHosts, subresourceHosts, ...(frameHosts.length ? { frameHosts } : {}), login, allowedSubmits, ...(readPosts.length ? { readPosts } : {}),
+      ...(strict ? { signedRequestsNeedForms: true } : {}),
+    },
     secrets: { username, password, ...(totp ? { totpSecret: totp } : {}) },
   };
+}
+
+/** What an authenticator app's link may say besides the key: only the codes the run makes (SHA-1, 6 digits, 30 s). */
+export const OTPAUTH_UNSUPPORTED =
+  'the TOTP Secret is an otpauth:// link for codes the run cannot make: it makes SHA-1 codes of 6 digits every 30 seconds';
+export const OTPAUTH_NO_SECRET = 'the TOTP Secret is an otpauth://totp/ link without a secret= key';
+export const OTPAUTH_NOT_TOTP = 'the TOTP Secret is an otpauth:// link that is not for time-based codes (otpauth://totp/...)';
+
+/**
+ * The base32 key of a TOTP Secret as typed: the key itself (spaces removed), or the `secret` of a pasted
+ * `otpauth://totp/...` link (what an app's QR code or export holds), which must ask for SHA-1, 6 digits and 30 s or
+ * leave them out. Throws with a message that never quotes the value.
+ */
+export function totpSecretFrom(text: string): string {
+  const typed = text.trim();
+  if (!/^otpauth:/i.test(typed)) return typed.replace(/\s+/g, '');
+  if (!URL.canParse(typed)) throw new ConfigError(OTPAUTH_NOT_TOTP);
+  const u = new URL(typed);
+  if (u.hostname.toLowerCase() !== 'totp') throw new ConfigError(OTPAUTH_NOT_TOTP);
+  const secret = (u.searchParams.get('secret') ?? '').replace(/\s+/g, '');
+  if (!secret) throw new ConfigError(OTPAUTH_NO_SECRET);
+  const algorithm = u.searchParams.get('algorithm');
+  const digits = u.searchParams.get('digits');
+  const period = u.searchParams.get('period');
+  if ((algorithm !== null && algorithm.toUpperCase() !== 'SHA1') || (digits !== null && digits !== '6') || (period !== null && period !== '30')) {
+    throw new ConfigError(OTPAUTH_UNSUPPORTED);
+  }
+  return secret;
 }
 
 /** Upper bound for the RPA Browser credential's Slow Motion (ms). */

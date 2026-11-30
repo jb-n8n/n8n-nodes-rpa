@@ -294,3 +294,25 @@ test('/public/hover-menu, /public/pick-list and /public/keys, whose note form po
   assert.ok(!body.includes('never-stored'));
   assert.deepEqual((await counters()).posts, [{ path: '/public/keys/note', name: 'first' }]);
 });
+
+test('the search page posts in the background and shows its results; the post is counted', async () => {
+  const html = await (await fetch(`${portal.url}/public/search`)).text();
+  assert.ok(html.includes("fetch('/public/api/search'"));
+  const res = await fetch(`${portal.url}/public/api/search`, { method: 'POST', body: 'q=widgets' });
+  assert.deepEqual(await res.json(), { count: 3 });
+  const counters = await (await fetch(`${portal.url}/public/api/counters`)).json();
+  assert.deepEqual(counters.posts.filter((p) => p.path === '/public/api/search').length, 1);
+});
+
+test('the late search page starts its post 50 ms after the click', async () => {
+  const html = await (await fetch(`${portal.url}/public/search-late`)).text();
+  assert.ok(html.includes('setTimeout') && html.includes("fetch('/public/api/search'"));
+});
+
+test('the many-posts page posts 60 different requests as it loads; each is counted', async () => {
+  const html = await (await fetch(`${portal.url}/public/many-posts`)).text();
+  assert.ok(html.includes("k < 60") && html.includes("'/public/api/item/'"));
+  await fetch(`${portal.url}/public/api/item/7`, { method: 'POST' });
+  const counters = await (await fetch(`${portal.url}/public/api/counters`)).json();
+  assert.equal(counters.posts.filter((p) => p.path === '/public/api/item/7').length, 1);
+});
