@@ -101,7 +101,7 @@ Some sites ask for a one-time code at each sign-in. Choose where the bot gets it
 | The code comes | Use | What it needs |
 |---|---|---|
 | From an authenticator app whose secret key you have | the Site Login's **TOTP Secret** | the key behind the app's QR code |
-| By email | template 6, `source` `email` | a mail account n8n can read: Outlook, or Gmail |
+| By email | template 6, `source` `email` | a mail account n8n can read: Outlook, Gmail, or a mail API (Mailpit, in the compose stack, for a try) |
 | From an authenticator app on the Windows machine | template 6, `source` `app` | the RPA Desktop Runner, and the app on that machine with an entry per account |
 | To a person, by text message or a phone app | template 6, `source` `typed` | a person who types it on a form while the bot waits |
 
@@ -111,7 +111,8 @@ With a TOTP Secret the run makes the code itself, and you are done. For the othe
 2. In its **Settings**, set `source`.
    - `email`: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to
      the address the code mail comes from, and `subjectHas` to a word of its subject. The check is by that address, so
-     let this mailbox get these mails only from the site: a rule in your mail system is the stricter way.
+     let this mailbox get these mails only from the site: a rule in your mail system is the stricter way. `mailFor`
+     ties a mail to its login, the user name by default: see **One mailbox, many logins** below.
    - `app`: copy `docs/samples/authenticator-code.steps.json` and change the window title and control names to your
      app's. Upload it on your import form and approve it. Pick **RPA Desktop Runner** on **Read the code from the
      app**. The runner's policy needs the app and `clipboardRead` ([Steps](../reference/steps.md#desktop-steps)).
@@ -119,7 +120,9 @@ With a TOTP Secret the run makes the code itself, and you are done. For the othe
 3. In its **⋯ → Settings**, set **Save successful production executions** to **Do not save**: the code is in each
    execution. Click **Publish**.
 4. On your bot's RPA node, choose it in **Options → One-Time Code Workflow**. Pick it from the list: an expression is
-   refused.
+   refused. Choose it on your import form's **Import steps** node too, then publish the form again: an import replays
+   the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this for a form it
+   makes: add `--code-workflow "RPA: 6 One-time code"` (the workflow's name).
 5. In the bot's sign-in step, `totp` needs `"source": "workflow"`. A recording imported with **One-Time Code
    Workflow** set on **Import steps** gets it. In a step document you write it yourself.
 
@@ -128,6 +131,57 @@ When the bot signs in, the workflow gets the account's user name as `account`. W
 code workflow serves them all. For `app`, `appEntry` is the account's user name: change it in **Settings** when the
 app names its entries differently. `source` may also differ per account, as an expression on `$json.account`
 ([Templates](../reference/templates.md#rpa-6-one-time-code)).
+
+**One mailbox, many logins.** When the code mails of several logins arrive in one mailbox, a mail that comes late could
+be taken for the next login's, and on many sites each wrong code counts against the account. Template 6 takes a mail
+only when it came after this login asked for its code, is for this login (`mailFor`: the user name in the mail, or the
+address it goes to) and was not used before. When two mails still fit with different codes, it takes none and stops,
+and the run fails `auth_blocked` with `Several code mails arrived for this sign-in`. If the site's mails do not name
+the user and go to one address, empty `mailFor` and let these logins sign in one after another, never in two workflows
+at the same time. After a rejected code the RPA node asks once for a new code, and never types the rejected one again.
+
+## Codes by email on the sample site
+
+The sample site can send its one-time code by email, so you can try template 6's `email` source with the stack alone.
+Mailpit, in the stack already, is the mailbox: it keeps every mail, whatever the address, as a shared mailbox would.
+This try also writes each account's report into the stack's exports folder.
+
+1. Open the sample site's admin page, http://localhost:8080/admin (user `admin`, password `change-me`), and set
+   **Sign-in MFA** to **Code by email**. Every account now gets a page after its password where **Send me the code**
+   mails a 6-digit code to the account's own address: `ops@summit-motors.example`, `ops@lakeside-auto.example` and
+   `ops@harbor-cars.example`, from `no-reply@acme-portal.example`, with the subject `Your Acme Partner Portal sign-in
+   code` and the text `Hello <user name>,`. Only the newest code works. The mails show in Mailpit, http://localhost:8025.
+2. On the **Sample accounts** Site Login, add `sandbox:8080/acme/verify-email` to **Pages Where the Password May Be
+   Typed**: the code is typed there, and **Send me the code** posts there.
+3. Import template 6 as in **When the site sends a one-time code** above. In its **Settings**: `source` `email`,
+   `sender` `no-reply@acme-portal.example`, `subjectHas` `sign-in code`, and `mailFor` as it comes (the user name,
+   which the mails hold). Delete **Read new mail** and add an **HTTP Request** node in its place, named **Read new
+   mail**, Method GET, URL `http://mailpit:8025/api/v1/messages`. Connect it as the old one was: from the `email`
+   output of **Which source?** and from **Wait, then read again**, to **Find the code in the mail**. Set saving as step
+   3 above says, and **Publish**.
+4. Open **RPA: 5 Import a bot (Sample accounts)**, choose that workflow on **Import steps → Options → One-Time Code
+   Workflow**, and **Publish** the form again.
+5. On that form, upload `docs/samples/sandbox-email-code.steps.json` with the name `sandbox-email-code`. Its sign-in
+   clicks **Send me the code** and takes the code from the code workflow (`"source": "workflow"`). The import signs in
+   as the Site Login's fallback account, with a code from Mailpit. Choose **Approve and sign**, and import the workflow
+   it hands over: its RPA node has the code workflow set.
+6. Put **Get accounts** in place as in **Try it on the sample site** above, with the right password for all three.
+7. Write each report to the exports folder: on the data output of **sandbox-email-code**, add **Read/Write Files from
+   Disk** → **Write File to Disk**, with **File Path and Name**
+   `/home/node/.n8n-files/{{ $json.account }}_{{ $json.files[0].fileName }}` and **Input Binary Field**
+   `{{ $json.files[0].binaryProperty }}`.
+8. Click **Execute workflow**. The three accounts sign in one after another, each with the code from its own mail, and
+   three files appear in the `exports` folder of your checkout
+   ([the exports folder](browser-bot.md#the-exports-folder)).
+
+## A value of each account's own
+
+A value that differs per account, such as an export password, comes from the item, as **Options → Variables** on the
+RPA node: for example `exportPassword` with the value `{{ $json.exportPassword }}`. A step types it as
+`{{var.exportPassword}}`; into a password field only with a `fill` with `secret: true`
+([Steps](../reference/steps.md#variables)), and then it is masked like a secret in the run's logs, output and errors. An **RPA Secret Variables** credential holds one value per name, the same for every account: use it for a value
+all accounts share. Like the passwords, a value in the item is in the execution's data (see **What it means for
+secrets** below).
 
 ## When one account fails
 

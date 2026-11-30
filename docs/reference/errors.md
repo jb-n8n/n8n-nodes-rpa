@@ -6,7 +6,9 @@ and intent instead, for example `Step 3 (Click Save): no element matched ...`. T
 do. No message holds a URL query string, a token or a user name.
 
 **On the error output.** With **Settings → On Error → Continue (using error output)**, a failure goes to the node's
-error output as an item with three fields (n8n sends an item to the error output only when it has no other):
+error output as an item (n8n sends an item to the error output only when it has no other). n8n passes the node's input
+item through, so that item has every field of the input item, such as each account's `username` and `password` from
+an accounts list, and these three fields added:
 
 - `error`: `"<code>: <message>"`
 - `message`: the message without the code
@@ -18,7 +20,8 @@ error output as an item with three fields (n8n sends an item to the error output
   Run Steps adds `account`: the user name of that Site Login, also when the run stopped before it signed in, never
   the password or a code
 
-Read them as `{{ $json.details.code }}` and `{{ $json.details.guidance }}`. The workflow the import form hands over
+Read them as `{{ $json.details.code }}` and `{{ $json.details.guidance }}`. Because the input item's values are there
+too, send on only the fields you need, never the whole item: it may carry a password. The workflow the import form hands over
 shows the code, the message and the guidance in its **Stop and Error** message and writes them to its run log row.
 The error output is output 1 on every operation, and output 2 on Run Steps with AI Repair on and on Import Steps.
 
