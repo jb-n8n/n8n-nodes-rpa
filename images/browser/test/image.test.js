@@ -53,7 +53,7 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   const dev = read('docker-compose.dev.yml');
   const env = read('.env.example');
   // The browser service is `browser` (n8n's default endpoint is ws://browser:3000/).
-  assert.match(service, /^ {4}build:\n {6}context: images\/browser\n {4}image: n8n-rpa\/rpa-browser:local$/m);
+  assert.match(service, /^ {4}build:\n {6}context: images\/browser\n {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\/rpa-browser:local$/m);
   assert.doesNotMatch(compose, /^  playwright:/m);
   // tini is the image's PID 1, the supervisor is the image's entrypoint and the gate is baked in.
   assert.doesNotMatch(service, /^\s+init:/m);
@@ -66,10 +66,10 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   assert.match(service, /BROWSER_GATE_TOKEN: \$\{BROWSER_TOKEN:\?set BROWSER_TOKEN in \.env\}/);
   assert.match(service, /BROWSER_GATE_PORT: "3000"/);
   assert.match(service, /BROWSER_UPSTREAM_PORT: "3001"/);
-  assert.match(compose, /"127\.0\.0\.1:8080:8080"/);
+  assert.match(compose, /"127\.0\.0\.1:\$\{RPA_SANDBOX_PORT:-8080\}:8080"/);
   assert.doesNotMatch(compose, /network_mode/);
   assert.doesNotMatch(compose, /3000:3000/);
-  assert.match(dev, /"127\.0\.0\.1:3000:3000"/);
+  assert.match(dev, /"127\.0\.0\.1:\$\{RPA_BROWSER_PORT:-3000\}:3000"/);
   assert.match(env, /^# openssl rand -hex 32$/m);
   assert.match(env, /^BROWSER_TOKEN=$/m);
   assert.doesNotMatch(env, /PLAYWRIGHT_TOKEN/);
