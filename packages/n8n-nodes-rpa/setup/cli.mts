@@ -40,16 +40,20 @@ function guide(argv: string[]): Outcome {
 }
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);
+/** The words that start the other commands: a `setup` after one of them is that command's argument, not setup. */
+const COMMAND_WORDS = new Set(['steps', 'guide', ...HELP_FLAGS]);
 
 /**
  * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
- * (setup.mts passes it in): it takes the whole line, as before the subcommands, and prints as it always has. Flags before
- * `setup` still reach it (`--verbose setup`).
+ * (setup.mts passes it in): it takes the whole line, as before the subcommands, and prints as it always has. Flags (and
+ * their values) before `setup` still reach it (`--verbose setup`); a `setup` after another command's word does not
+ * (`steps check setup` checks a file named setup).
  */
 export async function runCli(argv: string[], commands: { setup?: (argv: string[]) => Promise<number> } = {}): Promise<number> {
   const json = argv.includes('--json');
   const [first, second] = argv;
-  if (first === 'setup' || (first?.startsWith('-') && !HELP_FLAGS.has(first) && argv.includes('setup'))) {
+  const at = argv.indexOf('setup');
+  if (at >= 0 && !argv.slice(0, at).some((word) => COMMAND_WORDS.has(word))) {
     if (!commands.setup) throw new Error('runCli: no setup command was given');
     return commands.setup(argv);
   }

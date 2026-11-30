@@ -8,21 +8,10 @@ import { builtinModules } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
+import { noPlaywright, playwrightFolders, playwrightRefused } from './no-playwright.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
-// The command works without a browser: the engine's step parser comes in from its own files (setup/check.mts), and
-// nothing may reach Playwright (the engine's index does).
-const PLAYWRIGHT = /^(playwright|playwright-core|@playwright\/[^/]+)(\/|$)/;
-const playwrightRefused = (what) => new Error(`dist/setup.mjs reaches Playwright (${what}): import the engine's modules that do not, never its index.`);
-const noPlaywright = {
-  name: 'no-playwright',
-  enforce: 'pre',
-  resolveId(source, importer) {
-    if (PLAYWRIGHT.test(source)) throw playwrightRefused(`${source}, from ${importer}`);
-    return null;
-  },
-};
 const result = await build({
   root,
   configFile: false,
@@ -56,7 +45,7 @@ for (const output of Array.isArray(result) ? result : [result]) {
     }
   }
 }
-const playwright = [...bundled.keys()].filter((folder) => /\/node_modules\/(playwright|playwright-core|@playwright\/[^/]+)$/.test(folder));
+const playwright = playwrightFolders([...bundled.keys()]);
 if (playwright.length) throw playwrightRefused(playwright.join(', '));
 const notices = readFileSync(join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
 const missing = [];

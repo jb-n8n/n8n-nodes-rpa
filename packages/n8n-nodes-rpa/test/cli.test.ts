@@ -1,7 +1,11 @@
 // The command's subcommands (setup/cli.mts): help lists every one, an unknown one is a usage error (exit 1) that never
 // echoes what was typed, --json gives the envelope, and `setup` is what it was: its --help is byte for byte today's.
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { noPlaywright, playwrightFolders } from '../scripts/no-playwright.mjs';
 import { EXIT, respond, runCli } from '../setup/cli.mjs';
 import { CLI, run } from './fixtures/fake-n8n-api.js';
 
@@ -63,6 +67,29 @@ describe('npx n8n-nodes-rpa <command>', () => {
     expect(await runCli(['guide', '--json'])).toBe(EXIT.ok);
     expect(JSON.parse(out)).toMatchObject({ ok: true, command: 'guide' });
   });
+
+  it('setup gets the line when setup comes before any other command\'s word, flags and their values first included', async () => {
+    const setup = vi.fn(async () => 0);
+    for (const argv of [['setup'], ['setup', '--help'], ['--verbose', 'setup'], ['--url', 'http://localhost:5678', 'setup']]) {
+      setup.mockClear();
+      expect(await runCli(argv, { setup })).toBe(0);
+      expect(setup, argv.join(' ')).toHaveBeenCalledWith(argv);
+    }
+    // A file named setup after steps check, and help about setup, are not setup's.
+    setup.mockClear();
+    for (const argv of [['steps', 'check', 'setup', '--json'], ['steps', 'check', '--json', 'setup'], ['help', 'setup'], ['--help', 'setup'], ['guide', 'setup']]) {
+      out = '';
+      const code = await runCli(argv, { setup });
+      expect(setup, argv.join(' ')).not.toHaveBeenCalled();
+      if (argv.includes('steps')) {
+        expect(code).toBe(EXIT.problems);
+        expect(JSON.parse(out).error.code).toBe('FILE_NOT_READ');
+      }
+    }
+    out = '';
+    expect(await runCli(['help', 'setup'], { setup })).toBe(EXIT.ok);
+    expect(out).toMatch(/^Usage: npx n8n-nodes-rpa setup /);
+  });
 });
 
 describe('respond: the envelope and the exit code', () => {
@@ -98,5 +125,18 @@ describe('the built command (dist/setup.mjs)', () => {
     for (const name of ROUTED) expect(help.stdout).toMatch(new RegExp(`^  ${name}\\b`, 'm'));
     expect((await run(['nope'])).code).toBe(1);
     expect(readFileSync(CLI, 'utf8')).not.toMatch(/playwright-core/);
+  });
+
+  it('the build stops at the first import of Playwright, with the reason', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rpa-no-playwright-'));
+    try {
+      const entry = join(dir, 'entry.mjs');
+      writeFileSync(entry, "import { chromium } from 'playwright-core';\nconsole.log(chromium);\n");
+      const bundle = build({ root: dir, configFile: false, logLevel: 'silent', plugins: [noPlaywright], build: { ssr: entry, write: false } });
+      await expect(bundle).rejects.toThrow(/dist\/setup\.mjs reaches Playwright \(playwright-core, from .*entry\.mjs\)/);
+      expect(playwrightFolders(['/x/node_modules/fflate', '/x/node_modules/playwright-core', '/x/node_modules/@playwright/test'])).toEqual(['/x/node_modules/playwright-core', '/x/node_modules/@playwright/test']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

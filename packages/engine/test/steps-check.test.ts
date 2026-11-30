@@ -50,6 +50,9 @@ const FIXTURES: Fixture[] = [
   { what: 'a browser verb in a desktop step set', doc: desktop({ intent: 'Open', goto: START }), step: 2, level: 'error', says: /goto/ },
   { what: 'signIn inside paginate', doc: browser({ intent: 'Pages', paginate: { next: { text: 'Next' }, until: 'absent', max: 2, each: [{ intent: 'In', signIn: { username: loc, password: loc, submit: loc } }] } }), step: 2, level: 'error', says: /signIn is not allowed inside paginate/ },
   { what: 'a regex that does not compile', doc: browser({ intent: 'Rows', extractTable: { table: { role: 'table' }, idPattern: '(' } }), step: 2, level: 'error', says: /not a valid regex/, gap: true },
+  { what: 'an empty name', doc: { ...browser({ intent: 'Click', click: loc }), name: '' }, step: undefined, level: 'warning', says: /^the import replaces the name/ },
+  { what: 'a version of 0', doc: { ...desktop(), version: 0 }, step: undefined, level: 'warning', says: /^the import replaces the version/ },
+  { what: 'write on a desktop step', doc: desktop({ intent: 'Save', click: uia('Save', 'Button'), write: true }), step: 2, level: 'warning', says: /^write is chosen on the review page; the import removes it$/ },
   { what: 'a signature', doc: { ...browser({ intent: 'Click', click: loc }), signature: 'abc', approvedBy: 'a@example.com' }, step: undefined, level: 'warning', says: /signature.*Sign Steps signs/ },
 ];
 
@@ -77,8 +80,17 @@ describe('checkDocument', () => {
   it('names the field inside the step, and offers a fix for what the agent fixes', () => {
     const nested = checkDocument(FIXTURES.find((f) => f.what === 'signIn inside paginate')!.doc).problems;
     expect(nested).toContainEqual(expect.objectContaining({ step: 2, field: 'paginate.each[0].signIn' }));
+    const inPaginate = checkDocument(FIXTURES.find((f) => f.what === 'a secret fill nested in paginate without secret: true')!.doc).problems;
+    expect(inPaginate).toEqual([expect.objectContaining({ step: 2, field: 'paginate.each[0].fill.secret' })]);
+    const desktopFill = checkDocument(FIXTURES.find((f) => f.what === 'a desktop fill of a password field not {{var.x}}')!.doc).problems;
+    expect(desktopFill).toEqual([expect.objectContaining({ step: 2, field: 'fill.value' })]);
+    const named = checkDocument({ ...browser({ intent: 'Click', click: loc }), name: 7, version: 'two' }).problems;
+    expect(named.map((p) => [p.field, p.level])).toEqual([['name', 'warning'], ['version', 'warning']]);
+    // A desktop write is parsed as written first: one where none may be is still an error.
+    const badWrite = checkDocument(desktop({ intent: 'Read', read: { clipboard: true, as: 'code' }, write: true })).problems;
+    expect(badWrite.map((p) => p.level).sort()).toEqual(['error', 'warning']);
     const secret = checkDocument(FIXTURES.find((f) => f.what === 'a secret fill without secret: true')!.doc).problems;
-    expect(secret).toEqual([expect.objectContaining({ step: 2, field: 'fill', level: 'error', fix: expect.stringMatching(/"secret": true/) })]);
+    expect(secret).toEqual([expect.objectContaining({ step: 2, field: 'fill.secret', level: 'error', fix: expect.stringMatching(/"secret": true/) })]);
     const start = checkDocument(FIXTURES.find((f) => f.what === 'no start page')!.doc).problems;
     expect(start[0].fix).toMatch(/startUrl/);
   });

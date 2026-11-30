@@ -3,13 +3,12 @@
 // index, which reaches Playwright; scripts/build-setup.mjs stops the build if anything does).
 import { readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { MAX_IMPORT_JSON_BYTES } from '../../engine/src/import/read.js';
 import { checkDocument, type DocumentCheck, type Problem } from '../../engine/src/steps/check.js';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { STEPS_CHECK_USAGE } from './options.mjs';
 
 const COMMAND = 'steps check';
-/** As Import steps: a step document larger than this is not read. */
-const MAX_BYTES = 5 * 1024 * 1024;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -41,13 +40,13 @@ function readDocument(path: string): { doc: unknown } | Outcome {
   let text: string;
   try {
     if (!statSync(path).isFile()) return failed('FILE_NOT_READ', 'The step document is not a file.', 'Give the path of a step document, such as bot.steps.json.');
-    if (statSync(path).size > MAX_BYTES) return failed('TOO_LARGE', 'The step document is larger than 5 MiB, so it was not read.', 'Give a step document of at most 5 MiB: at most 200 steps.');
+    if (statSync(path).size > MAX_IMPORT_JSON_BYTES) return failed('TOO_LARGE', `The step document is larger than ${MAX_IMPORT_JSON_BYTES / 1024 / 1024} MiB, so it was not read (as Import steps).`, 'Give a smaller step document: at most 200 steps.');
     text = readFileSync(path, 'utf8');
   } catch {
     return failed('FILE_NOT_READ', 'The step document could not be read: there is no such file, or this user may not read it.', 'Give the path of a step document, such as bot.steps.json.');
   }
   try {
-    return { doc: JSON.parse(text.replace(/^﻿/, '')) as unknown };
+    return { doc: JSON.parse(text.replace(/^\uFEFF/, '')) as unknown };
   } catch {
     return failed('NOT_JSON', 'The step document is not valid JSON.', 'Give the steps as JSON, as Run Steps takes them: { "startUrl": "https://…", "steps": [ … ] }.');
   }

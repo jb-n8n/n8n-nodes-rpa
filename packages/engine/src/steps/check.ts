@@ -11,7 +11,10 @@ import { tryableUpTo, type Tryable } from './tryable.js';
 export interface Problem {
   /** The top-level step, from 1; none for the document as a whole. */
   step?: number;
-  /** Where in the step, such as `fill.field` or `paginate.each[0].signIn`. */
+  /**
+   * The full path inside the step (such as `fill.field`, `fill.secret`, `paginate.each[0].signIn`), or inside the
+   * document when there is no step (such as `name`).
+   */
   field?: string;
   message: string;
   fix?: string;
@@ -32,7 +35,11 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 
 /** What the import removes and decides again on the review page (steps-document.ts CHOICES_REMOVED). */
 const CHOSEN_ON_REVIEW = ['runIf', 'allow'] as const;
+/** What the import removes from a desktop step set after parsing it as written (steps-document.ts: the approver ticks the writes). */
+const DESKTOP_CHOSEN_ON_REVIEW = ['write'] as const;
 const CHOSEN = (key: string) => `${key} is chosen on the review page; the import removes it`;
+const RENAMED = (key: 'name' | 'version') => `the import replaces the ${key}: a ${key} that is not ${key === 'name' ? 'a non-empty string' : 'a positive whole number'} is not used`;
+const NAME_FIX = 'Leave name and version out, or give a non-empty name and a version from 1: the import uses its own Name and version 1.';
 const SIGNATURE_DROPPED = 'the import drops the signature and approvedBy: Sign Steps signs the steps when a person approves them';
 
 /** A parser issue's step and field: `steps[2].fill.field must ...` is step 3, field `fill.field`. */
@@ -79,7 +86,7 @@ function browserSecretFills(steps: unknown[], problems: Problem[], where = (i: n
     if (isObj(fill) && fill.secret === undefined && browserFieldTexts(fill.field).some((t) => CREDENTIAL_FIELD.test(t))) {
       problems.push({
         step,
-        field: `${at}fill`,
+        field: `${at}fill.secret`,
         message: 'this fill types into what looks like a password field, without secret: true',
         fix: 'Add "secret": true and give the value as one {{var.name}}, the variable an RPA Secret Variables credential holds. If the field holds no secret, add "secret": false.',
         level: 'error',
@@ -123,23 +130,27 @@ export function checkDocument(doc: unknown, opts: { startUrl?: string } = {}): D
 
   let read: unknown = raw;
   if (isObj(raw)) {
-    const { signature: _signature, approvedBy: _approvedBy, ...rest } = raw;
-    if (Object.hasOwn(raw, 'signature') || Object.hasOwn(raw, 'approvedBy')) problems.push({ message: SIGNATURE_DROPPED, level: 'warning' });
+    // The import drops the signature and gives the steps its own name and version (Import steps' Name, version 1).
+    const { signature: _signature, approvedBy: _approvedBy, name, version, ...rest } = raw;
+    if (Object.hasOwn(raw, 'signature') || Object.hasOwn(raw, 'approvedBy')) problems.push({ field: 'signature', message: SIGNATURE_DROPPED, level: 'warning' });
+    if (name !== undefined && !(typeof name === 'string' && name.length > 0)) problems.push({ field: 'name', message: RENAMED('name'), fix: NAME_FIX, level: 'warning' });
+    if (version !== undefined && !(Number.isSafeInteger(version) && (version as number) >= 1)) problems.push({ field: 'version', message: RENAMED('version'), fix: NAME_FIX, level: 'warning' });
     read = rest;
-    if (surface === 'browser' && Array.isArray(rest.steps)) {
-      read = {
-        ...rest,
-        steps: rest.steps.map((s, i) => {
-          if (!isObj(s)) return s;
-          const kept = { ...s };
-          for (const key of CHOSEN_ON_REVIEW) {
-            if (!Object.hasOwn(s, key)) continue;
-            problems.push({ step: i + 1, field: key, message: CHOSEN(key), fix: `Leave ${key} out: the approver chooses it on the review page.`, level: 'warning' });
-            delete kept[key];
-          }
-          return kept;
-        }),
-      };
+    // Browser: runIf and allow are removed before the steps are parsed. Desktop: the steps are parsed as written, then
+    // write is removed (the approver ticks the writes).
+    const removed: readonly string[] = surface === 'browser' ? CHOSEN_ON_REVIEW : DESKTOP_CHOSEN_ON_REVIEW;
+    if (Array.isArray(rest.steps)) {
+      const steps = rest.steps.map((s, i) => {
+        if (!isObj(s)) return s;
+        const kept = { ...s };
+        for (const key of removed) {
+          if (!Object.hasOwn(s, key)) continue;
+          problems.push({ step: i + 1, field: key, message: CHOSEN(key), fix: `Leave ${key} out: the approver chooses it on the review page.`, level: 'warning' });
+          delete kept[key];
+        }
+        return kept;
+      });
+      if (surface === 'browser') read = { ...rest, steps };
     }
   }
 
