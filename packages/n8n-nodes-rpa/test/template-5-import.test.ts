@@ -888,6 +888,21 @@ describe('5-import-a-bot.json (the first-day import)', () => {
       'Click "Send (F8)" to submit a form to POST the start site at /acme/send',
       'Page through with Next, at most 3 pages, 1 step on each',
     ]);
+    // A code from the One-Time Code Workflow: the sentence says where the code comes from. The import's own words, and the
+    // same words written for a step document, read as the same action: no brackets.
+    const fromWorkflow = { username: { label: 'User' }, password: { label: 'Password' }, submit: save, totp: { field: { label: 'Code' }, submit: save, source: 'workflow' } };
+    expect(texts([
+      { intent: 'Sign in with an authentication code', signIn: fromWorkflow },
+      { intent: 'Sign in with a code from the One-Time Code Workflow', signIn: fromWorkflow },
+      { intent: 'Sign in with an authentication code', signIn: { ...fromWorkflow, totp: { ...fromWorkflow.totp, source: 'seed' } } },
+      { intent: 'Sign in', signIn: fromWorkflow },
+    ])).toEqual([
+      'Sign in with a code from the One-Time Code Workflow',
+      'Sign in with a code from the One-Time Code Workflow',
+      'Sign in with an authentication code',
+      // As for a code from the TOTP Secret: "Sign in" alone leaves the code out, so it stands beside the sentence.
+      'Sign in with a code from the One-Time Code Workflow (described differently as: Sign in)',
+    ]);
     // A description that says something else stands beside the sentence: on a fill, a click, a goto and a submit.
     expect(texts([
       { intent: 'Read the total', fill: { field: { label: 'Amount' }, value: '9999' } },
