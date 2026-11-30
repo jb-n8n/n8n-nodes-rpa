@@ -76,6 +76,11 @@ login page**: add the address it names under **Pages Where the Password May Be T
 If a step is blocked because the site posts to read (SAP pages do), the message names the request: add it under
 **Requests That Only Read** ([Security](../reference/security.md#sites-that-post-to-read)).
 
+**When the site posts.** The import's test run never sends a write: it stops it and lists it on the review page
+(`Step 7 sends POST portal.example.com/export.asp`), where you tick the ones the bot needs
+([Allowed requests](../reference/steps.md#allowed-requests)). With a Site Login, a ticked request must also be in its
+**Forms It May Submit**, unless you turn on its **Approvers May Allow Requests**.
+
 ## From UiPath
 
 Zip the project folder (the one with `project.json`), or pick one `.xaml` workflow, and upload it.

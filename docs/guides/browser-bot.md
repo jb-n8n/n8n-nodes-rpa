@@ -102,7 +102,7 @@ sandbox's sample values, not real secrets: Login Page URL `http://sandbox:8080/a
 Password `demo-password`, TOTP Secret `JBSWY3DPEHPK3PXP`, Pages Where the Password May Be Typed
 `sandbox:8080/acme/login` and `sandbox:8080/acme/mfa`, and Requests That Only Read `POST sandbox:8080/sap*/bc/gui/sap/its/webgui`
 (the sample site's SAP pages post a form to show every screen; a run may not post anything else unless the Site Login
-lists it). The workflow **RPA: 5 Import a bot** has that Site Login on its nodes **Import steps** and **Sign steps**,
+lists it or the approver allows it on the review page), and **Approvers May Allow Requests** on. The workflow **RPA: 5 Import a bot** has that Site Login on its nodes **Import steps** and **Sign steps**,
 with you (the n8n owner) as its approver. `--sample-site` also turns on **Allow Private Network**, because the sandbox is
 on your own network: a bot opens private addresses only with this on. For your own site, see **Your own site** below.
 `--verbose` prints every step the command takes.
