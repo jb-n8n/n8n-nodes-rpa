@@ -5,7 +5,8 @@ import { ConfigError, CREDENTIALS, SHARE_ACROSS_WORKERS } from './config.js';
 import type { NodeContext } from './context.js';
 import { redisGuardStore } from './redis-store.js';
 
-export type BreakerCode = 'login_failed' | 'account_locked';
+/** auth_blocked: a run typed a one-time code the site refused (errors.ts codeRefused); only a new reset key opens it. */
+export type BreakerCode = 'login_failed' | 'account_locked' | 'auth_blocked';
 /** A slow, salted hash of the username and password a site rejected (see loginFingerprints in guard.ts), both base64. */
 export type LoginFingerprint = { salt: string; hash: string };
 /** `login` only on a login_failed record made since the fingerprint was added: a corrected login then gets one try. */

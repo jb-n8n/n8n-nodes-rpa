@@ -135,7 +135,8 @@ app names its entries differently. `source` may also differ per account, as an e
 **One mailbox, many logins.** When the code mails of several logins arrive in one mailbox, a mail that comes late could
 be taken for the next login's, and on many sites each wrong code counts against the account. Template 6 takes a mail
 only when it came after this login asked for its code, is for this login (`mailFor`: the user name in the mail, or the
-address it goes to) and was not used before. When two mails still fit with different codes, it takes none and stops,
+address it goes to) and was not used before. A mail that names another login counts for that login too, so when user
+names are short or common words (`ops`, `admin`), set `mailFor` to the address each login's mail goes to. When two mails fit in the same read with different codes, it takes none and stops,
 and the run fails `auth_blocked` with `Several code mails arrived for this sign-in`. If the site's mails do not name
 the user and go to one address, empty `mailFor` and let these logins sign in one after another, never in two workflows
 at the same time. After a rejected code the RPA node asks once for a new code, and never types the rejected one again.
@@ -190,6 +191,11 @@ The login breaker and the run lock are kept per account: the Site Login and the 
 - A wrong password fails that item `login_failed` and opens that account's breaker. The other items run as usual.
 - Later runs skip that account with `locked_out`. Correct its password in your data, and the next run tries once. If the password was right, or the account is unlocked
   now (`account_locked`), type a new **Options → Login Breaker Reset Key**: it reopens every account of this Site Login.
+- A one-time code the site refused (refused twice, or the code workflow gave the refused code back) fails that item
+  `auth_blocked` and opens that account's breaker too, so a scheduled bot does not type wrong codes run after run on a
+  site that locks accounts. Later runs skip it with `locked_out` until you fix the code workflow and type a new
+  **Options → Login Breaker Reset Key**. When no code came at all (the workflow timed out, several mails fitted, no TOTP
+  Secret), nothing was typed and the breaker stays closed.
 - Two runs of the same account at the same time: the second fails `busy`. Different accounts may run at the same time.
 - A breaker from version 0.1.0 stops every account until you type a new reset key
   ([Operator guide](../reference/operator.md#login-breaker-and-run-lock)).

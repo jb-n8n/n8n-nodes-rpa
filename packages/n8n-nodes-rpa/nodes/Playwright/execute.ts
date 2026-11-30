@@ -5,6 +5,7 @@ import type { NodeContext } from './context.js';
 import type { Engine } from './engine.js';
 import { legacySiteLoginKey, loginCorrected, loginFingerprints, openBreaker, resetBreaker, siteLoginKey, tripBreaker, type BreakerCode, type BreakerRecord, type LoginFingerprints } from './guard.js';
 import type { GuardStore } from './guard-store.js';
+import { codeRefused } from './errors.js';
 import { isObject } from './operations/common.js';
 
 /** The lock outlives the run budget by this much, in case a release is ever missed. */
@@ -43,6 +44,8 @@ export const siteLoginLockedOut = (loginHost: string): string => `A previous log
  * static-data key `site-login:<credential id>` without an account part) and without a login fingerprint, it stops every
  * account of the Site Login, and only a new Login Breaker Reset Key clears it (LOCKED_BEFORE_UPGRADE_GUIDANCE).
  */
+/** Golden `locked_out` message when an earlier run of this account typed a one-time code the site refused (breaker code auth_blocked). */
+export const siteLoginLockedOutAfterCode = (loginHost: string): string => `A previous login of this account on ${loginHost} failed on a one-time code the site refused, so no login was tried.`;
 export const siteLoginLockedOutBeforeUpgrade = (loginHost: string): string => `A login failure on ${loginHost} before the upgrade stopped every account of this Site Login, so no login was tried.`;
 /**
  * Golden `locked_out` message for a Site Login whose password a run changed earlier in this execution: the credential
@@ -62,6 +65,16 @@ export type GuardedResult<T> =
 export type RunOneResult = GuardedResult<TaskResult>;
 
 export const isBreakerCode = (code: ErrorCode | undefined): code is BreakerCode => code === 'login_failed' || code === 'account_locked';
+/**
+ * The breaker a failed run opens, or undefined: login_failed and account_locked as they are, and auth_blocked only when
+ * the run typed a one-time code the site refused (codeRefused: rejected twice, or the same code given back), so a
+ * scheduled bot does not type wrong codes run after run on a site that locks accounts. No code at all (a timeout,
+ * several mails, no TOTP Secret) opens nothing.
+ */
+export function breakerFor(code: ErrorCode | undefined, message: string): BreakerCode | undefined {
+  if (isBreakerCode(code)) return code;
+  return codeRefused(code, message) ? 'auth_blocked' : undefined;
+}
 
 /**
  * Breakers tripped in this execution, by guard key, in n8n's per-execution context data ('flow'): shared by every item
@@ -118,8 +131,9 @@ export async function runOne(
       // A rejected or locked login trips the breaker, whether the script lane hit it or the agent lane's full replay did.
       const replay = result.ok && result.lane === 'agent' ? result.prove : undefined;
       const code = result.ok ? replay?.failureCode : result.code;
-      if (!isBreakerCode(code)) return undefined;
-      return { code, message: result.ok ? `the proof replay failed: ${replay?.reasons.join('; ') || code}` : result.message };
+      const breaker = result.ok ? (isBreakerCode(code) ? code : undefined) : breakerFor(code, result.message);
+      if (!breaker) return undefined;
+      return { code: breaker, message: result.ok ? `the proof replay failed: ${replay?.reasons.join('; ') || code}` : result.message };
     },
   });
 }
@@ -233,6 +247,6 @@ export function siteLoginGuard(siteLogin: SiteLogin, id: string, resetKey: strin
   const loginHost = new URL(siteLogin.policy.startUrl).host;
   return (store) => ({
     key: siteLoginKey(id, siteLogin.secrets.username), legacyKey: legacySiteLoginKey(id), resetKey, store, ttlMs: budgetMs + LOCK_GRACE_MS,
-    lockedOutMessage: (_b, beforeUpgrade) => (beforeUpgrade ? siteLoginLockedOutBeforeUpgrade(loginHost) : siteLoginLockedOut(loginHost)), busyMessage: SITE_LOGIN_BUSY, fingerprints: loginFingerprints(siteLogin.secrets),
+    lockedOutMessage: (b, beforeUpgrade) => (beforeUpgrade ? siteLoginLockedOutBeforeUpgrade(loginHost) : b.code === 'auth_blocked' ? siteLoginLockedOutAfterCode(loginHost) : siteLoginLockedOut(loginHost)), busyMessage: SITE_LOGIN_BUSY, fingerprints: loginFingerprints(siteLogin.secrets),
   });
 }

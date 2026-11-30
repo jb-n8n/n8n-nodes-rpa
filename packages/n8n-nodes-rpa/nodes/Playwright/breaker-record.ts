@@ -6,7 +6,7 @@ import type { BreakerRecord, LoginFingerprint, RepairStop } from './guard-store.
 function isRecord(v: unknown): v is BreakerRecord {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  return (r.code === 'login_failed' || r.code === 'account_locked') && typeof r.at === 'string' && typeof r.resetKey === 'string' && typeof r.message === 'string';
+  return (r.code === 'login_failed' || r.code === 'account_locked' || r.code === 'auth_blocked') && typeof r.at === 'string' && typeof r.resetKey === 'string' && typeof r.message === 'string';
 }
 
 /** True for base64 text of exactly `bytes` bytes, in the form Buffer writes it. */

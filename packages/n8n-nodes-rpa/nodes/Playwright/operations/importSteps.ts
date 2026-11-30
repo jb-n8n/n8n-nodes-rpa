@@ -6,7 +6,7 @@ import { browserConfig, ConfigError, CREDENTIALS, policyFor, siteLoginConfig, ty
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
-import { isBreakerCode, noteRepairRan, repairAlreadyRan, runGuarded, siteLoginGuard, type GuardedResult } from '../execute.js';
+import { breakerFor, noteRepairRan, repairAlreadyRan, runGuarded, siteLoginGuard, type GuardedResult } from '../execute.js';
 import {
   DESKTOP_DOCUMENT_EVIDENCE_LINE, DESKTOP_EVIDENCE_LINE, DESKTOP_RECORDING_EVIDENCE_LINE, importAddedSteps, reviewSteps, reviewWrites,
 } from '../format.js';
@@ -627,7 +627,7 @@ async function adoptAll(
       ran = await runGuarded(ctx, {
         ...(guard ? { guard } : {}),
         call: () => engine.adoptDraft(input),
-        loginFailure: (r) => (!r.ok && isBreakerCode(r.code) ? { code: r.code, message: r.message } : undefined),
+        loginFailure: (r) => { const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },
       });
     } catch (error) {
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });

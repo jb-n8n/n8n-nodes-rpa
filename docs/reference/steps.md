@@ -194,7 +194,9 @@ logs or errors. `requestedAt` is the moment the run made the site send the code:
 or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
 `via` button again when the code page shows it (with a new `requestedAt`), or else waits for the next 30-second code
 window, and runs the workflow once more. A code the site rejected is never typed again: when the workflow
-returns it a second time, the run stops `auth_blocked`. Steps with `"source": "workflow"`
+returns it a second time, the run stops `auth_blocked`. A run that stops after a refused code (refused twice, or given
+back) opens the login breaker for that account, as `login_failed` does: later runs skip it until a new **Login
+Breaker Reset Key**. Steps with `"source": "workflow"`
 and no One-Time Code Workflow are a configuration error. The code is in that workflow's own output: in its settings,
 turn off saving successful executions.
 
