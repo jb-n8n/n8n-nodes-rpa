@@ -1,7 +1,7 @@
 // Sandbox dealer portal for the RPA engine tests.
 //
 // The dealer's job: sign in and read the current recall and stop-sale notices. There is no API.
-// The page is a real web app: cookie sessions, optional MFA (TOTP or SMS), JS-rendered content.
+// The page is a real web app: cookie sessions, optional MFA (TOTP, SMS, or a code by email), JS-rendered content.
 //
 // The admin control panel (/admin) changes the portal the way an OEM release would, along
 // independent axes: nav style, what the notices section is called, where it lives, how it is
@@ -12,7 +12,7 @@
 // No dependencies. State persists to STATE_FILE so a restart keeps the settings.
 
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { verifyTotp } from './totp.js';
@@ -28,6 +28,7 @@ import { idpRoute, acsRoute, resetIdp } from './idp.js';
 import { ui5Route } from './ui5-proxy.js';
 import { odataRoute } from './odata.js';
 import { fioriRealRoute } from './fiori-real.js';
+import { sendMail } from './mail.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const STATE_FILE = process.env.STATE_FILE || './state/state.json';
@@ -50,15 +51,22 @@ const NEW_PASSWORD_MIN = 12;
  * test signs in as: its password is PORTAL_PASSWORD (or the one the change-password page set), it asks for a code when
  * the release's MFA does, and forcePasswordChange expires its password. The other two ignore those settings: each has
  * its own password, lakeside-ops always asks for a code from its own authenticator secret, harbor-ops never does.
+ * The one exception: with the release's MFA "Code by email" (mfa 'email'), every account gets its code by email, at its
+ * own address (`email`).
  */
 export const ACCOUNTS = {
-  [USERNAME]: { name: 'Summit Motors', dealer: DEALER, allocated: 14 },
+  [USERNAME]: { name: 'Summit Motors', dealer: DEALER, allocated: 14, email: 'ops@summit-motors.example' },
   'lakeside-ops': {
-    name: 'Lakeside Auto', dealer: 'LA-4410', allocated: 9,
+    name: 'Lakeside Auto', dealer: 'LA-4410', allocated: 9, email: 'ops@lakeside-auto.example',
     password: process.env.PORTAL_PASSWORD_LAKESIDE || 'lakeside-password', totpSecret: process.env.PORTAL_TOTP_SECRET_LAKESIDE || 'LAKESIDE2345ABCD',
   },
-  'harbor-ops': { name: 'Harbor Cars', dealer: 'HB-2290', allocated: 22, password: process.env.PORTAL_PASSWORD_HARBOR || 'harbor-password' },
+  'harbor-ops': { name: 'Harbor Cars', dealer: 'HB-2290', allocated: 22, email: 'ops@harbor-cars.example', password: process.env.PORTAL_PASSWORD_HARBOR || 'harbor-password' },
 };
+/** The address the code mails come from. */
+export const CODE_MAIL_FROM = 'no-reply@acme-portal.example';
+export const CODE_MAIL_SUBJECT = `Your ${PORTAL_NAME} sign-in code`;
+/** How long an emailed code is good for. */
+const EMAIL_CODE_MS = 10 * 60 * 1000;
 
 // ---- state ----
 export const CONTROLS = {
@@ -66,7 +74,7 @@ export const CONTROLS = {
   label: ['Recalls & Stop-Sales', 'Field Actions', 'Safety Campaigns', 'Compliance Notices'],
   parent: ['service', 'resources', 'compliance'],
   render: ['table', 'cards', 'accordion', 'js-tab'],
-  mfa: ['none', 'totp', 'sms'],
+  mfa: ['none', 'totp', 'sms', 'email'],
   content: ['present', 'removed'],
   erp: ERP_VARIANTS,
 };
@@ -79,6 +87,12 @@ export const BASELINE = {
   forcePasswordChange: false, password: null,
   // Test hook: the change-password page asks only for the new password, twice (no current-password field).
   changeWithoutCurrent: false,
+  // Code by email (mfa 'email'). Counters: code mails sent (late copies apart), late copies sent, codes refused, codes taken.
+  codeMails: 0, lateCodeMails: 0, emailCodeRejects: 0, emailCodeAccepts: 0,
+  // Test hooks: each code mail goes out emailDelayMs after the click; emailTwice sends two code mails per click, each with
+  // its own code (only the second one works); lateMail first sends the previous code mail again (to the account that
+  // asked before), as a mail that arrives late, then this account's own.
+  emailDelayMs: 0, emailTwice: false, lateMail: false,
 };
 
 let state = loadState();
@@ -115,6 +129,13 @@ export function applyChange(change) {
   // Test hook: the password has expired, so the next sign-in must set a new one on the change-password page.
   if (change.forcePasswordChange !== undefined) next.forcePasswordChange = change.forcePasswordChange === true || change.forcePasswordChange === 'true' || change.forcePasswordChange === 'on';
   if (change.changeWithoutCurrent !== undefined) next.changeWithoutCurrent = change.changeWithoutCurrent === true || change.changeWithoutCurrent === 'true' || change.changeWithoutCurrent === 'on';
+  if (change.emailDelayMs !== undefined) {
+    const ms = Number(change.emailDelayMs);
+    if (!Number.isInteger(ms) || ms < 0 || ms > 60_000) throw new Error('emailDelayMs must be a whole number from 0 to 60000');
+    next.emailDelayMs = ms;
+  }
+  if (change.emailTwice !== undefined) next.emailTwice = change.emailTwice === true || change.emailTwice === 'true' || change.emailTwice === 'on';
+  if (change.lateMail !== undefined) next.lateMail = change.lateMail === true || change.lateMail === 'true' || change.lateMail === 'on';
   next.seed = change.seed ?? null;
   state = next;
   sessions.clear(); // a portal release signs everyone out
@@ -130,6 +151,7 @@ export function resetState() {
   resetWebguiReal();
   resetSapSessions();
   resetIdp();
+  lastCodeMail = undefined;
   saveState();
   return state;
 }
@@ -164,7 +186,7 @@ export const noticesPath = (st = state) =>
       : `/${BRAND}/compliance/programs/${slug(st.label)}`;
 
 // ---- sessions (in memory) ----
-const sessions = new Map(); // sid -> { stage: 'mfa-totp'|'mfa-sms'|'survey'|'ok', user, exp }
+const sessions = new Map(); // sid -> { stage: 'mfa-totp'|'mfa-sms'|'mfa-email'|'survey'|'ok', user, exp, emailCode?, emailCodeAt? }
 const SESSION_MS = 30 * 60 * 1000;
 function newSession(stage, next, user = USERNAME) {
   const sid = randomBytes(18).toString('hex');
@@ -198,10 +220,44 @@ function accountFor(username, password) {
 }
 /** The code stage an account's sign-in goes to: summit-ops follows the release's MFA, the others their own setting. */
 function mfaStage(user) {
+  if (state.mfa === 'email') return 'mfa-email';
   if (user !== USERNAME) return ACCOUNTS[user].totpSecret ? 'mfa-totp' : null;
   return state.mfa === 'totp' ? 'mfa-totp' : state.mfa === 'sms' ? 'mfa-sms' : null;
 }
 const totpSecretOf = (user) => (user === USERNAME ? TOTP_SECRET : ACCOUNTS[user].totpSecret);
+
+/** The last code mail sent, for the lateMail test hook: sent again, late, when the next account asks. */
+let lastCodeMail;
+const codeMail = (user, code) => ({
+  from: CODE_MAIL_FROM, fromName: PORTAL_NAME, to: ACCOUNTS[user].email, subject: CODE_MAIL_SUBJECT,
+  text: `Hello ${user},\n\nYour ${PORTAL_NAME} sign-in code is ${code}. It expires in 10 minutes.\n\nDealer: ${ACCOUNTS[user].name} (${ACCOUNTS[user].dealer})\nIf you did not try to sign in, tell your regional office.\n`,
+});
+/**
+ * "Send me the code": a new code for the session (the code mails before it no longer work), mailed to the account's
+ * address. With the test hooks: the previous account's last code mail first (lateMail), two mails with a code each, only
+ * the second one working (emailTwice), and the account's own mails after emailDelayMs (then sent in the background).
+ */
+async function sendCodeMail(s) {
+  const codes = (state.emailTwice ? [0, 1] : [0]).map(() => String(randomInt(0, 1_000_000)).padStart(6, '0'));
+  s.emailCode = codes[codes.length - 1];
+  s.emailCodeAt = Date.now();
+  if (state.lateMail && lastCodeMail && lastCodeMail.to !== ACCOUNTS[s.user].email) {
+    await sendMail(lastCodeMail);
+    state.lateCodeMails++;
+  }
+  const mails = codes.map((code) => codeMail(s.user, code));
+  lastCodeMail = mails[mails.length - 1];
+  const sendAll = async () => {
+    for (const m of mails) { await sendMail(m); state.codeMails++; }
+    saveState();
+  };
+  if (state.emailDelayMs > 0) {
+    setTimeout(() => { sendAll().catch((e) => console.error(`code mail: ${e.message}`)); }, state.emailDelayMs);
+    saveState();
+    return;
+  }
+  await sendAll();
+}
 
 // ---- tiny response helpers ----
 function send(res, status, body, headers = {}) {
@@ -386,7 +442,7 @@ async function portalRoute(req, res, rest, url) {
     const stage = mfaStage(user) ?? afterSignIn(user);
     const returnTo = safeNext(f.next);
     const sid = newSession(stage, returnTo, user);
-    const next = { ok: 'home', survey: 'survey', 'mfa-totp': 'mfa', 'mfa-sms': 'verify-phone', 'change-password': 'change-password' }[stage];
+    const next = { ok: 'home', survey: 'survey', 'mfa-totp': 'mfa', 'mfa-sms': 'verify-phone', 'mfa-email': 'verify-email', 'change-password': 'change-password' }[stage];
     return redirect(res, stage === 'ok' && returnTo ? returnTo : `/${BRAND}/${next}`, { 'Set-Cookie': sessionCookie(sid) });
   }
   if (rest === '/mfa') {
@@ -435,6 +491,42 @@ async function portalRoute(req, res, rest, url) {
       <script>document.getElementById('change-form').addEventListener('submit', (e) => {
         if (document.getElementById('new-password').value.length < ${NEW_PASSWORD_MIN}) { e.preventDefault(); document.getElementById('too-short').hidden = false; }
       });</script>`, 'change-password'));
+  }
+  // Code by email: "Send me the code" mails a new 6-digit code to the account's own address (only the newest one works, for
+  // EMAIL_CODE_MS); the code page shows the code field, Verify, and "Send me the code" again for a new one. Both buttons
+  // post to this page.
+  if (rest === '/verify-email') {
+    if (!s || s.stage !== 'mfa-email') return redirect(res, `/${BRAND}/login`);
+    if (req.method === 'POST') {
+      const f = await readBody(req);
+      if (f.action === 'send') {
+        try { await sendCodeMail(s); } catch (e) { delete s.emailCode; console.error(`code mail: ${e.message}`); return redirect(res, `/${BRAND}/verify-email?mail=failed`); }
+        return redirect(res, `/${BRAND}/verify-email`);
+      }
+      const fresh = s.emailCode && Date.now() - s.emailCodeAt < EMAIL_CODE_MS;
+      if (fresh && safeEqual(String(f.code || '').trim(), s.emailCode)) {
+        state.emailCodeAccepts++; saveState();
+        delete s.emailCode;
+        s.stage = afterSignIn(s.user);
+        return redirect(res, s.stage === 'ok' ? landing(s) : `/${BRAND}/${s.stage === 'survey' ? 'survey' : 'change-password'}`);
+      }
+      state.emailCodeRejects++; saveState();
+      return redirect(res, `/${BRAND}/verify-email?error=1`);
+    }
+    const to = ACCOUNTS[s.user].email;
+    const masked = `${to[0]}•••@${to.split('@')[1]}`;
+    const sendForm = `<form method="post" action="/${BRAND}/verify-email"><input type="hidden" name="action" value="send"><button id="send-code" type="submit">Send me the code</button></form>`;
+    const failed = url.searchParams.get('mail') === 'failed' ? '<p class="error" id="mail-failed">The code mail could not be sent. Try again later.</p>' : '';
+    if (!s.emailCode) {
+      return send(res, 200, authPage('Verify it\'s you', `${failed}
+      <p>To finish signing in, we email a 6-digit code to <b>${esc(masked)}</b>.</p>${sendForm}`, 'mfa-email'));
+    }
+    const err = url.searchParams.get('error') ? '<p class="error" id="email-code-error">That code is not valid. Try again.</p>' : '';
+    return send(res, 200, authPage('Verify it\'s you', `${failed}${err}
+      <p>We emailed a 6-digit code to <b>${esc(masked)}</b>. It expires in 10 minutes.</p>
+      <form method="post" action="/${BRAND}/verify-email"><input type="hidden" name="action" value="verify"><label for="email-code">Code from the email</label><input id="email-code" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      <button id="verify-email" type="submit">Verify</button></form>
+      <p>No mail?</p>${sendForm}`, 'mfa-email-code'));
   }
   if (rest === '/verify-phone') {
     if (!s || s.stage !== 'mfa-sms') return redirect(res, `/${BRAND}/login`);
@@ -652,7 +744,7 @@ function adminPage() {
       ${row('Presentation', radios('render', CONTROLS.render, ['Table', 'Cards', 'Accordion (collapsed)', 'Tab loaded by JavaScript']))}
       ${row('Interruptions', INTERRUPTS.map((i) => `<label><input type="checkbox" name="interrupts" value="${i}" ${st.interrupts.includes(i) ? 'checked' : ''} onchange="this.form.submit()"> ${{ 'cookie-banner': 'Cookie banner', 'whats-new-modal': '"What\'s new" pop-up', survey: 'Survey page after sign-in' }[i]}</label>`).join('') + '<input type="hidden" name="interrupts" value="">')}
       ${row('Pagination', `<label><input type="checkbox" name="paginate" value="on" ${st.paginate ? 'checked' : ''} onchange="this.form.submit()"> Split notices across two pages</label><input type="hidden" name="paginate" value="off">`)}
-      ${row('Sign-in MFA', radios('mfa', CONTROLS.mfa, ['None', 'Authenticator app', 'SMS text to a phone']))}
+      ${row('Sign-in MFA', radios('mfa', CONTROLS.mfa, ['None', 'Authenticator app', 'SMS text to a phone', 'Code by email']))}
       ${row('Notices', radios('content', CONTROLS.content, ['Present', 'Removed from the portal']))}
       ${row('Report screen', radios('erp', CONTROLS.erp, ['Baseline', 'Renamed labels', 'Export in a menu', 'Export through a dialog']) + `<label><input type="checkbox" name="erpDecoy" value="on" ${st.erpDecoy ? 'checked' : ''} onchange="this.form.submit()"> Add an "Export layout" button</label><input type="hidden" name="erpDecoy" value="off">`)}
     </table></form>

@@ -10,6 +10,11 @@ declare module 'n8n-rpa-sandbox/testing.js' {
   }
   export const SANDBOX: {
     username: string; password: string; totpSecret: string; bulletins: string[];
+    accounts: {
+      lakeside: { username: string; password: string; totpSecret: string; name: string; dealer: string };
+      harbor: { username: string; password: string; name: string; dealer: string };
+    };
+    codeMail: { from: string; subject: string; to: Record<'summit-ops' | 'lakeside-ops' | 'harbor-ops', string>; page: string };
     erp: {
       header: string; company: string; from: string; to: string; rowsInSeptember1000: number;
       emptyFrom: string; emptyTo: string; idPattern: string; webguiPath: string; fioriPath: string;
@@ -17,6 +22,10 @@ declare module 'n8n-rpa-sandbox/testing.js' {
     };
   };
   export function startPortal(opts?: { sap?: 'light' | 'realistic'; sapLogin?: 'sap' | 'sso' | 'sso2' }): Promise<SandboxPortal>;
+  /** A small SMTP server for the sample site's code mails (PORTAL_SMTP = address). */
+  export function startMailbox(): Promise<{
+    address: string; mails: { from: string; to: string; data: string; at: number }[]; codes(to: string): string[]; close(): Promise<void>;
+  }>;
 }
 declare module 'n8n-rpa-sandbox/server.js' {
   export const server: import('node:http').Server;
