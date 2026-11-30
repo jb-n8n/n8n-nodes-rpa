@@ -80,6 +80,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MAX_LOGGED = 100;
 /** The most writes the import's test run lists for the approver (the rest are counted). */
 export const MAX_FOUND = 50;
+/** The most distinct writes the test run remembers, to count each one once past MAX_FOUND. */
+const MAX_FOUND_KEYS = 2_000;
 /** Request methods come from page script: shown at most this long. */
 const MAX_METHOD = 16;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -717,8 +719,10 @@ async function setup(
       step: currentStep + 1, method: scrub(method).toUpperCase().slice(0, MAX_METHOD), host: cap(scrub(u.host)), path: cap(scrub(maskSessionSegments(u.pathname))),
     };
     const key = `${entry.step}|${entry.method}|${entry.host}|${entry.path}`;
+    // Keys are kept up to MAX_FOUND_KEYS, so a page that posts without end cannot grow the set; past that, a repeat
+    // counts again (the count is then approximate).
     if (loggedFound.has(key)) return;
-    loggedFound.add(key);
+    if (loggedFound.size < MAX_FOUND_KEYS) loggedFound.add(key);
     if (found.length >= MAX_FOUND) { foundMore++; return; }
     found.push(entry);
   };

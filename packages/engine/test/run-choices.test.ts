@@ -145,6 +145,15 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(await posted('/public/api/search')).toBe(1);
   });
 
+  it('a page that posts 60 different requests: 50 listed, 10 counted, none sent (M2)', async () => {
+    const draft: Script = { name: 'many', startUrl: `${portal.url}/public/many-posts`, steps: [open('/public/many-posts'), open('/public/files'), csv] };
+    const r = await adoptDraft({ draft, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
+    if (!r.ok) throw new Error(r.message);
+    expect(r.proposal.evidence.blocked).toHaveLength(50);
+    expect(r.proposal.evidence.blockedMore).toBe(10);
+    expect((await counters()).posts.filter((x) => x.path.startsWith('/public/api/item/'))).toHaveLength(0);
+  });
+
   it('a refused destructive GET is never learned: the import fails as before (H1)', async () => {
     const draft: Script = { name: 'delete', startUrl: `${portal.url}/public/files`, steps: [open('/public/files'), { intent: 'Open the delete page', goto: `${portal.url}/public/orders/delete` }, csv] };
     const r = await adoptDraft({ draft, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });

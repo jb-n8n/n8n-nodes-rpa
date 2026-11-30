@@ -61,7 +61,8 @@ describe('optional groups in the steps (runIf)', () => {
     const r = foundTogether(many, many.slice(0, 5), 3, 7);
     expect(r.found).toHaveLength(50);
     expect(r.found[0].step).toBe(1);
-    expect(r.more).toBe(10 + 7);
+    // The distinct total is at least the first run's 60 + 3: 13 left out.
+    expect(r.more).toBe(13);
   });
 
   it('allowableFound: a write method, an exact unmasked address, not a sign-in or paginate step', () => {

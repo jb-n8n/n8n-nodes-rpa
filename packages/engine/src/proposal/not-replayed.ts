@@ -86,8 +86,8 @@ export function partlyReplayedProposal(script: Script, mask: (s: string) => stri
 }
 
 /**
- * The found writes of two runs together, each once, in step order, at most MAX_BLOCKED: `more` counts what was left
- * out (those past the cap here, and the most either run had left out itself).
+ * The found writes of two runs together, each once, in step order, at most MAX_BLOCKED: `more` estimates how many
+ * distinct ones were left out (the largest of either run's own total and the union's size, less those listed).
  */
 export function foundTogether(
   a: readonly FoundRequest[] = [], b: readonly FoundRequest[] = [], moreA = 0, moreB = 0,
@@ -95,5 +95,8 @@ export function foundTogether(
   const seen = new Map<string, FoundRequest>();
   for (const f of [...a, ...b]) seen.set(`${f.step}|${f.method}|${f.host}|${f.path}`, { step: f.step, method: f.method, host: f.host, path: f.path });
   const all = [...seen.values()].sort((x, y) => x.step - y.step);
-  return { found: all.slice(0, MAX_BLOCKED), more: Math.max(0, all.length - MAX_BLOCKED) + Math.max(moreA, moreB) };
+  // Both runs see mostly the same requests: the distinct total is at least each run's own total and the union's size.
+  const total = Math.max(a.length + moreA, b.length + moreB, all.length);
+  const found = all.slice(0, MAX_BLOCKED);
+  return { found, more: Math.max(0, total - found.length) };
 }

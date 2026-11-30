@@ -308,3 +308,11 @@ test('the late search page starts its post 50 ms after the click', async () => {
   const html = await (await fetch(`${portal.url}/public/search-late`)).text();
   assert.ok(html.includes('setTimeout') && html.includes("fetch('/public/api/search'"));
 });
+
+test('the many-posts page posts 60 different requests as it loads; each is counted', async () => {
+  const html = await (await fetch(`${portal.url}/public/many-posts`)).text();
+  assert.ok(html.includes("k < 60") && html.includes("'/public/api/item/'"));
+  await fetch(`${portal.url}/public/api/item/7`, { method: 'POST' });
+  const counters = await (await fetch(`${portal.url}/public/api/counters`)).json();
+  assert.equal(counters.posts.filter((p) => p.path === '/public/api/item/7').length, 1);
+});

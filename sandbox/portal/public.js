@@ -274,6 +274,16 @@ export async function publicRoute(req, res, url) {
       + ".catch(() => { document.getElementById('results').textContent = 'search failed'; }); }, 50); });";
     return send(res, 200, publicPage('Search', '<h1>Search</h1><button id="go" type="button">Search</button><p id="results"></p>', script));
   }
+  // A page that posts 60 different requests in the background as it loads (the test run lists 50 and counts the rest).
+  if (p === '/public/many-posts') {
+    const script = "for (let k = 0; k < 60; k++) fetch('/public/api/item/' + k, { method: 'POST' }).catch(() => {});";
+    return send(res, 200, publicPage('Many posts', '<h1>Many posts</h1>', script));
+  }
+  if (p.startsWith('/public/api/item/') && req.method === 'POST') {
+    for await (const _chunk of req) { /* drain */ }
+    publicCounters.posts.push({ path: p, name: '' });
+    return json(res, 200, { ok: true });
+  }
   if (p === '/public/api/search' && req.method === 'POST') {
     for await (const _chunk of req) { /* drain */ }
     publicCounters.posts.push({ path: p, name: '' });
