@@ -373,7 +373,7 @@ describe('the steps reference', () => {
       'an ordinary `click` step with `when`', '"next": { "role": "button", "name": "Next" }', '`"source": "workflow"`', '**Execute Workflow Trigger**', '`{ requestedAt, account }`', 'RPA: 6 One-time code',
       'exactly one item whose `code` is 6 to 10 digits', 'Publish that workflow first', '"Workflow is not active and cannot be executed"', 'turn off saving successful executions',
       '`password_change_failed`', '`passwordChanged: true`']) expect(flat('## Sign-in'), text).toContain(text);
-    for (const text of ['`packages/engine/schema/steps.schema.json`', 'draft-07', '`json.schemas`', '`$schema` key', 'refuses keys it does not know', 'seven rules', 'compiles',
+    for (const text of ['`packages/engine/schema/steps.schema.json`', 'draft-07', '`json.schemas`', '`$schema` key', 'refuses keys it does not know', 'eight rules', 'compiles',
       '`detect.require`', 'absolute `goto`', 'parses as a URL', 'stricter than Run Steps', '`http:host`', 'UTF-16', '`{{$...}}`',
       'no `when` tests a variable that a secret `fill` types']) expect(flat('## Step schema'), text).toContain(text);
     expect(doc.steps).toContain('missing input "<name>"');

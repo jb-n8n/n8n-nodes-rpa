@@ -122,7 +122,7 @@ describe('template 5 after the upgrade from 0.1.0', () => {
     const head = reviewHead({ $: nodesRan(reviewed) });
     expect(head).toBe('<p><b>feed: unchanged from the approved version 3.</b></p><p>These steps do not sign in, and are signed for the Site Login named "<b>RPA Site Login account</b>" all the same. The workflow that runs the bot must use this Site Login.</p>');
     const fields = reviewFields({ $: nodesRan(reviewed) });
-    expect(fields.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'decision_0']);
+    expect(fields.map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'decision_0']);
     expect(JSON.stringify(jsonFormFields(String(byName(t, 'Review and approve').parameters.jsonOutput), { $: nodesRan(reviewed) }))).not.toMatch(/does not fit|stored version|⚠/);
 
     // The same check refuses what does not fit: the 0.1.0 row with its steps edited in the table, or a bot 0.1.0 signed
