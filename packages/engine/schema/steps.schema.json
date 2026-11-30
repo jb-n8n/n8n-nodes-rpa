@@ -1,17 +1,18 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "n8n-nodes-rpa step document",
-  "description": "Steps for the RPA node's Run Steps operation: a document { name?, version?, startUrl?, interrupts?, steps } or a bare array of steps. Hand-written to mirror the engine's parseScript; parseScript also checks that regular expressions compile, that detect.require names one of the checks, and that without a startUrl the first step is an absolute goto (or the node's Start URL is set).",
+  "description": "Steps for the RPA node's Run Steps operation: a browser document { name?, version?, startUrl?, interrupts?, steps }, a bare array of browser steps, or a desktop step set { surface: \"desktop\", name?, version?, app, steps }. Hand-written to mirror the engine's parseScript and parseDesktopScript; they also check that regular expressions compile, that detect.require names one of the checks, and that without a startUrl the first step is an absolute goto (or the node's Start URL is set). `npx n8n-nodes-rpa steps check <file>` runs those checks.",
   "oneOf": [
     { "$ref": "#/definitions/document" },
-    { "$ref": "#/definitions/steps" }
+    { "$ref": "#/definitions/steps" },
+    { "$ref": "#/definitions/desktopDocument" }
   ],
   "definitions": {
     "document": {
       "type": "object",
       "required": ["steps"],
       "properties": {
-        "surface": { "const": "browser", "description": "What the steps drive. Absent or \"browser\" here; desktop step sets (\"desktop\") are a different document this schema does not cover." },
+        "surface": { "const": "browser", "description": "What the steps drive. Absent or \"browser\" here; a desktop step set says \"desktop\" (desktopDocument)." },
         "name": { "type": "string", "minLength": 1, "description": "The step list's name. Signed steps carry it, and the Data Tables are keyed by it." },
         "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "The version of these steps. Sign Steps signs it; Run Steps checks it as Expected Version." },
         "startUrl": { "type": "string", "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://", "description": "An absolute http(s) URL where the run starts. Without it, the first step's absolute goto, else the node's Start URL." },
@@ -670,6 +671,256 @@
       "properties": {
         "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "runIf": true, "allow": true,
         "hover": { "$ref": "#/definitions/locator", "description": "Moves the mouse over one element, for a menu that opens on hover." }
+      },
+      "additionalProperties": false
+    },
+    "desktopDocument": {
+      "type": "object",
+      "description": "A desktop step set: steps the RPA Desktop Runner runs in one Windows app.",
+      "required": ["surface", "app", "steps"],
+      "properties": {
+        "surface": { "const": "desktop" },
+        "name": { "type": "string", "minLength": 1, "description": "The step list's name. Signed steps carry it, and the Data Tables are keyed by it." },
+        "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "app": {
+          "type": "object",
+          "description": "The app the runner starts.",
+          "required": ["exe"],
+          "properties": {
+            "exe": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[^\\r\\n]+$", "not": { "type": "string", "pattern": "\\{\\{" }, "description": "A file name or path, without templates." },
+            "args": { "type": "array", "maxItems": 50, "items": { "type": "string", "maxLength": 1000, "not": { "type": "string", "pattern": "\\{\\{" } } }
+          },
+          "additionalProperties": false
+        },
+        "interrupts": { "type": "array", "maxItems": 0, "description": "Not supported in a desktop step set yet: empty, or left out." },
+        "steps": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "$ref": "#/definitions/desktopStep" } }
+      },
+      "additionalProperties": false
+    },
+    "uiaText": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\r\\n]+$" },
+    "uiaFixedText": { "allOf": [{ "$ref": "#/definitions/uiaText" }, { "not": { "$ref": "#/definitions/varTemplate" } }], "description": "Matched as written: never {{var.name}}." },
+    "uiaWindow": {
+      "type": "object",
+      "description": "The top-level window: at least one of exe, title, titlePattern, automationId or className. Never {{var.name}}.",
+      "minProperties": 1,
+      "properties": {
+        "exe": { "$ref": "#/definitions/uiaFixedText" },
+        "title": { "$ref": "#/definitions/uiaFixedText" },
+        "titlePattern": { "allOf": [{ "$ref": "#/definitions/regex" }, { "not": { "$ref": "#/definitions/varTemplate" } }] },
+        "automationId": { "$ref": "#/definitions/uiaFixedText" },
+        "className": { "$ref": "#/definitions/uiaFixedText" }
+      },
+      "additionalProperties": false
+    },
+    "uiaCondition": {
+      "type": "object",
+      "description": "One element on the way down from the window: at least one of controlType, automationId, name or className, and an index among the matches.",
+      "anyOf": [{ "required": ["controlType"] }, { "required": ["automationId"] }, { "required": ["name"] }, { "required": ["className"] }],
+      "properties": {
+        "controlType": { "$ref": "#/definitions/uiaFixedText" },
+        "automationId": { "$ref": "#/definitions/uiaFixedText" },
+        "name": { "$ref": "#/definitions/uiaText", "description": "May hold {{var.name}}, rendered each run (not on a step with write: true)." },
+        "className": { "$ref": "#/definitions/uiaFixedText" },
+        "index": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      },
+      "additionalProperties": false
+    },
+    "uiaTarget": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "window": { "$ref": "#/definitions/uiaWindow" },
+        "path": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/definitions/uiaCondition" } }
+      },
+      "additionalProperties": false
+    },
+    "desktopLocator": {
+      "type": "object",
+      "description": "An element of the app by UI Automation (uia), with up to 5 fallbacks.",
+      "required": ["uia"],
+      "properties": {
+        "uia": { "$ref": "#/definitions/uiaTarget" },
+        "fallbacks": { "type": "array", "maxItems": 5, "items": { "$ref": "#/definitions/desktopLocatorInner" } }
+      },
+      "additionalProperties": false
+    },
+    "desktopLocatorInner": {
+      "type": "object",
+      "required": ["uia"],
+      "properties": { "uia": { "$ref": "#/definitions/uiaTarget" } },
+      "additionalProperties": false
+    },
+    "desktopFileCheck": {
+      "type": "object",
+      "properties": {
+        "name": { "$ref": "#/definitions/regex" },
+        "minBytes": { "type": "integer", "minimum": 1, "maximum": 209715200 },
+        "columns": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "minLength": 1, "maxLength": 200 } },
+        "minRows": { "type": "integer", "minimum": 0, "maximum": 1000000000 }
+      },
+      "additionalProperties": false
+    },
+    "desktopStep": {
+      "type": "object",
+      "description": "One desktop step: an intent and exactly one verb.",
+      "required": ["intent"],
+      "properties": {
+        "intent": { "type": "string", "minLength": 1, "maxLength": 200, "description": "What the step does, in plain words (logs and errors)." },
+        "optional": { "type": "boolean" },
+        "when": {
+          "type": "object",
+          "description": "Run the step only when this element is visible, else skip it.",
+          "required": ["visible"],
+          "properties": { "visible": { "$ref": "#/definitions/desktopLocator" } },
+          "additionalProperties": false
+        },
+        "expect": { "type": "object", "properties": { "visible": { "$ref": "#/definitions/desktopLocator" } }, "additionalProperties": false },
+        "checkpoint": { "type": "boolean" },
+        "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000 },
+        "write": { "type": "boolean", "description": "The step changes something in the app (click, doubleClick, fill, select, check and key only). An import removes it: the approver decides." }
+      },
+      "oneOf": [
+        { "$ref": "#/definitions/desktop-verb-click" },
+        { "$ref": "#/definitions/desktop-verb-doubleClick" },
+        { "$ref": "#/definitions/desktop-verb-fill" },
+        { "$ref": "#/definitions/desktop-verb-select" },
+        { "$ref": "#/definitions/desktop-verb-check" },
+        { "$ref": "#/definitions/desktop-verb-waitFor" },
+        { "$ref": "#/definitions/desktop-verb-read" },
+        { "$ref": "#/definitions/desktop-verb-key" },
+        { "$ref": "#/definitions/desktop-verb-expectFile" }
+      ]
+    },
+    "desktop-verb-click": {
+      "type": "object",
+      "required": ["click"],
+      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "click": { "$ref": "#/definitions/desktopLocator" } },
+      "additionalProperties": false
+    },
+    "desktop-verb-doubleClick": {
+      "type": "object",
+      "required": ["doubleClick"],
+      "properties": { "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true, "doubleClick": { "$ref": "#/definitions/desktopLocator" } },
+      "additionalProperties": false
+    },
+    "desktop-verb-fill": {
+      "type": "object",
+      "required": ["fill"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true,
+        "fill": {
+          "type": "object",
+          "required": ["field", "value"],
+          "properties": {
+            "field": { "$ref": "#/definitions/desktopLocator" },
+            "value": { "type": "string", "description": "The text to type; may hold {{var.name}} and {{$exportDir}} (the runner's export folder). Into a password field: exactly one {{var.name}}." }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-select": {
+      "type": "object",
+      "required": ["select"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true,
+        "select": {
+          "type": "object",
+          "required": ["field", "option"],
+          "properties": { "field": { "$ref": "#/definitions/desktopLocator" }, "option": { "type": "string", "minLength": 1 } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-check": {
+      "type": "object",
+      "required": ["check"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true,
+        "check": {
+          "type": "object",
+          "required": ["field"],
+          "properties": { "field": { "$ref": "#/definitions/desktopLocator" }, "checked": { "type": "boolean" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-waitFor": {
+      "type": "object",
+      "required": ["waitFor"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": { "const": false },
+        "waitFor": {
+          "type": "object",
+          "required": ["target"],
+          "properties": { "target": { "$ref": "#/definitions/desktopLocator" }, "state": { "enum": ["visible", "hidden"] } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-read": {
+      "type": "object",
+      "required": ["read"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": { "const": false },
+        "read": {
+          "type": "object",
+          "description": "Reads an element's text (target) or the clipboard (clipboard: true) into the run outputs under as.",
+          "required": ["as"],
+          "properties": {
+            "target": { "$ref": "#/definitions/desktopLocator" },
+            "clipboard": { "const": true },
+            "as": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "description": "The name of the text in the run outputs; one name per read." }
+          },
+          "oneOf": [{ "required": ["target"] }, { "required": ["clipboard"] }],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-key": {
+      "type": "object",
+      "required": ["key"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": true,
+        "key": {
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^(Ctrl\\+)?(Alt\\+)?(Shift\\+)?(Enter|Tab|Escape|Space|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|F[1-9]|F1[0-9]|F2[0-4]|[A-Z0-9])$",
+              "not": { "type": "string", "pattern": "^(Ctrl\\+(Alt\\+)?(Shift\\+)?Escape|(Ctrl\\+)?Alt\\+(Shift\\+)?(Tab|Escape))$" },
+              "description": "One key chord: modifiers in the order Ctrl, Alt, Shift, then the key (Enter, Ctrl+S, F5). Never a chord for the Windows shell (Alt+Tab, Ctrl+Escape)."
+            },
+            "target": { "$ref": "#/definitions/desktopLocator" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-expectFile": {
+      "type": "object",
+      "required": ["expectFile"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": { "const": false },
+        "expectFile": {
+          "type": "object",
+          "description": "A file the app saved in the export folder, sent back with the run.",
+          "required": ["pattern"],
+          "properties": {
+            "pattern": { "$ref": "#/definitions/regex" },
+            "check": { "$ref": "#/definitions/desktopFileCheck" },
+            "maxBytes": { "type": "integer", "minimum": 1, "maximum": 37748736 },
+            "mime": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     }

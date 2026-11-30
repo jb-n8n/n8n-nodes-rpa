@@ -102,6 +102,43 @@ export const USAGE = [
   '  RPA_BROWSER_TOKEN      the browser service token, with --browser-url.',
 ].join('\n');
 
+/** The other commands' usage (setup's is USAGE above). None of them reaches n8n. */
+export const STEPS_CHECK_USAGE = [
+  'Usage: npx n8n-nodes-rpa steps check <file> [--start-url <url>] [--json]',
+  '',
+  'Checks a step document (such as bot.steps.json, browser or desktop) offline, as Import steps reads it: every problem',
+  'with its step, field and level (an error stops the import; a warning is something the import changes), and how far a',
+  'try runs the steps (it stops before the first step that submits a form, downloads through a form, types a secret or',
+  'may set a new password). The file is only read: nothing is sent anywhere.',
+  '',
+  '  --start-url <url>      the address the run starts at when the document has no startUrl and does not begin with a goto',
+  '                         to an absolute address, as Import steps is given one.',
+  '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
+  '',
+  'Exit codes: 0 no errors (warnings may be listed), 1 usage, 2 errors in the document, or a file it cannot read.',
+].join('\n');
+export const GUIDE_USAGE = ['Usage: npx n8n-nodes-rpa guide [--json]', '', 'Prints the guide for coding agents that build RPA bots.'].join('\n');
+export const HELP_USAGE = ['Usage: npx n8n-nodes-rpa help [<command>] [--json]', '', 'Lists the commands, or prints the usage of one.'].join('\n');
+
+/** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
+export const COMMANDS = [
+  { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
+  { name: 'steps check', summary: 'checks a step document offline: every problem with its step, and how far a try runs it.', help: STEPS_CHECK_USAGE },
+  { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots.', help: GUIDE_USAGE },
+  { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
+] as const;
+
+export const CLI_USAGE = [
+  'Usage: npx n8n-nodes-rpa <command> [options]',
+  '',
+  'Commands:',
+  ...COMMANDS.map((c) => `  ${c.name.padEnd(21)}  ${c.summary}`),
+  '',
+  'With --json (every command but setup) it prints one JSON object: {"ok": true, "command": "<name>", "data": {...}}, or',
+  '{"ok": false, "command": "<name>", "error": {"code", "message", "fix", "decidedBy": "agent" | "person"}}; a fix decided',
+  'by a person is one to ask them for. Exit codes: 0 ok, 1 usage, 2 problems in the input.',
+].join('\n');
+
 export interface Options {
   url: string;
   approver?: string;

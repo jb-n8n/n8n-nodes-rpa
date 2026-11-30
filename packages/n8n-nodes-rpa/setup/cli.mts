@@ -1,0 +1,63 @@
+// The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `guide` and `help`. Only setup
+// reaches n8n; the others work offline. With --json every command but setup prints one envelope (Envelope) and exits
+// with its code (EXIT). What a person typed is never echoed: a secret may have been typed in the wrong place.
+import { parseArgs } from 'node:util';
+import { stepsCheck } from './check.mjs';
+import { respond, usageError, type Outcome } from './envelope.mjs';
+import { CLI_USAGE, COMMANDS, GUIDE_USAGE, HELP_USAGE } from './options.mjs';
+
+export { EXIT, respond, type Envelope, type EnvelopeError } from './envelope.mjs';
+
+/** Reads a command's own flags: only --json (and --help) where a command takes none. */
+function onlyJson(command: string, argv: string[], usage: string): { help: boolean; positionals: string[] } | Outcome {
+  try {
+    const { values, positionals } = parseArgs({ args: argv, options: { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } }, strict: true, allowPositionals: true });
+    return { help: values.help === true, positionals };
+  } catch {
+    return usageError(command, 'Unknown option.', usage);
+  }
+}
+
+function help(argv: string[]): Outcome {
+  const read = onlyJson('help', argv, HELP_USAGE);
+  if ('env' in read) return read;
+  const names = read.positionals.join(' ');
+  const commands = COMMANDS.map((c) => ({ name: c.name, summary: c.summary, usage: c.help.split('\n')[0].replace(/^Usage: /, '') }));
+  if (!names) return { env: { ok: true, command: 'help', data: { commands } }, text: CLI_USAGE };
+  // `help steps` is `help steps check`: the only steps command.
+  const one = COMMANDS.find((c) => c.name === names || c.name.split(' ')[0] === names);
+  if (!one) return usageError('help', 'Unknown command.');
+  return { env: { ok: true, command: 'help', data: { commands: commands.filter((c) => c.name === one.name) } }, text: one.help };
+}
+
+function guide(argv: string[]): Outcome {
+  const read = onlyJson('guide', argv, GUIDE_USAGE);
+  if ('env' in read) return read;
+  if (read.help) return { env: { ok: true, command: 'guide', data: { usage: GUIDE_USAGE } }, text: GUIDE_USAGE };
+  if (read.positionals.length) return usageError('guide', 'guide takes no arguments.', GUIDE_USAGE);
+  const text = 'The agent guide arrives in a later version of n8n-nodes-rpa.';
+  return { env: { ok: true, command: 'guide', data: { text } }, text };
+}
+
+const HELP_FLAGS = new Set(['help', '--help', '-h']);
+
+/**
+ * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
+ * (setup.mts passes it in): it takes the whole line, as before the subcommands, and prints as it always has. Flags before
+ * `setup` still reach it (`--verbose setup`).
+ */
+export async function runCli(argv: string[], commands: { setup?: (argv: string[]) => Promise<number> } = {}): Promise<number> {
+  const json = argv.includes('--json');
+  const [first, second] = argv;
+  if (first === 'setup' || (first?.startsWith('-') && !HELP_FLAGS.has(first) && argv.includes('setup'))) {
+    if (!commands.setup) throw new Error('runCli: no setup command was given');
+    return commands.setup(argv);
+  }
+  let outcome: Outcome;
+  if (first === undefined) outcome = usageError('unknown', 'Say what to do: give one of the commands below.');
+  else if (HELP_FLAGS.has(first)) outcome = help(argv.slice(1));
+  else if (first === 'steps') outcome = second === 'check' ? stepsCheck(argv.slice(2)) : usageError('steps', 'Unknown command: the steps command is steps check.');
+  else if (first === 'guide') outcome = guide(argv.slice(1));
+  else outcome = usageError('unknown', 'Unknown command.');
+  return respond(outcome.env, json, outcome.text);
+}

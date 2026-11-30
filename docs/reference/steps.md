@@ -487,8 +487,8 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 
 ## Step schema
 
-`packages/engine/schema/steps.schema.json` is a JSON Schema (draft-07) of the browser step document, for autocomplete
-and checks in an editor. The published package carries a copy at `dist/schema/steps.schema.json`
+`packages/engine/schema/steps.schema.json` is a JSON Schema (draft-07) of the step document, browser and desktop, for
+autocomplete and checks in an editor. The published package carries a copy at `dist/schema/steps.schema.json`
 (https://unpkg.com/n8n-nodes-rpa/dist/schema/steps.schema.json). Map it in the editor settings, not with a `$schema`
 key, because Run Steps refuses keys it does not know. In VS Code, `json.schemas` in `.vscode/settings.json`:
 
@@ -501,5 +501,6 @@ that `detect.require` names one of the checks, that a document without `startUrl
 `startUrl` parses as a URL (and the schema is stricter than Run Steps in one case: it refuses `http:host` without the
 two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` template, that no `when` tests a
 variable that a secret `fill` types or that `signIn.changePassword` sets, and the rules of optional groups across steps
-(one group per variable, steps that follow one another, no check before a later write). A desktop step set does not validate against
-it.
+(one group per variable, steps that follow one another, no check before a later write). For a desktop step set, two
+more: that no two `read` steps share an `as`, and that a step with `write: true` holds no `{{var.name}}` in its
+locators. `npx n8n-nodes-rpa steps check <file>` runs every check offline, as Import steps reads the document.

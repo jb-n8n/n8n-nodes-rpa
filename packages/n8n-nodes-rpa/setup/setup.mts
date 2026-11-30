@@ -45,6 +45,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CREDENTIALS, parseConnectionLine } from '../nodes/Playwright/config.js';
+import { runCli } from './cli.mjs';
 import { ask, askHidden, detail, interactive, redact, redactor, replayDetails, reveal, say, Stop, verbose, warn } from './io.mjs';
 import {
   browserCredentialData, clean, type Client, createClient, isLoopback, MIN_BROWSER_TOKEN_LENGTH, parseBrowserUrl, parseN8nUrl,
@@ -1071,12 +1072,13 @@ function onSignals() {
   }
 }
 
-async function main(): Promise<number> {
+/** `npx n8n-nodes-rpa setup ...`: the whole command line (cli.mts routes it here), read as it always was. */
+async function setupCommand(argv: string[]): Promise<number> {
   process.title = 'n8n-nodes-rpa setup';
   onSignals();
   let options;
   try {
-    options = readOptions(process.argv.slice(2));
+    options = readOptions(argv);
     if (options === 'help') {
       say(USAGE);
       return 0;
@@ -1099,6 +1101,6 @@ async function main(): Promise<number> {
   }
 }
 
-main().then((code) => {
+runCli(process.argv.slice(2), { setup: setupCommand }).then((code) => {
   process.exitCode = code;
 });

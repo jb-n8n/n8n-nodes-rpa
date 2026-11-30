@@ -1,7 +1,8 @@
-// Bundles `npx n8n-nodes-rpa setup` (setup/setup.mts, with the setup/*.mts modules it imports, setup/n8n-api.mjs and
-// the node's Connection Line parser) into one file, dist/setup.mjs: the package's bin. Node built-ins stay imports;
-// nothing else is left outside. Every npm package the bundle takes in must be named, with its version and its licence
-// text, in the package's THIRD-PARTY-NOTICES.md, which npm ships beside dist/: otherwise the build stops.
+// Bundles `npx n8n-nodes-rpa` (setup/setup.mts, with the setup/*.mts modules it imports, setup/n8n-api.mjs, the node's
+// Connection Line parser and the engine's step parser for `steps check`) into one file, dist/setup.mjs: the package's
+// bin. Node built-ins stay imports; nothing else is left outside. Every npm package the bundle takes in must be named,
+// with its version and its licence text, in the package's THIRD-PARTY-NOTICES.md, which npm ships beside dist/:
+// otherwise the build stops.
 import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -10,9 +11,22 @@ import { build } from 'vite';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const builtins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
+// The command works without a browser: the engine's step parser comes in from its own files (setup/check.mts), and
+// nothing may reach Playwright (the engine's index does).
+const PLAYWRIGHT = /^(playwright|playwright-core|@playwright\/[^/]+)(\/|$)/;
+const playwrightRefused = (what) => new Error(`dist/setup.mjs reaches Playwright (${what}): import the engine's modules that do not, never its index.`);
+const noPlaywright = {
+  name: 'no-playwright',
+  enforce: 'pre',
+  resolveId(source, importer) {
+    if (PLAYWRIGHT.test(source)) throw playwrightRefused(`${source}, from ${importer}`);
+    return null;
+  },
+};
 const result = await build({
   root,
   configFile: false,
+  plugins: [noPlaywright],
   logLevel: 'warn',
   build: {
     ssr: join(root, 'setup', 'setup.mts'),
@@ -42,6 +56,8 @@ for (const output of Array.isArray(result) ? result : [result]) {
     }
   }
 }
+const playwright = [...bundled.keys()].filter((folder) => /\/node_modules\/(playwright|playwright-core|@playwright\/[^/]+)$/.test(folder));
+if (playwright.length) throw playwrightRefused(playwright.join(', '));
 const notices = readFileSync(join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8');
 const missing = [];
 for (const folder of bundled.keys()) {

@@ -59,7 +59,7 @@ function allSampleDocuments(): { at: string; doc: unknown }[] {
   const dir = new URL('docs/samples/', ROOT);
   return readdirSync(dir).filter((f) => f.endsWith('.steps.json')).map((f) => ({ at: `docs/samples/${f}`, doc: JSON.parse(readFileSync(new URL(f, dir), 'utf8')) as unknown }));
 }
-/** The browser samples: the step schema covers browser steps; desktop samples are checked by parseDesktopScript below. */
+/** The browser samples, checked here with parseScript; steps-check.test.ts checks every sample, desktop ones too, against the schema. */
 const sampleDocuments = () => allSampleDocuments().filter((d) => !isDesktopDocument(d.doc));
 
 /** The UiPath fixture project, zipped as Studio exports it. */

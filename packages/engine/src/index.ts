@@ -68,6 +68,9 @@ export * from './desktop/protocol.js';
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
 export * from './proposal/choices.js';
 export { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, MAX_ALLOW_PER_STEP, optionalGroups } from './steps/parse.js';
+// `steps check` (the setup command bundles these from their files) and how far a try runs the steps.
+export { checkDocument, type DocumentCheck, type Problem } from './steps/check.js';
+export { tryableUpTo, type NotTried, type Tryable } from './steps/tryable.js';
 // Desktop drafts (UiPath desktop imports): their review, the owner's write declarations at approval, and signing.
 export {
   declareWrites, describeDesktopStep, DESKTOP_CHANGES_MISMATCH, DESKTOP_EVIDENCE_INVALID, DESKTOP_FLAGS_INCOMPLETE, DESKTOP_NEEDS_FIRST_VERSION, DESKTOP_PROOF_INVALID, DESKTOP_REPAIR_VERSION, DESKTOP_WRITES_PRESET, desktopProofProblem, desktopProposal, desktopSafetyFlags,

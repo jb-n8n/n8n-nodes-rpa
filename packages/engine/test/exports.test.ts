@@ -30,7 +30,7 @@ const EXPORTS = [
   'ScriptShapeError', 'SignInPolicyError', 'UNVERIFIED_COUNT_FLAG', 'USE_CASE_WORDS', 'VALUE_NOT_TAKEN', 'WENT_IN_CIRCLES',
   'WORKFLOW_CODE', 'WRITE_STEPS_INVALID', 'absoluteHttpUrl', 'adoptDraft', 'agentSystemPrompt', 'allowableFound', 'applyChoices',
   'binaryName', 'build', 'buildProposal', 'candidatesFor', 'candidatesOf', 'canonicalize', 'changeListMatches',
-  'checkDesktopTrust', 'checkFile', 'checkRequest', 'checkTrust', 'clampBudget', 'classifyFailure', 'codeWorkflowFailed',
+  'checkDesktopTrust', 'checkDocument', 'checkFile', 'checkRequest', 'checkTrust', 'clampBudget', 'classifyFailure', 'codeWorkflowFailed',
   'compileProposal', 'connectRunner', 'costSentence', 'countingModel', 'createAddressGuard', 'createMasker', 'currentIdentity',
   'declareWrites', 'defaultResolveHost', 'describeCheck', 'describeDesktopStep', 'describeInterrupt', 'describeLocator',
   'describeStep', 'desktopBinding', 'desktopProofProblem', 'desktopProposal', 'desktopSafetyFlags', 'desktopVerbOf',
@@ -50,7 +50,7 @@ const EXPORTS = [
   'runDesktopTask', 'runSteps', 'runTask', 'runnerAddress', 'runnerConnected', 'runnerError', 'sanitizeFileName',
   'screenshotMasks', 'scriptHash', 'scrubTrace', 'settle', 'shownFailure', 'shownUrl', 'signDesktopSteps', 'signScript',
   'signSteps', 'snapshot', 'sniffMime', 'startHostOf', 'statedIdPattern', 'stepChanges', 'stopTrace', 'stripShownPrefix',
-  'substituteVars', 'toErrorCode', 'toModelMessage', 'totp', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf',
+  'substituteVars', 'toErrorCode', 'toModelMessage', 'totp', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf',
   'verifyRows', 'verifyScript', 'violationMessage', 'wantTrace', 'withoutLearning',
 ];
 
