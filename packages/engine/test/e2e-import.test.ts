@@ -295,7 +295,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(String(lane.rows[0].Date)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   }, 120_000);
 
-  it('adoption never writes: a declared form post is refused before the browser, a click that posts is blocked', async () => {
+  it('adoption never writes: a declared form post is refused before the browser, a click that posts is blocked and listed for approval', async () => {
     const policy = policyFor(portal);
     const reportDraft = (download: Record<string, unknown>): Script => ({
       name: 'report-export', version: 1, startUrl: `${portal.url}/acme/login`,
@@ -309,13 +309,15 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(declared).toMatchObject({ ok: false, code: 'policy_violation', message: IMPORT_REFUSES_WRITES });
     leakFree(declared);
     // The same export as a plain download: its button posts the report form, which the no-write policy blocks, even
-    // though the portal policy lists that submission.
+    // though the portal policy lists that submission. The test run never sends it: it records it and the steps go to
+    // approval partly replayed, where the approver may allow it (NC2 B).
     const posted = await adopt(reportDraft({}), { policy });
-    expect(posted).toMatchObject({ ok: false, code: 'policy_violation' });
-    expect(posted).not.toHaveProperty('proposal');
-    expect(posted.ok ? [] : posted.violations.map((v) => v.url)).toContainEqual(expect.stringContaining('/acme/reports/export'));
-    // The refusal names the request and where it can be let through.
-    expect(posted.ok ? '' : posted.message).toContain(`a blocked request was attempted during the run: POST ${portal.host}/acme/reports/export. If it only reads data, list it in the RPA Site Login under Requests That Only Read`);
+    if (!posted.ok) throw new Error(posted.message);
+    expect(posted.proposal.evidence).toEqual({
+      count: 0, total: null, diff: { missing: [], extra: [] }, stoppedAt: 3,
+      blocked: [{ step: 3, method: 'POST', host: portal.host, path: '/acme/reports/export' }],
+    });
+    expect(portal.state().exportPosts ?? 0).toBe(0);
     leakFree(posted);
   }, 120_000);
 });
