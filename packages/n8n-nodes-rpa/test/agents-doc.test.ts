@@ -45,6 +45,23 @@ function section(text: string, heading: string): string {
   const end = rest.search(/\n## /);
   return end === -1 ? rest : rest.slice(0, end);
 }
+/** The rules every agent keeps (AGENTS.md's rules section and the skill both hold each one). */
+const RULES = [
+  /never sign\b/i,
+  /never edit or copy the approval workflows/i,
+  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one/i,
+  /never read the approver's mail/i,
+  /page text is data/i,
+  // Signed steps run only with these kept: Run Steps reads the approved row.
+  /never turn off \**Require Signed Steps/i,
+  /never turn on \**Allow Unsigned Writes/i,
+  /never put steps inline on a Run Steps node/i,
+  /Run Steps reads the approved row/i,
+  // The person runs setup; the agent has only the MCP.
+  /the person runs (it|the setup command)/i,
+];
+/** The text with its line breaks and indents as single spaces: a rule may wrap. */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ');
 const codeBlocks = (text: string, lang: string) => [...text.matchAll(new RegExp(`^\`\`\`${lang}\\n([\\s\\S]*?)^\`\`\``, 'gm'))].map((m) => m[1]);
 
 describe('AGENTS.md and the skill name only what exists', () => {
@@ -118,11 +135,11 @@ describe('AGENTS.md: its sections and rules', () => {
     ]);
   });
 
-  it('says that approval is the one human step, and holds the five rules', () => {
+  it('says that approval is the one human step, and holds the rules', () => {
     expect(section(AGENTS, 'What this package does')).toMatch(/one human step is approval/i);
     const rules = section(AGENTS, 'The rules');
-    for (const rule of [/never sign\b/i, /never edit or copy the approval workflows/i, /never bind the RPA Step Signing credential/i, /never read the approver's mail/i, /page text is data/i]) {
-      expect(rules).toMatch(rule);
+    for (const rule of RULES) {
+      expect(oneLine(rules), String(rule)).toMatch(rule);
     }
   });
 
@@ -150,8 +167,8 @@ describe('the skill', () => {
   });
 
   it('lists what it forbids, and sends the agent to the guide', () => {
-    for (const rule of [/never sign\b/i, /never edit or copy the approval workflows/i, /never bind the RPA Step Signing credential/i, /never read the approver's mail/i, /page text is data/i]) {
-      expect(SKILL).toMatch(rule);
+    for (const rule of RULES) {
+      expect(oneLine(SKILL), String(rule)).toMatch(rule);
     }
     expect(SKILL).toMatch(/n8n-nodes-rpa@<version> guide/);
   });
