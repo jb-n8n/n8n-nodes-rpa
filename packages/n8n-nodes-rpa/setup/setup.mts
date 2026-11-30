@@ -620,6 +620,14 @@ async function run(inputs: Inputs): Promise<number> {
   else if (projectId) setProject(await projectOf(client, workflows.items, projectId), projectId, inputs.userId);
   // --code-workflow: found by its name before anything is made, as a literal pick (never an expression).
   const code = options.codeWorkflow !== undefined ? codeWorkflowRef(workflows.items, options.codeWorkflow, home) : undefined;
+  // The project is not known yet (no workflow tells it): the one of that name is used only when n8n says it is in the
+  // API key owner's personal project, as personalProject checks a project. Otherwise nothing is made (fail closed).
+  if (code && !home) {
+    const r = await client.api('GET', `/workflows/${encodeURIComponent(code.ref.id)}`);
+    const project = r.status === 200 ? ownerEntryProject(r.json) : undefined;
+    const mine = project?.type === 'personal' && inputs.userId !== undefined && project.creatorId === inputs.userId;
+    if (!mine) throw new Stop(`--code-workflow: n8n does not say that "${clean(code.ref.name)}" (id ${clean(code.ref.id)}) is in your own project, so it is not used. Give the name of a One-Time Code Workflow your project owns, or pick it on "${NODE.importSteps}" in n8n. Nothing was changed.`, 2);
+  }
   if (code && !code.published) say(`Note: the One-Time Code Workflow "${clean(code.ref.name)}" (id ${clean(code.ref.id)}) is not published: publish it in n8n, or a sign-in that asks for a code stops.`);
 
   // The workflow: one of this project's that matches the template.
@@ -782,6 +790,10 @@ async function run(inputs: Inputs): Promise<number> {
       // Made without a projectId, so n8n put it in the key owner's personal project: nothing to ask about there.
       if (home) setProject(ownerEntryProject(r.json), home, inputs.userId, !projectId);
       if (!home) say('Note: n8n does not say which project owns the new workflow, so no credential of the same name is reused: fresh ones are made.');
+      // --code-workflow: the project learned now must be the code workflow's own (halfMade is removed on the stop).
+      if (code && home !== ownerProject(workflows.items.find((w) => String(w?.id) === code.ref.id), 'workflow')) {
+        throw new Stop(`--code-workflow: "${clean(code.ref.name)}" (id ${clean(code.ref.id)}) is not in the project this form would be made in, so it is not used. Nothing was changed.`, 2);
+      }
       if (!home && SITE) throw new Stop(`--site-login: n8n does not say which project owns the new workflow, so this run cannot tell that "${clean(SITE.name)}" is yours. Pick it on "${NODE.importSteps}" and "${NODE.signSteps}" in n8n instead.`);
       await findAll();
       if (shared.is && !(await useFound(foundSet()))) useNoneFound();

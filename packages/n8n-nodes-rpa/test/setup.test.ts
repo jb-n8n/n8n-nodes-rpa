@@ -892,6 +892,25 @@ describe('npx n8n-nodes-rpa setup', () => {
           expect(r.out).toContain(`--code-workflow: ${said}`);
           expect(fake.posts()).toEqual([]);
         }
+        // M1: the project not known yet (no workflow in the owner's own project tells it): one in another person's project,
+        // or one n8n does not say the owner of, is never picked, and nothing is made.
+        for (const [opts, why] of [
+          [{ workflows: [{ ...CODE_WF, projectId: 'P-other' }] }, 'another person\'s project'],
+          [{ workflows: [{ ...CODE_WF, projectId: 'P-team' }] }, 'a team project'],
+          [{ workflows: [CODE_WF], ownership: false }, 'n8n does not say the owner'],
+        ] as const) {
+          const fake = await n8n(opts as any);
+          const r = await run(setup(fake.url, ...codeArgs), ENV);
+          expect(r.code, `${why}: ${r.out}`).toBe(2);
+          expect(r.out, why).toContain('--code-workflow: n8n does not say that "RPA: 6 One-time code" (id w-code) is in your own project, so it is not used.');
+          expect(fake.posts(), why).toEqual([]);
+          expect(fake.state.workflows.map((w) => w.id), why).toEqual(['w-code']);
+        }
+        // In the owner's own project, found with no other workflow there: picked.
+        const alone = await n8n({ workflows: [CODE_WF] });
+        const a = await run(setup(alone.url, ...codeArgs), ENV);
+        expect(a.code, a.out).toBe(0);
+        expect(node(alone.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
         // An archived one is not counted.
         const archived = await n8n({ workflows: [OWN_WORK, { ...CODE_WF, isArchived: true } as Wf] });
         expect((await run(setup(archived.url, ...codeArgs), ENV)).code).toBe(2);
