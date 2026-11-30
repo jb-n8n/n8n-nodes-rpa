@@ -22,18 +22,45 @@ docker compose up --build -d
 credentials with. Keep `.env`: without the same key, n8n cannot read the credentials it saved. A stack started before
 `N8N_ENCRYPTION_KEY` existed has its key in the `n8n_data` volume, and n8n then refuses to start with a new one
 (`Mismatching encryption keys`). Print the old key with
-`docker run --rm -v n8n-rpa_n8n_data:/data:ro --entrypoint cat n8n-rpa/n8n:local /data/config` and put its
-`encryptionKey` into `.env`, or start fresh with `docker compose down -v`, which deletes the stack's workflows and
-credentials.
+`docker run --rm -v n8n-rpa_n8n_data:/data:ro --entrypoint cat n8n-rpa/n8n:local /data/config` (with another project
+name, see below, put it in place of both `n8n-rpa`) and put its `encryptionKey` into `.env`, or start fresh with
+`docker compose down -v`, which deletes the stack's workflows and credentials.
 
 The stack runs:
 - n8n with the RPA node installed, at http://localhost:5678
 - the browser, behind a token check, at `ws://browser:3000/` inside the stack
 - the sandbox site at http://localhost:8080
 - Mailpit, an inbox for approval emails, at http://localhost:8025 (Part 2 uses it)
+- the exports folder: `exports` in the repository folder, where a workflow's **Write File to Disk** writes
 
 If port 5678 is taken, set `RPA_N8N_PORT` in `.env` (see `.env.example`): n8n and the addresses in its forms and
 approval links then use that port.
+
+### A second copy beside another
+
+To run a second copy of the stack on the same computer, for example a new checkout beside the one you use, give it its
+own project name and ports in its `.env` before its first `docker compose up`:
+
+```bash
+COMPOSE_PROJECT_NAME=rpa-second
+RPA_N8N_PORT=48900
+RPA_SANDBOX_PORT=48901
+RPA_MAILPIT_PORT=48902
+```
+
+The project name names its containers, volumes, networks and the images it builds, so the two copies share none of
+them. Docker Compose reads `.env` for every command, so the commands in these guides, such as
+`docker compose exec n8n …`, work as written when you run them in that copy's folder. The addresses change with the
+ports: n8n at http://localhost:48900, the sample site at http://localhost:48901, Mailpit at http://localhost:48902.
+The addresses the browser uses inside the stack, such as `http://sandbox:8080`, stay as they are. `RPA_BROWSER_PORT`
+is the browser gate's port, for `docker-compose.dev.yml`.
+
+### The exports folder
+
+n8n's **Read/Write Files from Disk** node may use one folder only: `/home/node/.n8n-files` inside n8n. The stack
+mounts the `exports` folder of your checkout there (another folder: `RPA_EXPORTS_DIR` in `.env`). **Write File to
+Disk** does not make folders: write to `/home/node/.n8n-files/<file name>`, or make the folders under `exports`
+first. On Linux, n8n writes as user 1000; if your user is another, run `sudo chown 1000 exports` once.
 
 Open http://localhost:5678 and create the owner account. If the page does not show the setup form yet, n8n is still
 starting: reload after a minute. When n8n offers its own Assistant, choose **Set up later in Settings**.

@@ -67,7 +67,7 @@ The service, from `docker-compose.yml`:
   browser:
     build:
       context: images/browser
-    image: n8n-rpa/rpa-browser:local
+    image: ${COMPOSE_PROJECT_NAME:-n8n-rpa}/rpa-browser:local
     restart: unless-stopped
     user: pwuser
     working_dir: /home/pwuser

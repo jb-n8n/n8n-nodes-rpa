@@ -57,7 +57,8 @@ services:
       <<: *queue-env
       N8N_LOG_LEVEL: debug # the log names every execution this worker runs
     ports: !reset []
-    volumes: !reset []
+    volumes: !override
+      - ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files # the exports folder: a worker runs Write File to Disk
     networks: [browser, mail, queue]
     depends_on:
       <<: *queue-depends
@@ -73,7 +74,8 @@ services:
       <<: *queue-env
       N8N_LOG_LEVEL: debug # the log names every execution this worker runs
     ports: !reset []
-    volumes: !reset []
+    volumes: !override
+      - ${RPA_EXPORTS_DIR:-./exports}:/home/node/.n8n-files # the exports folder: a worker runs Write File to Disk
     networks: [browser, mail, queue]
     depends_on:
       <<: *queue-depends

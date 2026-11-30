@@ -247,7 +247,8 @@ file name: `{{ $now.toFormat('yyyy-MM-dd') }}`. These nodes are in n8n 2.45:
   the share), and use **Read/Write Files from Disk → Write File to Disk** with a path under that mount. It does not
   make folders and fails with `The file or directory does not exist`: put the day in the file name, or make the
   folders ahead. n8n 2 turns off its Execute Command node by default, so a workflow cannot make one with a command.
-  The path must be inside the folders n8n may write to (`N8N_RESTRICT_FILE_ACCESS_TO`).
+  The path must be inside the folders n8n may write to (`N8N_RESTRICT_FILE_ACCESS_TO`). In the compose stack that is
+  `/home/node/.n8n-files`, the [exports folder](browser-bot.md#the-exports-folder): mount the share there, or below it.
 - **Azure**: the **Azure Storage** node has blobs and containers, not Azure Files. **Blob → Create** with **Blob
   Name** `{{ $now.toFormat('yyyy-MM-dd') }}/{{ $json.fileName }}` and **From** Binary, field `data`: a name with `/`
   shows as a folder, with nothing to make first. An Azure file share is an SMB share: mount it as above.
