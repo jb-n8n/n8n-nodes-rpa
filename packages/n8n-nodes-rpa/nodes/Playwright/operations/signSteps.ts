@@ -325,12 +325,14 @@ function malformedEvidence(e: unknown): boolean {
 /** Not-replayed evidence is exactly empty: no rows, no total, no file, no read-only requests, an empty diff. */
 function notReplayedEvidenceProblem(e: Proposal['evidence']): boolean {
   return e.count !== 0 || e.total !== null || e.file !== undefined || e.files !== undefined || e.screenshots !== undefined || e.readPosts !== undefined
-    || e.blocked !== undefined || e.stoppedAt !== undefined || e.diff.missing.length !== 0 || e.diff.extra.length !== 0;
+    || e.blocked !== undefined || e.blockedMore !== undefined || e.stoppedAt !== undefined || e.diff.missing.length !== 0 || e.diff.extra.length !== 0;
 }
 
 /** A blocked request as the import writes it: a step of the steps (from 1), a method, a host and a path, all plain text. */
-function malformedBlocked(blocked: unknown, steps: number): boolean {
-  if (blocked === undefined) return false;
+function malformedBlocked(blocked: unknown, steps: number, more?: unknown): boolean {
+  if (blocked === undefined) return more !== undefined;
+  // "and N more" only past a full list of 50.
+  if (more !== undefined && !(typeof more === 'number' && Number.isInteger(more) && more >= 1 && Array.isArray(blocked) && blocked.length === 50)) return true;
   if (!Array.isArray(blocked) || blocked.length === 0 || blocked.length > 50) return true;
   return blocked.some((f) => !isObject(f) || Object.keys(f).some((k) => !['step', 'method', 'host', 'path'].includes(k))
     || !(typeof f.step === 'number' && Number.isInteger(f.step) && f.step >= 1 && f.step <= steps)
@@ -342,7 +344,7 @@ function malformedBlocked(blocked: unknown, steps: number): boolean {
  * rows, total, file, read-only requests or diff), the step it stopped at among the steps, and a blocked request at or
  * before it. True when it is not shaped so.
  */
-function partlyEvidenceProblem(p: ParsedProposal, steps: number): boolean {
+function partlyEvidenceProblem(engine: Pick<Engine, 'allowableFound'>, p: ParsedProposal, steps: number): boolean {
   const e = p.evidence;
   if (p.baseVersion !== null) return true;
   if (e.count !== 0 || e.total !== null || e.file !== undefined || e.files !== undefined || e.screenshots !== undefined || e.readPosts !== undefined) return true;
@@ -350,7 +352,10 @@ function partlyEvidenceProblem(p: ParsedProposal, steps: number): boolean {
   const at = e.stoppedAt;
   if (!(typeof at === 'number' && Number.isInteger(at) && at >= 1 && at <= steps)) return true;
   if (!Array.isArray(e.blocked) || malformedBlocked(e.blocked, steps)) return true;
-  return !e.blocked.some((f) => f.step <= at);
+  // The stop must be a request the approver may allow, at the step the run stopped at: never a GET, a masked address,
+  // a sign-in's or a paginate's post (engine allowableFound, the rule the import applies).
+  const list = (p.steps as Script).steps;
+  return !e.blocked.some((f) => f.step === at && engine.allowableFound(list, f));
 }
 
 /** Whether a download check can tell the right file from the wrong one: it sets `name` or `columns` (the engine's rule). */
@@ -544,8 +549,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   const partly = isObject(p.evidence) && p.evidence.stoppedAt !== undefined;
   if (malformedEvidence(p.evidence)) return refuse([EVIDENCE_MALFORMED]);
   const stepCount = isObject(p.steps) && Array.isArray(p.steps.steps) ? p.steps.steps.length : 0;
-  if (malformedBlocked(p.evidence.blocked, stepCount)) return refuse([EVIDENCE_MALFORMED]);
-  if (partly && (notReplayed || partlyEvidenceProblem(p, stepCount))) return refuse([PARTLY_EVIDENCE_INVALID]);
+  if (malformedBlocked(p.evidence.blocked, stepCount, p.evidence.blockedMore)) return refuse([EVIDENCE_MALFORMED]);
+  if (partly && (notReplayed || partlyEvidenceProblem(engine, p, stepCount))) return refuse([PARTLY_EVIDENCE_INVALID]);
   // Nothing ran, so there is nothing to show: any count, total, file or read-only request refuses the item.
   if (notReplayed && notReplayedEvidenceProblem(p.evidence)) return refuse([NOT_REPLAYED_EVIDENCE_INVALID]);
   if (readPostsProblem(p.evidence.readPosts, siteLogin)) return refuse([READ_POSTS_NOT_LISTED]);

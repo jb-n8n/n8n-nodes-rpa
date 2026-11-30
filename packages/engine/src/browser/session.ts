@@ -15,6 +15,7 @@ import type { Masker } from '../secrets/mask.js';
 import { PolicyError } from '../steps/errors.js';
 import type { StepHooks } from '../steps/run.js';
 import { isLoginPage, maskSessionSegments, shownUrl } from '../steps/urls.js';
+import { ALLOW_METHODS } from '../steps/parse.js';
 import { matchingReadPost, readPostLabel, readPostsProblem } from '../policy/read-posts.js';
 import type { BrowserEndpoint, FoundRequest, PortalPolicy, RequestRecord, Violation } from '../types.js';
 import { createAddressGuard, defaultResolveHost, hostnameOf, isPrivateAddress, type AddressGuard, type ResolveHost } from './address.js';
@@ -77,6 +78,8 @@ export class InvalidPolicyError extends PolicyError {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 /** At most this many distinct blocked requests, and this many distinct non-fatal violations, are kept per session. */
 const MAX_LOGGED = 100;
+/** The most writes the import's test run lists for the approver (the rest are counted). */
+export const MAX_FOUND = 50;
 /** Request methods come from page script: shown at most this long. */
 const MAX_METHOD = 16;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -237,8 +240,10 @@ export interface Session {
   armAllow(targets: readonly AllowedSubmit[] | null): WriteWindow | null;
   /** The top-level step now running (from 0): what a write found in the import's test run is attributed to. */
   noteStep(index: number): void;
-  /** The import's test run (policy.learnWrites): the writes it blocked from the steps' own page, deduped, at most 50. */
+  /** The import's test run (policy.learnWrites): the writes it blocked from the steps' own page, deduped, at most 50 (MAX_FOUND). */
   readonly found: FoundRequest[];
+  /** How many more distinct writes it blocked beyond those 50. */
+  readonly foundMore: number;
   /** The Fill and Submit window; non-null exactly when the session's policy had a writeWindow when it opened. */
   writeWindow: WriteWindow | null;
   readonly closed: boolean;
@@ -592,6 +597,8 @@ async function setup(
   /** The import's test run: the writes it blocked from the steps' own page, and the step that was running. */
   const found: FoundRequest[] = [];
   const loggedFound = new Set<string>();
+  /** How many more distinct writes were learned once `found` held MAX_FOUND. */
+  let foundMore = 0;
   let currentStep = 0;
   const navigations = new Set<string>();
   let writesSent = 0;
@@ -698,8 +705,10 @@ async function setup(
     blockedRequests.push(entry);
   };
   /** The import's test run: a write from the steps' own page is recorded (never its body or query), deduped and capped. */
-  const learnable = (used: PortalPolicy, url: string, frame: RequestFrame | undefined): URL | undefined => {
-    if (!used.learnWrites || !URL.canParse(url)) return undefined;
+  const learnable = (used: PortalPolicy, url: string, method: string, frame: RequestFrame | undefined): URL | undefined => {
+    // Only a write an approver could allow (POST, PUT, PATCH, DELETE): a refused GET (a destructive-sounding address)
+    // is never learned, and stays the stop it always was.
+    if (!used.learnWrites || !ALLOW_METHODS.includes(method) || !URL.canParse(url)) return undefined;
     const u = new URL(url);
     return (u.protocol === 'http:' || u.protocol === 'https:') && foundOnOwnPage(used, u, frame) ? u : undefined;
   };
@@ -708,8 +717,9 @@ async function setup(
       step: currentStep + 1, method: scrub(method).toUpperCase().slice(0, MAX_METHOD), host: cap(scrub(u.host)), path: cap(scrub(maskSessionSegments(u.pathname))),
     };
     const key = `${entry.step}|${entry.method}|${entry.host}|${entry.path}`;
-    if (loggedFound.has(key) || loggedFound.size >= MAX_LOGGED) return;
+    if (loggedFound.has(key)) return;
     loggedFound.add(key);
+    if (found.length >= MAX_FOUND) { foundMore++; return; }
     found.push(entry);
   };
   /** null: fine. 'unresolved': the name does not resolve. Otherwise: the private-address violation to record. */
@@ -775,7 +785,7 @@ async function setup(
       if (v) {
         // The import's test run learns a write from the steps' own page: never sent, recorded with its step, and only one
         // that would navigate the main frame (or a redirect hop) ends the run.
-        const learned = v.kind === 'write' && attributed && !hop ? learnable(used, url, frame) : undefined;
+        const learned = v.kind === 'write' && attributed && !hop ? learnable(used, url, method, frame) : undefined;
         if (learned) recordFound(method, learned);
         // A blocked main-frame navigation or redirect hop always ends the run; a blocked write ends it unless writeMode is
         // 'block' (or the test run learns it); anything else (sub-resources, sub-frame navigations) is logged and the run goes on.
@@ -965,6 +975,7 @@ async function setup(
       currentStep = index;
     },
     get found() { return found.map((f) => ({ ...f })); },
+    get foundMore() { return foundMore; },
     restrict(next: PortalPolicy) {
       closeWindows();
       current = next;

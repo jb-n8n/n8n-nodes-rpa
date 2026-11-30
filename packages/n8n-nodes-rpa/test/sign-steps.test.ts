@@ -1158,6 +1158,17 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(await tamper({ stoppedAt: 9 })).toContain(PARTLY_BAD);
     expect(await tamper({ stoppedAt: 2 })).toContain(PARTLY_BAD);
     expect(await tamper({ count: 4 })).toContain(PARTLY_BAD);
+    // H1, H2: the stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
+    const restamp = async (blocked: IDataObject[], stoppedAt = 6) => {
+      const item = repairedStepsJson(engine, engine.partlyReplayedProposal(EXPORTS, (x) => x, { found: blocked as never, stoppedAt }));
+      return only(await sign(item)).json;
+    };
+    expect((await restamp([{ ...FOUND[0], step: 5 }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], method: 'GET' }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], path: '/report/[secret]' }])).message).toContain(PARTLY_BAD);
+    expect((await restamp([{ ...FOUND[0], step: 5 }, FOUND[0]])).status).toBe('active');
+    // "and N more" only past a full list of 50.
+    expect(await tamper({ blockedMore: 3 })).toContain('the Repaired steps item has malformed evidence');
     expect(await tamper({ blocked: [{ ...FOUND[0], step: 0 }] })).toContain('the Repaired steps item has malformed evidence');
     // A changed line or stop step without a new digest fails the digest check too.
     const line = only(await sign({ ...partlyItem(), evidenceLine: PARTLY.replace('steps 1 to 5', 'steps 1 to 6') })).json.message;
@@ -1169,7 +1180,7 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
 
   it('a proven item lists the requests the steps passed without in its line and signs as before', async () => {
     const proven = repairedStepsJson(engine, { ...proposalFor(STEPS), evidence: { ...EVIDENCE, blocked: [{ step: 1, method: 'POST', host: 'example.com', path: '/collect' }] } });
-    expect(proven.evidenceLine).toBe('Proven in a fresh browser: 3 of 3 rows; the test run blocked a request the steps send, and they passed without it');
+    expect(proven.evidenceLine).toBe('Proven in a fresh browser: 3 of 3 rows; the test run blocked a request the steps send; a signed run stops at each one you leave unticked');
     expect(only(await sign(proven)).json.status).toBe('active');
   });
 

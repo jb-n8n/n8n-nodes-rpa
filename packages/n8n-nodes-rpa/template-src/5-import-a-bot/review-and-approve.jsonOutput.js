@@ -257,8 +257,13 @@
                           html: (
                             found.length
                               ? '<p><b>Requests these steps send that the test run blocked</b> (it never sends one). '
-                                + 'A ticked request may be sent by its own step only, exactly as written, at most 3 times each time the step runs. '
-                                + 'Anything else stays blocked.'
+                                + 'A ticked request may be sent by its own step only, by its method, host and path as written (its query is not checked), at most 3 times each time the step runs. '
+                                + 'A signed run stops at each one you leave unticked.'
+                                + (
+                                  Number(l.evidence?.blockedMore ?? 0) > 0
+                                    ? ' The test run blocked ' + e(l.evidence.blockedMore) + ' more, not listed here.'
+                                    : ''
+                                )
                                 + found.filter((f) => !f.allowable).map(
                                   (f) => '<br>' + e(f.label) + ': ' + e(f.why) + '.'
                                 ).join('')

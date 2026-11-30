@@ -59,11 +59,11 @@ const oneLine = (s: string): string =>
  */
 export function evidenceLine(p: Proposal | DesktopProposal, engine: Pick<Engine, 'describeCheck' | 'filesEvidenceText'>): string {
   if (isDesktopProposal(p)) return desktopRepairProof(p) !== undefined ? desktopRepairEvidenceLine(p) : DESKTOP_EVIDENCE_LINE;
-  if (p.evidence.stoppedAt !== undefined) return partlyReplayedLine(p.evidence.stoppedAt, p.steps.steps.length, p.evidence.blocked?.length ?? 0);
+  const blocked = (p.evidence.blocked?.length ?? 0) + (p.evidence.blockedMore ?? 0);
+  if (p.evidence.stoppedAt !== undefined) return partlyReplayedLine(p.evidence.stoppedAt, p.steps.steps.length, blocked);
   const { count, total, diff, file: f } = p.evidence;
-  const blocked = p.evidence.blocked?.length ?? 0;
   const reads = (p.evidence.readPosts?.length ? `; read-only requests the Site Login allowed: ${p.evidence.readPosts.join(', ')}` : '')
-    + (blocked ? `; the test run blocked ${blocked === 1 ? 'a request' : `${blocked} requests`} the steps send, and they passed without ${blocked === 1 ? 'it' : 'them'}` : '');
+    + (blocked ? `; ${blockedNote(blocked)}` : '');
   // Several files or a screenshot (an import): every file and screenshot before the first "; ", which the review page shows.
   if (p.evidence.files) return oneLine(`${engine.filesEvidenceText({ files: p.evidence.files, screenshots: p.evidence.screenshots ?? [] })}${reads}`);
   if (f) {
@@ -84,6 +84,13 @@ export function partlyReplayedLine(stoppedAt: number, steps: number, blocked: nu
   const notRun = stoppedAt >= steps ? `Step ${stoppedAt} was not run: check it` : `Steps ${stoppedAt} to ${steps} were not run: check them`;
   return `Partly replayed: ${ran}. It blocked ${blocked === 1 ? 'a request' : `${blocked} requests`} the steps send, listed for you to allow. ${notRun} before you approve.`;
 }
+
+/**
+ * What a proven run that blocked requests in the background means for the approver: the steps passed without them in
+ * the test, and a signed run stops at each one left unticked.
+ */
+export const blockedNote = (n: number): string =>
+  `the test run blocked ${n === 1 ? 'a request' : `${n} requests`} the steps send; a signed run stops at each one you leave unticked`;
 
 /** A write the import's test run blocked, as the review page offers it: `Step 7 sends POST portal.example.com/export`. */
 export const requestLabel = (f: Pick<FoundRequest, 'step' | 'method' | 'host' | 'path'>): string => `Step ${f.step} sends ${f.method} ${f.host}${f.path}`;

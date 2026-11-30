@@ -303,3 +303,8 @@ test('the search page posts in the background and shows its results; the post is
   const counters = await (await fetch(`${portal.url}/public/api/counters`)).json();
   assert.deepEqual(counters.posts.filter((p) => p.path === '/public/api/search').length, 1);
 });
+
+test('the late search page starts its post 50 ms after the click', async () => {
+  const html = await (await fetch(`${portal.url}/public/search-late`)).text();
+  assert.ok(html.includes('setTimeout') && html.includes("fetch('/public/api/search'"));
+});

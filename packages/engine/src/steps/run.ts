@@ -189,6 +189,15 @@ export async function runSteps(
     const endHook = async (ok: boolean) => {
       if (hookLabel !== undefined) await hooks?.end(ctx.page, ok, hookLabel).catch(() => undefined);
     };
+    // A top-level step's signed allowed requests pass from the moment it starts (its conditions and hooks included)
+    // until the network is quiet after it; the import's test run waits for that quiet too, so a request a step starts
+    // late is still recorded against that step.
+    const allowed = !opts.nested && surface.kind === 'browser' ? allowedRequestsOf(step, ctx.script.startUrl) : [];
+    const learning = !opts.nested && surface.kind === 'browser' && ctx.policy.learnWrites === true;
+    const net = (allowed.length > 0 && ctx.armAllow) || learning ? watchNetwork(ctx.page.context()) : undefined;
+    const allowWin = allowed.length > 0 && ctx.armAllow ? ctx.armAllow(allowed) : null;
+    const quietAfter = async () => { await net?.quiet(timeout).catch(() => undefined); };
+    try {
     try {
       // An optional group whose variable is false: skipped before anything else (the lane checked the value before the
       // browser opened: true or false). Any other value runs the step.
@@ -221,18 +230,12 @@ export async function runSteps(
       // The write window belongs to one top-level step; nested (paginate) runs never get it.
       ctx.writeStep = !opts.nested && ctx.policy.writeWindow !== undefined && ctx.policy.writeWindow.step === i;
       let candidate: number | void;
-      // A top-level step's signed allowed requests pass only from its start until the network is quiet after it.
-      const allowed = !opts.nested && surface.kind === 'browser' ? allowedRequestsOf(step, ctx.script.startUrl) : [];
-      const allowWin = allowed.length && ctx.armAllow ? { targets: allowed, arm: ctx.armAllow } : undefined;
-      let opened: WriteWindow | null = null;
       try {
-        candidate = allowWin
-          ? await withWindow(ctx, { open: () => { opened = allowWin.arm(allowWin.targets); }, close: () => { allowWin.arm(null); } }, () => handler(ctx, live, state, timeout), timeout)
-          : await handler(ctx, live, state, timeout);
+        candidate = await handler(ctx, live, state, timeout);
       } finally {
         ctx.writeStep = false;
-        if ((opened as WriteWindow | null)?.posts.length) state.submitted = true;
       }
+      await quietAfter();
       if (live.expect) await surface.checkExpect(live.expect, timeout);
       if (step.checkpoint && !opts.nested) state.lastCheckpoint = i;
       const output = logOutput(state, verb, outputsBefore, downloadsBefore);
@@ -240,6 +243,7 @@ export async function runSteps(
       await endHook(true);
     } catch (err) {
       lastError = err;
+      await quietAfter();
       await endHook(false);
       // Signed steps: no Find-by advice, their owner cannot edit the step (signedStepMessage).
       const message = ctx.signed ? signedStepMessage(messageOf(err, ctx.masker)) : messageOf(err, ctx.masker);
@@ -261,12 +265,19 @@ export async function runSteps(
       else log('failed', Date.now() - t0, { note: message });
       return { ok: false, state, failure: { index: i, intent: step.intent, message } };
     }
+    } finally {
+      net?.stop();
+      if (allowWin) {
+        ctx.armAllow?.(null);
+        if (allowWin.posts.length) state.submitted = true;
+      }
+    }
     if (!opts.nested) await opts.afterStep?.(i);
   }
   return { ok: true, state };
 }
 
-import { withWindow } from './handlers/basic.js';
+import { watchNetwork } from './handlers/basic.js';
 import './handlers/data.js';
 import './handlers/auth.js';
 import './handlers/files.js';

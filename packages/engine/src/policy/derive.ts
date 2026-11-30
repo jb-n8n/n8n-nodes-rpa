@@ -12,6 +12,12 @@ export function noWritePolicy(p: PortalPolicy): PortalPolicy {
   return { ...rest, allowedSubmits: [], writeMode: 'fatal', frameHostWrites: false, submitsFromSteps: false, refuseDestructiveNavigation: true };
 }
 
+/** The policy without learnWrites: a repair's session and proof never learn the writes the steps send. */
+export function withoutLearning(p: PortalPolicy): PortalPolicy {
+  const { learnWrites: _learn, ...rest } = p;
+  return rest;
+}
+
 /** 'block' only when asked for and the steps are unsigned and run without a Site Login; otherwise 'fatal'. */
 export function effectiveWriteMode(p: PortalPolicy, ctx: { signed: boolean; hasSecrets: boolean }): 'fatal' | 'block' {
   if (ctx.signed || ctx.hasSecrets) return 'fatal';
@@ -43,7 +49,7 @@ export function effectivePolicy(p: PortalPolicy, script: Script, ctx: { signed: 
     list = [...declared.values(), ...allowed.values()].filter(onNav);
   } else {
     // A Site Login: the forms it lists that the steps declare (a submit, a download through a form, an allowed request);
-    // with Approvers May Allow Requests on (the default), a signed step's allowed requests on its sites without the list.
+    // with Approvers May Allow Requests on (signedRequestsNeedForms unset), a signed step's allowed requests on its sites without the list.
     list = p.allowedSubmits.filter((a) => declared.has(submitLabel(a)) || allowed.has(submitLabel(a)));
     // Never in a no-write session (noWritePolicy: agent, proof, import), which admits no submission at all.
     if (ctx.signed && !p.signedRequestsNeedForms && !p.refuseDestructiveNavigation) list.push(...[...allowed.values()].filter(onNav));

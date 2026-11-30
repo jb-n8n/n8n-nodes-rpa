@@ -65,7 +65,7 @@ export {
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
 // Browser steps that go to approval without a replay (a step document that writes or types a secret).
-export { foundTogether, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
+export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
 export * from './proposal/choices.js';
 export { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, MAX_ALLOW_PER_STEP, optionalGroups } from './steps/parse.js';
 // Desktop drafts (UiPath desktop imports): their review, the owner's write declarations at approval, and signing.

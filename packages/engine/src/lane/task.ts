@@ -7,7 +7,7 @@ import { PolicyError } from '../steps/errors.js';
 import { extractsFields } from '../compile/compile.js';
 import type { FileEvidence, Proposal } from '../proposal/proposal.js';
 import { installInterrupts } from '../steps/interrupts.js';
-import { noWritePolicy } from '../policy/derive.js';
+import { noWritePolicy, withoutLearning } from '../policy/derive.js';
 import { downloadTemplateIssues, parseScript } from '../steps/parse.js';
 import { shownMessage } from '../steps/urls.js';
 import { newRunState, type StepContext } from '../steps/run.js';
@@ -349,7 +349,7 @@ async function firstRun(input: TaskInput, repair: RepairInput, t0: number, kind:
   try {
     runtime = await openLaneRuntime({
       // A first run is all repair: no writes from the start page on.
-      endpoint: input.endpoint, policy: noWritePolicy(input.policy), masker, budgetMs: input.budgetMs, signal: input.signal,
+      endpoint: input.endpoint, policy: withoutLearning(noWritePolicy(input.policy)), masker, budgetMs: input.budgetMs, signal: input.signal,
       trace: traceOn(input.saveTrace), ...(input.viewport ? { viewport: input.viewport } : {}),
     });
   } catch (err) {

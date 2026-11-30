@@ -163,7 +163,8 @@ group is signed with `"runIf": "exportSales"`.
   browser opens: `steps 9 to 14 run only when exportSales is true: set the variable exportSales to true or false in Options → Variables`.
 - `false` skips the steps of the group. The log notes each one `skipped` with `exportSales is false`, and a skipped
   download returns no file. Skipping never adds, moves or changes a step, and a write in the group is still a write.
-- A group is top-level steps that follow one another, one group per variable. It never holds the sign-in, and it may
+- A group is top-level steps that follow one another, one group per variable, never step 1 (the start page opens
+  before the steps run). It never holds the sign-in, and it may
   not use a variable that a secret `fill` types or that a password change sets.
 - A group that holds a check (a step with `expect`, a `waitFor`, a `detect`) may not come before a write (a `submit`,
   a `download` with `via`, a step with `allow`): skipping it would remove that write's guard. Sign Steps refuses it:
@@ -184,13 +185,19 @@ so such a post is blocked. The import's test run finds them for you:
   sends). A write in the background (a search that posts) is stopped and the run goes on, so one run finds several. A
   form post that would load a new page stops the run there. Nothing is sent.
 - **The review page** lists each one, `Step 7 sends POST portal.example.com/export.asp`, under **Requests to allow**.
-  Tick the ones the bot needs. Unticked ones stay blocked. When the run stopped at such a post, the steps come to
-  approval partly replayed: `Partly replayed: steps 1 to 6 ran in the import's test run, which stopped at step 7. …
-  Steps 7 to 12 were not run: check them before you approve.`
+  Tick the ones the bot needs. A signed run stops at each one left unticked. When a form post that would load a new
+  page stopped the run, the steps come to approval partly replayed: `Partly replayed: steps 1 to 6 ran in the import's
+  test run, which stopped at step 7. … Steps 7 to 12 were not run: check them before you approve.` When the run stops
+  for any other reason (a step that fails after a background post was blocked, for example), the import fails as
+  before, and its message lists the requests the test run blocked. A run that passed without them says
+  `the test run blocked 2 requests the steps send; a signed run stops at each one you leave unticked`. At most 50
+  are listed; the page says how many more there were. Only POST, PUT, PATCH and DELETE are listed: a GET the run
+  refuses (an address that reads like delete or cancel) stops the import as before.
 - **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
-  "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. A run sends it only while
-  that step runs (until the network is quiet after it), at most 3 times each time the step runs, from the page or a
-  frame on its sites. Any other write fails `policy_violation`.
+  "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
+  checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
+  start until the network is quiet after it), at most 3 times each time the step runs, from the page or a frame on its
+  sites. Any other write fails `policy_violation`.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
   When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
   form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to

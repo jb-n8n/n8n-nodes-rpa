@@ -1,7 +1,7 @@
 import { DESKTOP_VERBS, MAX_STEP_TIMEOUT_MS, STEP_VERBS, type DesktopScript, type DesktopVerb, type Script, type Step, type StepVerb } from '../types.js';
 import {
   BROWSER_STEPS_NEED_BROWSER, browserLocatorOnDesktop, browserStepOnDesktop, DESKTOP_STEPS_NEED_RUNNER, desktopLocatorInBrowser, exportDirOnlyInFill,
-  FIRST_STEP_GOTO, groupGuardsWrite, groupNotContiguous, groupVarSecret, reservedTemplate, secretFillValue, varInWriteLocator, varNotRendered, whenVarOnWrite, whenVarSecret,
+  FIRST_STEP_GOTO, groupFirstStep, groupGuardsWrite, groupNotContiguous, groupVarSecret, reservedTemplate, secretFillValue, varInWriteLocator, varNotRendered, whenVarOnWrite, whenVarSecret,
 } from '../messages.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
@@ -271,6 +271,8 @@ function checkGroups(steps: Step[], secret: Set<string>, issues: string[]) {
   });
   for (const [name, g] of seen) {
     if (g.to - g.from + 1 !== g.count) { issues.push(groupNotContiguous(name)); continue; }
+    // The first step opens the start page before the steps run: it always runs.
+    if (g.from === 0) { issues.push(groupFirstStep(name)); continue; }
     if (secret.has(name)) issues.push(groupVarSecret(name));
     const inside = steps.slice(g.from, g.to + 1);
     if (!inside.some(checksAnything)) continue;

@@ -123,12 +123,33 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(await posted('/public/files/export')).toBe(1);
   });
 
-  it('a background post is blocked and recorded, and the run goes on: with the page broken by it, partly replayed at the step that failed', async () => {
+  it('a background post is blocked and recorded, and the run goes on; a step that then fails fails the import (H2), naming what was blocked', async () => {
     const search: Step[] = [open('/public/search'), { intent: 'Search', click: { css: '#go' } }, { intent: 'Wait for results', waitFor: { target: { text: '3 results' } }, timeoutMs: 1500 }, open('/public/files'), csv];
     const r = await adoptDraft({ draft: { name: 'search', startUrl: `${portal.url}/public/search`, steps: search }, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
-    if (!r.ok) throw new Error(r.message);
-    expect(r.proposal.evidence).toMatchObject({ stoppedAt: 3, blocked: [{ step: 2, method: 'POST', host: portal.host, path: '/public/api/search' }] });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.message).toContain(`The test run blocked a request the steps send (it never sends one): step 2 POST ${portal.host}/public/api/search`);
     expect(await posted('/public/api/search')).toBe(0);
+  });
+
+  it('a request a step starts 50 ms after its click is recorded against that step (M3), and allowed on it, it is sent', async () => {
+    const late: Step[] = [open('/public/search-late'), { intent: 'Search', click: { css: '#go' } }, open('/public/files'), csv];
+    const r = await adoptDraft({ draft: { name: 'late', startUrl: `${portal.url}/public/search-late`, steps: late }, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
+    if (!r.ok) throw new Error(r.message);
+    expect(r.proposal.evidence.blocked).toEqual([{ step: 2, method: 'POST', host: portal.host, path: '/public/api/search' }]);
+    expect(await posted('/public/api/search')).toBe(0);
+    const allowed = { intent: 'Search', click: { css: '#go' }, allow: [{ method: 'POST', host: portal.host, path: '/public/api/search' }] } as Step;
+    const run = await runScriptLane(signed([open('/public/search-late'), allowed, { intent: 'Wait for results', waitFor: { target: { text: '3 results' } } }]));
+    if (!run.ok) throw new Error(run.message);
+    expect(run.submitted).toBe(true);
+    expect(await posted('/public/api/search')).toBe(1);
+  });
+
+  it('a refused destructive GET is never learned: the import fails as before (H1)', async () => {
+    const draft: Script = { name: 'delete', startUrl: `${portal.url}/public/files`, steps: [open('/public/files'), { intent: 'Open the delete page', goto: `${portal.url}/public/orders/delete` }, csv] };
+    const r = await adoptDraft({ draft, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
+    expect(r).toMatchObject({ ok: false, code: 'policy_violation' });
+    expect(r).not.toHaveProperty('proposal');
   });
 
   it('a background post the steps pass without: proven, with the request listed', async () => {

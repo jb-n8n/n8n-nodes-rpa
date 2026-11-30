@@ -137,6 +137,7 @@ export function repairedStepsJson(engine: Engine, proposal: Proposal, attachment
         screenshots: [...(p.evidence.screenshots ?? [])],
       } : {}),
       ...(p.evidence.blocked?.length ? { blocked: p.evidence.blocked.map((f) => ({ step: f.step, method: f.method, host: f.host, path: f.path })) } : {}),
+      ...(p.evidence.blockedMore ? { blockedMore: p.evidence.blockedMore } : {}),
       ...(p.evidence.stoppedAt !== undefined ? { stoppedAt: p.evidence.stoppedAt } : {}),
     },
     changes: p.changes.map((c) => ({ was: c.was, now: c.now })),

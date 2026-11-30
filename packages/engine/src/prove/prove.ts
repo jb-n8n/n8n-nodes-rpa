@@ -97,6 +97,8 @@ export interface ProveResult {
   screenshots?: number[];
   /** The import's proof only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
   found?: FoundRequest[];
+  /** How many more it blocked beyond those 50. */
+  foundMore?: number;
 }
 
 
@@ -137,7 +139,10 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       ...(file ? { file } : {}),
       ...(files ? files : {}),
       ...(proofSession && proofSession.found.length
-        ? { found: proofSession.found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })) }
+        ? {
+          found: proofSession.found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })),
+          ...(proofSession.foundMore ? { foundMore: proofSession.foundMore } : {}),
+        }
         : {}),
     };
   };

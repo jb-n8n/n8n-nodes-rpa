@@ -13,6 +13,7 @@ export const GROUPS_INVALID =
   'Optional Groups must list one group per line, as first-last variable (for example 9-14 exportSales), or be empty';
 export const ALLOWED_INVALID =
   'Allowed Requests must list one request per line, as step METHOD host/path (for example 7 POST portal.example.com/export), or be empty';
+export const CHOICES_NOT_STEPS = 'the steps are not a step document, so no optional group or allowed request can be added to them';
 export const CHOICES_PRESET =
   'the reviewed steps already carry an optional group (runIf) or an allowed request (allow): those are chosen on the review page, and an import removes them';
 
@@ -57,6 +58,11 @@ export function hasChoices(raw: unknown): boolean {
  * (a sign-in in a group, a check that guards a later write, an allow on a sign-in, a paginate or more than 5 requests).
  */
 export function applyChoices(doc: Script, groups: readonly GroupChoice[], allow: readonly AllowChoice[]): { ok: true; doc: Script } | { ok: false; reasons: string[] } {
+  // The item's steps are untrusted: anything but a document with a list of step objects is refused, never a TypeError.
+  if (doc === null || typeof doc !== 'object' || !Array.isArray((doc as { steps?: unknown }).steps)
+    || !(doc as { steps: unknown[] }).steps.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x))) {
+    return { ok: false, reasons: [CHOICES_NOT_STEPS] };
+  }
   const out = structuredClone(doc);
   const n = out.steps.length;
   const reasons: string[] = [];

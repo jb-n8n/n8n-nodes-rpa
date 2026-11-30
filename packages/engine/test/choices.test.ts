@@ -7,7 +7,8 @@ import { checkTrust } from '../src/lane/trust.js';
 import { REPAIR_REFUSED_CHOICES, UNSIGNED_WRITES } from '../src/messages.js';
 import { effectivePolicy, noWritePolicy } from '../src/policy/derive.js';
 import { validateScript } from '../src/policy/validate.js';
-import { ALLOWED_INVALID, applyChoices, GROUPS_INVALID, hasChoices, parseAllowedRequests, parseOptionalGroups } from '../src/proposal/choices.js';
+import { ALLOWED_INVALID, applyChoices, CHOICES_NOT_STEPS, GROUPS_INVALID, hasChoices, parseAllowedRequests, parseOptionalGroups } from '../src/proposal/choices.js';
+import { allowableFound, foundTogether } from '../src/proposal/not-replayed.js';
 import { optionalGroups, parseScript, ScriptShapeError } from '../src/steps/parse.js';
 import type { PortalPolicy, Script, Step } from '../src/types.js';
 
@@ -43,6 +44,31 @@ describe('optional groups in the steps (runIf)', () => {
     expect(issues([open(), { ...download('x'), runIf: '1st' }])).toContain('steps[1].runIf must be a variable name: letters, digits and _, not starting with a digit');
     const paged: Step = { intent: 'Page', paginate: { next: { text: 'Next' }, until: 'absent', max: 3, each: [{ ...download('x'), runIf: 'a' }] } };
     expect(issues([open(), paged])).toContain('steps[1].paginate.each[0].runIf is only for top-level steps');
+  });
+
+  it('a group may not hold step 1: the start page opens before the steps run', () => {
+    expect(issues([{ ...open(), runIf: 'g' }, { ...download('x'), runIf: 'g' }])).toContain('the optional group g may not hold step 1: the first step opens the start page and always runs');
+  });
+
+  it('applyChoices refuses steps that are not a step document, before any answer is applied', () => {
+    for (const bad of [null, 'x', { steps: 'x' }, { steps: [null] }, { steps: [[1]] }]) {
+      expect(applyChoices(bad as never, [{ name: 'g', from: 1, to: 1 }], [])).toEqual({ ok: false, reasons: [CHOICES_NOT_STEPS] });
+    }
+  });
+
+  it('foundTogether lists at most 50 in step order and counts the rest', () => {
+    const many = Array.from({ length: 60 }, (_, k) => ({ step: 60 - k, method: 'POST', host: HOST, path: `/p${k}` }));
+    const r = foundTogether(many, many.slice(0, 5), 3, 7);
+    expect(r.found).toHaveLength(50);
+    expect(r.found[0].step).toBe(1);
+    expect(r.more).toBe(10 + 7);
+  });
+
+  it('allowableFound: a write method, an exact unmasked address, not a sign-in or paginate step', () => {
+    const steps: Step[] = [open(), { intent: 'Sign in', signIn: { username: { label: 'User' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } }, click('Export')];
+    const f = (over: object) => ({ step: 3, method: 'POST', host: HOST, path: '/export', ...over });
+    expect(allowableFound(steps, f({}))).toBe(true);
+    for (const bad of [{ method: 'GET' }, { step: 2 }, { step: 9 }, { path: '/a/[secret]' }, { path: '/sap(…)/x' }, { host: '[secret]' }]) expect(allowableFound(steps, f(bad)), JSON.stringify(bad)).toBe(false);
   });
 
   it('a group may not use the variable a secret fill types', () => {
@@ -137,7 +163,7 @@ describe('the policy allowed requests make', () => {
   };
   const labels = (p: PortalPolicy) => p.allowedSubmits.map((a) => `${a.method} ${a.host}${a.path}`).sort();
 
-  it('with a Site Login and Approvers May Allow Requests on (the default): a signed step\'s request passes on its sites without Forms It May Submit', () => {
+  it('with a Site Login and Approvers May Allow Requests on (signedRequestsNeedForms unset): a signed step\'s request passes on its sites without Forms It May Submit', () => {
     expect(labels(effectivePolicy(siteLogin, script, { signed: true, hasSecrets: true }))).toEqual([`POST ${HOST}/export.asp`, `POST ${HOST}/listed`]);
     // Unsigned, or on a host the Site Login does not open, it does not.
     expect(labels(effectivePolicy(siteLogin, script, { signed: false, hasSecrets: true }))).toEqual([`POST ${HOST}/listed`]);

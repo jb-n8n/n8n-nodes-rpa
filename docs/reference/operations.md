@@ -229,12 +229,12 @@ the One-Time Code Workflow, gives the code. A "Stay signed in?" answer right aft
 
 **Imports do not write.** Imported steps that `submit` a form or download through a form post are refused before the
 browser opens. Every session sends no form submissions or writes (**Requests That Only Read** still pass), and no rows
-or files from these runs are delivered. A write the steps' own page tries is stopped and recorded with its step,
-method, host and path; one in the background lets the run go on, a form post that would load a new page ends it. The
-review page lists them to allow ([Allowed requests](steps.md#allowed-requests)). When the run stopped after such a
-request, the steps go to approval partly replayed, with the line
-`Partly replayed: steps 1 to 6 ran in the import's test run, which stopped at step 7. …`; a run that passed lists
-them on its evidence line. Browser steps run once and are then replayed in a fresh browser, so allow about
+or files from these runs are delivered. A POST, PUT, PATCH or DELETE the steps' own page tries is stopped and
+recorded with its step, method, host and path; one in the background lets the run go on, a form post that would load
+a new page ends it. The review page lists them to allow ([Allowed requests](steps.md#allowed-requests)). When such a
+form post ended the run, the steps go to approval partly replayed, with the line
+`Partly replayed: steps 1 to 6 ran in the import's test run, which stopped at step 7. …`; a run that ends for another
+reason fails the import, and its message lists what was blocked; a run that passed says so on its evidence line. Browser steps run once and are then replayed in a fresh browser, so allow about
 twice **Max Seconds** per step list. On a site with an authenticator code, the import needs the Site Login's
 **TOTP Secret** or **Options → One-Time Code Workflow**. One input item imports at most 10 step lists.
 

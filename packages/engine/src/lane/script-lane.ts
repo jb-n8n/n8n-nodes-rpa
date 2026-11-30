@@ -94,8 +94,10 @@ export type LaneSuccess = {
   /** True when signIn.changePassword set a new password in this run (the site took it); absent otherwise. */
   passwordChanged?: true;
   durationMs: number; trace?: Buffer;
-  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
+  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked), at most 50. */
   found?: FoundRequest[];
+  /** How many more it blocked beyond those 50. */
+  foundMore?: number;
 };
 export type LaneFailure = {
   ok: false; code: ErrorCode; message: string; failure?: StepFailure; violations: Violation[]; log: StepLogEntry[];
@@ -117,8 +119,10 @@ export type LaneFailure = {
    * (Report Every Missing Control) each later step on the same page whose control was not there either. Masked.
    */
   missingControls?: MissingControl[];
-  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked). */
+  /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked), at most 50. */
   found?: FoundRequest[];
+  /** How many more it blocked beyond those 50. */
+  foundMore?: number;
 };
 /**
  * Result of a script-lane run. On success: extracted rows or downloaded files, the masked step log and the
@@ -166,9 +170,11 @@ export function clampBudget(budgetMs?: number): number {
 }
 
 /** `{ found }` when the import's test run found writes (masked), else nothing. */
-function foundOf(session: Session, masker: Masker): { found?: FoundRequest[] } {
+function foundOf(session: Session, masker: Masker): { found?: FoundRequest[]; foundMore?: number } {
   const found = session.found;
-  return found.length ? { found: found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })) } : {};
+  return found.length
+    ? { found: found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })), ...(session.foundMore ? { foundMore: session.foundMore } : {}) }
+    : {};
 }
 
 /**
@@ -176,7 +182,8 @@ function foundOf(session: Session, masker: Masker): { found?: FoundRequest[] } {
  * (`10 POST host/path`). Nothing for a request that cannot be allowed (another method, a path with a masked part).
  */
 function allowHint(v: Violation, index: number): string {
-  if (v.kind !== 'write' || !v.method || !URL.canParse(v.url)) return '';
+  // A URL the violation masked ([secret], a session segment) or cut at its length cap names no request to allow.
+  if (v.kind !== 'write' || !v.method || v.url.length >= 300 || v.url.includes('[secret]') || v.url.includes('(…)') || !URL.canParse(v.url)) return '';
   const u = new URL(v.url);
   const method = v.method.toUpperCase();
   if (!ALLOW_METHODS.includes(method) || !ALLOW_HOST.test(u.host) || !ALLOW_PATH.test(u.pathname)) return '';

@@ -42,6 +42,8 @@ export interface Proposal {
      * was running. Only when there were any; covered by the digest. The approver may allow them on the review page.
      */
     blocked?: FoundRequest[];
+    /** How many more requests the test run blocked beyond the 50 `blocked` lists; only when there were more. */
+    blockedMore?: number;
     /**
      * Partly replayed: the import's test run stopped at this step (from 1) after it blocked a write the steps send, so
      * the steps from here on were not run. Only with `blocked`, on a first version with otherwise empty evidence.

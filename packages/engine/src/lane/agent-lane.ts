@@ -6,7 +6,7 @@ import { runBinaryProblem } from '../steps/limits.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import { CompileError, compileProposal, type CompileResult } from '../compile/compile.js';
 import { AGENT_OUT_OF_BUDGET, AGENT_SIGN_IN_UNFINISHED, agentSignInLocked, agentSignInRejected, FILE_NOT_DELIVERABLE, FILE_WITHHELD, ROWS_WITHHELD, WENT_IN_CIRCLES, withCost } from '../messages.js';
-import { noWritePolicy } from '../policy/derive.js';
+import { noWritePolicy, withoutLearning } from '../policy/derive.js';
 import { flattenSteps, loginBlockEnd } from '../policy/validate.js';
 import { buildProposal, proposalDigest, type Proposal } from '../proposal/proposal.js';
 import { openReusedSession } from '../prove/entry.js';
@@ -100,7 +100,9 @@ export async function agentLane(input: TaskInput, original: RepairInput, h: Hand
   const calls = { n: 0 };
   const repair: RepairInput = { ...original, model: countingModel(original.model, calls) };
   // Repair never writes: from the first agent turn on only declared login POSTs pass, even if allowedSubmits lists the form.
-  const noWrites = noWritePolicy(input.policy);
+  // Learning the writes the steps send is for the import's test run only: a repair session never learns (a refused
+  // write stays fatal), and neither does its proof.
+  const noWrites = withoutLearning(noWritePolicy(input.policy));
   h.runtime.session.restrict(noWrites);
   h.ctx.policy = noWrites;
   // Agent actions never get the Fill and Submit window (restrict() already closed it on the session side).

@@ -291,6 +291,8 @@ export const whenVarSecret = (at: string): string => `${at}.when may not test a 
 export const stepRange = (from: number, to: number): string => (from === to ? `step ${from}` : `steps ${from} to ${to}`);
 /** An optional group whose steps are not one contiguous run of top-level steps. */
 export const groupNotContiguous = (name: string): string => `the steps that run only when ${name} is true must follow one another`;
+/** An optional group that holds step 1: the start page opens before the steps run, so the first step always runs. */
+export const groupFirstStep = (name: string): string => `the optional group ${name} may not hold step 1: the first step opens the start page and always runs`;
 /** An optional group with a variable that a secret fill types or a password change sets. */
 export const groupVarSecret = (name: string): string => `an optional group may not use ${name}: a secret fill types it or a password change sets it`;
 /** R4: skipping a group must never remove a check that guards a later write. */
