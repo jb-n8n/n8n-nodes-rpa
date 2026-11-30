@@ -99,7 +99,10 @@ with `secret: true`, for a secret such as an export password on a page that is n
 
 The value must be exactly one `{{var.name}}`. The run masks it in logs, messages, errors, outputs and traces. Only
 signed steps may use it, and AI repair does not write or move one. Supply the value from an
-[RPA Secret Variables](security.md#secret-variables) credential.
+[RPA Secret Variables](security.md#secret-variables) credential, or, for a value of each account's own, from
+**Options → Variables** as an expression on the item, such as `exportPassword` = `{{ $json.exportPassword }}`
+([One bot, many accounts](../guides/many-accounts.md#a-value-of-each-accounts-own)). A value in the item is in the
+execution's data like the rest of the item.
 
 ## ID Pattern
 
@@ -187,7 +190,11 @@ then fails `auth_blocked`. That workflow starts with an **Execute Workflow Trigg
 must return exactly one item whose `code` is 6 to 10 digits. Template **RPA: 6 One-time code** is such a workflow
 ([Templates](templates.md#rpa-6-one-time-code)). The run
 waits up to **Code Timeout (Seconds)** (120). The code is masked like every secret and never appears in the output,
-logs or errors. If the site rejects the code, the run runs the workflow once more. Steps with `"source": "workflow"`
+logs or errors. `requestedAt` is the moment the run made the site send the code: right before the password submit,
+or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
+`via` button again when the code page shows it (with a new `requestedAt`), or else waits for the next 30-second code
+window, and runs the workflow once more. A code the site rejected is never typed again: when the workflow
+returns it a second time, the run stops `auth_blocked`. Steps with `"source": "workflow"`
 and no One-Time Code Workflow are a configuration error. The code is in that workflow's own output: in its settings,
 turn off saving successful executions.
 

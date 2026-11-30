@@ -10,7 +10,7 @@ import { registerHandlers } from './index.js';
 import { PolicyError } from '../errors.js';
 import { DETECTED_PREFIX } from '../../classify/classify.js';
 import {
-  CODE_WORKFLOW_NOT_A_CODE, CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_REJECTED_TWICE, codeWorkflowFailed, codeWorkflowTimedOut, SIGNIN_NEEDS_SITE_LOGIN,
+  CODE_WORKFLOW_NOT_A_CODE, CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, codeWorkflowFailed, codeWorkflowTimedOut, SIGNIN_NEEDS_SITE_LOGIN,
   SIGNIN_NEXT_NO_PASSWORD, changePasswordFormMissing, signInAgainPageMissing, signInCodeFieldMissing, UNSIGNED_CHANGE_PASSWORD,
 } from '../../messages.js';
 import { SECRET_FILL_VALUE } from '../../secrets/render.js';
@@ -295,14 +295,18 @@ async function codeRejected(ctx: StepContext, field: DslLocator, typed: ElementH
  *   before the click, so an email-code workflow takes the new code, not the rejected one;
  * - otherwise (no via, or no such button on the code page, as for a code from an authenticator app): the run waits for
  *   the next 30-second code window and asks again with the same `request` (stamped by submitPassword), clicking nothing.
+ * The retry asks for a new code: when the workflow gives back the code the site rejected, it is not typed again
+ * (a wrong code may count against the account) and the run stops (auth_blocked).
  */
 async function submitWorkflowCode(ctx: StepContext, spec: CodeSpec, timeout: number, request: CodeRequest): Promise<void> {
+  let rejected: string | undefined;
   for (let attempt = 1; ; attempt++) {
     const field = await resolveUnique(ctx.page, spec.field, timeout);
     const button = await resolveUnique(ctx.page, spec.submit, timeout);
     assertLoginPage(ctx);
     await assertFieldOnLoginPage(ctx, field.locator, 'totp');
     const code = await codeFromWorkflow(ctx, request);
+    if (code === rejected) throw new Error(CODE_FAILURE + CODE_WORKFLOW_SAME_CODE);
     // The provider may take minutes: the page must still be the declared code page before anything is typed.
     assertLoginPage(ctx);
     await assertFieldOnLoginPage(ctx, field.locator, 'totp');
@@ -316,6 +320,7 @@ async function submitWorkflowCode(ctx: StepContext, spec: CodeSpec, timeout: num
     await settle(ctx.page);
     if (!(await codeRejected(ctx, spec.field, typed, timeout))) return;
     if (attempt >= 2) throw new Error(CODE_FAILURE + CODE_WORKFLOW_REJECTED_TWICE);
+    rejected = code;
     if (await resendCode(ctx, spec.via, request, timeout)) continue;
     await sleep(msUntilNextWindow(Date.now()) + 250);
     // A slow site may have accepted the code after all while the run waited: then there is nothing to ask again.

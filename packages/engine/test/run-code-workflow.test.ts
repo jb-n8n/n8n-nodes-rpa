@@ -5,7 +5,7 @@ import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import { openSession, type Session } from '../src/browser/session.js';
 import { classifyFailure } from '../src/classify/classify.js';
 import { runTask } from '../src/lane/task.js';
-import { CODE_WORKFLOW_NOT_SET } from '../src/messages.js';
+import { CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_SAME_CODE } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { msUntilNextWindow, totp } from '../src/secrets/totp.js';
 import { parseScript } from '../src/steps/parse.js';
@@ -32,11 +32,11 @@ const withSource = (steps: Step[], source: 'seed' | 'workflow'): Step[] => {
 };
 const WORKFLOW_STEPS = withSource(SIGN_IN_STEPS, 'workflow');
 
-/** A six-digit code the sandbox rejects: not the code of the current window or either neighbour. */
-function wrongCode(): string {
+/** A six-digit code the sandbox rejects: not the code of the current window or either neighbour. `from` gives another one. */
+function wrongCode(from = 100000): string {
   const now = Date.now();
   const valid = new Set([-1, 0, 1].map((w) => totp(SEED, now + w * 30_000)));
-  for (let n = 100000; ; n++) if (!valid.has(String(n))) return String(n);
+  for (let n = from; ; n++) if (!valid.has(String(n))) return String(n);
 }
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
@@ -175,13 +175,31 @@ describe('signIn with a code from the workflow', () => {
   });
 
   it('a code rejected twice stops as auth_blocked after exactly two provider calls', async () => {
-    const provider = vi.fn<CodeProvider>(async () => wrongCode());
+    let asked = 0;
+    const provider = vi.fn<CodeProvider>(async () => wrongCode(100000 + 10 * asked++));
     const ctx = await atLogin({ codeProvider: provider });
     try {
       const r = await runSteps(ctx, WORKFLOW_STEPS);
       if (r.ok) throw new Error('expected failure');
       expect(provider).toHaveBeenCalledTimes(2);
       expect(r.failure.message).toBe('detected:mfa_code: the site rejected the one-time code from the workflow twice');
+      expect(classifyFailure({ violations: [], failure: r.failure })).toBe('auth_blocked');
+    } finally { await session.close(); }
+  });
+
+  it('the retry never types the rejected code again: the same code back from the provider stops the run, one code typed', async () => {
+    const wrong = wrongCode();
+    const provider = vi.fn<CodeProvider>(async () => wrong);
+    const ctx = await atLogin({ codeProvider: provider });
+    const typed: string[] = [];
+    ctx.page.on('request', (rq) => { if (rq.method() === 'POST' && new URL(rq.url()).pathname === '/acme/mfa') typed.push(rq.postData() ?? ''); });
+    try {
+      const r = await runSteps(ctx, WORKFLOW_STEPS);
+      if (r.ok) throw new Error('expected failure');
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(typed).toHaveLength(1);
+      expect(r.failure.message).toBe(`detected:mfa_code: ${CODE_WORKFLOW_SAME_CODE}`);
+      expect(r.failure.message).not.toContain(wrong);
       expect(classifyFailure({ violations: [], failure: r.failure })).toBe('auth_blocked');
     } finally { await session.close(); }
   });
@@ -209,7 +227,8 @@ describe('signIn with a code from the workflow', () => {
   });
 
   it('source "seed" (and no source) keeps the TOTP secret path and never calls the provider', async () => {
-    const provider = vi.fn<CodeProvider>(async () => wrongCode());
+    let asked = 0;
+    const provider = vi.fn<CodeProvider>(async () => wrongCode(100000 + 10 * asked++));
     for (const steps of [withSource(SIGN_IN_STEPS, 'seed'), SIGN_IN_STEPS]) {
       portal.reset();
       portal.setState({ mfa: 'totp' });
