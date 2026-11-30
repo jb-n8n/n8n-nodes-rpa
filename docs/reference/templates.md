@@ -290,13 +290,19 @@ Site Login's user name). It returns one item with `code`. **Settings**:
     `clockSkewSeconds`. A late mail of an earlier sign-in is left alone;
   - it comes from `sender`, its subject has `subjectHas`, and it holds a code;
   - it is for this login (`mailFor`): one of its recipients is that address, or its subject or body holds that text as
-    a whole word (`summit-ops` counts in "Hello summit-ops,", not in `summit-ops2` or `summit-ops@example.com`);
+    a whole word, compared without case and in Unicode's composed form (`summit-ops` counts in "Hello summit-ops,",
+    not in `summit-ops2` or `summit-ops@example.com`; `jo` does not count in "joão"). A mail that names another login
+    counts for that login too: when user names are short or common words (`ops`, `admin`), set `mailFor` to the address
+    the mail goes to instead;
   - its code was not taken before. A mail whose code was returned is remembered by its id in this workflow's static
     data for 7 days, so neither the retry of the same sign-in nor the next login takes it again.
 
-  When two or more mails count and hold different codes, it takes none and stops: `Several code mails arrived for this
-  sign-in (2, different codes), so none was used.` The RPA node's run then fails `auth_blocked` with that sentence, and
-  no code is typed. The same code in two mails counts once. It does not delete or mark the mail in your mailbox; to do
+  When two or more mails count in the same read of the mailbox and hold different codes, it takes none and stops:
+  `Several code mails arrived for this sign-in (2, different codes), so none was used.` The RPA node's run then fails
+  `auth_blocked` with that sentence, and no code is typed. The same code in two mails counts once. Only the mails of one
+  read are compared: when a second mail arrives a moment after the first was taken, the first is used. If the site
+  refuses that code, the RPA node asks once for a new one, never types the refused code again, and after a second
+  refusal stops and opens the login breaker for that account. It does not delete or mark the mail in your mailbox; to do
   that too, add a node after **Return the mail code** that deletes the mail or moves it to another folder.
 - **One mailbox for many logins** (a shared mailbox, or several accounts whose code mails go to one place): keep
   `mailFor` on the account when the site's mail names the user. When each login's mail goes to an address of its own,

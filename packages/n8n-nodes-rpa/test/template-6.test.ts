@@ -248,6 +248,13 @@ describe('6-one-time-code.json: one mailbox for many logins', () => {
     }
     // In the subject too.
     expect(await find([outlook({ subject: 'Your code, user-a', body: '141414', seconds: 1 })])).toEqual(found('141414'));
+    // Letters of any script are part of a name: "jo" is not in "joão"; the same name in NFD or NFC is the same name.
+    expect(await find([outlook({ subject: 'Your code', body: 'Olá joão, 151617', seconds: 1 })], { mailFor: 'jo' })).toEqual(found('', 0, 1));
+    expect(await find([outlook({ subject: 'Your code', body: 'Olá jo\u0303ao, 151617', seconds: 1 })], { mailFor: 'jo' })).toEqual(found('', 0, 1));
+    expect(await find([outlook({ subject: 'Your code', body: 'Hola jose\u0301, 161718', seconds: 1 })], { mailFor: 'José' })).toEqual(found('161718'));
+    expect(await find([outlook({ subject: 'Your code', body: 'Hola José, 161718', seconds: 1 })], { mailFor: 'jose\u0301' })).toEqual(found('161718'));
+    expect(await find([outlook({ subject: 'Your code', body: 'Hola josé, 171819', seconds: 1 })], { mailFor: 'jos' })).toEqual(found('', 0, 1));
+    expect(await find([outlook({ subject: 'Your code', body: 'Hola müller-2: 181920', seconds: 1 })], { mailFor: 'müller' })).toEqual(found('', 0, 1));
   });
 
   it('mailFor may be the address the mail goes to: compared whole with each recipient, in every mail shape', async () => {
