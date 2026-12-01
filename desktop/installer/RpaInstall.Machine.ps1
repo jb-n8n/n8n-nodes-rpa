@@ -1305,7 +1305,9 @@ function Get-RpaAccessRules([string]$Kind, [string]$Sid) {
 # handles (RpaRules), never by path: the folder is opened without following a link and held without delete sharing, so
 # nobody can rename it or put a link in its place meanwhile, and its rules are set on that handle, which passes nothing
 # on by itself. Then each entry inside is opened by its name inside the held folder, again without following a link,
-# and given the rules it inherits from there, as Windows would pass them on, folder by folder. A link or junction met on
+# and given the rules it inherits from there, as Windows would pass them on, folder by folder; what an entry has of its
+# own stays, but in rules not marked as inherited automatically (in a folder given its rules whole, a new file gets
+# plain copies of them) every rule counts as inherited, so an earlier bot user's copies go. A link or junction met on
 # the way is neither entered nor changed, a file with a second name (a hard link) is not changed, and an entry whose
 # rules are protected from inheriting is left as it is with what is in it. A link or a second name is then refused with
 # the plan's text: the bot user can make one at any time, also after the last look. -File: the path is a file.
@@ -1354,19 +1356,19 @@ public sealed class RpaRulesOutcome {
 // link (FILE_FLAG_OPEN_REPARSE_POINT), with read and write sharing only, so nobody can rename, move or delete it while
 // it is held. Its security descriptor is read from the handle and compared with the one wanted; when they differ, the
 // wanted one is set on the handle (SetKernelObjectSecurity, which passes nothing on to what is inside). Then each entry
-// of a held folder is opened by its name inside that folder's handle (NtCreateFile with the folder as root, without
-// following a link); a folder is opened again through that handle (ReOpenFile: the same folder, not its name) with
-// list access and held, like the first, while its own entries are walked. An entry gets the rules it inherits from its
-// folder's new rules (CreatePrivateObjectSecurityEx with automatic inheritance: its explicit rules stay, its inherited
-// ones are made anew, CREATOR OWNER becomes its owner), set on its handle. A link is neither entered nor changed, nor is
+// of a held folder is opened once, by its name inside that folder's handle (NtCreateFile with the folder as root,
+// without following a link): a folder with list access, and held through that handle, like the first, while its own
+// entries are walked. An entry gets the rules it inherits from its folder's new rules (CreatePrivateObjectSecurityEx
+// with automatic inheritance: its own rules stay, its inherited ones are made anew, CREATOR OWNER becomes its owner;
+// in a descriptor not marked as inheriting automatically every rule counts as inherited), set on its handle. (A folder
+// opened again from such a handle with list access, by ReOpenFile, is refused with access denied on Windows, so a
+// folder gets list access when it is opened.) A link is neither entered nor changed, nor is
 // a file with a second name; an entry whose rules are protected from inheriting, or that inherits the same rules as
 // before, is left with everything inside it.
 public static class RpaRules {
   public const int MaxDepth = 128;
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  static extern SafeFileHandle ReOpenFile(SafeFileHandle original, uint access, uint share, uint flags);
   [StructLayout(LayoutKind.Sequential)]
   struct UnicodeString { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
   [StructLayout(LayoutKind.Sequential)]
@@ -1411,6 +1413,7 @@ public static class RpaRules {
   const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
   // NtCreateFile: open an existing entry, without following a link, for backup (any kind of entry), synchronous.
   const uint FileOpen = 1, OpenReparsePointOption = 0x00200000, OpenForBackupIntent = 0x4000, SynchronousIo = 0x20;
+  const uint DirectoryFile = 0x1, NonDirectoryFile = 0x40;
   const uint CaseInsensitive = 0x40;
   const uint Directory = 0x10, ReparsePoint = 0x400;
   const uint OwnerInformation = 0x1, GroupInformation = 0x2, DaclInformation = 0x4, ProtectedDaclInformation = 0x80000000;
@@ -1419,7 +1422,7 @@ public static class RpaRules {
   const uint DaclAutoInherit = 0x1, AvoidPrivilegeCheck = 0x8, AvoidOwnerCheck = 0x10;
   const uint TokenQuery = 0x8;
   const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
-  const int NotFound = 2, PathNotFound = 3, NoMoreFiles = 18, InvalidParameter = 87, InsufficientBuffer = 122;
+  const int NotFound = 2, PathNotFound = 3, NoMoreFiles = 18, InvalidParameter = 87, InsufficientBuffer = 122, NotADirectory = 267;
 
   // path: the full path of a folder (folder true) or a file; sddl: the owner and access rules wanted (O:BA D:P...).
   // beforeOpen, for tests only: called with an entry's path between the listing and its opening.
@@ -1471,8 +1474,7 @@ public static class RpaRules {
       string entry = path + "\\" + name;
       if (beforeOpen != null) beforeOpen(entry);
       SafeFileHandle handle;
-      // Without access to the content, so a program that has the entry open without sharing does not stand in the way.
-      error = OpenInside(folder, name, ReadControl | WriteDac | ReadAttributes | Synchronize, out handle);
+      error = OpenEntry(folder, name, out handle);
       // Gone since the listing: nothing to set.
       if (error == NotFound || error == PathNotFound) continue;
       if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
@@ -1488,18 +1490,15 @@ public static class RpaRules {
         if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
         if ((Control(current) & DaclProtected) != 0) continue;
         byte[] inherited;
-        error = Inherit(parent, current, isFolder, token, out inherited);
+        error = Inherit(parent, WithoutInherited(current), isFolder, token, out inherited);
         if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
         if (SameDacl(current, inherited)) continue;
         if (!SetKernelObjectSecurity(handle, DaclInformation, inherited)) { Leave(outcome, entry, Message(Marshal.GetLastWin32Error())); continue; }
         outcome.Changed++;
         if (!isFolder) continue;
         if (depth + 1 > MaxDepth) { Leave(outcome, entry, "it is more than " + MaxDepth + " folders below " + root); continue; }
-        // The same folder again (not its name), now with list access and held without delete sharing while it is walked.
-        using (SafeFileHandle held = ReOpenFile(handle, ListDirectory | ReadAttributes | Synchronize, ShareReadWrite, BackupSemantics | OpenReparsePoint)) {
-          if (held.IsInvalid) { Leave(outcome, entry, Message(Marshal.GetLastWin32Error())); continue; }
-          Walk(held, entry, inherited, depth + 1, root, token, outcome, beforeOpen);
-        }
+        // Held, without delete sharing, while it is walked: the handle it was opened with.
+        Walk(handle, entry, inherited, depth + 1, root, token, outcome, beforeOpen);
       }
     }
   }
@@ -1522,6 +1521,26 @@ public static class RpaRules {
     } finally {
       DestroyPrivateObjectSecurity(ref created);
     }
+  }
+
+  // What an entry has of its own, to keep under the folder's new rules: its descriptor without the rules it inherited.
+  // Windows marks an inherited rule only in a descriptor marked as inheriting automatically. A folder given its rules
+  // whole, by CreateDirectory or on a handle here, is not marked so, and what is made in it gets copies of its
+  // inheritable rules with nothing to tell them from rules of their own; CreatePrivateObjectSecurityEx would keep those
+  // copies as its own, the earlier bot user's among them. So in a descriptor not marked so, every rule counts as
+  // inherited. (A file made with rules of its own, such as the policy tool's, is protected and left as it is.)
+  static byte[] WithoutInherited(byte[] descriptor) {
+    System.Security.AccessControl.RawSecurityDescriptor parsed = new System.Security.AccessControl.RawSecurityDescriptor(descriptor, 0);
+    System.Security.AccessControl.RawAcl dacl = parsed.DiscretionaryAcl;
+    bool marked = (parsed.ControlFlags & System.Security.AccessControl.ControlFlags.DiscretionaryAclAutoInherited) != 0;
+    if (dacl != null) {
+      for (int i = dacl.Count - 1; i >= 0; i--) {
+        if (!marked || (dacl[i].AceFlags & System.Security.AccessControl.AceFlags.Inherited) != 0) dacl.RemoveAce(i);
+      }
+    }
+    byte[] result = new byte[parsed.BinaryLength];
+    parsed.GetBinaryForm(result, 0);
+    return result;
   }
 
   static byte[] FromSddl(string sddl) {
@@ -1583,8 +1602,20 @@ public static class RpaRules {
     return true;
   }
 
+  // Opens the entry name inside the folder held by parent, without following a link, to read and set its rules: a
+  // folder (a junction too) also with list access, to walk it through this handle; a file without access to its
+  // content, so a program that has it open without sharing does not stand in the way. The entry is opened as a folder
+  // first; when it is none, it is opened again as a file, and whatever has the name then is looked at on its handle.
+  static int OpenEntry(SafeFileHandle parent, string name, out SafeFileHandle handle) {
+    uint access = ReadControl | WriteDac | ReadAttributes | Synchronize;
+    int error = OpenInside(parent, name, access | ListDirectory, DirectoryFile, out handle);
+    if (error != NotADirectory) return error;
+    return OpenInside(parent, name, access, NonDirectoryFile, out handle);
+  }
+
   // Opens the entry name inside the folder held by parent, without following a link; 0 or the Windows error code.
-  static int OpenInside(SafeFileHandle parent, string name, uint access, out SafeFileHandle handle) {
+  // kind: DirectoryFile (only a folder) or NonDirectoryFile (only a file).
+  static int OpenInside(SafeFileHandle parent, string name, uint access, uint kind, out SafeFileHandle handle) {
     handle = null;
     UnicodeString text = new UnicodeString();
     text.Buffer = Marshal.StringToHGlobalUni(name);
@@ -1602,7 +1633,7 @@ public static class RpaRules {
       attributes.Attributes = CaseInsensitive;
       IntPtr raw;
       IoStatusBlock status;
-      int result = NtCreateFile(out raw, access, ref attributes, out status, IntPtr.Zero, 0, ShareReadWrite, FileOpen, OpenReparsePointOption | OpenForBackupIntent | SynchronousIo, IntPtr.Zero, 0);
+      int result = NtCreateFile(out raw, access, ref attributes, out status, IntPtr.Zero, 0, ShareReadWrite, FileOpen, kind | OpenReparsePointOption | OpenForBackupIntent | SynchronousIo, IntPtr.Zero, 0);
       if (result < 0) return RtlNtStatusToDosError(result);
       handle = new SafeFileHandle(raw, true);
       return 0;
