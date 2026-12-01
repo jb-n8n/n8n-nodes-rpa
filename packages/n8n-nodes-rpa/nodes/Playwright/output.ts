@@ -44,6 +44,8 @@ interface RunFacts {
   passwordChanged?: true;
   /** The optional groups the run skipped, and why (script lane). */
   skippedGroups?: { name: string; from: number; to: number; why: string }[];
+  /** Why AI Repair, though on, did not run: the steps are out of its reach (several downloads), so they ran without it. */
+  repairOff?: string;
 }
 
 /** Run Steps Data item: page facts, identity, lane, the step log, and rows/files/blocked writes when present. */
@@ -87,6 +89,7 @@ export async function dataItem(
     ...(f.submitted ? { submitted: true } : {}),
     ...(f.passwordChanged ? { passwordChanged: true } : {}),
     ...(f.skippedGroups?.length ? { skippedGroups: f.skippedGroups.map((g) => ({ ...g })) } : {}),
+    ...(f.repairOff ? { repairOff: f.repairOff } : {}),
   };
   return { json, ...(Object.keys(binary).length ? { binary } : {}) };
 }
@@ -265,6 +268,7 @@ export async function failureItem(
     guidance: guidanceFor(f.code, f.message),
     ...(full?.missingControls?.length ? { missingControls: full.missingControls.map((c) => ({ ...c, offered: [...c.offered] })) } : {}),
     ...(files.length ? { files } : {}),
+    ...(full?.repairOff ? { repairOff: full.repairOff } : {}),
   };
   return { json: errorJson(`${f.code}: ${message}`, message, d), pairedItem: paired, ...(binary ? { binary } : {}) };
 }

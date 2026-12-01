@@ -194,6 +194,8 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
         login: [{ host: 'example.com', path: '/login' }], allowedSubmits: [], signedRequestsNeedForms: true,
       },
       secrets: { username: 'site-user', password: ' pass word ' },
+      // Nothing listed: the login page alone, which a list replaces (a try names it with the pages it needs).
+      defaultLoginPage: true,
     });
   });
   it('reads every list with the shared host normalisation', () => {
@@ -211,6 +213,7 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
       signedRequestsNeedForms: true,
     });
     expect(s.secrets).toEqual({ username: 'site-user', password: ' pass word ', totpSecret: 'JBSWY3DPEHPK3PXP' });
+    expect(s).not.toHaveProperty('defaultLoginPage');
   });
   it('Approvers May Allow Requests: missing (a credential saved before the field) and false keep the strict rule; only true lets signed requests pass', () => {
     expect(siteLoginConfig(base).policy.signedRequestsNeedForms).toBe(true);

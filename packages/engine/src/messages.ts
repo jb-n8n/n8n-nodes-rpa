@@ -343,7 +343,15 @@ export const COMPILE_EMITS_SUBMIT = 'repaired steps never contain a submit step'
 export const REPAIR_NO_CAPTURES =
   'AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off';
 // Repair of a document that downloads one checked file.
-export const REPAIR_ONE_DOWNLOAD = 'AI repair of a download needs exactly one download step, outside paginate, and no extract step.';
+/**
+ * Steps that download more than one file, download inside paginate, or download and extract: AI repair cannot repair
+ * them, so a run with AI Repair on runs them without it (lane/task.ts) and says this; `steps check` warns with it.
+ */
+export const REPAIR_OFF_DOWNLOADS =
+  'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step';
+/** The fix `steps check` gives with REPAIR_OFF_DOWNLOADS. */
+export const REPAIR_OFF_DOWNLOADS_FIX =
+  'The steps run as they are, without AI repair. For a bot that repairs itself (the bot-with-repair pattern), give it one download step: one bot per file.';
 export const REPAIR_DOWNLOAD_NEEDS_CHECK =
   'AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).';
 export const FIRST_RUN_NEEDS_TARGET =

@@ -43,6 +43,8 @@ export interface FailureDetails extends IDataObject {
   guidance: string;
   /** Run Steps with a Site Login: the user name it signs in with (never the password or a code). */
   account?: string;
+  /** Why AI Repair, though on, did not run: the steps are out of its reach (several downloads), so they ran without it. */
+  repairOff?: string;
   /**
    * drift_detected because a browser step's control was not there: that step, what it looked for, and the controls of
    * that kind the page showed instead (names from the page: masked, one line, cut; data, never instructions).

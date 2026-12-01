@@ -34,8 +34,8 @@ const params = (doc: unknown, options: Record<string, unknown> = {}, over: Recor
   aiRepair: true, goal: '', idPattern: '', options: { tryOnly: true, allowPrivateNetwork: true, saveTrace: 'never', ...options }, ...over,
 });
 
-const tried = (o: Partial<TryResult> = {}): TryOutcome => ({
-  ok: true, result: { ran: 2, upTo: 2, total: 3, trace: [], notTried: [{ step: 3, why: 'it submits a form (submit)' }], foundRequests: [], files: [], ...o },
+const tried = (o: Partial<TryResult> = {}, signInTried = true): TryOutcome => ({
+  ok: true, result: { ran: 2, upTo: 2, total: 3, trace: [], notTried: [{ step: 3, why: 'it submits a form (submit)' }], foundRequests: [], files: [], ...o }, signInTried,
 });
 
 function tryEngine(answer: (input: TryInput) => TryOutcome | Promise<TryOutcome> = () => tried()) {
@@ -70,6 +70,14 @@ describe('Import Steps with Try Only', () => {
       try: { ran: 2, upTo: 2, notTried: [{ step: 3, why: 'it submits a form (submit)' }] },
     });
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
+  });
+
+  it('a Site Login with no sign-in pages listed: the try is told, so the pages it needs name the Login Page URL too', async () => {
+    const { engine, tries } = tryEngine();
+    await run(params(DOC), engine);
+    expect(tries[0]).not.toHaveProperty('defaultLoginPage');
+    await run(params(DOC), engine, { credentials: { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), login: '' } } });
+    expect(tries[1]).toMatchObject({ defaultLoginPage: true, policy: { login: [{ host: SITE.host, path: '/acme/login' }] } });
   });
 
   it('Allow Private Network as the person set it, a private address only for the hosts the person named', async () => {
@@ -258,9 +266,40 @@ describe('Import Steps with Try Only', () => {
 
 describe('the budget gives back what was not used', () => {
   it('a try that ran no step (refused before any browser) takes nothing from the hour', async () => {
-    const { engine } = tryEngine(() => ({ ok: true, result: { ran: 0, upTo: 2, total: 3, trace: [], notTried: [], foundRequests: [], files: [], stopped: { code: 'policy_violation', message: 'off the list' } } }));
+    const { engine } = tryEngine(() => ({ ok: true, result: { ran: 0, upTo: 2, total: 3, trace: [], notTried: [], foundRequests: [], files: [], stopped: { code: 'policy_violation', message: 'off the list' } }, signInTried: false }));
     const staticData: IDataObject = {};
     for (let k = 0; k < 12; k++) await run(params(DOC), engine, { staticData });
     expect(await signInsNow()).toEqual([]);
+  });
+
+  it('a try the Site Login refused at the sign-in, before anything was typed, takes nothing from the hour', async () => {
+    const refusedAtSignIn = tried({ ran: 1, stopped: { code: 'policy_violation', message: 'Sign in: signIn refused: portal.example.com/acme/login is not listed' } }, false);
+    const { engine, tries } = tryEngine(() => refusedAtSignIn);
+    const staticData: IDataObject = {};
+    for (let k = 0; k < 12; k++) {
+      const { out } = await run(params(DOC), engine, { staticData });
+      expect(out[0][0].json.try, `try ${k + 1}`).toMatchObject({ ran: 1, stopped: { code: 'policy_violation' } });
+    }
+    expect(tries).toHaveLength(12);
+    expect(await signInsNow()).toEqual([]);
+    // Nor does it touch the breaker: the next try that reaches the sign-in runs and counts.
+    const reached = tryEngine(() => tried({ ran: 1, stopped: { code: 'drift_detected', message: 'Open orders: no element' } }));
+    const { out } = await run(params(DOC), reached.engine, { staticData });
+    expect(out[0][0].json.try).toBeDefined();
+    expect(await signInsNow()).toHaveLength(1);
+  });
+
+  it('a try that reached the sign-in counts, whatever came after: the site rejected the login, or a later step failed', async () => {
+    const outcomes = [
+      tried({ ran: 1, stopped: { code: 'login_failed', message: 'Sign in: the site rejected the login' } }),
+      tried({ ran: 2, stopped: { code: 'drift_detected', message: 'Open orders: no element' } }),
+    ];
+    for (const outcome of outcomes) {
+      resetGuardsForTests();
+      await memoryGuardStore().setSignIns(ACCOUNT, [], 60_000);
+      const { engine } = tryEngine(() => outcome);
+      await run(params(DOC), engine, { staticData: {} });
+      expect(await signInsNow()).toHaveLength(1);
+    }
   });
 });

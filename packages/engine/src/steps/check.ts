@@ -1,11 +1,12 @@
 // `steps check`: a step document read as the import reads it (Import steps, step document source), every problem with
 // its step and level, and how far a try runs it. Offline and without a browser: it imports no Playwright, so the setup
 // command bundles it (packages/n8n-nodes-rpa/setup/check.mts).
-import { FIRST_STEP_GOTO } from '../messages.js';
+import { FIRST_STEP_GOTO, REPAIR_OFF_DOWNLOADS_FIX } from '../messages.js';
 import { CREDENTIAL_FIELD } from '../secrets/credential-field.js';
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { STEP_VERBS } from '../types.js';
 import { isDesktopDocument, parseDesktopScript, parseScript, ScriptShapeError } from './parse.js';
+import { repairOffReason } from './repairable.js';
 import { tryableUpTo, type Tryable } from './tryable.js';
 
 export interface Problem {
@@ -18,7 +19,7 @@ export interface Problem {
   field?: string;
   message: string;
   fix?: string;
-  /** An error stops the import; a warning is something the import changes. */
+  /** An error stops the import; a warning is something the import changes, or that AI repair cannot repair the steps. */
   level: 'error' | 'warning';
 }
 
@@ -119,7 +120,8 @@ function desktopSecretFills(steps: unknown[], problems: Problem[]) {
 
 /**
  * Checks a step document as the import reads it: the signature is dropped and `runIf` and `allow` are removed (each a
- * warning), then the step parser and the rules the run applies to password fields. `opts.startUrl` is the start page the
+ * warning), then the step parser and the rules the run applies to password fields, and whether AI repair could repair
+ * the steps (a warning when it cannot). `opts.startUrl` is the start page the
  * import is given (a document without a startUrl must begin with an absolute goto otherwise). Never throws.
  */
 export function checkDocument(doc: unknown, opts: { startUrl?: string } = {}): DocumentCheck {
@@ -168,6 +170,9 @@ export function checkDocument(doc: unknown, opts: { startUrl?: string } = {}): D
   }
   if (surface === 'desktop') desktopSecretFills(rawSteps, problems);
   else browserSecretFills(rawSteps, problems);
+  // The steps run, but a workflow that turns on AI Repair for them (the bot-with-repair pattern) runs them without it.
+  const repairOff = surface === 'browser' ? repairOffReason(raw) : undefined;
+  if (repairOff) problems.push({ field: 'steps', message: repairOff, fix: REPAIR_OFF_DOWNLOADS_FIX, level: 'warning' });
   if (problems.some((p) => p.level === 'error')) tryable = { upTo: 0, notTried: [] };
 
   // The document's own problems first, then by step; the order found within a step (sort is stable).

@@ -40,7 +40,8 @@ const FIELDS: Record<string, { typed?: true; secret?: true; need?: Need; how: st
   frameHosts: { how: 'Hosts embedded frames load (a CAPTCHA widget), one per line. Usually empty.' },
   login: {
     need: 'pages',
-    how: 'Every address of the sign-in, as host/path, one per line: each page the address bar shows (user name, password, code) and each address a sign-in form posts to.',
+    how: 'Every address of the sign-in, as host/path, one per line: each page the address bar shows (user name, password, code) and each address a sign-in form posts to. '
+      + "Empty allows the Login Page URL's page alone, and a list replaces it: list that page too (a try's lines name it while the field is empty).",
   },
   allowedSubmits: { need: 'forms', how: 'The forms the approved steps submit, as METHOD host/path, one per line (each submit step). Everything else stays read-only.' },
   approversMayAllowRequests: { how: 'Leave it off (the default): a request the approver ticks must then be listed in Forms It May Submit too.' },

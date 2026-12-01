@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { describe, expect, it } from 'vitest';
+import { REPAIR_OFF_DOWNLOADS, REPAIR_OFF_DOWNLOADS_FIX } from '../src/messages.js';
 import { checkDocument, type Problem } from '../src/steps/check.js';
 import { isDesktopDocument, parseDesktopScript, parseScript } from '../src/steps/parse.js';
 import { tryableUpTo } from '../src/steps/tryable.js';
@@ -53,6 +54,7 @@ const FIXTURES: Fixture[] = [
   { what: 'an empty name', doc: { ...browser({ intent: 'Click', click: loc }), name: '' }, step: undefined, level: 'warning', says: /^the import replaces the name/ },
   { what: 'a version of 0', doc: { ...desktop(), version: 0 }, step: undefined, level: 'warning', says: /^the import replaces the version/ },
   { what: 'write on a desktop step', doc: desktop({ intent: 'Save', click: uia('Save', 'Button'), write: true }), step: 2, level: 'warning', says: /^write is chosen on the review page; the import removes it$/ },
+  { what: 'two downloads', doc: browser({ intent: 'A', download: { trigger: loc } }, { intent: 'B', download: { trigger: loc } }), step: undefined, level: 'warning', says: /^AI repair does not run on these steps/ },
   { what: 'a signature', doc: { ...browser({ intent: 'Click', click: loc }), signature: 'abc', approvedBy: 'a@example.com' }, step: undefined, level: 'warning', says: /signature.*Sign Steps signs/ },
 ];
 
@@ -93,6 +95,20 @@ describe('checkDocument', () => {
     expect(secret).toEqual([expect.objectContaining({ step: 2, field: 'fill.secret', level: 'error', fix: expect.stringMatching(/"secret": true/) })]);
     const start = checkDocument(FIXTURES.find((f) => f.what === 'no start page')!.doc).problems;
     expect(start[0].fix).toMatch(/startUrl/);
+  });
+
+  it('steps AI repair cannot repair: a warning with its fix; one download, rows and desktop steps have none', () => {
+    const dl = (name: string) => ({ intent: `Download ${name}`, download: { trigger: { role: 'link', name }, check: { name } } });
+    const warned = checkDocument(browser(dl('a'), dl('b'))).problems;
+    expect(warned).toEqual([{ field: 'steps', message: REPAIR_OFF_DOWNLOADS, fix: REPAIR_OFF_DOWNLOADS_FIX, level: 'warning' }]);
+    const extract = { intent: 'Rows', extract: { scope: { css: 'main' }, idPattern: 'N-\\d+' } };
+    expect(checkDocument(browser(dl('a'), extract)).problems.map((p) => p.message)).toEqual([REPAIR_OFF_DOWNLOADS]);
+    const inPages = browser({ intent: 'Pages', paginate: { next: { text: 'Next' }, until: 'absent', max: 2, each: [dl('a')] } });
+    expect(checkDocument(inPages).problems.map((p) => p.message)).toEqual([REPAIR_OFF_DOWNLOADS]);
+    expect(checkDocument(browser(dl('a'))).problems).toEqual([]);
+    expect(checkDocument(browser(extract)).problems).toEqual([]);
+    // A warning never stops the try: every step is still tried.
+    expect(checkDocument(browser(dl('a'), dl('b'))).tryable.upTo).toBe(3);
   });
 
   it('the start page may come from the caller (the Site Login\'s, as on import)', () => {

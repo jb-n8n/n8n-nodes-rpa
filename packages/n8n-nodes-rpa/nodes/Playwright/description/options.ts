@@ -364,7 +364,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: 10,
     typeOptions: { minValue: 0, numberPrecision: 0 },
     noDataExpression: true,
-    description: `With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. ${LITERAL}`,
+    description: `With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try that reaches the sign-in counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. ${LITERAL}`,
     displayOptions: only(['importSteps']),
   },
   {

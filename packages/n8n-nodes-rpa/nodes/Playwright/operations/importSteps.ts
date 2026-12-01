@@ -593,7 +593,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const signsIn = siteLogin !== undefined && draft.script.steps.slice(0, upTo).some((step) => 'signIn' in step);
   const signal = ctx.getExecutionCancelSignal();
   const run = () => engine.tryDraft({
-    draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
+    draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(siteLogin?.defaultLoginPage ? { defaultLoginPage: true } : {}), ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
     endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
     viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
   });
@@ -604,8 +604,9 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
       const guard = siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, budgetMs + TOTP_WAIT_MS)(await openGuardStore(ctx, i, deps));
       ran = await runGuarded<Ran>(ctx, {
         guard,
-        // Given back when the try ran no step (nothing signed in).
-        call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0),
+        // Given back when the try did not reach the sign-in (nothing typed): no step ran, or a step before it or the
+        // Site Login's own policy stopped it (an unlisted sign-in page). Taken first, under the run lock, either way.
+        call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0 || !r.signInTried),
         loginFailure: (r) => {
           const stopped = 'ok' in r && r.ok ? r.result.stopped : undefined;
           const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;

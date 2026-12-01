@@ -896,6 +896,26 @@ describe('AI repair', () => {
   });
 });
 
+describe('AI repair on steps it cannot repair (several downloads)', () => {
+  const dl = (name: string) => ({ intent: `Download ${name}`, download: { trigger: { role: 'link', name }, check: { name } } });
+  const TWO: Script = { name: 'items', version: 3, startUrl: 'https://example.com/list', steps: [{ intent: 'Open the list', goto: 'https://example.com/list' }, dl('A'), dl('B')] };
+  const OFF = 'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step';
+  it('the steps run with AI Repair left on, and the Data item says why it did not run', async () => {
+    const engine = fakeEngine(() => scriptOk({ repairOff: OFF }));
+    const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, params: repairParams({ steps: TWO }) }), engine);
+    expect(engine.calls).toHaveLength(1);
+    expect(engine.calls[0].repair).toBeDefined();
+    expect(data[0].json.repairOff).toBe(OFF);
+    const [plain] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk()));
+    expect(plain[0].json).not.toHaveProperty('repairOff');
+  });
+  it('a failed run says it in its details too', async () => {
+    const engine = fakeEngine(() => taskFail('drift_detected', `step 2 failed (${OFF})`, { repairOff: OFF }));
+    const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, continueOnFail: true, params: repairParams({ steps: TWO }) }), engine);
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', repairOff: OFF });
+  });
+});
+
 describe('optional groups: a skipped group in the output, and a wrong value as a configuration error', () => {
   it('the Data item says which groups were skipped and why', async () => {
     const skippedGroups = [{ name: 'exportSales', from: 9, to: 14, why: 'exportSales is not set' }];
