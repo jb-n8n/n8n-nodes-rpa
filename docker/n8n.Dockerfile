@@ -18,6 +18,9 @@ RUN npm install -g --ignore-scripts --no-audit --no-fund pnpm@10.32.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY sandbox ./sandbox
+# The package ships the guide for coding agents and the builder skill (scripts/copy-assets.mjs, setup/guide.mts).
+COPY AGENTS.md ./AGENTS.md
+COPY skills ./skills
 # The gate is a workspace package (a dev dependency of the engine); pnpm pack can't resolve workspace:* without it.
 COPY images/browser/gate ./images/browser/gate
 RUN pnpm install --frozen-lockfile
