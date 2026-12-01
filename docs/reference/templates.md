@@ -12,7 +12,7 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `3-approve-steps.json` | `RPA: 3 Approve steps` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
 | `5-import-a-bot.json` | `RPA: 5 Import a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `6-one-time-code.json` | `RPA: 6 One-time code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
-| `7-agent-entry.json` | `RPA: 7 Agent entry` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it; it never signs ([AGENTS.md](../../AGENTS.md)) |
+| `7-agent-entry.json` | `RPA: 7 Agent entry` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
 
 Templates 2, 3 and 5, and the workflow the import form hands over, create the two Data Tables when they are missing,
 first, before anything reads or writes them.

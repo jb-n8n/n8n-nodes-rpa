@@ -1,5 +1,6 @@
 // The agent entry's try (import/try.ts) against the sandbox portal: the steps up to the first one a try may not run,
-// once, with every write blocked, Allow Private Network and AI repair off, and what comes back masked.
+// once, with every write blocked, AI repair off, Allow Private Network as the person set it (a private address only for
+// the hosts the person named), and what comes back masked.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatModel } from '../src/agent/model.js';
@@ -80,12 +81,76 @@ describe('try mode', () => {
     expect(portal.state().logins).toBe(0);
   });
 
-  it('Allow Private Network is off even when the policy has it on', async () => {
+  // A try admits a private address only for a host the person named (policy.privateHosts): the Site Login's sites, or
+  // the node's Also Allow These Sites. Never for a start host that came only from the agent's request or the document.
+  const notNamed = (host: string) => `Blocked: ${host} resolves to a private network address, and a try opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
+  const publicDoc = (): Script => ({ startUrl: `${portal.url}/public/table`, steps: [{ intent: 'Wait for the table', waitFor: { target: { css: 'table' } } }] });
+
+  it('Allow Private Network on, no Site Login: a private start host the person did not name is refused, and says where to name it', async () => {
     loopback.private = true;
-    const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: true } }));
+    const onlyInRequest = publicPolicy(portal, { allowPrivateNetwork: true });
+    for (const policy of [onlyInRequest, { ...onlyInRequest, privateHosts: [] }]) {
+      const r = result(await tryIt(publicDoc(), { policy, siteLogin: false, secrets: undefined }));
+      expect(r.stopped).toEqual({ code: 'policy_violation', message: notNamed(portal.host) });
+      expect(r.ran).toBe(0);
+    }
+  });
+
+  it('Allow Private Network on, no Site Login: the same host named in Also Allow These Sites is reached', async () => {
+    loopback.private = true;
+    const policy = publicPolicy(portal, { allowPrivateNetwork: true, privateHosts: [portal.host] });
+    const r = result(await tryIt(publicDoc(), { policy, siteLogin: false, secrets: undefined }));
+    expect(r.stopped).toBeUndefined();
+    expect(r.trace).toEqual([expect.objectContaining({ step: 1, status: 'ok' })]);
+  });
+
+  it('Allow Private Network on, with a Site Login: a private host on its list is reached', async () => {
+    loopback.private = true;
+    const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: true, privateHosts: [portal.host] } }));
+    expect(r.stopped).toBeUndefined();
+    expect(r).toMatchObject({ upTo: 5, ran: 5 });
+    expect(portal.state().logins).toBe(1);
+  });
+
+  it('Allow Private Network on: a redirect to a private host nobody named is refused', async () => {
+    loopback.private = true;
+    const other = `localhost:${portal.port}`;
+    const doc: Script = {
+      startUrl: `${portal.url}/public/table`,
+      steps: [{ intent: 'Open the redirect', goto: `${portal.url}/public/redirect?to=${encodeURIComponent(`http://${other}/public/table`)}` }],
+    };
+    const r = result(await tryIt(doc, { policy: publicPolicy(portal, { allowPrivateNetwork: true, privateHosts: [portal.host] }), secrets: undefined }));
+    expect(r.stopped?.code).toBe('policy_violation');
+    expect(r.stopped?.message).toContain(other);
+    expect(r.trace).toEqual([expect.objectContaining({ step: 1, status: 'failed' })]);
+  });
+
+  it('Allow Private Network off: a private host is refused, even one the person named', async () => {
+    loopback.private = true;
+    const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: false, privateHosts: [portal.host] } }));
     expect(r.stopped?.message).toMatch(/private/i);
     expect(r.ran).toBe(0);
     expect(portal.state().logins).toBe(0);
+  });
+
+  it('Debug Trace as the person set it: a trace beside the result, never inside it, and none with never', async () => {
+    const doc = withSubmit();
+    const always = await tryIt(doc, { saveTrace: 'always' });
+    if (!always.ok) throw new Error(always.message);
+    expect(always.traceFile?.length).toBeGreaterThan(1000);
+    expect(Object.keys(always).sort()).toEqual(['ok', 'result', 'traceFile']);
+    portal.reset();
+    const never = await tryIt(doc, { saveTrace: 'never' });
+    expect(never.ok && never.traceFile).toBeUndefined();
+    portal.reset();
+    // On failure (the default): none on a try that passed, one on a try that stopped.
+    const passed = await tryIt(doc);
+    expect(passed.ok && passed.traceFile).toBeUndefined();
+    portal.reset();
+    const stopped = await tryIt({ ...doc, steps: [...SIGN_IN_STEPS, { intent: 'Open the inbox', click: { role: 'link', name: 'Inbox of messages' } }] });
+    if (!stopped.ok) throw new Error(stopped.message);
+    expect(stopped.result.stopped?.code).toBe('drift_detected');
+    expect(stopped.traceFile?.length).toBeGreaterThan(1000);
   });
 
   it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {

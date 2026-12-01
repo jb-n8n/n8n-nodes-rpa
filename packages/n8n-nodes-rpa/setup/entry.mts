@@ -4,8 +4,9 @@
 // writes on the entry: the header its trigger's own address asks for (a credential with a random value, made once,
 // never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the signing
 // key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when this project has
-// it, and what it found about approval by email in Set by setup. What a person set on the entry (its credentials, the
-// One-Time Code Workflow, Sign-Ins Per Hour, the trigger's address) is kept.
+// it, and what it found about approval by email in Set by setup. What a person set on the entry is kept: its
+// credentials, the trigger's address, and every setting on Try steps and Import for approval but the template's wiring
+// (ENTRY_WIRING). With --allow-private-network, Allow Private Network is turned on on both.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
@@ -37,6 +38,16 @@ export const entrySettings = (settings: unknown): Record<string, unknown> => ({
   ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP: true,
 });
 
+/**
+ * What the template wires on Try steps and Import for approval: put back on every run. Every other parameter and option
+ * there is the person's: kept as they set it, and filled from the template only when they have none.
+ */
+export const ENTRY_WIRING = {
+  parameters: ['operation', 'source', 'inputFrom', 'runsOn', 'sourceText', 'stepsName', 'startUrl', 'options', SHARE_ACROSS_WORKERS],
+  options: ['tryOnly', 'version'],
+} as const;
+const wired = (list: readonly string[], key: string) => list.includes(key);
+
 const nodeIn = (w: any, name: string) => (Array.isArray(w?.nodes) ? w.nodes.find((n: any) => n?.name === name) : undefined);
 const refOf = (c: any): Ref | undefined => (c && c.id !== undefined && c.id !== null && String(c.id) !== '' ? { id: String(c.id), name: String(c.name ?? '') } : undefined);
 /** A workflow this command made as the entry: its name and its trigger. */
@@ -63,12 +74,13 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
 
 /**
  * The entry's nodes: this version's template with the credentials and settings `w` gives, keeping what `old` (the entry
- * as it is) has a person may set: credentials on its nodes, the One-Time Code Workflow, Sign-Ins Per Hour, the
- * trigger's address and webhook id. The Site Login is the one --site-login named (`siteLogin`), else the entry's own,
+ * as it is) has a person may set: credentials on its nodes, every parameter and option on Try steps and Import for
+ * approval that is not the template's wiring (ENTRY_WIRING), the trigger's address and webhook id. The One-Time Code
+ * Workflow is the entry's own, else the form's; `allowPrivateNetwork` (--allow-private-network) turns that option on. The Site Login is the one --site-login named (`siteLogin`), else the entry's own,
  * else the form's (`formSiteLogin`); the browser the entry's own, else this run's, else the form's.
  */
 export function entryNodes(old: any | undefined, w: {
-  header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts;
+  header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
   /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
   redis?: Ref;
 }): Record<string, any>[] {
@@ -93,11 +105,15 @@ export function entryNodes(old: any | undefined, w: {
       };
       if (Object.keys(creds).length) n.credentials = creds;
       if (redis) n.parameters[SHARE_ACROSS_WORKERS] = true;
+      // The person's parameters and options win over the template's; the template fills only what they do not have.
+      const same = o?.type === n.type;
+      const op = same && o.parameters && typeof o.parameters === 'object' ? o.parameters : {};
+      for (const [key, value] of Object.entries(op)) if (!wired(ENTRY_WIRING.parameters, key)) n.parameters[key] = structuredClone(value);
       const options = { ...n.parameters.options };
-      const code = o?.parameters?.options?.codeWorkflowId ?? w.codeWorkflow;
-      if (code !== undefined && code !== '') options.codeWorkflowId = structuredClone(code);
-      if (o?.parameters?.options?.codeTimeout !== undefined) options.codeTimeout = o.parameters.options.codeTimeout;
-      if (o?.parameters?.options?.signInsPerHour !== undefined) options.signInsPerHour = o.parameters.options.signInsPerHour;
+      const oldOptions = op.options && typeof op.options === 'object' ? op.options : {};
+      for (const [key, value] of Object.entries(oldOptions)) if (!wired(ENTRY_WIRING.options, key)) options[key] = structuredClone(value);
+      if (oldOptions.codeWorkflowId === undefined && w.codeWorkflow !== undefined && w.codeWorkflow !== '') options.codeWorkflowId = structuredClone(w.codeWorkflow);
+      if (w.allowPrivateNetwork) options.allowPrivateNetwork = true;
       n.parameters.options = options;
     }
     if (n.name === ENTRY_NODE.check) {
@@ -130,6 +146,8 @@ function holds(old: any, nodes: unknown, connections: unknown, settings: unknown
 export async function setupEntry(c: {
   client: Client; credentials: any[]; workflows: any[]; home: string | undefined; projectId: string | undefined;
   signing: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
+  /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
+  allowPrivateNetwork?: boolean;
 }): Promise<{ id: string; name: string; made: boolean; changed: boolean }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
@@ -171,6 +189,7 @@ export async function setupEntry(c: {
     header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
+    ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
     ...(refOf(formImport?.credentials?.[CREDENTIALS.redis]) && (formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2)
       ? { redis: refOf(formImport.credentials[CREDENTIALS.redis]) } : {}),

@@ -7,7 +7,7 @@ export type ResolveHost = (hostname: string) => Promise<string[]>;
 
 export interface AddressGuard {
   check(host: string): Promise<{ ok: true; addresses: string[] } | { ok: false; reason: 'private' | 'unresolved' }>;
-  /** True when the policy admits private addresses for this host: allowPrivateNetwork and a navigation host, port included. */
+  /** True when the policy admits private addresses for this host: allowPrivateNetwork and a navigation host (on privateHosts when set), port included. */
   admitted(host: string): boolean;
   /** The same session's guard under another policy: the lookups, their cache, the name cap and the in-flight limit are shared. */
   withPolicy(policy: PortalPolicy): AddressGuard;
@@ -209,7 +209,7 @@ export function isPrivateAddress(ip: string): boolean {
  * hostname, port ignored), 2 at a time, each within 4 s; a timeout or a failed lookup is unresolved. Hosts listed on the
  * policy use dns.lookup, are never capped and go ahead of names admitted only by the '*' wildcard, which use c-ares and
  * are capped at 64 distinct names (later ones are unresolved). A host with any private address is refused unless allowPrivateNetwork is on and the host (port included) is a
- * navigation host: never through sub-resource or frame hosts.
+ * navigation host, and on privateHosts when the policy has that list: never through sub-resource or frame hosts.
  */
 export function createAddressGuard(policy: PortalPolicy, opts: GuardOptions = {}): AddressGuard {
   return guardFor(policy, opts, createLookups(opts));
@@ -222,7 +222,8 @@ function guardFor(policy: PortalPolicy, opts: GuardOptions, lookups: Lookups): A
     ...policy.navHosts, ...(Array.isArray(policy.subresourceHosts) ? policy.subresourceHosts : []), ...(policy.frameHosts ?? []),
     ...policy.login.map((l) => l.host), ...policy.allowedSubmits.map((a) => a.host), ...(policy.writeWindow?.hosts ?? []),
   ].map(hostnameOf));
-  const admitted = (host: string) => policy.allowPrivateNetwork === true && policy.navHosts.includes(host);
+  const admitted = (host: string) =>
+    policy.allowPrivateNetwork === true && policy.navHosts.includes(host) && (policy.privateHosts === undefined || policy.privateHosts.includes(host));
   return {
     admitted,
     withPolicy: (next) => guardFor(next, opts, lookups),

@@ -238,10 +238,24 @@ self-approval, by accident or on purpose, harder and visible:
 - **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
   one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on and only checks; as the MCP can see
   the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
-  the steps up to the first one a try may not run, once, with every write blocked, **Allow Private Network** and AI
-  repair off, and nothing sent for approval; its `approve` hands the steps to **RPA: 3 Approve steps** and never
-  returns the approval link. The address of its trigger answers only a header whose random value the setup command
-  made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
+  the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
+  for approval. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
+  in the template). With it on, a try opens a private address only on a site named in the workflow or its
+  credentials: with a Site Login, its **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed
+  on **Try steps**. A start URL from the agent's request or from the step document is not enough on its own: without
+  a Site Login, a try whose start site is on your own network is refused until that site is in **Also Allow These
+  Sites**, and the message says so. The agent cannot change a Site Login over the MCP; an MCP connection that may
+  edit workflows can change the node's options, including in the agent's own copies of the entry, so with such a
+  connection the Site Login's sites are the limit you set, and the options are what you let the agent decide.
+  `--allow-private-network` turns the option on on **Try steps** and **Import for approval**. A try also follows
+  **Options → Debug Trace** as the person set it (Never in the template): with a trace, the try's item carries it as
+  binary `trace` (scrubbed as above; values typed into forms stay in it), and an execution n8n saves keeps it. Each run
+  of the setup command brings the entry up to this version's template and keeps what the person set on **Try steps**
+  and **Import for approval**: their credentials, options and switches. Only the template's own wiring is put back:
+  the operation, the source and the expressions that read the agent's request, **Try Only** on **Try steps**, and
+  **Version** on **Import for approval**. Its `approve` hands the steps to **RPA: 3 Approve steps** and never returns
+  the approval link. The address of its trigger answers only a header whose random value the setup command made and
+  never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
   beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
   a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the

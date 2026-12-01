@@ -354,7 +354,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     type: 'boolean',
     default: false,
     noDataExpression: true,
-    description: `Whether to only try a browser step document, for coding agents (the workflow RPA: 7 Agent entry): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked, Allow Private Network and AI Repair off, and nothing goes to Repaired Steps or to approval. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. ${LITERAL}`,
+    description: `Whether to only try a browser step document, for coding agents (the workflow RPA: 7 Agent entry): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked and AI Repair off, and nothing goes to Repaired Steps or to approval. Allow Private Network applies as set on this node, and only to the Site Login's sites or Also Allow These Sites, never to a start URL alone. Debug Trace applies as set on this node. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. ${LITERAL}`,
     displayOptions: only(['importSteps']),
   },
   {

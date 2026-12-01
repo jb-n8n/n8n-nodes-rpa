@@ -1,7 +1,8 @@
 // Import Steps with Options → Try Only (the agent entry's try): the engine's tryDraft behind the breaker and the run
-// lock, Allow Private Network and AI Repair off whatever the node says, nothing on Repaired Steps, every answer one
+// lock, AI Repair off whatever the node says, Options → Allow Private Network as the person set it, nothing on Repaired Steps, every answer one
 // Data item, and Options → Sign-Ins Per Hour taken per account in the workflow's static data.
 import { afterEach, describe, expect, it } from 'vitest';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { IDataObject } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { AdoptInput, AdoptResult, TryInput, TryOutcome, TryResult } from 'n8n-rpa-engine';
@@ -54,12 +55,11 @@ async function run(p: Record<string, unknown>, engine: ReturnType<typeof tryEngi
 }
 
 describe('Import Steps with Try Only', () => {
-  it('tries the steps once, with Allow Private Network and AI repair off, and puts nothing on Repaired Steps', async () => {
+  it('tries the steps once, with AI repair off, and puts nothing on Repaired Steps', async () => {
     const { engine, tries } = tryEngine();
     const { out } = await run(params(DOC), engine);
     expect(tries).toHaveLength(1);
     const [input] = tries;
-    expect(input.policy.allowPrivateNetwork).toBe(false);
     expect(input).not.toHaveProperty('repair');
     expect(input.siteLogin).toBe(true);
     expect(input.saveTrace).toBe('never');
@@ -70,6 +70,41 @@ describe('Import Steps with Try Only', () => {
       try: { ran: 2, upTo: 2, notTried: [{ step: 3, why: 'it submits a form (submit)' }] },
     });
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
+  });
+
+  it('Allow Private Network as the person set it, a private address only for the hosts the person named', async () => {
+    const { engine, tries } = tryEngine();
+    // On, with a Site Login: a private address only for the credential's sites.
+    await run(params(DOC), engine);
+    expect(tries[0].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [SITE.host] });
+    // On, without a Site Login: only for Also Allow These Sites as typed on the node, never for the start URL's host,
+    // which comes from the agent's request or the document.
+    await run(params(DOC, { allowedHosts: 'intranet.example' }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[1].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host, 'intranet.example'], privateHosts: ['intranet.example'] });
+    await run(params(DOC, {}, { startUrl: `${SITE.url}/x` }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[2].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
+    // Off (the default).
+    await run(params(DOC, { allowPrivateNetwork: false }), engine);
+    expect(tries[3].policy.allowPrivateNetwork).toBe(false);
+    await run(params(DOC, { allowPrivateNetwork: undefined }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[4].policy.allowPrivateNetwork).toBe(false);
+  });
+
+  it('Debug Trace as the person set it: passed to the try, and a trace comes back as binary trace, scrubbed of the Site Login', async () => {
+    const zip = (text: string) => Buffer.from(zipSync({ 'trace.trace': strToU8(text) }));
+    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile: zip(`typed ${SECRETS.password}`) }));
+    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), engine);
+    expect(tries[0].saveTrace).toBe('onFailure');
+    const item = out[0][0];
+    expect(item.json).toMatchObject({ traceRef: 'trace', try: { stopped: { code: 'drift_detected' } } });
+    expect(item.binary?.trace).toMatchObject({ fileName: 'orders-try-trace.zip', mimeType: 'application/zip' });
+    const kept = Buffer.from(item.binary?.trace?.data ?? '', 'base64');
+    expect(strFromU8(unzipSync(new Uint8Array(kept))['trace.trace'])).not.toContain(SECRETS.password);
+    // Never: none asked for, and none attached even when one comes back.
+    const { out: none } = await run(params(DOC, { saveTrace: 'never' }), engine);
+    expect(tries[1].saveTrace).toBe('never');
+    expect(none[0][0].binary).toBeUndefined();
+    expect(none[0][0].json).not.toHaveProperty('traceRef');
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {

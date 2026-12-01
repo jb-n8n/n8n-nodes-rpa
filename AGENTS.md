@@ -65,8 +65,9 @@ And:
   line, a file or a message. The person types secrets into n8n's credentials.
 - Never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables or their rows yourself (the
   RPA workflows make them when they are missing). Reading them is fine.
-- Ask the person when a fix needs them: a credential, a Site Login's lists, a reset key, **Allow Private Network**, a
-  login page, an approval.
+- Ask the person when a fix needs them: a credential, a Site Login's lists, a reset key, **Allow Private Network** or
+  **Also Allow These Sites** (a try opens a site on their own network only when they named it), a login page, an
+  approval.
 
 ## What the person sets up
 

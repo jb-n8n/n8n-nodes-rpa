@@ -8,7 +8,7 @@ import {
 import {
   BLOCKED_REQUEST, blockedActionAddress, blockedPost, blockedWrite, BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_NEEDS_WSS, browserUnreachable, browserVersionMismatch,
   CHROMIUM_MISSING, ENDPOINT_NOT_SECURE,
-  noFreeBrowserSession, notHttp, offListSite, privateAddress, tokenRefused,
+  noFreeBrowserSession, notHttp, offListSite, privateAddress, privateNotNamed, tokenRefused,
 } from '../messages.js';
 import { destructiveNavigation } from '../policy/destructive.js';
 import type { Masker } from '../secrets/mask.js';
@@ -61,8 +61,8 @@ export class NoFreeSessionError extends BrowserUnavailableError {
 
 /** A host on the policy resolves to a private address the policy does not admit. The lane reports policy_violation. */
 export class PrivateNetworkError extends PolicyError {
-  constructor(readonly host: string) {
-    super(privateAddress(host));
+  constructor(readonly host: string, policy?: PortalPolicy) {
+    super(privateMessage(host, policy));
     this.name = 'PrivateNetworkError';
   }
 }
@@ -174,10 +174,16 @@ function listedSubresources(p: PortalPolicy): string[] {
 }
 
 /** The user-facing message for a fatal violation. URLs in violations never carry a query string. */
+/** A private address's message: where to name the host when Allow Private Network is on but the host is not on privateHosts. */
+function privateMessage(host: string, policy: PortalPolicy | undefined): string {
+  const unnamed = policy?.allowPrivateNetwork === true && policy.privateHosts !== undefined && !policy.privateHosts.includes(host) && policy.navHosts.includes(host);
+  return unnamed ? privateNotNamed(host) : privateAddress(host);
+}
+
 export function violationMessage(v: Violation, policy: PortalPolicy): string {
   let u: URL | undefined;
   try { u = new URL(v.url); } catch { u = undefined; }
-  if (v.kind === 'private') return privateAddress(v.host ?? u?.host ?? '');
+  if (v.kind === 'private') return privateMessage(v.host ?? u?.host ?? '', policy);
   if (v.kind === 'host') {
     if (u && u.protocol !== 'http:' && u.protocol !== 'https:') return notHttp(u.protocol);
     const host = v.host ?? u?.host;
@@ -343,7 +349,7 @@ async function pinHosts(policy: PortalPolicy, guard: AddressGuard): Promise<Map<
   for (const [i, host] of hosts.entries()) {
     const res = results[i];
     if (!res.ok) {
-      if (res.reason === 'private') throw new PrivateNetworkError(host);
+      if (res.reason === 'private') throw new PrivateNetworkError(host, policy);
       continue; // an unresolvable name stays unresolvable in the browser (MAP * ~NOTFOUND)
     }
     const name = hostnameOf(host);

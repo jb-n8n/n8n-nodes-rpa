@@ -338,7 +338,7 @@
         -520
       ],
       "onError": "continueErrorOutput",
-      "notes": "Options → Try Only: the steps up to the first one a try may not run, once, with every write blocked, Allow Private Network and AI repair off; nothing goes to approval. Sign-Ins Per Hour: at most 10 sign-ins of one account an hour, successful ones included. For doctor (no step document) it runs nothing and says which credentials it has. Outputs: Data (0), Repaired Steps (1, empty with Try Only), error (2)."
+      "notes": "Options → Try Only: the steps up to the first one a try may not run, once, with every write blocked and AI repair off; nothing goes to approval. Allow Private Network applies as set here (off by default), and only to the Site Login's sites or to Also Allow These Sites, never to the start URL the agent sends. Debug Trace: Never here; set it to keep a try's trace as binary trace. The setup command keeps what you set on this node. Sign-Ins Per Hour: at most 10 sign-ins of one account an hour, successful ones included. For doctor (no step document) it runs nothing and says which credentials it has. Outputs: Data (0), Repaired Steps (1, empty with Try Only), error (2)."
     },
     {
       "parameters": {

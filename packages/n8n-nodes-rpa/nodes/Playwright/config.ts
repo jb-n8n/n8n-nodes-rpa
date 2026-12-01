@@ -519,6 +519,15 @@ function allowedHost(entry: string): string {
 }
 
 /**
+ * The sites a person named for a run, the only ones a try admits private addresses for (PortalPolicy.privateHosts): the
+ * Site Login's Sites the Browser May Open, else Also Allow These Sites as typed on the node. Never a start URL's host,
+ * which in a try may come from the agent's request or the step document.
+ */
+export function namedHosts(siteLogin: SiteLogin | undefined, allowedHosts: string[]): string[] {
+  return siteLogin ? [...siteLogin.policy.navHosts] : allowedHosts.map(allowedHost);
+}
+
+/**
  * The policy a run uses. With a Site Login every security setting comes from the credential:
  * Start URL may only move the start page within its navigation hosts, Allowed Hosts must be empty, writes are fatal.
  * Without one, the URL's host plus Allowed Hosts are the only sites, writes are blocked and logged, and "any host" for

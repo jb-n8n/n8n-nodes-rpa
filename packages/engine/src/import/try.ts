@@ -1,5 +1,7 @@
 // The agent entry's try: a step document run once, up to the first step a try may not run (steps/tryable.ts, the rule
-// `steps check` shares), with every write blocked, Allow Private Network and AI repair off, and nothing delivered. What
+// `steps check` shares), with every write blocked, AI repair off, and nothing delivered. Allow Private Network is the
+// caller's, but a private address is admitted only for the hosts the person named (policy.privateHosts: the Site Login's
+// sites, or the node's Also Allow These Sites), never for a start host from the agent's request or the document. What
 // comes back is what an agent needs to write the next version: each step's result, the steps not tried and why, the
 // writes the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers
 // (roles and names, masked), and the Site Login changes the run found it needs. Nothing goes to approval.
@@ -58,7 +60,11 @@ export interface TryResult {
   stopped?: { code: string; message: string };
 }
 
-export type TryOutcome = { ok: true; result: TryResult } | { ok: false; code: 'policy_violation'; message: string };
+/**
+ * A try's outcome. `traceFile`: the run's Playwright trace (a zip) when the caller's saveTrace asked for one (Debug Trace), scrubbed
+ * by the lane with the run's masker and policy; beside the result, never in it.
+ */
+export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer } | { ok: false; code: 'policy_violation'; message: string };
 
 const unique = (list: string[]) => [...new Set(list)];
 
@@ -105,15 +111,16 @@ function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], viol
 /**
  * Tries a step document: parsed, checked against the policy (validateScript, as an import checks it), then the steps up
  * to tryableUpTo run once in draft mode (lane/draft.ts tryRun: the no-write policy, the writes learned and never sent,
- * nothing delivered), with Allow Private Network off and no repair whatever the caller passed. No second run in a fresh
- * browser. A document whose first step a try may not run opens no browser. Every string is masked. Never throws.
+ * nothing delivered), with no repair whatever the caller passed, and the trace the caller's saveTrace asks for. Allow Private Network is the policy's, as the caller passed
+ * it, and admits private addresses only for policy.privateHosts (none when the caller passed no list). No second run in a
+ * fresh browser. A document whose first step a try may not run opens no browser. Every string is masked. Never throws.
  */
 export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const { draft: raw, siteLogin, ...rest } = input;
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint });
   const refuse = (message: string): TryOutcome => ({ ok: false, code: 'policy_violation', message: shownMessage(masker.mask(message), masker) });
-  // Never a private address, whatever the caller's policy says.
-  const policy: PortalPolicy = { ...input.policy, allowPrivateNetwork: false };
+  // A private address only for the hosts the person named: none unless the caller says which.
+  const policy: PortalPolicy = { ...input.policy, privateHosts: [...(input.policy.privateHosts ?? [])] };
   let script: Script;
   try {
     script = parseScript(structuredClone(raw), { defaultStartUrl: policy.startUrl });
@@ -134,6 +141,7 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     return { ok: true, result: maskDeep({ ...empty, stopped, ...(declaredNeeds ? { siteLoginNeeds: declaredNeeds } : {}) }, (t) => masker.mask(t)) };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
+  const traceFile = (r as { trace?: Buffer }).trace;
   const trace: TriedStep[] = r.log.map((e) => ({
     step: e.index + 1, intent: e.intent, status: e.status,
     ...(e.status === 'failed' && !r.ok ? { note: `${r.code}: ${r.message}` } : e.note ? { note: e.note } : {}),
@@ -156,5 +164,5 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     ...(siteLoginNeeds ? { siteLoginNeeds } : {}),
     ...(r.ok ? {} : { stopped: { code: r.code, message: r.message } }),
   };
-  return { ok: true, result: maskDeep(result, (t) => masker.mask(t)) };
+  return { ok: true, result: maskDeep(result, (t) => masker.mask(t)), ...(traceFile ? { traceFile } : {}) };
 }
