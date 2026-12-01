@@ -11,6 +11,7 @@ import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { memoryGuardStore, type GuardStore } from '../nodes/Playwright/guard-store.js';
 import { siteLoginKey } from '../nodes/Playwright/guard.js';
+import { SIGN_IN_BUDGET_FIX, SIGN_IN_BUDGET_TOO_LOW_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { guardStoreOnClient, type GuardClient } from '../nodes/Playwright/redis-store.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
@@ -98,16 +99,20 @@ describe('Import Steps with Try Only', () => {
     expect(tries[4].policy.allowPrivateNetwork).toBe(false);
   });
 
-  it('Debug Trace as the person set it: passed to the try, and a trace comes back as binary trace, scrubbed of the Site Login', async () => {
-    const zip = (text: string) => Buffer.from(zipSync({ 'trace.trace': strToU8(text) }));
-    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile: zip(`typed ${SECRETS.password}`) }));
-    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), engine);
+  it("Debug Trace as the person set it: passed to the try, and the engine's trace comes back as binary trace, not scrubbed again", async () => {
+    // tryDraft scrubs its trace as a try's itself, with the run's masker (engine test/try-trace.test.ts): the node attaches
+    // it as it came, so a try's trace is scrubbed once as a try's, not three times.
+    const traceFile = Buffer.from(zipSync({ 'trace.trace': strToU8('scrubbed by the engine') }));
+    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile }));
+    let scrubs = 0;
+    const counting = Object.assign(engine, { scrubTrace: (...args: Parameters<typeof real.scrubTrace>) => { scrubs++; return real.scrubTrace(...args); } });
+    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), counting);
     expect(tries[0].saveTrace).toBe('onFailure');
+    expect(scrubs).toBe(0);
     const item = out[0][0];
     expect(item.json).toMatchObject({ traceRef: 'trace', try: { stopped: { code: 'drift_detected' } } });
     expect(item.binary?.trace).toMatchObject({ fileName: 'orders-try-trace.zip', mimeType: 'application/zip' });
-    const kept = Buffer.from(item.binary?.trace?.data ?? '', 'base64');
-    expect(strFromU8(unzipSync(new Uint8Array(kept))['trace.trace'])).not.toContain(SECRETS.password);
+    expect(Buffer.from(item.binary?.trace?.data ?? '', 'base64').equals(traceFile)).toBe(true);
     // Never: none asked for, and none attached even when one comes back.
     const { out: none } = await run(params(DOC, { saveTrace: 'never' }), engine);
     expect(tries[1].saveTrace).toBe('never');
@@ -115,27 +120,27 @@ describe('Import Steps with Try Only', () => {
     expect(none[0][0].json).not.toHaveProperty('traceRef');
   });
 
-  it("a try's trace on the item holds no downloaded file and no write's response, whatever the engine returned", async () => {
-    const snap = (method: string, path: string, headers: { name: string; value: string }[], sha1: string) => JSON.stringify({ type: 'resource-snapshot', snapshot: {
-      request: { url: `${SITE.url}${path}`, method, headers: [] }, response: { status: 200, headers, content: { mimeType: 'text/plain', _sha1: sha1 } } } });
-    const traceFile = Buffer.from(zipSync({
-      'trace.network': strToU8([
-        snap('GET', '/acme/orders', [{ name: 'Content-Type', value: 'text/html' }], 'page.html'),
-        snap('GET', '/acme/export', [{ name: 'Content-Disposition', value: 'attachment; filename="orders.csv"' }], 'orders.csv'),
-        snap('POST', '/acme/session', [{ name: 'Content-Type', value: 'text/html' }], 'signed-in.html'),
-      ].join('\n')),
-      'resources/page.html': strToU8('page-body'),
-      'resources/orders.csv': strToU8('downloaded-orders'),
-      'resources/signed-in.html': strToU8('sign-in-answer'),
-    }));
-    const { engine } = tryEngine(() => ({ ...tried(), traceFile }));
-    const { out } = await run(params(DOC, { saveTrace: 'always' }), engine);
-    const zip = unzipSync(new Uint8Array(Buffer.from(out[0][0].binary?.trace?.data ?? '', 'base64')));
-    const all = Object.values(zip).map((b) => strFromU8(b)).join('\n');
-    expect(all).toContain('orders.csv');
-    expect(all).toContain('page-body');
-    expect(all).not.toContain('downloaded-orders');
-    expect(all).not.toContain('sign-in-answer');
+  it('masks the username as a whole word in its own case, as a run does: a site name that starts with it stays readable', async () => {
+    const zeta = { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), username: 'zeta' } };
+    const note = 'opened zetacorp.example, signed in as zeta';
+    const { engine } = tryEngine(() => tried({ trace: [{ step: 1, intent: 'Sign in', status: 'ok', note }] }));
+    const { out } = await run(params(DOC), engine, { credentials: zeta });
+    const shown = String(((out[0][0].json.try as IDataObject).trace as IDataObject[])[0].note);
+    expect(shown).toContain('zetacorp.example');
+    expect(shown).not.toMatch(/\bzeta\b(?!corp)/);
+  });
+
+  it("an import's failure trace keeps a site name that starts with the username, and masks the username", async () => {
+    const zeta = { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), username: 'zeta' } };
+    const trace = Buffer.from(zipSync({ 'trace.trace': strToU8('opened zetacorp.example, signed in as zeta') }));
+    const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+      adoptDraft: async (): Promise<AdoptResult> => ({ ok: false, code: 'drift_detected', message: 'Open orders: no element', violations: [], log: [], blockedRequests: [], durationMs: 1, lane: 'script', trace }),
+    });
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const out = await executeImportSteps(nodeContext({ params: { ...params(doc, { tryOnly: false, saveTrace: 'onFailure' }), aiRepair: false }, credentials: zeta, continueOnFail: true }), engine);
+    const kept = strFromU8(unzipSync(new Uint8Array(Buffer.from(out[0][0].binary?.trace?.data ?? '', 'base64')))['trace.trace']);
+    expect(kept).toContain('zetacorp.example');
+    expect(kept).not.toMatch(/\bzeta\b(?!corp)/);
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {
@@ -189,10 +194,11 @@ describe('Import Steps with Try Only', () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const { engine, tries } = tryEngine(async () => { await gate; return tried(); });
-    const both = Promise.all([run(params(DOC, { signInsPerHour: 1 }), engine), run(params(DOC, { signInsPerHour: 1 }), engine)]);
-    await new Promise((r) => setTimeout(r, 50));
+    const runs = [run(params(DOC, { signInsPerHour: 1 }), engine), run(params(DOC, { signInsPerHour: 1 }), engine)];
+    // The one turned away by the lock answers while the other still holds it, waiting at the gate.
+    await Promise.race(runs);
     release();
-    const answers = (await both).map((r) => r.out[0][0].json);
+    const answers = (await Promise.all(runs)).map((r) => r.out[0][0].json);
     expect(tries).toHaveLength(1);
     expect(answers.filter((a) => a.try)).toHaveLength(1);
     expect(answers.find((a) => !a.try)?.refused).toMatchObject({ code: 'BUSY' });
@@ -243,6 +249,89 @@ describe('Import Steps with Try Only', () => {
     expect(out[0][0].json.refused).toMatchObject({ code: 'LOCKED_OUT', decidedBy: 'person' });
   });
 
+  it('a try that stopped on a login page before typing anything opens no breaker, whatever the page said', async () => {
+    const outcomes = [
+      tried({ ran: 1, stopped: { code: 'account_locked', message: 'Open orders: too many failed attempts' } }, false),
+      tried({ ran: 1, stopped: { code: 'login_failed', message: 'Open orders: the site rejected the login' } }, false),
+    ];
+    for (const outcome of outcomes) {
+      resetGuardsForTests();
+      const { engine, tries } = tryEngine(() => outcome);
+      const staticData: IDataObject = {};
+      await run(params(DOC), engine, { staticData });
+      const { out } = await run(params(DOC), engine, { staticData });
+      expect(tries, outcome.ok ? outcome.result.stopped?.code : '').toHaveLength(2);
+      expect(out[0][0].json.refused).toBeUndefined();
+      expect(staticData).toEqual({});
+    }
+  });
+
+  it('an import whose replay never typed the login opens no breaker; one that typed it does', async () => {
+    const failure = (over: Partial<Extract<AdoptResult, { ok: false }>>): AdoptResult => ({
+      ok: false, code: 'account_locked', message: 'Open orders: too many failed attempts', violations: [], log: [], blockedRequests: [], durationMs: 1, lane: 'script', ...over,
+    });
+    const adopting = (result: AdoptResult) => {
+      const adoptions: AdoptInput[] = [];
+      const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+        adoptDraft: async (input: AdoptInput): Promise<AdoptResult> => { adoptions.push(input); return result; },
+      });
+      return { engine, adoptions };
+    };
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const p = { ...params(doc, { tryOnly: false }), aiRepair: false };
+    const cases: [boolean, AdoptResult][] = [
+      [false, failure({ credentialsSubmitted: false })],
+      [false, failure({})],
+      [true, failure({ credentialsSubmitted: true })],
+      // The proof's replay, after a draft run that signed in and passed.
+      [true, failure({ message: `${real.IMPORT_PROOF_FAILED}. Reason: Sign in: too many failed attempts` })],
+    ];
+    for (const [typed, result] of cases) {
+      resetGuardsForTests();
+      const { engine, adoptions } = adopting(result);
+      const staticData: IDataObject = {};
+      await executeImportSteps(nodeContext({ params: p, credentials: CREDS, staticData, continueOnFail: true }), engine);
+      const out = await executeImportSteps(nodeContext({ params: p, credentials: CREDS, staticData, continueOnFail: true }), engine);
+      const code = ((out[0][0].json.details as IDataObject).drafts as IDataObject[])[0].code;
+      expect(adoptions, `typed: ${typed}`).toHaveLength(typed ? 1 : 2);
+      expect(code, `typed: ${typed}`).toBe(typed ? 'locked_out' : 'account_locked');
+    }
+  });
+
+  it('a corrected login keeps the breaker open until it is typed: a budget refusal or a try that typed nothing clears nothing', async () => {
+    const corrected = { ...CREDS, playwrightSiteLoginApi: siteLoginData(SITE, 'corrected-password') };
+    const notTyped = tried({ ran: 1, stopped: { code: 'policy_violation', message: 'Sign in: signIn refused: not listed' } }, false);
+    for (const second of ['not typed', 'budget'] as const) {
+      resetGuardsForTests();
+      const staticData: IDataObject = {};
+      const rejected = tryEngine(() => tried({ ran: 1, stopped: { code: 'login_failed', message: 'Sign in: the site rejected the login' } }));
+      await run(params(DOC), rejected.engine, { staticData });
+      if (second === 'budget') await memoryGuardStore().setSignIns(ACCOUNT, [new Date().toISOString()], 60 * 60 * 1000);
+      const next = tryEngine(() => notTyped);
+      const { out } = await run(params(DOC, second === 'budget' ? { signInsPerHour: 1 } : {}), next.engine, { credentials: corrected, staticData });
+      if (second === 'budget') expect(out[0][0].json.refused).toMatchObject({ code: 'SIGN_IN_BUDGET' });
+      else expect(out[0][0].json.try).toBeDefined();
+      // The rejected login is still refused: its breaker was not cleared.
+      const again = tryEngine();
+      const { out: locked } = await run(params(DOC), again.engine, { staticData });
+      expect(again.tries, second).toHaveLength(0);
+      expect(locked[0][0].json.refused, second).toMatchObject({ code: 'LOCKED_OUT' });
+    }
+  });
+
+  it('an import that needs more sign-ins than the setting allows says so up front, and that waiting does not help', async () => {
+    const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+      adoptDraft: async (): Promise<AdoptResult> => { throw new Error('not replayed'); },
+    });
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const p = { ...params(doc, { tryOnly: false, signInsPerHour: 1 }), aiRepair: false };
+    const out = await executeImportSteps(nodeContext({ params: p, credentials: CREDS, continueOnFail: true }), engine);
+    const details = out[0][0].json.details as IDataObject;
+    expect(details).toMatchObject({ code: 'sign_in_budget', guidance: SIGN_IN_BUDGET_TOO_LOW_FIX, decidedBy: 'person' });
+    expect(String(out[0][0].json.error)).toMatch(/needs 2 sign-ins of this account.*must be at least 2/);
+    expect(String(out[0][0].json.error)).not.toMatch(/allowed in/);
+  });
+
   it('an import counts two sign-ins (its run and its replay) when Sign-Ins Per Hour is set', async () => {
     const adoptions: AdoptInput[] = [];
     const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
@@ -260,6 +349,11 @@ describe('Import Steps with Try Only', () => {
     const out = await executeImportSteps(second, engine);
     expect(adoptions).toHaveLength(1);
     expect(JSON.stringify(out[0][0].json)).toMatch(/signed in 2 times in the last hour and may sign in 3 times an hour/);
+    // Its own code, not locked_out: the agent entry answers SIGN_IN_BUDGET, decided by the person.
+    const details = out[0][0].json.details as IDataObject;
+    expect(details).toMatchObject({ code: 'sign_in_budget', guidance: SIGN_IN_BUDGET_FIX, decidedBy: 'person' });
+    expect((details.drafts as IDataObject[])[0]).toMatchObject({ code: 'sign_in_budget' });
+    expect(String(out[0][0].json.error)).not.toMatch(/locked_out/);
     expect(real.tryableUpTo).toBeTypeOf('function');
   });
 });

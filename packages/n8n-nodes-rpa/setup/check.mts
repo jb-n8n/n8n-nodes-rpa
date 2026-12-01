@@ -39,7 +39,7 @@ function readDocument(path: string): { doc: unknown } | Outcome {
   const fix = 'Give the path of a step document, such as bot.steps.json.';
   const text = readTextFile(path, MAX_IMPORT_JSON_BYTES, {
     notFile: failed('FILE_NOT_READ', 'The step document is not a file.', fix),
-    tooLarge: failed('TOO_LARGE', `The step document is larger than ${MAX_IMPORT_JSON_BYTES / 1024 / 1024} MiB, so it was not read (as Import steps).`, 'Give a smaller step document: at most 200 steps.'),
+    tooLarge: failed('FILE_TOO_LARGE', `The step document is larger than ${MAX_IMPORT_JSON_BYTES / 1024 / 1024} MiB, so it was not read (as Import steps).`, 'Give a smaller step document: at most 200 steps.'),
     unreadable: failed('FILE_NOT_READ', 'The step document could not be read: there is no such file, or this user may not read it.', fix),
   });
   if (typeof text !== 'string') return text;

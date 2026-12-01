@@ -488,7 +488,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   try {
     const mode = ctx.getMode();
     if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
-    if (ctx.getWorkflowSettings?.().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
+    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+    if (typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
     // Who may approve is part of the security configuration: never taken from the incoming data.

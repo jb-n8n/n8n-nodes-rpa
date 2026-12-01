@@ -1719,6 +1719,18 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out, [signing.data.secretKey, 'made-up-site-pw']);
   });
 
+  it('a form changed on a second run says its changes reach the running n8n within about half a minute; a run with no change does not', async () => {
+    const f = await cliN8n({ credentials: [SITE] });
+    expect((await run(guide(f), f.env)).code).toBe(0);
+    const changed = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
+    expect(changed.code, changed.out).toBe(0);
+    expect(changed.stdout).toContain('where it was empty');
+    expect(changed.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.\n');
+    const same = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
+    expect(same.code, same.out).toBe(0);
+    expect(same.stdout).toContain('The import form is ready.\n');
+  });
+
   it("again: nothing imported or replaced, no question: its project is n8n's owner's, named by n8n's own tables", async () => {
     const f = await cliN8n({ credentials: [SITE] });
     const first = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
@@ -1876,7 +1888,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(after.id).toBe(wf.id);
     expect(after.nodes.some((n: any) => n.name === 'Sticky Note')).toBe(false);
     expect(after.activeVersionId).toBe(after.versionId);
-    expect(yes.out).toContain('The import form is ready.');
+    expect(yes.out).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
     expect(cliForms(f)).toHaveLength(1);
   });
 });
@@ -2572,7 +2584,7 @@ describe('an existing form: an empty RPA Desktop Runner slot on Import steps is 
     expect(cliForms(f)).toHaveLength(1);
     expect(wf.nodes.find((n: any) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
     expect(wf.activeVersionId).toBe(wf.versionId);
-    expect(r.stdout).toContain('The import form is ready.');
+    expect(r.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
   });
 });
 
@@ -2856,6 +2868,39 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     // An entry that had it off gets it on with the flag.
     expect((await run(setup(plain.url, '--allow-private-network'), ENV)).code).toBe(0);
     for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(plain.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
+  });
+
+  it("rebuilding the entry keeps the person's options, and names each one that is looser than the template's, one line each", async () => {
+    const fake = await n8n();
+    const first = await run(setup(fake.url), ENV);
+    expect(first.code, first.out).toBe(0);
+    expect(first.stdout).not.toContain('Kept on the agent entry');
+    const entry = entryOf(fake.state.workflows);
+    const tryNode = nodeIn(entry, 'Try steps');
+    const importNode = nodeIn(entry, 'Import for approval');
+    tryNode.parameters.aiRepair = true;
+    Object.assign(tryNode.parameters.options, { signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    Object.assign(importNode.parameters.options, { signInsPerHour: 0, saveTrace: 'onFailure' });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const kept = lines(r.stdout).filter((l) => l.includes('Kept on the agent entry'));
+    expect(kept).toEqual([
+      '  Kept on the agent entry (Try steps, Import for approval), as set there: Sign-Ins Per Hour 0, no limit (the template has 10).',
+      '  Kept on the agent entry (Try steps), as set there: Debug Trace Always (the template has Never).',
+      '  Kept on the agent entry (Try steps), as set there: Allow Private Network on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: AI Repair on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: Also Allow These Sites cdn.example.com (the template has none).',
+      '  Kept on the agent entry (Import for approval), as set there: Debug Trace On Failure (the template has Never).',
+    ]);
+    // Kept as they were.
+    const now = entryOf(fake.state.workflows);
+    expect(nodeIn(now, 'Try steps').parameters.options).toMatchObject({ signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    expect(nodeIn(now, 'Try steps').parameters.aiRepair).toBe(true);
+    // A higher limit is looser too; a lower one is not named.
+    nodeIn(now, 'Try steps').parameters.options.signInsPerHour = 50;
+    nodeIn(now, 'Import for approval').parameters.options.signInsPerHour = 3;
+    const again = await run(setup(fake.url), ENV);
+    expect(lines(again.stdout).filter((l) => l.includes('Sign-Ins Per Hour'))).toEqual(['  Kept on the agent entry (Try steps), as set there: Sign-Ins Per Hour 50 (the template has 10).']);
   });
 
   it('approval by email: RPA: 3 Approve steps of the project on Send for approval, and what doctor reads in Set by setup', async () => {

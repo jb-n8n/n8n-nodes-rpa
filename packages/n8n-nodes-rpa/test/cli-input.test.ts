@@ -1,7 +1,7 @@
 // What the offline commands read and write (setup/command.mts): a file that is a folder, missing or too large, JSON
 // with a byte order mark, an MCP tool's answer without usable text, and --out. Each command answers in its own words:
 // the envelopes are pinned here as they are.
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +54,7 @@ describe('the file a command reads', () => {
     });
     expect(await envelope(['steps', 'check', sized(MAX_IMPORT_JSON_BYTES + 1)])).toEqual({
       code: EXIT.problems,
-      env: failed('steps check', 'TOO_LARGE', `The step document is larger than ${MAX_IMPORT_JSON_BYTES / 1024 / 1024} MiB, so it was not read (as Import steps).`, 'Give a smaller step document: at most 200 steps.'),
+      env: failed('steps check', 'FILE_TOO_LARGE', `The step document is larger than ${MAX_IMPORT_JSON_BYTES / 1024 / 1024} MiB, so it was not read (as Import steps).`, 'Give a smaller step document: at most 200 steps.'),
     });
   });
 
@@ -64,17 +64,17 @@ describe('the file a command reads', () => {
     expect(await envelope(['explain', missing])).toEqual({ code: EXIT.problems, env: notRead });
     expect(await envelope(['explain', sized(64 * 1024 * 1024 + 1)])).toEqual({
       code: EXIT.problems,
-      env: failed('explain', 'TOO_LARGE', 'The input is larger than 64 MiB, so it was not read.', "Read the execution with the RPA node's data only: includeData true, nodeNames with the RPA node's name, truncateData 1."),
+      env: failed('explain', 'FILE_TOO_LARGE', 'The input is larger than 64 MiB, so it was not read.', "Read the execution with the RPA node's data only: includeData true, nodeNames with the RPA node's name, truncateData 1."),
     });
   });
 
   it('workflow copy-entry: a folder, a missing file, a file too large', async () => {
     const fix = "Give the file you saved get_workflow_details' answer in.";
     expect(await envelope(['workflow', 'copy-entry', folder, ...COPY_ARGS])).toEqual({
-      code: EXIT.problems, env: failed('workflow copy-entry', 'NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
+      code: EXIT.problems, env: failed('workflow copy-entry', 'FILE_NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
     });
     expect(await envelope(['workflow', 'copy-entry', missing, ...COPY_ARGS])).toEqual({
-      code: EXIT.problems, env: failed('workflow copy-entry', 'NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix),
+      code: EXIT.problems, env: failed('workflow copy-entry', 'FILE_NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix),
     });
     expect(await envelope(['workflow', 'copy-entry', sized(4 * 1024 * 1024 + 1), ...COPY_ARGS])).toEqual({
       code: EXIT.problems, env: failed('workflow copy-entry', 'FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', fix),
@@ -90,6 +90,13 @@ describe('the file a command reads', () => {
     expect(await envelope(['site-login', 'sheet', '--from', sized(1024 * 1024 + 1)])).toEqual({
       code: EXIT.problems, env: failed('site-login sheet', 'FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it."),
     });
+  });
+
+  it('one code per condition across every command: FILE_NOT_READ and FILE_TOO_LARGE, never NOT_READ or TOO_LARGE', () => {
+    const setupDir = join(__dirname, '..', 'setup');
+    for (const name of readdirSync(setupDir).filter((f) => f.endsWith('.mts'))) {
+      expect(readFileSync(join(setupDir, name), 'utf8'), name).not.toMatch(/'(NOT_READ|TOO_LARGE)'/);
+    }
   });
 
   it('JSON with a byte order mark is read as JSON', async () => {

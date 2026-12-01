@@ -238,11 +238,11 @@ export function sdkCode(w: Workflow): string {
 /** The entry's text from the file, or from standard input for `-`: either way at most MAX_BYTES. */
 async function readInput(path: string): Promise<string | Outcome> {
   const fix = 'Give the file you saved get_workflow_details\' answer in.';
-  const unreadable = failed('NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix);
+  const unreadable = failed('FILE_NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix);
   const tooLarge = failed('FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', fix);
   if (path === '-') return readStdinText(MAX_BYTES, { tooLarge, unreadable });
   return readTextFile(path, MAX_BYTES, {
-    notFile: failed('NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
+    notFile: failed('FILE_NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
     tooLarge,
     unreadable,
   });

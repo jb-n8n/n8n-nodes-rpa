@@ -93,7 +93,7 @@ describe('npx n8n-nodes-rpa explain', () => {
     const rows = {
       rows: [
         { id: 1, name: 'orders', code: '', message: '', guidance: '', account: 'ops-1', executionId: '800', createdAt: '2026-11-30T07:00:00.000Z' },
-        { id: 2, name: 'orders', code: 'locked_out', message: 'A previous login of this account on portal.example.com failed, so no login was tried.', guidance: GUIDANCE.locked_out, account: 'ops-1', executionId: '812', createdAt: '2026-11-30T08:00:00.000Z' },
+        { id: 2, name: 'orders', code: 'locked_out', message: 'A previous login of this account on portal.example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.', guidance: GUIDANCE.locked_out, account: 'ops-1', executionId: '812', createdAt: '2026-11-30T08:00:00.000Z' },
         { id: 3, name: 'orders', code: '', message: '', guidance: '', account: 'ops-2', executionId: '812', createdAt: '2026-11-30T08:00:01.000Z' },
       ],
       count: 3,
@@ -142,7 +142,7 @@ describe('npx n8n-nodes-rpa explain', () => {
     // A message that (wrongly) holds a password: explain still never prints it.
     const failed = [
       errorItem('login_failed', `Sign in: the site rejected the username or password (${accounts[1].password})`, { account: accounts[1].username }, accounts[1]),
-      errorItem('locked_out', 'A previous login of this account on portal.example.com failed, so no login was tried.', { account: accounts[2].username }, accounts[2]),
+      errorItem('locked_out', 'A previous login of this account on portal.example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.', { account: accounts[2].username }, accounts[2]),
     ];
     const whole = mcp({
       'Accounts': [task(0, [items])],

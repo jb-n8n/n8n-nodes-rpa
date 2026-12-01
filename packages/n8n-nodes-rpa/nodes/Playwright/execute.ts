@@ -37,8 +37,12 @@ export interface GuardSpec {
   fingerprints?: LoginFingerprints;
 }
 
-/** Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's `account` names it). */
-export const siteLoginLockedOut = (loginHost: string): string => `A previous login of this account on ${loginHost} failed, so no login was tried.`;
+/**
+ * Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's
+ * `account` names it). It names the TOTP Secret too: a refused code made from it opens the breaker (breakerFor).
+ */
+export const siteLoginLockedOut = (loginHost: string): string =>
+  `A previous login of this account on ${loginHost} failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.`;
 /**
  * Golden `locked_out` message for a breaker RPA 0.1.0 opened: kept under the Site Login alone (legacySiteLoginKey, the
  * static-data key `site-login:<credential id>` without an account part) and without a login fingerprint, it stops every
@@ -162,6 +166,12 @@ interface GuardedOptions<T> {
   loginFailure: (result: T) => { code: BreakerCode; message: string } | undefined;
   /** Whether the call changed the Site Login's password (later calls for the key in this execution are then turned away). */
   passwordChanged?: (result: T) => boolean;
+  /**
+   * Whether the call typed the login (default: yes). A corrected login clears the breaker it got past only once it was
+   * typed and not rejected: a call that typed nothing (a sign-in budget refusal, a try that stopped before the sign-in)
+   * says nothing about the login and leaves the breaker as it was.
+   */
+  typedLogin?: (result: T) => boolean;
 }
 
 async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promise<GuardedResult<T>> {
@@ -203,9 +213,9 @@ async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promis
     if (changedNow) changedInExecution(ctx)[guard.key] = true;
     const login = changedNow ? undefined : opts.loginFailure(result);
     if (!login) {
-      // The corrected login was not rejected: clear the breaker it got past. A failed clear only means the next run
-      // compares the login again.
-      for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
+      // The corrected login was typed and not rejected: clear the breaker it got past. A failed clear only means the next
+      // run compares the login again.
+      if (opts.typedLogin?.(result) !== false) for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
       return { kind: 'ran', result, tripped: false };
     }
     // Without a fingerprint (none could be computed) the record opens only with a new reset key.

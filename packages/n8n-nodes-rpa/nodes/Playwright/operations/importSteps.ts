@@ -20,7 +20,7 @@ import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
 } from './common.js';
-import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns } from '../sign-in-budget.js';
+import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
 import { signingPolicy } from './signSteps.js';
 
@@ -169,7 +169,8 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     accounts: asBoolean(ctx.getNodeParameter('options.handOverAccounts', i, false), false),
     tryOnly,
     signInsPerHour,
-    namedPrivateOnly: ctx.getWorkflowSettings?.().availableInMCP === true,
+    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+    namedPrivateOnly: typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true,
     ...codeWorkflowOptions(ctx, (option) => field(ctx.getNodeParameter('options', i, {}), option)),
     common,
   };
@@ -201,12 +202,19 @@ async function readSource(ctx: NodeContext, i: number, p: ImportParams): Promise
   return data;
 }
 
+/**
+ * The code of a draft that was not replayed because its account used its Options → Sign-Ins Per Hour: not an engine code
+ * (no login failed, no breaker is open), so the agent entry answers SIGN_IN_BUDGET, never LOCKED_OUT.
+ */
+export const SIGN_IN_BUDGET_CODE = 'sign_in_budget';
+type DraftCode = ErrorCode | typeof SIGN_IN_BUDGET_CODE;
+
 /** What became of one draft. `code` is the engine's error code when the engine refused or failed it. */
 type DraftOutcome =
   | { draft: Draft; kind: 'adopted'; proposal: Proposal; /** The chat model repaired the draft (the agent lane). */ byModel: boolean }
   | { draft: Draft; kind: 'forApproval'; review: IDataObject }
   | { draft: Draft; kind: 'notAdoptable'; code?: ErrorCode; reason: string }
-  | { draft: Draft; kind: 'failed'; code?: ErrorCode; reason: string; captures?: Captures; guidance?: string };
+  | { draft: Draft; kind: 'failed'; code?: DraftCode; reason: string; captures?: Captures; guidance?: string };
 
 /** A failed draft's failure screenshot and trace (Debug Trace not Never); the node scrubs the trace again before it is attached. */
 interface Captures { screenshot?: Buffer; trace?: Buffer }
@@ -290,10 +298,12 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
 
   const download = expectedDownload(engine, p.expectedFile);
   const secrets = siteLogin?.secrets;
-  const masker = engine.createMasker([secrets?.username, secrets?.password, secrets?.totpSecret]);
+  // As a run's masker (the engine's laneMasker): the username is masked as a whole word in its own case, so a site name
+  // that starts with it stays readable.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
   // The report, the reasons and the withheld-steps check follow the importers' rule: secrets of MIN_SECRET_LENGTH or
-  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The full masker above still
-  // scrubs failure traces, where over-masking costs nothing.
+  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The masker above scrubs failure
+  // traces.
   const slValues = [secrets?.username, secrets?.password, secrets?.totpSecret].filter((s): s is string => typeof s === 'string' && s.length > 0);
   const textMasker = engine.createMasker(slValues.filter((s) => s.length >= MIN_SECRET_LENGTH));
   const short = slValues.filter((s) => s.length < MIN_SECRET_LENGTH).map((s) => s.trim().toLowerCase());
@@ -472,9 +482,11 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     const what = `${first.code ? `${first.code}: ` : ''}${withReplayVariableHint(shownMessage(mask(first.reason)))}`;
     const message = outcomes.length === 1 ? what : NONE_ADOPTED(outcomes.length, `${first.draft.name}: ${what}`);
     // No description when the message itself says what to do (guidanceFor gives '').
-    const guidance = first.code ? first.guidance ?? guidanceFor(first.code, first.reason) : '';
-    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides.
-    const decided = first.code ? { guidance, decidedBy: decisionFor(first.code, first.reason, guidance).decidedBy } : {};
+    const code = first.code === SIGN_IN_BUDGET_CODE ? undefined : first.code;
+    const guidance = code ? first.guidance ?? guidanceFor(code, first.reason) : first.code ? first.guidance ?? SIGN_IN_BUDGET_FIX : '';
+    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides; the
+    // person for a spent budget (they wait, or raise the setting).
+    const decided = code ? { guidance, decidedBy: decisionFor(code, first.reason, guidance).decidedBy } : first.code ? { guidance, decidedBy: 'person' } : {};
     const description = first.code ? (guidance ? `${first.code}: ${guidance}` : undefined) : 'No step list was replayed. The reasons are in details.drafts.';
     const error = new NodeOperationError(node, message, { itemIndex: i, ...(description ? { description } : {}) });
     error.message = message;
@@ -512,7 +524,7 @@ const FIX = {
   document: 'Correct the step document (npx n8n-nodes-rpa steps check <file> says what is wrong), then try again.',
   browser: 'Ask the person to connect a browser: npx n8n-nodes-rpa setup --browser-url <ws-url> makes the RPA Browser credential, or they pick one on this node.',
   setting: "Ask the person to correct this node's settings or credentials, as the message says.",
-  lockedOut: "Ask the person: a sign-in of this account failed earlier. They check the Site Login's username and password (or unlock the account), then change Options → Login Breaker Reset Key on this node.",
+  lockedOut: "Ask the person: a sign-in of this account failed earlier. They check the Site Login's username, password and TOTP Secret (or unlock the account), then change Options → Login Breaker Reset Key on this node.",
   busy: 'Another run of this account is in progress: try again in a few minutes.',
 } as const;
 
@@ -561,7 +573,8 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
     return refused('SETTING', errorMessage(error), FIX.setting, 'person');
   }
   const secrets = siteLogin?.secrets;
-  const masker = engine.createMasker([secrets?.username, secrets?.password, secrets?.totpSecret]);
+  // As importItem's and a run's masker: the username as a whole word in its own case.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
   const mask = (text: string) => masker.mask(text);
   const imported = engine.importSource('steps', data, {
     name: p.name, ...(p.startUrl || siteLogin ? { startUrl: p.startUrl || siteLogin?.policy.startUrl } : {}), ...(Object.keys(p.vars).length ? { vars: p.vars } : {}),
@@ -597,7 +610,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
     endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
     viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
   });
-  type Ran = TryOutcome | { budget: string };
+  type Ran = TryOutcome | BudgetRefusal;
   let ran: GuardedResult<Ran>;
   try {
     if (siteLogin && siteLoginId) {
@@ -607,11 +620,14 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
         // Given back when the try did not reach the sign-in (nothing typed): no step ran, or a step before it or the
         // Site Login's own policy stopped it (an unlisted sign-in page). Taken first, under the run lock, either way.
         call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0 || !r.signInTried),
+        // Only a try that typed the Site Login's credentials opens the breaker: a login page's words ("too many failed
+        // attempts") on a try that stopped before the sign-in say nothing about this account's login.
         loginFailure: (r) => {
-          const stopped = 'ok' in r && r.ok ? r.result.stopped : undefined;
+          const stopped = 'ok' in r && r.ok && r.signInTried ? r.result.stopped : undefined;
           const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;
           return b && stopped ? { code: b, message: stopped.message } : undefined;
         },
+        typedLogin: (r) => 'ok' in r && r.ok && r.signInTried,
       });
     } else {
       ran = { kind: 'ran', result: await run(), tripped: false };
@@ -621,11 +637,11 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   }
   if (ran.kind === 'blocked') return ran.code === 'busy' ? refused('BUSY', ran.message, FIX.busy, 'agent') : refused('LOCKED_OUT', ran.message, FIX.lockedOut, 'person');
   const r = ran.result;
-  if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, SIGN_IN_BUDGET_FIX, 'person');
+  if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, r.fix, 'person');
   if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
-  // Options → Debug Trace: the engine's trace (scrubbed there as a try's), scrubbed again here as a try's (no download
-  // body, no write's response body), as binary `trace`.
-  const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy, asTry: true })?.trace : undefined;
+  // Options → Debug Trace: the engine's trace as binary `trace`. tryDraft scrubbed it with the run's masker and policy
+  // as a try's (no download body, no write's response body), and gives none it could not scrub: it is not scrubbed again.
+  const traced = p.common.saveTrace !== 'never' ? r.traceFile : undefined;
   const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
   return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
 }
@@ -670,11 +686,11 @@ function forApproval(
  * does not match random bytes) only drops bytes that carry a value as plain text, never a real PNG: a harmless last
  * check, not a scrub.
  */
-function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy; asTry?: boolean }): Captures | undefined {
+function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy }): Captures | undefined {
   let trace: Buffer | undefined;
   if (r.trace) {
     try {
-      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy, ...(o.asTry ? { asTry: true } : {}) });
+      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy });
     } catch {
       trace = undefined;
     }
@@ -800,17 +816,18 @@ async function adoptAll(
       ...(signal ? { signal } : {}),
       ...(repair ? { repair } : {}),
     };
-    let ran: GuardedResult<AdoptResult | { budget: string }>;
+    let ran: GuardedResult<AdoptResult | BudgetRefusal>;
     // Options → Sign-Ins Per Hour: an adoption that signs in does so twice (its run and its replay in a fresh browser).
     const signIns = siteLogin && siteLoginId && draft.script.steps.some((step) => 'signIn' in step) ? 2 : 0;
     try {
       // One store per adoption: runGuarded closes it. Queue mode without Redis was refused before the import.
       const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
-      ran = await runGuarded<AdoptResult | { budget: string }>(ctx, {
+      ran = await runGuarded<AdoptResult | BudgetRefusal>(ctx, {
         ...(guard ? { guard } : {}),
         // As in a try, and given back when the import refused the steps before any browser.
         call: () => (guard ? withSignIns(guard, signIns, p.signInsPerHour, () => engine.adoptDraft(input), (r) => !r.ok && r.configError === true) : engine.adoptDraft(input)),
-        loginFailure: (r) => { if ('budget' in r) return undefined; const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },
+        loginFailure: (r) => { if ('budget' in r || r.ok || !typedLogin(engine, r, signIns > 0)) return undefined; const b = breakerFor(r.code, r.message); return b ? { code: b, message: r.message } : undefined; },
+        typedLogin: (r) => !('budget' in r) && (r.ok ? signIns > 0 || r.lane === 'agent' : typedLogin(engine, r, signIns > 0)),
       });
     } catch (error) {
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });
@@ -821,7 +838,7 @@ async function adoptAll(
       continue;
     }
     if ('budget' in ran.result) {
-      outcomes.push({ draft, kind: 'failed', code: 'locked_out', reason: ran.result.budget, guidance: SIGN_IN_BUDGET_FIX });
+      outcomes.push({ draft, kind: 'failed', code: SIGN_IN_BUDGET_CODE, reason: ran.result.budget, guidance: ran.result.fix });
       continue;
     }
     const r = ran.result;
@@ -840,6 +857,17 @@ async function adoptAll(
     }
   }
   return outcomes;
+}
+
+/**
+ * Whether a failed adoption typed the Site Login's credentials, so that its login failure may open the breaker: the
+ * draft run says so itself (credentialsSubmitted); the agent lane names a login failure only after its own sign-in; a
+ * proof runs after a draft run that passed, so it signed in when the draft has a sign-in (`signsIn`). A login page's
+ * words on a run that stopped before the sign-in never do.
+ */
+function typedLogin(engine: Engine, r: Extract<AdoptResult, { ok: false }>, signsIn: boolean): boolean {
+  if (r.credentialsSubmitted === true || r.lane === 'agent') return true;
+  return signsIn && r.credentialsSubmitted === undefined && r.message.startsWith(engine.IMPORT_PROOF_FAILED);
 }
 
 /**

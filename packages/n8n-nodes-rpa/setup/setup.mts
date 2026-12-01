@@ -1088,7 +1088,12 @@ async function run(inputs: Inputs): Promise<number> {
   if (formUrl && answered?.ready && inputs.cli && publishedNow) detail(`answered the form, after ${answered.seconds} s`);
   if (formUrl && !answered?.ready) warn(`Note: the form did not answer as expected at ${formUrl} (${answered?.status ?? 'no answer'}). ${inputs.cli ? 'Check that the n8n at this address is the one that runs here (--url), and its log. ' : ''}In n8n, open "${shownName}", then the node "${NODE.form}", for its production URL.`);
   const ready = formUrl === undefined || answered?.ready === true;
-  const formSays = ready ? 'The import form is ready' : 'The import form is published, but it did not answer at its address yet';
+  // Through n8n's command line, a form that already answered keeps answering with its old version until the running
+  // n8n notices the publish (up to half a minute): its answer cannot show that the changes are live yet.
+  const changedLate = inputs.cli && (updated || filled);
+  const formSays = ready
+    ? `The import form is ready${changedLate ? '; the changes to it reach the running n8n within about half a minute, so wait that long before you use it' : ''}`
+    : 'The import form is published, but it did not answer at its address yet';
   // Last, as it may wait a minute for a machine that does not answer: the form is ready by then.
   let runnerTest = runnerRef && testsRunner ? await testRunner(inputs, runnerRef, undefined, runnerLine) : undefined;
   // A failed test, at a terminal: one chance to paste a corrected line now, instead of running the whole command again.
@@ -1107,6 +1112,8 @@ async function run(inputs: Inputs): Promise<number> {
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
       });
       entry = e;
+      // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
+      for (const line of e.kept) say(line);
       // Said in the closing's first line. Made beside a form made now, it has a closing line of its own (Agent entry).
       if (e.changed) record.changed.push(`the agent entry "${e.name}" (${e.changes.join(', ')})`);
       else if (e.made && reused) record.made.push(`the agent entry "${e.name}"`);

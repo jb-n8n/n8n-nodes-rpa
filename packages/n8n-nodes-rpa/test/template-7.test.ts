@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { IDataObject } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
+import { SIGN_IN_BUDGET_CODE } from '../nodes/Playwright/operations/importSteps.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { APPROVER, SIGNING_KEY } from './fixtures.js';
 import { byName, evaluate, load, NODE_TYPE, targets, type Template } from './template-harness.js';
@@ -267,6 +268,8 @@ describe('approve', () => {
     expect(envelope('Not imported', { drafts: [{ adopted: false, reason: 'The steps read nothing.' }] })).toMatchObject({ ok: false, error: { code: 'NOT_IMPORTED', message: 'The steps read nothing.', decidedBy: 'agent' } });
     expect(envelope('Import failed', { message: 'login_failed: rejected', details: { code: 'login_failed', guidance: 'g', decidedBy: 'person' } })).toMatchObject({ error: { code: 'LOGIN_FAILED', fix: 'g', decidedBy: 'person' } });
     expect(envelope('Import failed', { message: 'drift', details: { code: 'drift_detected', guidance: 'g', decidedBy: 'agent' } })).toMatchObject({ error: { code: 'DRIFT_DETECTED', decidedBy: 'agent' } });
+    // An account that used its Sign-Ins Per Hour: its own code, never LOCKED_OUT (no login failed).
+    expect(envelope('Import failed', { message: 'sign_in_budget: spent', details: { code: SIGN_IN_BUDGET_CODE, guidance: 'g', decidedBy: 'person' } })).toMatchObject({ error: { code: 'SIGN_IN_BUDGET', decidedBy: 'person' } });
   });
 });
 

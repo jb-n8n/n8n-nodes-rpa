@@ -256,10 +256,13 @@ Called by the data feed, by template 5 with `approval` set to `by email`, or by 
 It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
 steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again as the same version
 reuse their row (every write finds its row by hash, name and version, so the same steps as another version get a row
-of their own and leave the row of the version in use as it is);
+of their own and leave the row of the version in use as it is), and every write after **Mark pending** changes the row
+only while it is `pending`, so an approval never changes a row another one made `active`;
 when they are already the `active` row of that version, **Version taken** answers `Not sent for approval: these steps
 of <name> are already approved as version N, and they are the ones in use. Nothing changed.` and the row stays
-`active`. A rejected, expired or failed version may be proposed again. Then it writes a `pending` row that expires after
+`active`. While they still wait for the approver, a second approval of them is refused the same way (`Not sent for
+approval: these steps of <name> already wait for the approver as version N.`). A rejected, expired or failed version may
+be proposed again. Then it writes a `pending` row that expires after
 `approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or site), the evidence, the change list and the

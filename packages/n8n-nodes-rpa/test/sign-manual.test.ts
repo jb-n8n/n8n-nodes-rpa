@@ -89,6 +89,16 @@ describe('Sign Steps never signs in a workflow the n8n MCP can see', () => {
     expect((await sign('webhook', {}, true, availableInMCP))[0][0].json).toMatchObject({ name: 'items', version: 2, status: 'active' });
   });
 
+  it('an n8n that cannot say whether the MCP sees the workflow (no getWorkflowSettings): signs nothing, as if it did', async () => {
+    const ctx = harness({
+      params: params(), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true, mode: 'webhook',
+    });
+    delete (ctx as { getWorkflowSettings?: unknown }).getWorkflowSettings;
+    const json = (await executeSignSteps(ctx, engine, () => NOW))[0][0].json;
+    expect(json).toMatchObject({ error: NO_SIGNING_IN_MCP, details: { configError: true } });
+    expect(json).not.toHaveProperty('signature');
+  });
+
   it('Check Only still answers there', async () => {
     expect((await sign('webhook', { checkOnly: true }, true, true))[0][0].json).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: null });
   });

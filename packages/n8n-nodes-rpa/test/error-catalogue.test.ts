@@ -128,10 +128,10 @@ describe('the error catalogue', () => {
   it('holds the fixes Import Steps gives of its own, with who acts on them', () => {
     const fixes = catalogue.codes.flatMap((c) => c.causes.map((cause) => [c.code, cause.fix, cause.decidedBy]));
     expect(fixes).toContainEqual(['policy_violation', CHECKED_NOT_RUN, 'agent']);
-    expect(fixes).toContainEqual(['locked_out', SIGN_IN_BUDGET_FIX, 'person']);
+    // A spent Sign-Ins Per Hour is not locked_out: Import Steps codes it sign_in_budget (the agent entry's SIGN_IN_BUDGET).
+    expect(fixes.filter(([, fix]) => fix === SIGN_IN_BUDGET_FIX)).toEqual([]);
     // Import Steps decides by the guidance it gave, whatever the message.
     expect(decisionFor('policy_violation', 'step 3: unknown verb', CHECKED_NOT_RUN).decidedBy).toBe('agent');
-    expect(decisionFor('locked_out', 'This account signed in 10 times in the last hour', SIGN_IN_BUDGET_FIX).decidedBy).toBe('person');
     // A message that says what to do (no guidance): the person, and the fix says so.
     expect(decisionFor('policy_violation', 'May Be Typed Into does not list erp.example.com', '')).toMatchObject({ decidedBy: 'person', fix: expect.stringMatching(/message says what to do/) });
   });

@@ -215,8 +215,8 @@ export const CLI_USAGE = [
   '',
   'With --json (every command but setup) it prints one JSON object: {"ok": true, "command": "<name>", "data": {...}}, or',
   '{"ok": false, "command": "<name>", "error": {"code", "message", "fix", "decidedBy": "agent" | "person"}}; a fix decided',
-  'by a person is one to ask them for. Exit codes: 0 ok, 1 usage, 2 problems in the input, 4 a failed run explained',
-  '(explain).',
+  'by a person is one to ask them for. Exit codes (every command except setup, which keeps its own as in 0.1.0): 0 ok,',
+  '1 usage, 2 problems in the input, 4 a failed run explained (explain).',
 ].join('\n');
 
 export interface Options {

@@ -68,8 +68,9 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 6. `n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` gives the workflow that runs it. Bind credentials
    by id after list_credentials, create it in the project the setup command worked in, use test_workflow only for the
    nodes around the bot with the RPA node pinned, and publish it when the person agrees.
-7. Read a failed run narrowed to the RPA node and run `n8n-nodes-rpa explain <file> --json`. Do the fixes it says are
-   yours; ask the person for the others.
+7. Read a failed run narrowed to the RPA node, or for a bot with many logins only its run log rows (never
+   get_workflow_execution: its error items carry each account's password), and run `n8n-nodes-rpa explain <file>
+   --json`. Do the fixes it says are yours; ask the person for the others.
 8. To repair a bot, get its approved steps with the entry's `steps`, change them, check, try and approve them again: a
    person approves every version, a repaired one too. Desktop steps go to the person for the import form; for
    one-time codes the Site Login's TOTP Secret comes first.
