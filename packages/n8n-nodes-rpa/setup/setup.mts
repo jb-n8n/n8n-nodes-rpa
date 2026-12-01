@@ -1091,10 +1091,14 @@ async function run(inputs: Inputs): Promise<number> {
   let entry: { id: string } | undefined;
   if (!siteForm) {
     try {
-      entry = await setupEntry({
+      const e = await setupEntry({
         client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, browser: browserRef, site: siteRef, form: workflow,
         allowPrivateNetwork: options.allowPrivateNetwork,
       });
+      entry = e;
+      // Said in the closing's first line. Made beside a form made now, it has a closing line of its own (Agent entry).
+      if (e.changed) record.changed.push(`the agent entry "${e.name}" (${e.changes.join(', ')})`);
+      else if (e.made && reused) record.made.push(`the agent entry "${e.name}"`);
     } catch (err) {
       warn(entryFailed(err instanceof Stop ? err.message : clean(redact((err as Error)?.message))));
     }

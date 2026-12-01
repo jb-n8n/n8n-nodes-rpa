@@ -2844,6 +2844,28 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     }
   });
 
+  it('the closing line names what a run changed on the entry, and "Nothing new was made" only when nothing was', async () => {
+    const fake = await n8n({ credentials: [SITE] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    // The person set approval by email up: the next run rewires the entry, and says so (the rehearsal said "Nothing new").
+    fake.state.workflows.push({ projectId: HOME, ...approvalWorkflow() });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(r.stdout).not.toContain('Nothing new was made');
+    expect(lines(r.stdout)).toContain('Changed the agent entry "RPA: 7 Agent entry" (approval by email on, approver boss@example.com, approve sends to "RPA: 3 Approve steps").');
+    // --site-login: the form's change and the entry's, both.
+    const site = await run(setup(fake.url, '--site-login', 'Orders'), ENV);
+    expect(site.code, site.out).toBe(0);
+    expect(lines(site.stdout)).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the Site Login "Orders").');
+    // Nothing to change: said so.
+    const again = await run(setup(fake.url), ENV);
+    expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
+    // Only the entry was missing: it is named as made.
+    fake.state.workflows = fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+    const remade = await run(setup(fake.url), ENV);
+    expect(lines(remade.stdout)).toContain('Made the agent entry "RPA: 7 Agent entry".');
+  });
+
   it('--site-login: the entry tries, imports and checks with that Site Login', async () => {
     const fake = await n8n({ credentials: [SITE] });
     const r = await run(setup(fake.url, '--site-login', 'Orders'), ENV);
@@ -3021,7 +3043,7 @@ describe('an existing form: empty Browser and Site Login slots, and Allow Privat
     expect(after.active).toBe(true);
     expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
     expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Browser" (id ${browser.id}) on "Import steps", "RPA Site Login (sample site)" (id ${site.id}) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);
-    expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty).');
+    expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the Site Login "RPA Site Login (sample site)", the RPA Browser "RPA Browser", Allow Private Network on).');
     expect(r.stdout).toContain('  Private network: on.');
     expect(r.out).not.toMatch(/without what you asked for|Its credentials were left as they are/);
   });
