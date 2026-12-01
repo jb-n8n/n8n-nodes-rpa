@@ -174,13 +174,13 @@ function listedSubresources(p: PortalPolicy): string[] {
   return Array.isArray(p.subresourceHosts) ? p.subresourceHosts : [];
 }
 
-/** The user-facing message for a fatal violation. URLs in violations never carry a query string. */
 /** A private address's message: where to name the host when Allow Private Network is on but the host is not on privateHosts. */
 function privateMessage(host: string, policy: PortalPolicy | undefined): string {
   const unnamed = policy?.allowPrivateNetwork === true && policy.privateHosts !== undefined && !policy.privateHosts.includes(host) && policy.navHosts.includes(host);
   return unnamed ? privateNotNamed(host) : privateAddress(host);
 }
 
+/** The user-facing message for a fatal violation. URLs in violations never carry a query string. */
 export function violationMessage(v: Violation, policy: PortalPolicy): string {
   let u: URL | undefined;
   try { u = new URL(v.url); } catch { u = undefined; }
