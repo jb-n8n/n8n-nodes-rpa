@@ -1,7 +1,8 @@
 // `npx n8n-nodes-rpa site-login sheet [--from try-result.json]`: every field of an RPA Site Login, by the name n8n shows,
 // with what to fill in, for the person who makes the credential in n8n (an agent cannot make one). With --from, the
-// lines a try found the Site Login needs (siteLoginNeeds: pages, sites, forms) are added to their fields. Offline: the
-// file is only read. Only siteLoginNeeds is read from it, each line checked for its field's format; nothing else in the
+// lines a try found the Site Login needs (siteLoginNeeds: pages, sites, forms) are added to their fields; the ones only
+// the steps name (labelled declared: a goto, a submit or a download's via the try never saw) are shown apart, to check
+// before adding. Offline: the file is only read. Only siteLoginNeeds is read from it, each line checked for its field's format; nothing else in the
 // try result reaches the output, and no field shows a secret: the person types those.
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
 import { failure, isObj, parseJson, readArgs, readTextFile, usageAnswer } from './command.mjs';
@@ -59,8 +60,13 @@ export interface SheetField {
   secret: boolean;
   /** What to fill in: empty when there is nothing to say yet (never for a field the person types). */
   value?: string | boolean;
-  /** Lines the try found the field needs: add them to what it holds. */
+  /** Lines the try found the field needs (seen in its run): add them to what it holds. */
   add?: string[];
+  /**
+   * Lines only the steps name (a goto, a submit or a download's via), never seen in the try's run: the person checks
+   * each is right before adding it.
+   */
+  declared?: string[];
   how: string;
 }
 
@@ -88,7 +94,10 @@ function linesOf(need: Need, raw: unknown): { lines: string[]; skipped: number }
   return { lines, skipped: list.length - lines.length };
 }
 
-function readTry(path: string): { needs: Partial<Record<Need, string[]>>; skipped: number } | Outcome {
+/** What a try found, by field: the lines it saw in its run, and the lines only the steps declare. */
+export interface Needs { seen: Partial<Record<Need, string[]>>; declared: Partial<Record<Need, string[]>> }
+
+function readTry(path: string): { needs: Needs; skipped: number } | Outcome {
   const fix = "Give the path of a file that holds the try's answer.";
   const text = readTextFile(path, MAX_BYTES, {
     notFile: failed('FILE_NOT_READ', 'The --from file is not a file.', fix),
@@ -101,22 +110,29 @@ function readTry(path: string): { needs: Partial<Record<Need, string[]>>; skippe
   const read = tryResultOf(json.value);
   if ('env' in read) return read;
   const raw = isObj(read.result.siteLoginNeeds) ? read.result.siteLoginNeeds : {};
-  const needs: Partial<Record<Need, string[]>> = {};
+  // A line labelled declared was only named by the steps; any other line (labelled seen, or a try without labels) was seen.
+  const labels = isObj(raw.labels) ? raw.labels : {};
+  const declaredLines = new Set(Object.entries(labels).filter(([, v]) => v === 'declared').map(([k]) => printable(k).trim()));
+  const needs: Needs = { seen: {}, declared: {} };
   let skipped = 0;
   for (const need of ['pages', 'sites', 'forms'] as const) {
     const { lines, skipped: s } = linesOf(need, raw[need]);
     skipped += s;
-    if (lines.length) needs[need] = lines;
+    const seen = lines.filter((l) => !declaredLines.has(l));
+    const declared = lines.filter((l) => declaredLines.has(l));
+    if (seen.length) needs.seen[need] = seen;
+    if (declared.length) needs.declared[need] = declared;
   }
   return { needs, skipped };
 }
 
 /** Every field of the RPA Site Login, in n8n's order, with what to fill in and the lines the try found it needs. */
-export function sheet(needs: Partial<Record<Need, string[]>> = {}): SheetField[] {
+export function sheet(needs: Needs = { seen: {}, declared: {} }): SheetField[] {
   return new PlaywrightSiteLoginApi().properties.filter((p) => p.type !== 'notice').map((p) => {
     const what = FIELDS[p.name];
     if (!what) throw new Error(`site-login sheet: nothing says what to fill in ${p.name}`);
-    const add = what.need ? needs[what.need] : undefined;
+    const add = what.need ? needs.seen[what.need] : undefined;
+    const declared = what.need ? needs.declared[what.need] : undefined;
     return {
       field: p.displayName,
       key: p.name,
@@ -124,16 +140,25 @@ export function sheet(needs: Partial<Record<Need, string[]>> = {}): SheetField[]
       secret: what.secret === true,
       ...(what.typed ? {} : { value: p.type === 'boolean' ? p.default === true : '' }),
       ...(add ? { add } : {}),
+      ...(declared ? { declared } : {}),
       how: what.how,
     };
   });
 }
 
+/** What the sheet says above the lines only the steps name. */
+export const DECLARED_NOTE = 'Only the steps name these (a goto, a submit or a download through a form); the try never saw them. Check each is right before you add it.';
+
 function textOf(fields: SheetField[], found: boolean, skipped: number): string {
   const lines = ['RPA Site Login: what to fill in, field by field (in n8n: Credentials → Create credential → RPA Site Login).', ''];
   for (const f of fields) {
-    lines.push(f.secret ? `${f.field} (secret: the person types it, never shares it)` : f.typedByPerson ? `${f.field} (typed by the person)` : f.add ? `${f.field}: add these lines` : f.field);
+    lines.push(f.secret ? `${f.field} (secret: the person types it, never shares it)` : f.typedByPerson ? `${f.field} (typed by the person)`
+      : f.add ? `${f.field}: add these lines` : f.declared ? `${f.field}: check these lines before adding them` : f.field);
     for (const l of f.add ?? []) lines.push(`    ${l}`);
+    if (f.declared) {
+      lines.push(`  ${DECLARED_NOTE}`);
+      for (const l of f.declared) lines.push(`    ${l}`);
+    }
     lines.push(`  ${f.how}`);
   }
   if (found) lines.push('', 'The lines to add come from the try: keep what the fields hold already.');
@@ -148,7 +173,7 @@ export function siteLoginSheet(argv: string[]): Outcome {
   const { values, positionals } = args;
   if (values.help) return usageAnswer(COMMAND, SITE_LOGIN_SHEET_USAGE);
   if (positionals.length) return usageError(COMMAND, 'site-login sheet takes no arguments: give the try result with --from.', SITE_LOGIN_SHEET_USAGE);
-  let needs: Partial<Record<Need, string[]>> = {};
+  let needs: Needs = { seen: {}, declared: {} };
   let skipped = 0;
   if (values.from !== undefined) {
     const read = readTry(values.from);
@@ -156,6 +181,6 @@ export function siteLoginSheet(argv: string[]): Outcome {
     ({ needs, skipped } = read);
   }
   const fields = sheet(needs);
-  const found = Object.keys(needs).length > 0;
+  const found = Object.keys(needs.seen).length + Object.keys(needs.declared).length > 0;
   return { env: { ok: true, command: COMMAND, data: { fields, ...(values.from !== undefined ? { fromTry: { found, skipped } } : {}) } }, text: textOf(fields, found, skipped) };
 }

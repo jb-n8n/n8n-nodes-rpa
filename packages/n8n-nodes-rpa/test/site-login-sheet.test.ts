@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
 import { SITE_LOGIN_SHEET_USAGE } from '../setup/options.mjs';
-import { sheet, siteLoginSheet, type SheetField } from '../setup/site-login-sheet.mjs';
+import { DECLARED_NOTE, sheet, siteLoginSheet, type SheetField } from '../setup/site-login-sheet.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'rpa-site-login-sheet-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -78,6 +78,32 @@ describe('npx n8n-nodes-rpa site-login sheet', () => {
       }
       expect(JSON.stringify(json)).not.toContain(path);
     }
+  });
+
+  it('lines only the steps declare are shown apart, with a line to check them before adding; seen lines are added as before', () => {
+    const labelled = {
+      siteLoginNeeds: {
+        ...NEEDS,
+        labels: {
+          'login.example.com/u/login': 'seen', 'idp.example.com/oauth/authorize': 'seen',
+          'idp.example.com': 'seen', 'files.example.com:8443': 'declared',
+          'POST erp.example.com/export': 'declared', 'PUT erp.example.com/items/7': 'declared',
+        },
+      },
+    };
+    const path = file(labelled);
+    const fields = fieldsOf(siteLoginSheet(['--from', path, '--json']));
+    expect(field(fields, 'login')).toMatchObject({ add: NEEDS.pages });
+    expect(field(fields, 'login')).not.toHaveProperty('declared');
+    expect(field(fields, 'navHosts')).toMatchObject({ add: ['idp.example.com'], declared: ['files.example.com:8443'] });
+    expect(field(fields, 'allowedSubmits')).toMatchObject({ declared: NEEDS.forms });
+    expect(field(fields, 'allowedSubmits')).not.toHaveProperty('add');
+    const { text } = siteLoginSheet(['--from', path]);
+    const note = DECLARED_NOTE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    expect(text).toMatch(new RegExp(`^Sites the Browser May Open: add these lines\n {4}idp\\.example\\.com\n  ${note}\n {4}files\\.example\\.com:8443$`, 'm'));
+    expect(text).toMatch(new RegExp(`^Forms It May Submit: check these lines before adding them\n  ${note}\n {4}POST erp\\.example\\.com/export\n {4}PUT erp\\.example\\.com/items/7$`, 'm'));
+    // A try without labels (an older one): every line counts as seen.
+    expect(field(fieldsOf(siteLoginSheet(['--from', file({ siteLoginNeeds: NEEDS }), '--json'])), 'allowedSubmits')).toEqual(expect.objectContaining({ add: NEEDS.forms }));
   });
 
   it('a line that does not fit its field\'s format is left out and counted: never printed', () => {

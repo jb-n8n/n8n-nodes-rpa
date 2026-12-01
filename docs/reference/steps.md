@@ -201,10 +201,11 @@ so such a post is blocked. The import's test run finds them for you:
 - **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
   "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
   checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
-  start until the network is quiet after it: no request the step started still open, for half a second, waiting at
-  most 2 seconds and never for an event stream or a request open longer than 2 seconds), at most 3 times each time
+  start until every request the step started is done and nothing changed for half a second, up to the step's
+  timeout, so a follow-up post that comes after a slow request of the step still passes), at most 3 times each time
   the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
-  fails `policy_violation`.
+  fails `policy_violation`. The import's test run waits less after each step (at most 2 seconds, never for an event
+  stream or a request open longer than 2 seconds); that shorter wait never closes an allowed request's window.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
   When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
   form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to
@@ -259,10 +260,14 @@ code" or "Send me the code". `totp.check` lists 1 to 5 checkboxes to tick before
 **Code from the TOTP Secret.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`).
 When the steps make a code from the key, the run checks it before the browser opens: one with a character outside A to
 Z and 2 to 7, or shorter than 16 characters, stops the run as a configuration error that names the problem, not the
-key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site keeps
-its code page after the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
+key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site
+plainly refuses the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
 refused the code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a
-wrong password: a corrected TOTP Secret gets one try. A code may take up to 15 seconds to leave the code page.
+wrong password: a corrected TOTP Secret gets one try. Plainly refused means a new error shows near the code field (an
+alert, an element marked as an error, or the field marked invalid), or the submit loaded a new page that shows the code
+field again. A code may take up to 15 seconds to leave the code page. Anything less clear is not a refusal, so the
+breaker does not open: a code field that a single-page app re-draws in place, or one still showing after those 15
+seconds. The run then goes on, and fails as a changed site if the sign-in did not finish.
 
 **Code from a workflow.** When
 the code comes from somewhere else, such as an email or a desktop authenticator app, set `"source": "workflow"` in
@@ -276,7 +281,8 @@ waits up to **Code Timeout (Seconds)** (120). The code is masked like every secr
 logs or errors. `requestedAt` is the moment the run made the site send the code: right before the password submit,
 or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
 `via` button again when the code page shows it (with a new `requestedAt`), or else waits for the next 30-second code
-window, and runs the workflow once more. A code the site rejected is never typed again: when the workflow
+window, and runs the workflow once more. A rejection is judged as for a code from the TOTP Secret: only a plain
+refusal counts. A code the site rejected is never typed again: when the workflow
 returns it a second time, the run stops `auth_blocked`. A run that stops after a refused code (refused twice, or given
 back) opens the login breaker for that account, as `login_failed` does: later runs skip it until a new **Login
 Breaker Reset Key**. Steps with `"source": "workflow"`
@@ -396,7 +402,10 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   elsewhere, or an identifier from an address the run visited (an account code, a record id, a one-time file address)
   is dropped, and a step with no candidate left is refused (`step "…" finds its control only by "…", which belongs to
   the login or the visit that wrote it, …`). The page check after the step that leads to the data keeps only the generic
-  part of its address (`/export` for `/account/NF-4101/export`). A value the approved steps already name stays.
+  part of its address (`/export` for `/account/NF-4101/export`). A value counts only as a whole word in its own case
+  (a `currency` of `EUR` leaves `Europe` alone); the same value in capitals drops a candidate but never becomes the
+  variable. A variable whose value is `true` or `false`, or that drives an optional group, is not a value of the login.
+  A value the approved steps' own names, texts, selectors or addresses already name stays.
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or

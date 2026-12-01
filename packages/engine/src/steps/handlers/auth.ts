@@ -216,11 +216,14 @@ export async function submitTotp(ctx: StepContext, spec: CodeSpec, timeout: numb
   await field.locator.fill(code, { timeout });
   const typed = await field.locator.elementHandle({ timeout });
   await tickChecks(ctx, spec.check, timeout);
-  await button.locator.click({ timeout });
-  await settle(ctx.page);
-  // A code page that stays (a wrong key, or the host's clock off) is a refused code, not a changed site: the run stops
-  // as auth_blocked, and the node opens the login breaker, so later runs do not type wrong codes again.
-  if (await codeRejected(ctx, spec.field, typed, timeout)) throw new Error(`${DETECTED_PREFIX}mfa_totp: ${TOTP_CODE_REFUSED}`);
+  const watch = await watchCodeSubmit(ctx, typed);
+  try {
+    await button.locator.click({ timeout });
+    await settle(ctx.page);
+  } catch (err) { watch.stop(); throw err; }
+  // A code the site plainly refused (a wrong key, or the host's clock off) is not a changed site: the run stops as
+  // auth_blocked, and the node opens the login breaker, so later runs do not type wrong codes again.
+  if (await codeRejected(ctx, spec.field, watch, timeout)) throw new Error(`${DETECTED_PREFIX}mfa_totp: ${TOTP_CODE_REFUSED}`);
 }
 
 /**
@@ -230,7 +233,7 @@ export async function submitTotp(ctx: StepContext, spec: CodeSpec, timeout: numb
 export const WORKFLOW_CODE = /^[0-9]{6,10}$/;
 /** Prefix of every failure of a code from the workflow: classified auth_blocked (a second factor the run could not answer). */
 const CODE_FAILURE = `${DETECTED_PREFIX}mfa_code: `;
-/** How long a submitted code may take to leave the code page before it counts as rejected (as long as a password may take). */
+/** How long a submitted code is watched for a plain refusal or for leaving the code page (as long as a password may take); a code page still showing after it is not a refusal. */
 const CODE_REJECTED_WAIT_MS = 15_000;
 /** How long the code field must stay gone from a loaded document before the code counts as accepted. */
 const CODE_GONE_STABLE_MS = 1000;
@@ -270,25 +273,98 @@ async function codeFromWorkflow(ctx: StepContext, request: CodeRequest): Promise
 }
 
 /**
- * After a code was submitted: true when the site kept the code page (a new code field after a reload, or the same field
- * still showing after CODE_REJECTED_WAIT_MS), false once the run left the login pages or the field stayed gone.
+ * The error texts shown near a code field (the field's aria-invalid, an alert, an element whose class or id says error
+ * or invalid, within a few ancestors of the field, or the field's aria-errormessage), visible ones only. A countdown or
+ * a hint (aria-live, aria-describedby) is not one.
  */
-async function codeRejected(ctx: StepContext, field: DslLocator, typed: ElementHandle, timeout: number): Promise<boolean> {
-  let goneSince: number | undefined;
-  const seen = await poll(async () => {
-    if (!onLoginPage(ctx)) return 'accepted';
-    if (await isVisibleNow(ctx.page, field)) {
-      goneSince = undefined;
-      return (await typed.evaluate((el) => el.isConnected).catch(() => false)) ? undefined : 'rejected';
+async function errorsNear(field: ElementHandle): Promise<string[]> {
+  return field.evaluate((node) => {
+    const el = node as Element;
+    const shown = (n: Element) => {
+      const r = n.getBoundingClientRect();
+      const cs = getComputedStyle(n);
+      return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+    };
+    const out = new Set<string>();
+    if (el.getAttribute('aria-invalid') === 'true') out.add('aria-invalid');
+    for (const id of (el.getAttribute('aria-errormessage') ?? '').split(/\s+/).filter(Boolean)) {
+      const n = document.getElementById(id);
+      const t = n && shown(n) ? (n.textContent ?? '').trim() : '';
+      if (t) out.add(t.slice(0, 200));
     }
-    // The field may be gone only while the next document loads: accepted once it stays gone on a loaded document.
+    let scope: Element = el;
+    for (let i = 0; i < 4 && scope.parentElement && scope.parentElement !== document.documentElement; i++) scope = scope.parentElement;
+    const sel = '[role="alert"],[class*="error" i],[id*="error" i],[class*="invalid" i],[id*="invalid" i]';
+    for (const n of Array.from(scope.querySelectorAll(sel))) {
+      const t = shown(n) ? (n.textContent ?? '').trim().replace(/\s+/g, ' ') : '';
+      if (t) out.add(t.slice(0, 200));
+    }
+    return [...out];
+  }).catch(() => []);
+}
+
+/** What a code submit is judged against: the error texts near the field before it, and new documents loaded since. */
+interface CodeSubmitWatch { errors: string[]; loads: () => number; stop: () => void }
+
+/** Starts watching a code submit (call right before the click): its field's error texts now, and documents loaded from now. */
+async function watchCodeSubmit(ctx: StepContext, typed: ElementHandle): Promise<CodeSubmitWatch> {
+  let loads = 0;
+  const onLoad = () => { loads++; };
+  ctx.page.on('domcontentloaded', onLoad);
+  const errors = await errorsNear(typed);
+  return { errors, loads: () => loads, stop: () => ctx.page.off('domcontentloaded', onLoad) };
+}
+
+/** The first visible element the code field's locator finds now, or null. */
+async function visibleField(ctx: StepContext, loc: DslLocator): Promise<ElementHandle | null> {
+  for (const c of candidatesOf(loc)) {
+    try {
+      const l = build(ctx.page, c);
+      const n = Math.min(await l.count(), 5);
+      for (let i = 0; i < n; i++) if (await l.nth(i).isVisible()) return await l.nth(i).elementHandle({ timeout: 1000 });
+    } catch (err) {
+      if (ctx.page.isClosed()) throw err;
+    }
+  }
+  return null;
+}
+
+/**
+ * After a code was submitted: true only when the site plainly refused it, because a refused code opens the login
+ * breaker. Plainly refused: a new error shows near the code field, or the submit loaded a new document that shows the
+ * code field again (the code page sent back). False once the run left the login pages or the field stayed gone. Anything
+ * else is not a refusal: a field re-mounted on the same document (a single-page app re-rendering), or a field still
+ * showing after CODE_REJECTED_WAIT_MS (a slow verification). The run then goes on, and fails as a changed site if the
+ * sign-in did not finish.
+ */
+async function codeRejected(ctx: StepContext, field: DslLocator, watch: CodeSubmitWatch, timeout: number): Promise<boolean> {
+  let goneSince: number | undefined;
+  const explicit = async (): Promise<boolean> => {
+    const el = await visibleField(ctx, field);
+    if (!el) return false;
     const loaded = await ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false);
-    if (!loaded) { goneSince = undefined; return undefined; }
-    goneSince ??= Date.now();
-    return Date.now() - goneSince >= CODE_GONE_STABLE_MS ? 'accepted' : undefined;
-  }, Math.min(timeout, CODE_REJECTED_WAIT_MS));
-  if (seen) return seen === 'rejected';
-  return onLoginPage(ctx) && (await isVisibleNow(ctx.page, field));
+    if (!loaded) return false;
+    if (watch.loads() > 0) return true;
+    return (await errorsNear(el)).some((t) => !watch.errors.includes(t));
+  };
+  try {
+    const seen = await poll(async () => {
+      if (!onLoginPage(ctx)) return 'accepted';
+      if (await isVisibleNow(ctx.page, field)) {
+        goneSince = undefined;
+        return (await explicit()) ? 'rejected' : undefined;
+      }
+      // The field may be gone only while the next document loads: accepted once it stays gone on a loaded document.
+      const loaded = await ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false);
+      if (!loaded) { goneSince = undefined; return undefined; }
+      goneSince ??= Date.now();
+      return Date.now() - goneSince >= CODE_GONE_STABLE_MS ? 'accepted' : undefined;
+    }, Math.min(timeout, CODE_REJECTED_WAIT_MS));
+    if (seen) return seen === 'rejected';
+    return onLoginPage(ctx) && (await explicit());
+  } finally {
+    watch.stop();
+  }
 }
 
 /**
@@ -321,9 +397,12 @@ async function submitWorkflowCode(ctx: StepContext, spec: CodeSpec, timeout: num
     const typed = await field.locator.elementHandle({ timeout });
     // A rejected code reloads the page, so the boxes are ticked again on every attempt.
     await tickChecks(ctx, spec.check, timeout);
-    await button.locator.click({ timeout });
-    await settle(ctx.page);
-    if (!(await codeRejected(ctx, spec.field, typed, timeout))) return;
+    const watch = await watchCodeSubmit(ctx, typed);
+    try {
+      await button.locator.click({ timeout });
+      await settle(ctx.page);
+    } catch (err) { watch.stop(); throw err; }
+    if (!(await codeRejected(ctx, spec.field, watch, timeout))) return;
     if (attempt >= 2) throw new Error(CODE_FAILURE + CODE_WORKFLOW_REJECTED_TWICE);
     rejected = code;
     if (await resendCode(ctx, spec.via, request, timeout)) continue;

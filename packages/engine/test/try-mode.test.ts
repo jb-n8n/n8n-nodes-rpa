@@ -71,7 +71,10 @@ describe('try mode', () => {
     expect(portal.state().exportPosts ?? 0).toBe(0);
     // The declared submit is not on this Site Login's Forms It May Submit list here: the try says so, as data.
     const strict = result(await tryIt(doc, { policy: { ...policyFor(portal), allowedSubmits: [] } }));
-    expect(strict.siteLoginNeeds).toEqual({ forms: [`POST ${portal.host}/acme/reports/export`] });
+    // Only the document declares it (the try never ran that step): labelled declared, to check before adding it.
+    expect(strict.siteLoginNeeds).toEqual({
+      forms: [`POST ${portal.host}/acme/reports/export`], labels: { [`POST ${portal.host}/acme/reports/export`]: 'declared' },
+    });
     noSecrets(r);
   });
 
@@ -246,6 +249,7 @@ describe('try mode', () => {
     const policy = { ...policyFor(portal), login: [{ host: portal.host, path: '/acme/mfa' }] };
     const r = result(await tryIt({ startUrl: `${portal.url}/acme/login`, steps: SIGN_IN_STEPS }, { policy }));
     expect(r.siteLoginNeeds?.pages).toEqual([`${portal.host}/acme/login`]);
+    expect(r.siteLoginNeeds?.labels).toEqual({ [`${portal.host}/acme/login`]: 'seen' });
     expect(portal.state().logins).toBe(0);
     const other = `localhost:${portal.port}`;
     const offList = result(await tryIt({
@@ -253,6 +257,8 @@ describe('try mode', () => {
       steps: [{ intent: 'Open the other site', goto: `http://${other}/public/table` }],
     }));
     expect(offList.siteLoginNeeds?.sites).toEqual([other]);
+    // The policy refused the goto before any browser: only the document names that site.
+    expect(offList.siteLoginNeeds?.labels).toEqual({ [other]: 'declared' });
     expect(offList).toMatchObject({ ran: 0, stopped: { code: 'policy_violation' } });
   });
 
@@ -282,6 +288,8 @@ describe('try mode', () => {
     expect(r.stopped).toBeUndefined();
     expect(r.foundRequests).toEqual([{ step: 2, method: 'POST', host: portal.host, path: '/public/api/search' }]);
     expect(r.siteLoginNeeds?.forms).toEqual([`POST ${portal.host}/public/api/search`]);
+    // The click sent it in the run: seen, not only declared.
+    expect(r.siteLoginNeeds?.labels).toEqual({ [`POST ${portal.host}/public/api/search`]: 'seen' });
   });
 
   it('a checked download runs and is listed by name and size, without its bytes', async () => {

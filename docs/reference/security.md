@@ -317,7 +317,10 @@ self-approval, by accident or on purpose, harder and visible:
   one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on and only checks; as the MCP can see
   the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
   the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
-  for approval. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
+  for approval. What it says the Site Login must list (`siteLoginNeeds`) is labelled `seen` when the run's traffic
+  asked for it, or `declared` when only the agent's document names it (a `goto`, a `submit` or a download through a
+  form) and the try never went there: the document alone can name any site. `n8n-nodes-rpa site-login sheet` shows
+  the declared ones apart, with a line telling the person to check them before adding them. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
   in the template), and `approve` follows it on **Import for approval**. With it on, a try, and the test run and
   replay of `approve`'s import, open a private address only on a site named in the workflow or its credentials: with a
   Site Login, its **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed on that node. A
