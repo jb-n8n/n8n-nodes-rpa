@@ -122,7 +122,9 @@ Nothing stored is renamed: the node type `playwright`, the four 0.1.0 credential
    a sentence. The 0.1.0 template 3 keeps working, so nothing reminds you. In the new template 3, pick what its
    **Set once** note names: the SMTP credential on its email nodes, and on its RPA nodes the same RPA Step Signing and
    RPA Site Login your data feed uses. Point **Approve steps** in your data feed at the new template 3, then unpublish
-   the 0.1.0 templates 3 and 2.
+   the 0.1.0 templates 3 and 2. Import the two together: the new template 3 marks an approval it could not sign
+   `failed`, and only the new template 2 reads that row. A 0.1.0 template 2 never sees it, and repairs (and pays for)
+   the same steps again on every run.
    Template 1 is gone: the templates create the Data Tables themselves, and use your 0.1.0 tables as they are.
 7. **Set up the import form with the setup command**, or import template 5 again. The command uses your project's
    **RPA Step Signing** credential whatever its name (0.1.0 had n8n name it `RPA Step Signing account`), so your
