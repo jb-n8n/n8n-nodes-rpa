@@ -208,18 +208,22 @@ connects with the n8n owner's account. The owner can use the RPA Step Signing cr
 connection can sign, as with other RPA tools, where whoever runs the robot can also change it. That a person approves
 is a rule the agent is told to keep, not a lock: see [Accepted risks](#accepted-risks). These guards make a
 self-approval, by accident or on purpose, harder and visible:
-- **No signing in a test run.** In a manual execution (**Execute workflow** in the editor, a form's test address, the
-  MCP's `test_workflow`, where any node's output can be pinned), Sign Steps signs nothing and records no decision. It
-  stops with `Sign Steps does not sign in a test run: approve on the import form or by email`. **Check Only** still
-  answers there. So the import form's test address cannot sign either: approve on its production address. A
-  sub-workflow runs as an execution of its own, not as a test run, so a sub-workflow started from a test run can still
-  sign.
-- **A mail for every signed version.** After each signed row, **Notify approvers** mails the bot's name, the version,
-  who approved it as the row records it, and how (by email, or on the import form). It holds no steps, signature, hash
-  or link. **RPA: 3 Approve steps** mails its approver (**Settings → approver**). **RPA: 5 Import a bot** mails the
-  addresses on **Sign steps → Approver Allowlist**. There the node comes turned off, because n8n publishes a workflow
-  only when each mail node it uses has a mail account: pick an SMTP credential on it and turn it on. A mail that fails
-  does not undo the signature, as the row is saved first.
+- **Signing only where approval happens.** Sign Steps signs, and records a decision, only in the two kinds of
+  execution the approval paths run in: the import form at its production address (n8n's `webhook` mode) and **RPA: 3
+  Approve steps** called as a sub-workflow (`integrated`). In any other execution it signs nothing and stops with
+  `Sign Steps does not sign in a test run (execution mode manual): approve on the import form or by email`, naming the
+  mode. That covers a test run (**Execute workflow** in the editor, a form's test address, the MCP's `test_workflow`,
+  where any node's output can be pinned), a retry or an evaluation that replays earlier data, a schedule, and any mode
+  n8n adds later. **Check Only** still answers everywhere. So the import form's test address cannot sign: approve on
+  its production address.
+- **A mail for every signed version.** After each signed row, the approvers get one mail with the bot's name, the
+  version, who approved it as the row records it, and how. **RPA: 3 Approve steps** says it in **Email signed steps**,
+  the confirmation it already sends its approver (**Settings → approver**), with "approved by email". **RPA: 5 Import a
+  bot** sends it from **Notify approvers** to the addresses on **Sign steps → Approver Allowlist**, with "approved on
+  the import form", and no steps, signature, hash or link. That node comes turned off, because n8n publishes a workflow
+  only when each mail node it uses has a mail account: pick an SMTP credential on **Notify approvers** and turn the node
+  on (its note and the form's **Set once** say so). A mail that fails does not undo the signature, as the row is saved
+  first.
 - **Hidden from the MCP.** Templates 2, 3 and 5 come with **Available in MCP** off (`availableInMCP: false` in their
   settings), and the setup command writes it on each form it makes or updates, through the API and through n8n's
   command line. An agent connected through the MCP then cannot find, change or run them there. A form the setup
@@ -375,8 +379,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   credential only with the owners of the workflows that run and approve steps.
 - **An agent connected as the owner can sign.** An agent connected through n8n's MCP as the owner can use the Step
   Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
-  self-approval harder and visible. For a layout where the agent cannot use the key, see
+  self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see
   [Agents and the n8n MCP](#agents-and-the-n8n-mcp).
+- **The test-run refusal is a tripwire, not a wall.** It looks at the mode of the execution Sign Steps runs in. A
+  workflow that a test run starts as a sub-workflow runs in `integrated` mode, as RPA: 3 Approve steps does, so a Sign
+  Steps node there signs; so does one in a workflow started at a production form or webhook address. Whoever can make
+  such a workflow and use the Step Signing credential can sign that way. The mail to the approvers is what shows it.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.

@@ -25,10 +25,18 @@ export const notSignedIn = (page: string) =>
   `No n8n user signed in on the form page "${page}": with Approver set to who signed in to n8n, the form must use n8n User Auth (Authentication on its form trigger), and Approval Form Page must name the page where the approver decides`;
 export const SIGN_NEEDS_KEY = 'Sign Steps needs an RPA Step Signing credential';
 /**
- * A manual execution (a test run: the editor, a form's test URL, the MCP's test_workflow, where any node's output can be
- * pinned) never signs or records a decision. Check Only still answers there.
+ * The execution modes the approval paths run in (n8n 2.45), the only ones Sign Steps signs or records a decision in:
+ * 'webhook', the import form's Form Trigger and its later pages (a resumed execution keeps its mode); 'integrated',
+ * RPA: 3 Approve steps as a sub-workflow, also after its approval email resumes it. Every other mode is refused: a test
+ * run ('manual': the editor, a form's test address, the MCP's test_workflow, where any node's output can be pinned), a
+ * retry or an evaluation that replays earlier data, and any mode n8n adds later. Check Only still answers in every mode.
  */
-export const NO_SIGNING_IN_TEST_RUN = 'Sign Steps does not sign in a test run: approve on the import form or by email';
+const SIGNING_MODES: readonly string[] = ['webhook', 'integrated'];
+/** Why Sign Steps does not sign in this execution, naming its mode. */
+export const noSigningIn = (mode: unknown) => {
+  const shown = String(mode ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'unknown';
+  return `Sign Steps does not sign in ${shown === 'manual' ? 'a test run' : 'this execution'} (execution mode ${shown}): approve on the import form or by email`;
+};
 export const SHOWN_TEXT_CHANGED = 'the evidence, change list or safety line changed after it was reviewed';
 export const RECORD_HOLDS_SECRET = 'the Repaired steps contain a credential secret';
 export const SAFETY_FLAGS_INCOMPLETE = 'the safety flags do not list every host, form submission, download and pop-up handler the steps have';
@@ -466,7 +474,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   let groupsText: string;
   let allowText: string;
   try {
-    if (ctx.getMode() === 'manual') throw new ConfigError(NO_SIGNING_IN_TEST_RUN);
+    const mode = ctx.getMode();
+    if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
     // Who may approve is part of the security configuration: never taken from the incoming data.

@@ -251,7 +251,7 @@ Create these credentials:
 ## 7. Import the two workflows
 
 1. Import `packages/n8n-nodes-rpa/templates/3-approve-steps.json` (**RPA: 3 Approve steps**). Follow its green
-   **Set once** note: the SMTP credential on the five email nodes, RPA Step Signing and RPA Site Login on **Sign steps**
+   **Set once** note: the SMTP credential on the four email nodes, RPA Step Signing and RPA Site Login on **Sign steps**
    and **Check the approved version**, and one approver address, such as `approver@example.com`, in **Settings → approver** and in **Sign steps → Approver
    Allowlist**. Click **Publish**.
 2. Import `packages/n8n-nodes-rpa/templates/2-data-feed.json` (**RPA: 2 Data feed**). Follow its **Set once** note:

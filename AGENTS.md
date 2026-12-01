@@ -107,6 +107,9 @@ settings as they are and says what to set in n8n by hand.
    ([When the site sends a one-time code](docs/guides/many-accounts.md#when-the-site-sends-a-one-time-code)).
 6. **The approver.** The n8n user who approves must be on the import form's **Sign steps → Approver Allowlist**:
    `n8n-nodes-rpa setup --approver <email>`, or by default the n8n owner (with an API key, the key's owner).
+7. **A mail to the approvers for every signed version.** On the import form, the node **Notify approvers** comes
+   turned off: the person picks an SMTP credential on it and turns it on. Then every version signed on the form is
+   mailed to the addresses on the Approver Allowlist, so an approval nobody expected is seen at once.
 
 ## Writing steps
 

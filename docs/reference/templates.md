@@ -180,8 +180,8 @@ first, before anything reads or writes them.
 - **Notify approvers** mails the addresses on the **Approver Allowlist** after each signed version: the bot's name,
   the version, who approved it and that it was approved on the form. It comes turned off: pick an SMTP credential on
   it and turn it on ([Agents and the n8n MCP](security.md#agents-and-the-n8n-mcp)).
-- Sign Steps signs nothing in a test run (the form's test address, **Execute workflow**): approve on the form's
-  production address.
+- Sign Steps signs only at the form's production address, never in a test run (the form's test address, **Execute
+  workflow**).
 - Keep **Authentication** on: an anonymous form could start logins with the attached Site Login and approve steps.
   The form's page stays open until the import ends. Behind a reverse proxy, set its read timeout above twice
   **Max Seconds** (for nginx, `proxy_read_timeout`). Do not submit the form again after a timeout: the first import
@@ -269,9 +269,8 @@ after `approvalTimeoutHours` (72), then:
   only the ticked ones. A desktop AI repair that is not a higher version than the active one is not sent for approval:
   **Record refusal** marks the request `rejected` and **Not a higher version** stops the run with why.
 - Approve: **Sign steps** signs, the row becomes `active`, older `active` rows of the name become `superseded`, and
-  **Email signed steps** confirms. **Notify approvers** mails the approver the bot's name, the version, who approved
-  it and that it was approved by email, with no steps, signature or link. Reject or a refused signature: `rejected`.
-  No answer in time: `expired`.
+  **Email signed steps** tells the approver, for every signed version, the bot's name, the version, who approved it
+  and that it was approved by email. Reject or a refused signature: `rejected`. No answer in time: `expired`.
 - Rejected Repaired steps can come back unchanged if the next repair produces the same steps. They reuse their row.
 - Approval links need a real desktop browser: n8n ignores clicks from link scanners. The compose stack's Mailpit keeps
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an

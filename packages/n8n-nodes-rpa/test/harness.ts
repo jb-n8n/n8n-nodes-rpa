@@ -34,7 +34,7 @@ export interface HarnessOptions {
   modelDisabled?: boolean;
   signal?: AbortSignal;
   continueOnFail?: boolean;
-  /** The execution's mode (getMode). Default 'trigger': a scheduled run. 'manual' is a test run in the editor or the MCP. */
+  /** The execution's mode (getMode). Default 'webhook': a production form. 'manual' is a test run in the editor or the MCP. */
   mode?: WorkflowExecuteMode;
   nodeName?: string;
   /** The node's version (getNode().typeVersion). Default 1. */
@@ -153,7 +153,7 @@ export function harness(o: HarnessOptions): Harness {
     },
     getExecutionCancelSignal: () => o.signal,
     continueOnFail: () => o.continueOnFail ?? false,
-    getMode: () => o.mode ?? 'trigger',
+    getMode: () => o.mode ?? 'webhook',
     getExecutionId: () => 'exec-1',
     getWorkflow: () => ({ id: o.workflowId ?? 'wf-1' }),
     evaluateExpression(expression: string, itemIndex: number): unknown {

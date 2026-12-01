@@ -2,10 +2,10 @@
 // Node: Email signed steps
 // Parameter: text
 //
-// The email that confirms what was signed: version, name and approver; for desktop steps the steps signed as writes and
+// The email that confirms what was signed, for every signed version: version, name, approver and that it was by email; for desktop steps the steps signed as writes and
 // why the hash changed; then the hash and the review digest.
 
-=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.
+=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by email by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.
 {{
   (
     (s, r) => (

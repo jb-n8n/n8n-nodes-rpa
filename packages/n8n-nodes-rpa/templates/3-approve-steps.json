@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)**, **Email signed steps** and **Notify approvers**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
+        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)** and **Email signed steps**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
         "height": 260,
         "width": 460,
         "color": 4
@@ -495,7 +495,7 @@
         "toEmail": "={{ $('Settings').item.json.approver }}",
         "subject": "=Signed: steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are active",
         "emailFormat": "text",
-        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
+        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by email by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000319",
@@ -503,26 +503,7 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [2640, -260],
-      "notes": "Confirms what was signed. For desktop steps it names the steps signed as writes with their intents (Sign steps' writeLine), so the approver sees the Write steps choice took."
-    },
-    {
-      "parameters": {
-        "resource": "email",
-        "operation": "send",
-        "fromEmail": "n8n-rpa@localhost",
-        "toEmail": "={{ $('Settings').item.json.approver }}",
-        "subject": "=RPA: version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed",
-        "emailFormat": "text",
-        "text": "=Version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed by {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.approvedBy) }}, approved by email.\nRPA mails the approvers for every version signed here. If nobody you know approved this one, find out who did before the bot runs again: in n8n, look at the executions of RPA: 3 Approve steps.",
-        "options": {}
-      },
-      "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003c1",
-      "name": "Notify approvers",
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
-      "position": [2640, -440],
-      "onError": "continueRegularOutput",
-      "notes": "Mails the approvers for every version this workflow signs: the bot's name, the version, who approved it and how. It holds no steps, signature or link, so an approval nobody expected is seen at once. The row is saved first: a mail that fails never undoes the signature."
+      "notes": "Confirms what was signed, to the approver, for every version this workflow signs: the bot's name, the version, who approved it and that it was by email, so an approval nobody expected is seen at once. For desktop steps it names the steps signed as writes with their intents (Sign steps' writeLine), so the approver sees the Write steps choice took."
     },
     {
       "parameters": {
@@ -657,8 +638,7 @@
       "main": [
         [
           { "node": "Supersede older versions", "type": "main", "index": 0 },
-          { "node": "Email signed steps", "type": "main", "index": 0 },
-          { "node": "Notify approvers", "type": "main", "index": 0 }
+          { "node": "Email signed steps", "type": "main", "index": 0 }
         ]
       ]
     },
