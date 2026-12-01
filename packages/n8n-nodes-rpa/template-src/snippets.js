@@ -818,3 +818,9 @@ const DESKTOP_IN_USE =
       ? $('The active version').all().map((found) => Number(found.json.version)).filter((v) => Number.isInteger(v))
       : []
   );
+
+// A name or an address as one line of plain text in a mail to the approvers: line breaks become spaces, and a zero-width space
+// after each "." and ":" keeps mail programs from making a link of it. Templates 3 and 5, Notify approvers.
+const PLAIN_LINE =
+  (s) =>
+    String(s ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\u200b');

@@ -24,6 +24,11 @@ export const APPROVAL_FORM_PAGE_INVALID = 'Approval Form Page must be the name o
 export const notSignedIn = (page: string) =>
   `No n8n user signed in on the form page "${page}": with Approver set to who signed in to n8n, the form must use n8n User Auth (Authentication on its form trigger), and Approval Form Page must name the page where the approver decides`;
 export const SIGN_NEEDS_KEY = 'Sign Steps needs an RPA Step Signing credential';
+/**
+ * A manual execution (a test run: the editor, a form's test URL, the MCP's test_workflow, where any node's output can be
+ * pinned) never signs or records a decision. Check Only still answers there.
+ */
+export const NO_SIGNING_IN_TEST_RUN = 'Sign Steps does not sign in a test run: approve on the import form or by email';
 export const SHOWN_TEXT_CHANGED = 'the evidence, change list or safety line changed after it was reviewed';
 export const RECORD_HOLDS_SECRET = 'the Repaired steps contain a credential secret';
 export const SAFETY_FLAGS_INCOMPLETE = 'the safety flags do not list every host, form submission, download and pop-up handler the steps have';
@@ -461,6 +466,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   let groupsText: string;
   let allowText: string;
   try {
+    if (ctx.getMode() === 'manual') throw new ConfigError(NO_SIGNING_IN_TEST_RUN);
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
     // Who may approve is part of the security configuration: never taken from the incoming data.

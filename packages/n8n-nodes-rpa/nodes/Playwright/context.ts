@@ -1,6 +1,6 @@
 import type {
   AINodeConnectionType, ContextType, ExecuteWorkflowData, IBinaryData, IContextObject, ICredentialDataDecryptedObject, IDataObject, IExecuteWorkflowInfo, INode,
-  INodeExecutionData, NodeConnectionType, NodeTypeAndVersion,
+  INodeExecutionData, NodeConnectionType, NodeTypeAndVersion, WorkflowExecuteMode,
 } from 'n8n-workflow';
 
 /**
@@ -19,6 +19,8 @@ export interface NodeContext {
   getParentNodes(nodeName: string, options?: { connectionType?: NodeConnectionType; depth?: number }): NodeTypeAndVersion[];
   getExecutionCancelSignal(): AbortSignal | undefined;
   continueOnFail(): boolean;
+  /** How this execution started: 'manual' is a test run (the editor, a form's test URL, the MCP's test_workflow). */
+  getMode(): WorkflowExecuteMode;
   getExecutionId(): string;
   /** The workflow's id (n8n always has it; optional so small test stubs may leave it out). Keys a failed repair's record. */
   getWorkflow?(): { id?: string };

@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)** and **Email signed steps**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
+        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)**, **Email signed steps** and **Notify approvers**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
         "height": 260,
         "width": 460,
         "color": 4
@@ -507,6 +507,25 @@
     },
     {
       "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "n8n-rpa@localhost",
+        "toEmail": "={{ $('Settings').item.json.approver }}",
+        "subject": "=RPA: version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed",
+        "emailFormat": "text",
+        "text": "=Version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed by {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.approvedBy) }}, approved by email.\nRPA mails the approvers for every version signed here. If nobody you know approved this one, find out who did before the bot runs again: in n8n, look at the executions of RPA: 3 Approve steps.",
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003c1",
+      "name": "Notify approvers",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2640, -440],
+      "onError": "continueRegularOutput",
+      "notes": "Mails the approvers for every version this workflow signs: the bot's name, the version, who approved it and how. It holds no steps, signature or link, so an approval nobody expected is seen at once. The row is saved first: a mail that fails never undoes the signature."
+    },
+    {
+      "parameters": {
         "resource": "row",
         "operation": "update",
         "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
@@ -634,7 +653,15 @@
     "Timed out?": { "main": [[{ "node": "Record expiry", "type": "main", "index": 0 }], [{ "node": "Repaired steps to sign", "type": "main", "index": 0 }]] },
     "Repaired steps to sign": { "main": [[{ "node": "Sign steps", "type": "main", "index": 0 }]] },
     "Sign steps": { "main": [[{ "node": "Signed?", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
-    "Save signed steps": { "main": [[{ "node": "Supersede older versions", "type": "main", "index": 0 }, { "node": "Email signed steps", "type": "main", "index": 0 }]] },
+    "Save signed steps": {
+      "main": [
+        [
+          { "node": "Supersede older versions", "type": "main", "index": 0 },
+          { "node": "Email signed steps", "type": "main", "index": 0 },
+          { "node": "Notify approvers", "type": "main", "index": 0 }
+        ]
+      ]
+    },
     "Signed?": { "main": [[{ "node": "Save signed steps", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
     "Desktop steps?": {
       "main": [[{ "node": "Higher than the version in use?", "type": "main", "index": 0 }], [{ "node": "Partly replayed?", "type": "main", "index": 0 }]]
@@ -649,6 +676,6 @@
     "Ask for approval (desktop steps)": { "main": [[{ "node": "Desktop answer", "type": "main", "index": 0 }]] },
     "Desktop answer": { "main": [[{ "node": "Timed out?", "type": "main", "index": 0 }]] }
   },
-  "settings": { "executionOrder": "v1" },
+  "settings": { "executionOrder": "v1", "availableInMCP": false },
   "pinData": {}
 }

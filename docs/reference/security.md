@@ -201,6 +201,40 @@ a file only its user can read, which is removed right after, never in a command'
   so whoever changed the steps could also change it. The form therefore cannot refuse an edited row. It says so on
   the page, and the person approves the steps as the review page shows them, every step in full.
 
+### Agents and the n8n MCP
+
+A coding agent that builds bots ([AGENTS.md](../../AGENTS.md)) reaches n8n through n8n's MCP server, which the person
+connects with the n8n owner's account. The owner can use the RPA Step Signing credential, so whoever holds that
+connection can sign, as with other RPA tools, where whoever runs the robot can also change it. That a person approves
+is a rule the agent is told to keep, not a lock: see [Accepted risks](#accepted-risks). These guards make a
+self-approval, by accident or on purpose, harder and visible:
+- **No signing in a test run.** In a manual execution (**Execute workflow** in the editor, a form's test address, the
+  MCP's `test_workflow`, where any node's output can be pinned), Sign Steps signs nothing and records no decision. It
+  stops with `Sign Steps does not sign in a test run: approve on the import form or by email`. **Check Only** still
+  answers there. So the import form's test address cannot sign either: approve on its production address. A
+  sub-workflow runs as an execution of its own, not as a test run, so a sub-workflow started from a test run can still
+  sign.
+- **A mail for every signed version.** After each signed row, **Notify approvers** mails the bot's name, the version,
+  who approved it as the row records it, and how (by email, or on the import form). It holds no steps, signature, hash
+  or link. **RPA: 3 Approve steps** mails its approver (**Settings → approver**). **RPA: 5 Import a bot** mails the
+  addresses on **Sign steps → Approver Allowlist**. There the node comes turned off, because n8n publishes a workflow
+  only when each mail node it uses has a mail account: pick an SMTP credential on it and turn it on. A mail that fails
+  does not undo the signature, as the row is saved first.
+- **Hidden from the MCP.** Templates 2, 3 and 5 come with **Available in MCP** off (`availableInMCP: false` in their
+  settings), and the setup command writes it on each form it makes or updates, through the API and through n8n's
+  command line. An agent connected through the MCP then cannot find, change or run them there. A form the setup
+  command reuses as it is keeps its settings: when the MCP may see it, the command says so. A workflow imported from
+  an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
+- **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
+  never to bind RPA Step Signing to a Sign Steps node, and never to read the approver's mail.
+
+**A stricter layout (an option).** For approval that the agent cannot get around, its n8n user must not be able to use
+the RPA Step Signing credential. Connect the MCP as a separate n8n member instead of the owner, and keep RPA Step
+Signing, the import form and **RPA: 3 Approve steps** in the owner's project, not shared with that member. The key
+both signs and checks signatures, so the member's workflows cannot hold a Run Steps node with it either: put Run Steps
+in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
+by**). The agent then builds and tests workflows, and only a person who can use the key approves.
+
 ## Secret variables
 
 The **RPA Secret Variables** credential holds name and value pairs for passwords and other secrets that steps type as
@@ -339,6 +373,10 @@ the gated keys and the export folder. n8n cannot switch it off.
 
 - **One shared signing key.** Whoever can verify signed steps holds the key and could sign. Share the Step Signing
   credential only with the owners of the workflows that run and approve steps.
+- **An agent connected as the owner can sign.** An agent connected through n8n's MCP as the owner can use the Step
+  Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
+  self-approval harder and visible. For a layout where the agent cannot use the key, see
+  [Agents and the n8n MCP](#agents-and-the-n8n-mcp).
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.

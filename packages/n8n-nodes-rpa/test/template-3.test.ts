@@ -113,7 +113,7 @@ describe('3-approve-steps.json', () => {
     expect(table(byName(t, 'Record rejection')).columns?.value).toEqual({ status: 'rejected', approvedBy: SETTINGS_APPROVER, approvedAt: '={{ $now.toISO() }}' });
   });
   it('Supersede older versions runs after Save signed steps: every other active row of the same name up to the new version becomes superseded', () => {
-    expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Email signed steps']]);
+    expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Email signed steps', 'Notify approvers']]);
     expect(targets(t, 'Supersede older versions')).toEqual([]);
     const n = table(byName(t, 'Supersede older versions'));
     expect(n).toMatchObject({ resource: 'row', operation: 'update', dataTableId: { value: STEPS_TABLE }, matchType: 'allConditions' });

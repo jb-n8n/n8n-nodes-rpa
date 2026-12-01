@@ -61,7 +61,7 @@ import {
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
-  isOwnForm, loadTemplate, namesFor, NODE,
+  formSettings, isOwnForm, loadTemplate, namesFor, NODE,
   siteFormName, siteFormTitle, siteSlug, structuralDifference, templateChanges, templateNodes, updatedNodes, wire, wire010, WORKFLOW_NAMES,
 } from './template.mjs';
 
@@ -230,8 +230,8 @@ const newSigningKey = () => randomBytes(32).toString('hex'); // 64 hex character
 const nameAndId = (x: any) => `"${clean(x.name, x.id)}" (id ${clean(x.id)})`;
 /** A workflow's node by name (a workflow n8n gave back with its nodes). */
 const nodeOf = (workflow: Record<string, any>, name: string) => workflow.nodes.find((n: any) => n.name === name);
-/** Writes a workflow back (PUT /workflows/{id}) with this name, nodes and connections, and its settings or n8n's default. */
-const putWorkflow = (client: Client, w: Record<string, any>, name: unknown, nodes: unknown, connections: unknown) => client.api('PUT', `/workflows/${encodeURIComponent(String(w.id))}`, { name, nodes, connections, settings: w.settings ?? { executionOrder: 'v1' } });
+/** Writes a workflow back (PUT /workflows/{id}) with this name, nodes and connections, and its settings (formSettings). */
+const putWorkflow = (client: Client, w: Record<string, any>, name: unknown, nodes: unknown, connections: unknown) => client.api('PUT', `/workflows/${encodeURIComponent(String(w.id))}`, { name, nodes, connections, settings: formSettings(w.settings) });
 
 /**
  * The address of a workflow's form node: its Form Path (rpa-import, set here) or its webhook id, which comes from n8n,
@@ -350,7 +350,7 @@ async function checkCli(inputs: Inputs, types: { type: string; fields: string[] 
 
 async function createWorkflow(client: Client, name: string, nodes: Record<string, any>[], projectId: string | undefined): Promise<Record<string, any>> {
   const t = loadTemplate();
-  const r = await client.api('POST', '/workflows', { name, nodes, connections: t.connections, settings: t.settings ?? { executionOrder: 'v1' }, ...(projectId ? { projectId } : {}) });
+  const r = await client.api('POST', '/workflows', { name, nodes, connections: t.connections, settings: formSettings(t.settings), ...(projectId ? { projectId } : {}) });
   if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the workflow "${name}" (${client.reason(r)}).`);
   return r.json;
 }
@@ -978,6 +978,8 @@ async function run(inputs: Inputs): Promise<number> {
       code && codeWorkflowOn(workflow) !== code.ref.id ? `choose "${clean(code.ref.name)}" in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '',
     ].filter(Boolean);
     if (wouldSet.length) say(`The form ${updated ? 'kept what it had' : 'was left as it is'}, without what you asked for: in n8n, ${wouldSet.join(', and ')}, then publish it again.`);
+    // A form reused as it is keeps its settings: one the MCP may see is said, never changed here.
+    if (workflow.settings?.availableInMCP !== false) say(`The n8n MCP may see the form ${nameAndId(workflow)}: in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
   } else {
     const wired = wire(nodes as Record<string, any>[], { form: formRef, signing: signing.ref, browser: browserRef, runner: runnerRef, siteLogin: siteRef });
     if (made) {

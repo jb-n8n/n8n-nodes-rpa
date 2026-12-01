@@ -1284,7 +1284,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // Past Signed?: its true output (an active record) saves and supersedes; its false output records a rejection.
     expect(t.nodes.filter(writes).map((n) => n.name).sort()).toEqual(['Record rejection', 'Save signed steps', 'Supersede older versions']);
     expect(targets(t, 'Signed?')).toEqual([['Save signed steps'], ['Record rejection']]);
-    expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions']]);
+    expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Notify approvers']]);
   });
 
   it('two active rows of one name (IB-5): the change page says so and writes nothing; runs use the newest, the first saved of one version; an approval marks every older one superseded', () => {

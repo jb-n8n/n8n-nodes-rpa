@@ -19,8 +19,8 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. **Import a bot** opens with your n8n sign-in, and the approver is the n8n user who submits the review page. For approvers without an n8n account: set its **Authentication** to Basic Auth and pick or create a Basic Auth credential.\n2. Pick **RPA Step Signing** on **Sign steps**.\n3. In **Sign steps → Approver Allowlist**, type the n8n address of each person who may approve (yours at least). With Basic Auth, type your address once: it is recorded as the approver.\n4. Browser bots only: pick **RPA Browser** on **Import steps**. When the bot signs in, pick the same **RPA Site Login** on **Import steps** and on **Sign steps**.\n5. Browser bots on your own network (the sandbox): turn on **Options → Allow Private Network** in **Import steps**.\n6. Publish, then open the form.",
-        "height": 300,
+        "content": "### Set once (green)\n1. **Import a bot** opens with your n8n sign-in, and the approver is the n8n user who submits the review page. For approvers without an n8n account: set its **Authentication** to Basic Auth and pick or create a Basic Auth credential.\n2. Pick **RPA Step Signing** on **Sign steps**.\n3. In **Sign steps → Approver Allowlist**, type the n8n address of each person who may approve (yours at least). With Basic Auth, type your address once: it is recorded as the approver. To tell them of every version signed here, pick an SMTP credential on **Notify approvers** and turn it on.\n4. Browser bots only: pick **RPA Browser** on **Import steps**. When the bot signs in, pick the same **RPA Site Login** on **Import steps** and on **Sign steps**.\n5. Browser bots on your own network (the sandbox): turn on **Options → Allow Private Network** in **Import steps**.\n6. Publish, then open the form.",
+        "height": 340,
         "width": 480,
         "color": 4
       },
@@ -1400,6 +1400,29 @@
     },
     {
       "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "n8n-rpa@localhost",
+        "toEmail": "={{ String($('Sign steps').params.approverAllowlist ?? '').split(/[\\n,]+/).map((a) => a.trim()).filter((a) => a).join(', ') }}",
+        "subject": "=RPA: version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed",
+        "emailFormat": "text",
+        "text": "=Version {{ $('Sign steps').item.json.version }} of {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} was signed by {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.approvedBy) }}, approved on the import form.\nRPA mails the addresses on the import form's Approver Allowlist for every version signed there. If nobody you know approved this one, find out who did before the bot runs again: in n8n, look at the executions of the import form.",
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-0000000005fa",
+      "name": "Notify approvers",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        5280,
+        -500
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Off until you pick an SMTP credential here: then turn it on (n8n publishes a workflow only when each mail node in use has one). Mails the addresses on Sign steps → Approver Allowlist for every version this form signs: the bot's name, the version, who approved it and how. It holds no steps, signature or link, so an approval nobody expected is seen at once. The row is saved first: a mail that fails never undoes the signature.",
+      "disabled": true
+    },
+    {
+      "parameters": {
         "resource": "row",
         "operation": "insert",
         "dataTableId": {
@@ -2106,6 +2129,11 @@
             "node": "Supersede older versions",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Notify approvers",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -2585,7 +2613,8 @@
     }
   },
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "availableInMCP": false
   },
   "pinData": {}
 }

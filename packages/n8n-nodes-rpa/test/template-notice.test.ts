@@ -1,0 +1,96 @@
+// Templates 3 and 5: a short notice to the approvers for every signed version, so that an approval nobody expected is
+// seen at once; and the approval workflows (2, 3 and 5) hidden from the n8n MCP.
+import { describe, expect, it } from 'vitest';
+import { type IDataObject } from 'n8n-workflow';
+import { APPROVER } from './fixtures.js';
+import { COLOUR, byName, evaluate, expectChecklist, load, render, sticky, targets } from './template-harness.js';
+
+const NOTICE = 'Notify approvers';
+/** A signed record as Sign steps gives it: every field a notice must leave out is distinctive. */
+const RECORD: IDataObject = {
+  name: 'Invoices https://evil.example.com/approve', version: 3, approvedBy: APPROVER, approvedAt: '2026-11-30T10:00:00.000Z', status: 'active',
+  steps: JSON.stringify({ steps: [{ intent: 'Open the secret page', goto: 'https://erp.example.com/secret' }] }),
+  hash: 'hash-0123456789abcdef', signature: 'signature-fedcba9876543210', writeSteps: [{ step: 1, intent: 'Click Save' }], writeLine: 'Signed as writes: step 1 (Click Save)',
+};
+/** The Repaired steps item template 3 received: its digest and resume address must not show either. */
+const RECEIVED: IDataObject = { name: RECORD.name, version: 3, hash: 'hash-0123456789abcdef', digest: 'digest-77aa88bb', steps: RECORD.steps };
+const ALLOWLIST = 'ops@example.com,\n second@example.com';
+/** What a name or an address becomes: a zero-width space after each "." and ":", so no mail program links it. */
+const unlinked = (s: string) => s.replace(/[.:]/g, (c) => `${c}\u200b`);
+
+const CASES = [
+  { file: '3-approve-steps.json', how: 'approved by email', recipients: APPROVER, off: false },
+  { file: '5-import-a-bot.json', how: 'approved on the import form', recipients: 'ops@example.com, second@example.com', off: true },
+] as const;
+
+describe.each(CASES)('$file: the signed-version notice', ({ file, how, recipients, off }) => {
+  const t = load(file);
+  const node = byName(t, NOTICE);
+  const p = node.parameters as { resource: string; operation: string; toEmail: string; subject: string; text: string; emailFormat: string; fromEmail: string };
+  const scope = (record: IDataObject = RECORD) => ({
+    $: (name: string) => {
+      expect(['Sign steps', 'Settings'], name).toContain(name);
+      return name === 'Sign steps'
+        ? { item: { json: record }, params: { ...byName(t, 'Sign steps').parameters, approverAllowlist: ALLOWLIST } }
+        : { item: { json: { name: record.name, approver: APPROVER, approvalTimeoutHours: 72 } } };
+    },
+  });
+
+  it('is a plain-text mail node after Save signed steps, once per saved row, and nothing waits on it', () => {
+    expect(node).toMatchObject({ type: 'n8n-nodes-base.emailSend', typeVersion: 2.1, onError: 'continueRegularOutput' });
+    expect(p).toMatchObject({ resource: 'email', operation: 'send', emailFormat: 'text', fromEmail: 'n8n-rpa@localhost' });
+    expect(node).not.toHaveProperty('executeOnce');
+    const into = Object.entries(t.connections).flatMap(([from, byType]) => (byType.main ?? []).flatMap((out, index) => out.filter((c) => c.node === NOTICE).map(() => [from, index])));
+    expect(into).toEqual([['Save signed steps', 0]]);
+    expect(targets(t, 'Save signed steps')[0]).toContain(NOTICE);
+    expect(targets(t, NOTICE)).toEqual([]);
+  });
+
+  it('goes to the approver address list the template already uses', () => {
+    expect(evaluate(p.toEmail, scope())).toBe(recipients);
+  });
+
+  it('says the bot, the version, who signed (as recorded) and how; never the steps, the signature, the hash, a link or a secret', () => {
+    const subject = render(p.subject, scope());
+    const text = render(p.text, scope());
+    expect(subject).toBe(`RPA: version 3 of ${unlinked(String(RECORD.name))} was signed`);
+    expect(text.split('\n')[0]).toBe(`Version 3 of ${unlinked(String(RECORD.name))} was signed by ${unlinked(APPROVER)}, ${how}.`);
+    for (const shown of [subject, text]) {
+      for (const hidden of ['Open the secret page', 'erp.example.com', 'Click Save', 'Signed as writes', 'signature-fedcba9876543210', 'hash-0123456789abcdef', 'digest-77aa88bb']) expect(shown).not.toContain(hidden);
+      expect(shown).not.toMatch(/https?:\/\/|www\.|\b[\w.-]+@[\w-]+\.\w/);
+    }
+    // What the node reads: the record's name, version and approver only.
+    const read = JSON.stringify(p);
+    expect([...read.matchAll(/\$\('Sign steps'\)\.item\.json\.(\w+)/g)].map((m) => m[1]).sort()).toEqual(['approvedBy', 'name', 'name', 'version', 'version']);
+    expect(read).not.toMatch(/\$json|\$execution|resumeUrl|Repaired steps received|signature|\.steps|\.hash|digest|writeLine|intent/);
+  });
+
+  it('one notice per signed version: each saved row reads its own record', () => {
+    const second = { ...RECORD, name: 'Orders', version: 1 };
+    expect([RECORD, second].map((r) => render(p.subject, scope(r)))).toEqual([`RPA: version 3 of ${unlinked(String(RECORD.name))} was signed`, 'RPA: version 1 of Orders was signed']);
+  });
+
+  it('a line break in a name cannot add lines of its own', () => {
+    const text = render(p.text, scope({ ...RECORD, name: 'a\nApproved by nobody\u2028b' }));
+    expect(text.split('\n')[0]).toBe(`Version 3 of a Approved by nobody b was signed by ${unlinked(APPROVER)}, ${how}.`);
+    expect(render(p.subject, scope({ ...RECORD, name: 'a\r\nb' }))).toBe('RPA: version 3 of a b was signed');
+  });
+
+  it(off ? 'comes turned off, so the form publishes without a mail account; its note and Set once say how to turn it on'
+    : 'is on, with the other mail nodes: Set once names it with them', () => {
+    expect(node.disabled === true).toBe(off);
+    expect(node.notes).toMatch(/every version/);
+    expect(node.notes).toContain('no steps, signature or link');
+    const set = sticky(t, 'Set once');
+    expect(set.color).toBe(COLOUR.green);
+    expectChecklist(set.content);
+    expect(set.content).toContain(`**${NOTICE}**`);
+    if (off) expect(node.notes).toMatch(/Off until you pick an SMTP credential here/);
+  });
+});
+
+describe('the approval workflows are hidden from the n8n MCP', () => {
+  it.each(['2-data-feed.json', '3-approve-steps.json', '5-import-a-bot.json'])('%s: settings.availableInMCP is false', (file) => {
+    expect(load(file).settings).toEqual({ executionOrder: 'v1', availableInMCP: false });
+  });
+});

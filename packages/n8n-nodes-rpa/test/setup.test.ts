@@ -2593,3 +2593,66 @@ describe('a numbered list picks the same credential on both ways in (sorted by n
     expect(lines(r.out).at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
   });
 });
+
+describe('the import form is hidden from the n8n MCP, and its mail to the approvers survives an update (agent toolkit, task 3)', () => {
+  const HIDDEN = { executionOrder: 'v1', availableInMCP: false };
+  const QUESTION = /Update this form to this version\? \(y\/N\) /;
+  /** A form the first run made, then shown to the MCP by hand, its mail to the approvers turned on, and one node removed so it differs. */
+  const shownAndChanged = (wf: any) => {
+    wf.settings = { executionOrder: 'v1', availableInMCP: true, timezone: 'Europe/Berlin' };
+    const notify = wf.nodes.find((n: any) => n.name === 'Notify approvers');
+    delete notify.disabled;
+    notify.parameters.fromEmail = 'rpa@example.com';
+    notify.credentials = { smtp: { id: 'c-smtp', name: 'Mail' } };
+    wf.nodes = wf.nodes.filter((n: any) => n.name !== 'Choice fits the box?');
+  };
+  const expectUpdated = (after: any) => {
+    expect(after.settings).toEqual({ ...HIDDEN, timezone: 'Europe/Berlin' });
+    const notify = after.nodes.find((n: any) => n.name === 'Notify approvers');
+    expect(notify.disabled ?? false).toBe(false);
+    expect(notify.parameters.fromEmail).toBe('rpa@example.com');
+    expect(notify.credentials).toEqual({ smtp: { id: 'c-smtp', name: 'Mail' } });
+    expect(notify.parameters.toEmail).toBe(template().nodes.find((n: any) => n.name === 'Notify approvers').parameters.toEmail);
+  };
+
+  it('the API key way: made with availableInMCP false, its mail to the approvers off; an update writes false again and keeps the mail as set', async () => {
+    const fake = await n8n({ credentials: [{ id: 'c-smtp', name: 'Mail', type: 'smtp', data: {} }] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const post = fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows')!;
+    expect(JSON.parse(post.body).settings).toEqual(HIDDEN);
+    const [wf] = fake.state.workflows;
+    expect(wf.settings).toEqual(HIDDEN);
+    expect(wf.nodes.find((n) => n.name === 'Notify approvers')).toMatchObject({ disabled: true });
+    expect(wf.nodes.find((n) => n.name === 'Notify approvers')).not.toHaveProperty('credentials');
+    shownAndChanged(wf);
+    const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
+    expect(yes.code, yes.out).toBe(0);
+    expectUpdated(fake.state.workflows[0]);
+  });
+
+  it("n8n's command line way: the same, on the import and on the update in place", async () => {
+    const f = await cliN8n({ credentials: [{ id: 'c-smtp', name: 'Mail', type: 'smtp', data: {} }] });
+    const guide = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'];
+    expect((await run(guide, f.env)).code).toBe(0);
+    const s = f.state();
+    expect(s.workflows[0].settings).toEqual(HIDDEN);
+    shownAndChanged(s.workflows[0]);
+    writeFileSync(f.stateFile, JSON.stringify(s));
+    const yes = await runAtTerminal(guide, f.env, [[QUESTION, 'y']]);
+    expect(yes.code, yes.out).toBe(0);
+    expectUpdated(f.state().workflows[0]);
+  });
+
+  it('a form it reuses as it is, which the MCP may see: left as it is, and the run says what to turn off', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const [wf] = fake.state.workflows;
+    const writes = fake.posts().length;
+    expect((await run(setup(fake.url), ENV)).out).not.toContain('Available in MCP');
+    wf.settings = { executionOrder: 'v1' };
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(fake.posts().length).toBe(writes);
+    expect(r.stdout).toContain(`The n8n MCP may see the form ${'"RPA: 5 Import a bot"'} (id ${wf.id}): in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
+  });
+});

@@ -24,7 +24,7 @@ export const line = (r: { text: string; describedAs?: string }) => (r.describedA
 
 export interface TemplateNode {
   id: string; name: string; type: string; typeVersion: number; position: [number, number]; parameters: Record<string, unknown>;
-  onError?: string; alwaysOutputData?: boolean; executeOnce?: boolean; notes?: string;
+  onError?: string; alwaysOutputData?: boolean; executeOnce?: boolean; notes?: string; disabled?: boolean;
 }
 export type Connection = { node: string; type: string; index: number };
 export interface Template { name: string; nodes: TemplateNode[]; connections: Record<string, Record<string, Connection[][]>>; settings?: Record<string, unknown> }
