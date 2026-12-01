@@ -523,7 +523,7 @@ const FIX = {
   document: 'Correct the step document (npx n8n-nodes-rpa steps check <file> says what is wrong), then try again.',
   browser: 'Ask the person to connect a browser: npx n8n-nodes-rpa setup --browser-url <ws-url> makes the RPA Browser credential, or they pick one on this node.',
   setting: "Ask the person to correct this node's settings or credentials, as the message says.",
-  lockedOut: "Ask the person: a sign-in of this account failed earlier. They check the Site Login's username and password (or unlock the account), then change Options → Login Breaker Reset Key on this node.",
+  lockedOut: "Ask the person: a sign-in of this account failed earlier. They check the Site Login's username, password and TOTP Secret (or unlock the account), then change Options → Login Breaker Reset Key on this node.",
   busy: 'Another run of this account is in progress: try again in a few minutes.',
 } as const;
 

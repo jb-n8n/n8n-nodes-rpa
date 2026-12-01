@@ -372,8 +372,8 @@ Never turn it on yourself.
 
 Errors: `DOCUMENT` (agent: the step document is not one a try runs; `steps check` says what is wrong), `NO_DOCUMENT`
 (agent), `BROWSER_MISSING` (person: no browser service), `SETTING` (person), `BUSY` (agent: another run of this
-account; try again in a few minutes), `LOCKED_OUT` (person: a sign-in failed earlier; they check the Site Login and
-change **Options → Login Breaker Reset Key**), `SIGN_IN_BUDGET` (person: the sign-ins of the hour are spent; wait, or
+account; try again in a few minutes), `LOCKED_OUT` (person: a sign-in failed earlier; they check the Site Login's username,
+password and TOTP Secret and change **Options → Login Breaker Reset Key**), `SIGN_IN_BUDGET` (person: the sign-ins of the hour are spent; wait, or
 ask whether to raise the limit).
 
 ### `approve`

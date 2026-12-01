@@ -37,8 +37,12 @@ export interface GuardSpec {
   fingerprints?: LoginFingerprints;
 }
 
-/** Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's `account` names it). */
-export const siteLoginLockedOut = (loginHost: string): string => `A previous login of this account on ${loginHost} failed, so no login was tried.`;
+/**
+ * Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's
+ * `account` names it). It names the TOTP Secret too: a refused code made from it opens the breaker (breakerFor).
+ */
+export const siteLoginLockedOut = (loginHost: string): string =>
+  `A previous login of this account on ${loginHost} failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.`;
 /**
  * Golden `locked_out` message for a breaker RPA 0.1.0 opened: kept under the Site Login alone (legacySiteLoginKey, the
  * static-data key `site-login:<credential id>` without an account part) and without a login fingerprint, it stops every
