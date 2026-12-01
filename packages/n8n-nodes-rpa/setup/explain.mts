@@ -53,7 +53,7 @@ export interface Explanation {
 
 const problem = (code: string, message: string, fix: string, decidedBy?: DecidedBy): Outcome => failure(COMMAND, code, message, fix, decidedBy);
 const NOT_READ = () => problem('FILE_NOT_READ', 'The file could not be read: there is no such file, or this user may not read it.', 'Give the path of the file that holds what get_workflow_execution returned, or - to read it from standard input.');
-const TOO_LARGE = () => problem('TOO_LARGE', `The input is larger than ${MAX_BYTES / 1024 / 1024} MiB, so it was not read.`, "Read the execution with the RPA node's data only: includeData true, nodeNames with the RPA node's name, truncateData 1.");
+const TOO_LARGE = () => problem('FILE_TOO_LARGE', `The input is larger than ${MAX_BYTES / 1024 / 1024} MiB, so it was not read.`, "Read the execution with the RPA node's data only: includeData true, nodeNames with the RPA node's name, truncateData 1.");
 const NOT_AN_EXECUTION = () => problem(
   'NOT_AN_EXECUTION',
   'This is not an n8n execution or run log rows.',

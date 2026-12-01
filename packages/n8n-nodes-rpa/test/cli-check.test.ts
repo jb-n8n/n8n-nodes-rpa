@@ -75,7 +75,7 @@ describe('npx n8n-nodes-rpa steps check', () => {
     expect(JSON.parse(notJson.stdout).error.code).toBe('NOT_JSON');
     const large = await check(file(`{"steps":[],"x":"${'a'.repeat(5 * 1024 * 1024)}"}`), '--json');
     expect(large.code).toBe(2);
-    expect(JSON.parse(large.stdout).error.code).toBe('TOO_LARGE');
+    expect(JSON.parse(large.stdout).error.code).toBe('FILE_TOO_LARGE');
     for (const args of [[], ['--json'], ['a.json', 'b.json'], ['a.json', '--token', 'sk-typed-secret-0123']]) {
       const r = await check(...args);
       expect(r.code, args.join(' ')).toBe(1);

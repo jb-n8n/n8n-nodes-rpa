@@ -22,10 +22,12 @@ function help(argv: string[]): Outcome {
   const names = read.positionals.join(' ');
   const commands = COMMANDS.map((c) => ({ name: c.name, summary: c.summary, usage: c.help.split('\n')[0].replace(/^Usage: /, '') }));
   if (!names) return { env: { ok: true, command: 'help', data: { commands } }, text: CLI_USAGE };
-  // `help steps` is `help steps check`: the only steps command.
-  const one = COMMANDS.find((c) => c.name === names || c.name.split(' ')[0] === names);
-  if (!one) return usageError('help', 'Unknown command.');
-  return { env: { ok: true, command: 'help', data: { commands: commands.filter((c) => c.name === one.name) } }, text: one.help };
+  // `help steps` is `help steps check`, the only steps command; `help workflow` is every workflow command.
+  const exact = COMMANDS.filter((c) => c.name === names);
+  const some = exact.length ? exact : COMMANDS.filter((c) => c.name.split(' ')[0] === names);
+  if (!some.length) return usageError('help', 'Unknown command.');
+  const named = new Set<string>(some.map((c) => c.name));
+  return { env: { ok: true, command: 'help', data: { commands: commands.filter((c) => named.has(c.name)) } }, text: some.map((c) => c.help).join('\n\n') };
 }
 
 const HELP_FLAGS = new Set(['help', '--help', '-h']);

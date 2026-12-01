@@ -29,7 +29,7 @@ describe('npx n8n-nodes-rpa <command>', () => {
       expect(await runCli(argv)).toBe(EXIT.ok);
       for (const name of ROUTED) expect(out, argv.join(' ')).toMatch(new RegExp(`^  ${name}\\b`, 'm'));
       expect(out).toContain('--json');
-      expect(out).toMatch(/0 ok, 1 usage, 2 problems in the input, 4 a failed run explained/);
+      expect(out.replace(/\s+/g, ' ')).toMatch(/0 ok, 1 usage, 2 problems in the input, 4 a failed run explained/);
     }
   });
 
@@ -44,6 +44,23 @@ describe('npx n8n-nodes-rpa <command>', () => {
   it('help <command> prints that command\'s usage', async () => {
     expect(await runCli(['help', 'steps'])).toBe(EXIT.ok);
     expect(out).toMatch(/^Usage: npx n8n-nodes-rpa steps check <file>/);
+  });
+
+  it('help workflow lists both workflow commands, workflow new and workflow copy-entry', async () => {
+    expect(await runCli(['help', 'workflow'])).toBe(EXIT.ok);
+    expect(out).toMatch(/^Usage: npx n8n-nodes-rpa workflow new/);
+    expect(out).toMatch(/\nUsage: npx n8n-nodes-rpa workflow copy-entry/);
+    out = '';
+    expect(await runCli(['help', 'workflow', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out).data.commands.map((c: { name: string }) => c.name)).toEqual(['workflow new', 'workflow copy-entry']);
+    out = '';
+    expect(await runCli(['help', 'workflow', 'copy-entry', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out).data.commands.map((c: { name: string }) => c.name)).toEqual(['workflow copy-entry']);
+  });
+
+  it('the exit codes the help gives apply to every command except setup, which keeps its own', async () => {
+    expect(await runCli(['help'])).toBe(EXIT.ok);
+    expect(out.replace(/\s+/g, ' ')).toMatch(/Exit codes \(every command except setup, which keeps its own as in 0\.1\.0\): 0 ok, 1 usage, 2 problems in the input, 4 a failed run explained \(explain\)\./);
   });
 
   it('an unknown subcommand, none, or steps without check: exit 1 USAGE, and what was typed is never echoed', async () => {

@@ -213,7 +213,9 @@ it.
 Only `setup` reaches n8n; the others work offline. With `--json`, every command but `setup` prints one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
 "message", "fix", "decidedBy": "agent" | "person"}}`. Ask the person for a fix that `decidedBy` says is theirs. Exit
-codes: 0 ok, 1 usage, 2 problems in the input, 4 a failed run explained (`explain`).
+codes, for every command except `setup` (which keeps its own exit codes, as in 0.1.0): 0 ok, 1 usage, 2 problems in
+the input, 4 a failed run explained (`explain`). A file a command cannot read is `FILE_NOT_READ`, and one too large
+`FILE_TOO_LARGE`, in every command.
 
 ## Checking steps: steps check
 
