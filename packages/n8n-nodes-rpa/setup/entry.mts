@@ -15,7 +15,7 @@ import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
 import { BROWSER, SIGNING } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
-import { NODE, settingsWith } from './template.mjs';
+import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
 
 export const ENTRY_NAME = 'RPA: 7 Agent entry';
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
@@ -88,6 +88,8 @@ export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
   /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
   redis?: Ref;
+  /** --code-workflow: the One-Time Code Workflow it names, set on Try steps and Import for approval in place of any other. */
+  namedCodeWorkflow?: Ref;
 }): Record<string, any>[] {
   return loadEntryTemplate().nodes.map((node: Record<string, any>) => {
     const n: Record<string, any> = structuredClone(node);
@@ -118,6 +120,10 @@ export function entryNodes(old: any | undefined, w: {
       const oldOptions = op.options && typeof op.options === 'object' ? op.options : {};
       for (const [key, value] of Object.entries(oldOptions)) if (!wired(ENTRY_WIRING.options, key)) options[key] = structuredClone(value);
       if (oldOptions.codeWorkflowId === undefined && w.codeWorkflow !== undefined && w.codeWorkflow !== '') options.codeWorkflowId = structuredClone(w.codeWorkflow);
+      // Named by --code-workflow: set, or in place of another one (picked by id as the same workflow, it is kept).
+      if (w.namedCodeWorkflow && codeWorkflowOn({ nodes: [{ name: NODE.importSteps, parameters: { options } }] }) !== w.namedCodeWorkflow.id) {
+        options.codeWorkflowId = codeWorkflowValue(w.namedCodeWorkflow);
+      }
       if (w.allowPrivateNetwork) options.allowPrivateNetwork = true;
       n.parameters.options = options;
     }
@@ -192,6 +198,8 @@ export async function setupEntry(c: {
   signing: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
   /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
   allowPrivateNetwork?: boolean;
+  /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
+  codeWorkflow?: Ref;
 }): Promise<{ id: string; name: string; made: boolean; changed: boolean; changes: string[] }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
@@ -238,6 +246,7 @@ export async function setupEntry(c: {
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
+    ...(c.codeWorkflow ? { namedCodeWorkflow: c.codeWorkflow } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);

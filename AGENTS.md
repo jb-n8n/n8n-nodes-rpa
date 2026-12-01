@@ -119,7 +119,8 @@ hand.
    `typed`), for email picks the mail account on **Read new mail** and sets `sender` (and `mailFor` when one mailbox
    gets the codes of several logins), turns off saving successful executions, publishes it, and picks it in
    **Options → One-Time Code Workflow** (`n8n-nodes-rpa setup --code-workflow "RPA: 6 One-time code"` does that on the
-   import form). The `signIn` step's `totp` then says `"source": "workflow"`
+   import form and on the entry's **Try steps** and **Import for approval**, where `doctor` reads it). The `signIn`
+   step's `totp` then says `"source": "workflow"`
    ([When the site sends a one-time code](docs/guides/many-accounts.md#when-the-site-sends-a-one-time-code)).
 6. **The approver.** The n8n user who approves must be on the import form's **Sign steps → Approver Allowlist**:
    `n8n-nodes-rpa setup --approver <email>`, or by default the n8n owner (with an API key, the key's owner).

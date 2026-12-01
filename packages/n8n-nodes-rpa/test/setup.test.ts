@@ -931,19 +931,57 @@ describe('npx n8n-nodes-rpa setup', () => {
         }
       });
 
-      it('a form that is there already is left as it is: it says what it would have set; set by hand, it is named', async () => {
+      it('a form that is there already gets it on Import steps, and the entry on Try steps and Import for approval: filled or replaced, said, nothing else changed', async () => {
         const fake = await n8n({ workflows: [CODE_WF] });
         expect((await run(setup(fake.url), ENV)).code).toBe(0);
-        const wf = formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
-        const before = JSON.stringify(wf);
+        const formNow = () => formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const entryNow = () => fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        const wf = formNow();
+        const before = structuredClone(wf);
+        const entryBefore = structuredClone(entryNow());
         const r = await run(setup(fake.url, ...codeArgs), ENV);
         expect(r.code, r.out).toBe(0);
-        expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, choose "RPA: 6 One-time code" in Options → One-Time Code Workflow on "Import steps", then publish it again.');
-        expect(r.stdout).not.toContain('One-time codes:');
-        expect(JSON.stringify(formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot'))).toBe(before);
-        node(wf, 'Import steps').parameters.options = { ...node(wf, 'Import steps').parameters.options, codeWorkflowId: { __rl: true, mode: 'id', value: 'w-code' } };
+        expect(r.stdout).not.toContain('without what you asked for');
+        expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA: 6 One-time code" (id w-code) in Options → One-Time Code Workflow on "Import steps".`);
+        expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the One-Time Code Workflow "RPA: 6 One-time code").');
+        expect(r.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code), for imports and in the workflow the form hands over.');
+        // Only that option changed, on the form and on the entry; the form is published again.
+        const after = formNow();
+        expect(node(after, 'Import steps').parameters.options).toEqual({ ...node(before, 'Import steps').parameters.options, codeWorkflowId: picked });
+        const strip = (w: Wf, names: string[]) => JSON.stringify(w.nodes.map((n) => (names.includes(n.name) ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, codeWorkflowId: undefined } } } : n)));
+        expect(strip(after, ['Import steps'])).toBe(strip(before, ['Import steps']));
+        expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
+        for (const name of ['Try steps', 'Import for approval']) expect(node(entryNow(), name).parameters.options.codeWorkflowId, name).toEqual(picked);
+        expect(strip(entryNow(), ['Try steps', 'Import for approval'])).toBe(strip(entryBefore, ['Try steps', 'Import for approval']));
+        // Run again: it holds it already, nothing is written or said.
+        const writes = fake.posts().length;
         const again = await run(setup(fake.url, ...codeArgs), ENV);
-        expect(again.stdout).not.toContain('without what you asked for');
+        expect(again.code, again.out).toBe(0);
+        expect(fake.posts().length).toBe(writes);
+        expect(again.stdout).not.toMatch(/without what you asked for|where it was empty|One-Time Code Workflow on/);
+        expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
+      });
+
+      it('another code workflow picked on the form or the entry is replaced by the one the flag names, and said; one picked by id is kept', async () => {
+        const OTHER_CODE: Wf = { ...CODE_WF, id: 'w-old', name: 'Old codes' };
+        const fake = await n8n({ workflows: [CODE_WF, OTHER_CODE] });
+        expect((await run(setup(fake.url, '--code-workflow', 'Old codes'), ENV)).code).toBe(0);
+        const wf = formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const entry = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        expect(node(entry, 'Try steps').parameters.options.codeWorkflowId).toMatchObject({ value: 'w-old' });
+        const r = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(r.code, r.out).toBe(0);
+        expect(lines(r.stdout)).toContain(`Replaced on the form "RPA: 5 Import a bot" (id ${wf.id}): Options → One-Time Code Workflow on "Import steps" is now "RPA: 6 One-time code" (id w-code), instead of the workflow with id w-old.`);
+        expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (its One-Time Code Workflow); the agent entry "RPA: 7 Agent entry" (the One-Time Code Workflow "RPA: 6 One-time code").');
+        expect(node(formsOf(fake).find((w) => w.id === wf.id)!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
+        const after = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        for (const name of ['Try steps', 'Import for approval']) expect(node(after, name).parameters.options.codeWorkflowId, name).toEqual(picked);
+        // Picked by hand by id: the same workflow, kept as it is.
+        const form = formsOf(fake).find((w) => w.id === wf.id)!;
+        node(form, 'Import steps').parameters.options = { ...node(form, 'Import steps').parameters.options, codeWorkflowId: { __rl: true, mode: 'id', value: 'w-code' } };
+        const again = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(again.stdout).not.toMatch(/without what you asked for|Replaced on the form/);
+        expect(node(formsOf(fake).find((w) => w.id === wf.id)!, 'Import steps').parameters.options.codeWorkflowId).toEqual({ __rl: true, mode: 'id', value: 'w-code' });
         expect(again.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code)');
       });
     });

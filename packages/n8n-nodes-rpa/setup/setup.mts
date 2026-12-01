@@ -956,11 +956,17 @@ async function run(inputs: Inputs): Promise<number> {
   // (the project's own, never a guess): the RPA Desktop Runner and the RPA Browser on Import steps, the Site Login
   // (--site-login, --sample-site) on Import steps and Sign steps, and Options → Allow Private Network on Import steps
   // (--allow-private-network, --sample-site). The workflow it hands over then needs none picked. A slot that is set,
-  // or a switch turned off by hand, is never replaced: what stays to do is said below.
+  // or a switch turned off by hand, is never replaced: what stays to do is said below. The One-Time Code Workflow
+  // (--code-workflow) is the one exception: the flag names that workflow, so it is set, or replaces another one, and
+  // the run says which.
   let filled = false;
   if (workflow) {
     const w = workflow;
     const set: string[] = [];
+    const codeWas = codeWorkflowOn(w);
+    const codeTo = code && codeWas !== code.ref.id ? code.ref : undefined;
+    const codeSaid = codeTo ? `"${clean(codeTo.name)}" (id ${clean(codeTo.id)}) in Options → One-Time Code Workflow on "${NODE.importSteps}"` : '';
+    if (codeTo && !codeWas) set.push(codeSaid);
     const imp = nodeOf(w, NODE.importSteps);
     const sign = nodeOf(w, NODE.signSteps);
     const creds = new Map<string, Record<string, Ref>>();
@@ -984,23 +990,29 @@ async function run(inputs: Inputs): Promise<number> {
     const privateOff = imp?.parameters?.options?.allowPrivateNetwork === undefined;
     const turnOn = options.allowPrivateNetwork && imp && privateOff;
     if (turnOn) set.push(`Options → Allow Private Network on "${NODE.importSteps}"`);
-    if (set.length) {
+    const replaceCode = codeTo !== undefined && codeWas !== undefined;
+    if (set.length || replaceCode) {
       const withSlots = w.nodes.map((n: any) => {
         const more = creds.get(n.name);
         let out = more ? { ...n, credentials: { ...n.credentials, ...more } } : n;
         if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
+        if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
         return out;
       });
       const r = await putWorkflow(client, w, w.name, withSlots, w.connections);
-      if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set ${set.join('; ')} on the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
+      if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set ${[...set, ...(replaceCode ? [codeSaid] : [])].join('; ')} on the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
       workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
       filled = true;
       // The runner alone, as before; anything more is said in one line.
       const runnerOnly = set.length === 1 && creds.get(NODE.importSteps)?.[RUNNER.type] !== undefined;
-      if (!updated) record.changed.push(runnerOnly ? `the form "${clean(w.name, w.id)}" (it now hands over "${clean((runnerRef as Ref).name, (runnerRef as Ref).id)}")` : `the form "${clean(w.name, w.id)}" (set where it was empty)`);
+      if (!updated) {
+        record.changed.push(runnerOnly && !replaceCode ? `the form "${clean(w.name, w.id)}" (it now hands over "${clean((runnerRef as Ref).name, (runnerRef as Ref).id)}")`
+          : `the form "${clean(w.name, w.id)}" (${[set.length ? 'set where it was empty' : '', replaceCode ? 'its One-Time Code Workflow' : ''].filter(Boolean).join(', ')})`);
+      }
       if (runnerOnly) detail(`set      the RPA Desktop Runner ${nameAndId(runnerRef)} on "${NODE.importSteps}" of workflow ${nameAndId(w)}: its slot was empty`);
       // Each part may hold "and" itself: the last one follows ", and".
-      else say(`Set on the form ${nameAndId(w)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
+      else if (set.length) say(`Set on the form ${nameAndId(w)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
+      if (replaceCode) say(`Replaced on the form ${nameAndId(w)}: Options → One-Time Code Workflow on "${NODE.importSteps}" is now "${clean(codeTo.name)}" (id ${clean(codeTo.id)}), instead of the workflow with id ${clean(codeWas)}.`);
     }
   }
   if (workflow) {
@@ -1011,8 +1023,7 @@ async function run(inputs: Inputs): Promise<number> {
       // A second machine's credential is picked on each bot that runs there, not on the form (the first one's stays).
       runnerRef && !newMachine && String(onImport[RUNNER.type]?.id) !== runnerRef.id ? nameAndId(runnerRef) : ''].filter(Boolean);
     if (toPick.length) say(`Its credentials were left as they are: pick ${toPick.join(', ')} on "${NODE.importSteps}" in n8n, so the workflow file the form hands over carries them.`);
-    // --site-login, --allow-private-network and --code-workflow change a workflow only when this run makes it: one it
-    // reuses is left as it is.
+    // What this run did not set on a form it reuses (a slot or switch set otherwise by hand): said, for the person to do.
     const onSign = nodeOf(workflow, NODE.signSteps)?.credentials ?? {};
     const siteOn = (creds: any) => siteRef !== undefined && String(creds?.[CREDENTIALS.siteLogin]?.id) === siteRef.id;
     const wouldSet = [
@@ -1093,7 +1104,7 @@ async function run(inputs: Inputs): Promise<number> {
     try {
       const e = await setupEntry({
         client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, browser: browserRef, site: siteRef, form: workflow,
-        allowPrivateNetwork: options.allowPrivateNetwork,
+        allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
       });
       entry = e;
       // Said in the closing's first line. Made beside a form made now, it has a closing line of its own (Agent entry).
