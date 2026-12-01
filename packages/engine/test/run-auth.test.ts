@@ -85,6 +85,69 @@ describe('signIn / detect / interrupts', () => {
       if (!r.ok) throw new Error(r.failure.message);
     } finally { await session.close(); }
   }, 30_000);
+  it('a right code whose field a single-page app re-mounts while it verifies is not a refused code', async () => {
+    portal.setState({ mfa: 'totp' });
+    const ctx = await atLogin();
+    // After Verify the app re-renders the code form in place (a new input, same document, no error) for 1.5 s, then
+    // the site moves on. The input the run typed into is gone while a code field still shows.
+    await session.page.addInitScript(() => {
+      if (!location.pathname.endsWith('/mfa')) return;
+      document.addEventListener('submit', (e) => {
+        const form = e.target as HTMLFormElement;
+        e.preventDefault();
+        const old = form.querySelector('input[name="code"]') as HTMLInputElement;
+        const fresh = old.cloneNode() as HTMLInputElement;
+        fresh.value = old.value;
+        old.replaceWith(fresh);
+        setTimeout(() => form.submit(), 1500);
+      }, true);
+    });
+    try {
+      const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
+      if (!r.ok) throw new Error(r.failure.message);
+    } finally { await session.close(); }
+  });
+  it('a code field still showing when the wait ends is not a refused code: the run goes on and fails as a changed site', async () => {
+    portal.setState({ mfa: 'totp' });
+    const ctx = await atLogin();
+    // A verification slower than the wait: the code page stays as it is, with no error, and never moves on.
+    await session.page.addInitScript(() => {
+      if (!location.pathname.endsWith('/mfa')) return;
+      document.addEventListener('submit', (e) => e.preventDefault(), true);
+    });
+    try {
+      const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
+      if (r.ok) throw new Error('expected failure');
+      // The sign-in check finds none of its states: drift, not a refused code (no detected:mfa_totp, no login_failed).
+      expect(r.failure.message).toMatch(/^detect afterLogin: none of /);
+      expect(r.failure.index).toBeGreaterThan(SIGN_IN_STEPS.findIndex((s) => 'signIn' in s));
+    } finally { await session.close(); }
+  });
+  it('a code refused with an error by the field, on the same document, is a refused code', async () => {
+    portal.setState({ mfa: 'totp' });
+    const ctx = await atLogin();
+    // A single-page app that refuses the code in place: an alert under the field, the field re-mounted and empty.
+    await session.page.addInitScript(() => {
+      if (!location.pathname.endsWith('/mfa')) return;
+      document.addEventListener('submit', (e) => {
+        const form = e.target as HTMLFormElement;
+        e.preventDefault();
+        setTimeout(() => {
+          const old = form.querySelector('input[name="code"]') as HTMLInputElement;
+          old.replaceWith(old.cloneNode());
+          const p = document.createElement('p');
+          p.setAttribute('role', 'alert');
+          p.textContent = 'That code did not work.';
+          form.append(p);
+        }, 300);
+      }, true);
+    });
+    try {
+      const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
+      if (r.ok) throw new Error('expected failure');
+      expect(r.failure.message).toBe(`detected:mfa_totp: ${TOTP_CODE_REFUSED}`);
+    } finally { await session.close(); }
+  });
   it('a TOTP Secret that is not a base32 key stops the run before the browser opens, without quoting it', async () => {
     portal.setState({ mfa: 'totp' });
     for (const bad of ['JBSWY3DPEHPK3PX0', 'JBSW-Y3DP', 'JBSWY3DP']) {

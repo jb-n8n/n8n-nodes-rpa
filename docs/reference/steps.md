@@ -259,10 +259,14 @@ code" or "Send me the code". `totp.check` lists 1 to 5 checkboxes to tick before
 **Code from the TOTP Secret.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`).
 When the steps make a code from the key, the run checks it before the browser opens: one with a character outside A to
 Z and 2 to 7, or shorter than 16 characters, stops the run as a configuration error that names the problem, not the
-key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site keeps
-its code page after the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
+key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site
+plainly refuses the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
 refused the code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a
-wrong password: a corrected TOTP Secret gets one try. A code may take up to 15 seconds to leave the code page.
+wrong password: a corrected TOTP Secret gets one try. Plainly refused means a new error shows near the code field (an
+alert, an element marked as an error, or the field marked invalid), or the submit loaded a new page that shows the code
+field again. A code may take up to 15 seconds to leave the code page. Anything less clear is not a refusal, so the
+breaker does not open: a code field that a single-page app re-draws in place, or one still showing after those 15
+seconds. The run then goes on, and fails as a changed site if the sign-in did not finish.
 
 **Code from a workflow.** When
 the code comes from somewhere else, such as an email or a desktop authenticator app, set `"source": "workflow"` in
@@ -276,7 +280,8 @@ waits up to **Code Timeout (Seconds)** (120). The code is masked like every secr
 logs or errors. `requestedAt` is the moment the run made the site send the code: right before the password submit,
 or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
 `via` button again when the code page shows it (with a new `requestedAt`), or else waits for the next 30-second code
-window, and runs the workflow once more. A code the site rejected is never typed again: when the workflow
+window, and runs the workflow once more. A rejection is judged as for a code from the TOTP Secret: only a plain
+refusal counts. A code the site rejected is never typed again: when the workflow
 returns it a second time, the run stops `auth_blocked`. A run that stops after a refused code (refused twice, or given
 back) opens the login breaker for that account, as `login_failed` does: later runs skip it until a new **Login
 Breaker Reset Key**. Steps with `"source": "workflow"`
