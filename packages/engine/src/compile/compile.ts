@@ -5,6 +5,7 @@ import { flattenSteps, loginBlockEnd, validateScript } from '../policy/validate.
 import { COMPILE_CHANGES_FILE_CHECK, COMPILE_EMITS_SUBMIT, COMPILE_TOUCHES_SUBMIT } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
 import { canonicalize } from '../sign.js';
+import { generalPath, generaliseSteps, runValuesOf } from './run-values.js';
 import { parseScript, ScriptShapeError } from '../steps/parse.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { Interrupt, Locator, PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
@@ -388,7 +389,18 @@ function compile(input: CompileInput): CompileResult {
   // 3b. Values the agent typed that equal exactly one run variable are recorded as that variable. Raw vars, base steps untouched.
   if (input.vars) substituteVars(steps, input.vars, suffixFrom);
 
-  // 4. Checkpoint the step that leads to the rows or the file.
+  // 3c. Nothing of the run that wrote the steps stays in them: a bot that runs once per login shares its steps, so a
+  // variable's value in a control's name becomes the variable, and a candidate naming this login's account, its username
+  // or an identifier from an address this run visited (a one-time file address) is dropped; a step with none left is refused.
+  const rv = runValuesOf({
+    vars: input.vars, username: input.secrets?.username, approved: base,
+    urls: [...input.observedNavigations, ...input.actions.map((a) => a.url)],
+  });
+  const baseInterrupts = new Set((base?.interrupts ?? []).map((x) => canonicalize(x)));
+  const runProblems = generaliseSteps(steps, suffixFrom, interrupts.filter((x) => !baseInterrupts.has(canonicalize(x))), rv);
+  if (runProblems.length) throw new CompileError(runProblems);
+
+  // 4. Checkpoint the step that leads to the rows or the file, on the generic part of its address (generalPath).
   const firstRead = steps.findIndex((s, i) => i >= suffixFrom && ('extract' in s || 'paginate' in s || 'download' in s));
   const readAt = stablePath(pathOf(kept.find((a) => a.tool === 'extract' || a.tool === 'download')?.url ?? ''));
   // A kept trigger click leads to the file too: it gets the checkpoint when the agent clicked nothing before the download.
@@ -398,7 +410,8 @@ function compile(input: CompileInput): CompileResult {
       const s = steps[i];
       if ('click' in s && !s.when) {
         s.checkpoint = true;
-        s.expect = { ...(s.expect ?? {}), url: readAt };
+        const url = generalPath(readAt, rv);
+        if (url) s.expect = { ...(s.expect ?? {}), url };
         break;
       }
     }

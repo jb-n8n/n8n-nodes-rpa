@@ -97,3 +97,26 @@ describe('a repair never proves an empty result', () => {
     expect(r).not.toHaveProperty('files');
   });
 });
+
+
+describe("a repair by one login works for every login", () => {
+  it("the repaired steps name no value of the login that repaired them, and the next login's run needs no model", async () => {
+    portal.setState({ exportButton: 'Download report' });
+    const model = fakeModel([clickNamed('Download report'), clickNamed('Click here to download', 'download'), done('found', 'the stock file')]);
+    const healed = await runTask(task(NORTH, stockSteps(portal), model));
+    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(json(healed).slice(0, 1500));
+    expect(rowsOf(healed)).toBe(STOCK_ROWS);
+    const steps = json(healed.proposal.steps);
+    // Neither the account code in the addresses nor the one-time file address is in the steps.
+    expect(steps).not.toContain(NORTH.code);
+    expect(steps).not.toMatch(/files\//);
+    expect(steps).not.toContain(NORTH.account);
+    const v2 = approve(healed);
+    for (const login of [SOUTH, NORTH]) {
+      const r = await runAs(login, v2);
+      if (!r.ok) throw new Error(json(r).slice(0, 800));
+      expect(r.files.map((f) => f.fileName)).toEqual([`stock-${login.code}.csv`]);
+      expect(rowsOf(r)).toBe(STOCK_ROWS);
+    }
+  });
+});

@@ -390,6 +390,13 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   and may set the page's choices and download again; a proof that downloads one fails
   `the proof downloaded a file with no data rows, and an empty result cannot confirm repaired steps`. A data feed's proof
   with no rows fails the same way (`a zero-row proof cannot confirm recorded steps`).
+- Repaired steps keep nothing of the run that repaired them, so steps that every login shares (one run per login) still
+  work for each login. A variable's value in a control's name or a step's intent becomes the variable
+  (`Login as {{var.account}}`); a locator candidate that names the run's Site Login username, a variable's value
+  elsewhere, or an identifier from an address the run visited (an account code, a record id, a one-time file address)
+  is dropped, and a step with no candidate left is refused (`step "…" finds its control only by "…", which belongs to
+  the login or the visit that wrote it, …`). The page check after the step that leads to the data keeps only the generic
+  part of its address (`/export` for `/account/NF-4101/export`). A value the approved steps already name stays.
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or
