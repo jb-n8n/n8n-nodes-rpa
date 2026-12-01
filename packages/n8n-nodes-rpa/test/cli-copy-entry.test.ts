@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { EXIT, runCli } from '../setup/cli.mjs';
 import { ENTRY_NODE, entryNodes, loadEntryTemplate } from '../setup/entry.mjs';
+import { evaluate } from './template-harness.js';
 
 const TEMPLATE = loadEntryTemplate() as { name: string; nodes: Node[]; connections: Connections; settings: Record<string, unknown> };
 type Node = { name: string; type: string; typeVersion: number; parameters: Record<string, any>; credentials?: Record<string, { id: string; name: string }>; webhookId?: string; [k: string]: unknown };
@@ -112,6 +113,24 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     }
     // Check Only stays on: the copy signs nothing.
     expect(copy.nodes.find((x) => x.name === ENTRY_NODE.check)?.parameters.checkOnly).toBe(true);
+  });
+
+  it('approve on the copy answers needsForm: it keeps the Site Login RPA: 3 Approve steps signs for, and imports with the other one', async () => {
+    const r = await copied({ workflow: entry() });
+    const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[]; connections: Connections };
+    const node = (name: string) => copy.nodes.find((x) => x.name === name) as Node;
+    // Set by setup is the entry's: approval by email on, signing for the first site's Site Login.
+    const facts = Object.fromEntries((node(ENTRY_NODE.facts).parameters.assignments.assignments as { name: string; value: unknown }[]).map((a) => [a.name, a.value]));
+    expect(facts).toMatchObject({ emailApproval: true, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name });
+    // Import Steps names its own Site Login on each Repaired Steps item (importSteps.ts): the copy's is the other site's.
+    expect(node(ENTRY_NODE.importNode).credentials?.[CREDENTIALS.siteLogin]).toEqual(OTHER);
+    const item = { name: 'portal-b', version: 1, siteLogin: OTHER };
+    const same = String(node('Signs for this Site Login?').parameters.conditions.conditions[0].leftValue);
+    const scope = { $json: item, $: (name: string) => ({ first: () => ({ json: name === ENTRY_NODE.facts ? facts : {} }) }) };
+    expect(evaluate(same, scope)).toBe(false);
+    expect(copy.connections['Signs for this Site Login?'].main[1]?.[0]?.node).toBe('Other Site Login');
+    // The entry's own steps still go to RPA: 3 Approve steps.
+    expect(evaluate(same, { ...scope, $json: { ...item, siteLogin: SITE } })).toBe(true);
   });
 
   it('reads the MCP tool\'s whole answer (structuredContent or its text), { workflow }, or the workflow itself', async () => {
