@@ -2784,6 +2784,27 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expectNoSecrets(r.out);
   });
 
+  it('queue mode: the RPA Redis the form shares its breaker through goes on Try steps and Import for approval, switch on', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const form = formsOf(fake)[0];
+    const imp = nodeIn(form, 'Import steps');
+    fake.state.credentials.push({ id: 'c-redis', name: 'Queue Redis', type: 'playwrightRedisApi', data: { host: 'redis' }, projectId: HOME });
+    imp.credentials = { ...imp.credentials, playwrightRedisApi: { id: 'c-redis', name: 'Queue Redis' } };
+    imp.parameters.shareAcrossWorkers = true;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    for (const name of ['Try steps', 'Import for approval']) {
+      expect(nodeIn(entry, name).credentials.playwrightRedisApi, name).toEqual({ id: 'c-redis', name: 'Queue Redis' });
+      expect(nodeIn(entry, name).parameters.shareAcrossWorkers, name).toBe(true);
+    }
+    // A form without the switch on keeps no Redis on the entry either.
+    const plainFake = await n8n();
+    expect((await run(setup(plainFake.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(plainFake.state.workflows), 'Try steps').parameters).not.toHaveProperty('shareAcrossWorkers');
+  });
+
   it("a Site Login's own form (--new-workflow --site-login) leaves the entry alone", async () => {
     const fake = await n8n({ credentials: [SITE] });
     expect((await run(setup(fake.url), ENV)).code).toBe(0);

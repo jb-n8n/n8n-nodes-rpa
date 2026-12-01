@@ -8,7 +8,7 @@
 // One-Time Code Workflow, Sign-Ins Per Hour, the trigger's address) is kept.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { CREDENTIALS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
 import type { Client } from './n8n-api.mjs';
 import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
@@ -69,6 +69,8 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  */
 export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts;
+  /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
+  redis?: Ref;
 }): Record<string, any>[] {
   return loadEntryTemplate().nodes.map((node: Record<string, any>) => {
     const n: Record<string, any> = structuredClone(node);
@@ -83,8 +85,14 @@ export function entryNodes(old: any | undefined, w: {
     if (n.name === ENTRY_NODE.tryNode || n.name === ENTRY_NODE.importNode) {
       const browser = kept(BROWSER.type) ?? w.browser;
       const site = w.siteLogin ?? kept(CREDENTIALS.siteLogin) ?? w.formSiteLogin;
-      const creds = { ...(browser ? { [BROWSER.type]: browser } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
+      // The RPA Redis: the form's, else the entry's own when it shares the breaker across workers.
+      const keptRedis = o?.parameters?.[SHARE_ACROSS_WORKERS] === true ? kept(CREDENTIALS.redis) : undefined;
+      const redis = w.redis ?? keptRedis;
+      const creds = {
+        ...(browser ? { [BROWSER.type]: browser } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}), ...(redis ? { [CREDENTIALS.redis]: redis } : {}),
+      };
       if (Object.keys(creds).length) n.credentials = creds;
+      if (redis) n.parameters[SHARE_ACROSS_WORKERS] = true;
       const options = { ...n.parameters.options };
       const code = o?.parameters?.options?.codeWorkflowId ?? w.codeWorkflow;
       if (code !== undefined && code !== '') options.codeWorkflowId = structuredClone(code);
@@ -163,6 +171,9 @@ export async function setupEntry(c: {
     header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
+    // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
+    ...(refOf(formImport?.credentials?.[CREDENTIALS.redis]) && (formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2)
+      ? { redis: refOf(formImport.credentials[CREDENTIALS.redis]) } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);

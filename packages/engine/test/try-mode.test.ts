@@ -6,7 +6,7 @@ import type { ChatModel } from '../src/agent/model.js';
 import { tryDraft, type TryInput, type TryOutcome, type TryResult } from '../src/import/try.js';
 import { tryableUpTo } from '../src/steps/tryable.js';
 import type { Script, Step } from '../src/types.js';
-import { erpScript, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, SIGN_IN_STEPS } from './helpers.js';
+import { erpScript, LOCAL, policyFor, publicPolicy, SAP_VARS, sapPolicy, SECRETS, SIGN_IN_STEPS } from './helpers.js';
 
 // TaskInput has no address seam (by design): the module's classifier is replaced. 127.0.0.1 is public here unless a
 // test says loopback is private, as it is on a real n8n.
@@ -142,6 +142,17 @@ describe('try mode', () => {
     }));
     expect(offList.siteLoginNeeds?.sites).toEqual([other]);
     expect(offList).toMatchObject({ ran: 0, stopped: { code: 'policy_violation' } });
+  });
+
+  it('a passing try still lists a write a click sent and the run blocked, and the Site Login change it needs', async () => {
+    const doc: Script = {
+      startUrl: `${portal.url}/public/search`,
+      steps: [{ intent: 'Open the search', goto: `${portal.url}/public/search` }, { intent: 'Search', click: { css: '#go' } }],
+    };
+    const r = result(await tryIt(doc, { policy: publicPolicy(portal, { startUrl: `${portal.url}/public/search` }), secrets: undefined }));
+    expect(r.stopped).toBeUndefined();
+    expect(r.foundRequests).toEqual([{ step: 2, method: 'POST', host: portal.host, path: '/public/api/search' }]);
+    expect(r.siteLoginNeeds?.forms).toEqual([`POST ${portal.host}/public/api/search`]);
   });
 
   it('a checked download runs and is listed by name and size, without its bytes', async () => {

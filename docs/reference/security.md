@@ -235,7 +235,11 @@ self-approval, by accident or on purpose, harder and visible:
   repair off, and nothing sent for approval; its `approve` hands the steps to **RPA: 3 Approve steps** and never
   returns the approval link. The address of its trigger answers only a header whose random value the setup command
   made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
-  (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included.
+  (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
+  beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
+  a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the
+  pending row a moment later. Each goes to the approver as its own version, and RPA: 3 Approve steps refuses a version
+  another row of the name already holds.
 - **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
   never to bind RPA Step Signing to a Sign Steps node, and never to read the approver's mail.
 

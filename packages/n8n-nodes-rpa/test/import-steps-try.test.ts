@@ -8,14 +8,19 @@ import type { AdoptInput, AdoptResult, TryInput, TryOutcome, TryResult } from 'n
 import type { ICredentialDataDecryptedObject } from 'n8n-workflow';
 import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
-import { BUDGET_KEY } from '../nodes/Playwright/sign-in-budget.js';
+import { memoryGuardStore, type GuardStore } from '../nodes/Playwright/guard-store.js';
+import { siteLoginKey } from '../nodes/Playwright/guard.js';
+import { guardStoreOnClient, type GuardClient } from '../nodes/Playwright/redis-store.js';
 import { fakeEngine } from './fake-engine.js';
-import { nodeContext, siteLoginData } from './feed-fixtures.js';
+import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { SECRETS } from './fixtures.js';
 
 afterEach(() => resetGuardsForTests());
 
 const SITE = { url: 'https://portal.example.com', host: 'portal.example.com' };
+/** The account's key in the guard store: the breaker's (Site Login id and a hash of the username). */
+const ACCOUNT = siteLoginKey(SITE_LOGIN_ID, SECRETS.username);
+const signInsNow = () => memoryGuardStore().getSignIns(ACCOUNT);
 const CREDS = { playwrightBrowserApi: { mode: 'local', headless: true }, playwrightSiteLoginApi: siteLoginData(SITE) };
 const SIGN_IN = { intent: 'Sign in', signIn: { username: { label: 'User' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } };
 const DOC = {
@@ -104,27 +109,63 @@ describe('Import Steps with Try Only', () => {
     expect(tries).toHaveLength(10);
     expect(out[0][0].json.refused).toMatchObject({ code: 'SIGN_IN_BUDGET', decidedBy: 'person' });
     expect(String((out[0][0].json.refused as IDataObject).message)).toMatch(/signed in 10 times in the last hour/);
-    // Kept beside the login breaker, by the breaker's account key: no username in it.
-    expect(Object.keys(staticData)).toEqual([BUDGET_KEY]);
-    expect(JSON.stringify(staticData)).not.toContain(SECRETS.username);
+    // Kept in the guard store beside the breaker, by the account's key (no username in it); static data holds nothing.
+    expect(await signInsNow()).toHaveLength(10);
+    expect(staticData).toEqual({});
     // An hour later the oldest have left the hour.
     const hourAgo = new Date(Date.now() - 61 * 60 * 1000).toISOString();
-    const budget = staticData[BUDGET_KEY] as Record<string, string[]>;
-    staticData[BUDGET_KEY] = Object.fromEntries(Object.entries(budget).map(([k, v]) => [k, v.map(() => hourAgo)]));
+    await memoryGuardStore().setSignIns(ACCOUNT, Array.from({ length: 10 }, () => hourAgo), 60_000);
     const later = await run(params(DOC), engine, { staticData });
     expect(later.out[0][0].json.try).toBeDefined();
   });
 
+  it('two tries of one account at once cannot both take the last sign-in of the hour: the run lock holds the check', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { engine, tries } = tryEngine(async () => { await gate; return tried(); });
+    const both = Promise.all([run(params(DOC, { signInsPerHour: 1 }), engine), run(params(DOC, { signInsPerHour: 1 }), engine)]);
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const answers = (await both).map((r) => r.out[0][0].json);
+    expect(tries).toHaveLength(1);
+    expect(answers.filter((a) => a.try)).toHaveLength(1);
+    expect(answers.find((a) => !a.try)?.refused).toMatchObject({ code: 'BUSY' });
+    expect(await signInsNow()).toHaveLength(1);
+    const third = await run(params(DOC, { signInsPerHour: 1 }), engine);
+    expect(third.out[0][0].json.refused).toMatchObject({ code: 'SIGN_IN_BUDGET' });
+  });
+
+  it('in queue mode, with RPA Redis shared across workers, the budget lives in Redis', async () => {
+    const data = new Map<string, string>();
+    const client: GuardClient = {
+      get: async (key) => data.get(key) ?? null,
+      set: async (key, value, options) => { if (options?.condition === 'NX' && data.has(key)) return null; data.set(key, value); return 'OK'; },
+      eval: async (_s, { keys: [key], arguments: [value] }) => (data.get(key) === value ? Number(data.delete(key)) : 0),
+      del: async (key) => Number(data.delete(key)),
+      quit: async () => undefined,
+      destroy: () => {},
+    };
+    const { engine, tries } = tryEngine();
+    const p = { ...params(DOC, { signInsPerHour: 2 }), shareAcrossWorkers: true };
+    const credentials = { ...CREDS, playwrightRedisApi: { host: 'redis' } };
+    const deps = { executionsMode: 'queue', redis: async (): Promise<GuardStore> => guardStoreOnClient(client) };
+    for (let k = 0; k < 3; k++) await executeImportSteps(nodeContext({ params: p, credentials }), engine, deps);
+    expect(tries).toHaveLength(2);
+    const keys = [...data.keys()].filter((k) => k.includes('signins'));
+    expect(keys).toHaveLength(1);
+    expect(JSON.parse(data.get(keys[0])!)).toHaveLength(2);
+    expect(keys[0]).not.toContain(SECRETS.username);
+    expect(await signInsNow()).toEqual([]);
+  });
+
   it('a try that signs in nowhere takes nothing from the budget; the setting may raise or remove the limit', async () => {
     const { engine, tries } = tryEngine();
-    const staticData: IDataObject = {};
     const noSignIn = { ...DOC, steps: DOC.steps.slice(1) };
-    for (let k = 0; k < 12; k++) await run(params(noSignIn), engine, { staticData });
-    expect(staticData[BUDGET_KEY]).toBeUndefined();
-    for (let k = 0; k < 12; k++) await run(params(DOC, { signInsPerHour: 0 }), engine, { staticData });
+    for (let k = 0; k < 12; k++) await run(params(noSignIn), engine);
+    expect(await signInsNow()).toEqual([]);
+    for (let k = 0; k < 12; k++) await run(params(DOC, { signInsPerHour: 0 }), engine);
     expect(tries).toHaveLength(24);
-    const two = await run(params(DOC, { signInsPerHour: 1 }), engine, { staticData: {} });
-    expect(two.out[0][0].json.try).toBeDefined();
+    expect(await signInsNow()).toEqual([]);
   });
 
   it('a login the site rejects opens the breaker: the next try is refused before any sign-in, decided by the person', async () => {
@@ -162,6 +203,6 @@ describe('the budget gives back what was not used', () => {
     const { engine } = tryEngine(() => ({ ok: true, result: { ran: 0, upTo: 2, total: 3, trace: [], notTried: [], foundRequests: [], files: [], stopped: { code: 'policy_violation', message: 'off the list' } } }));
     const staticData: IDataObject = {};
     for (let k = 0; k < 12; k++) await run(params(DOC), engine, { staticData });
-    expect(staticData[BUDGET_KEY]).toEqual({});
+    expect(await signInsNow()).toEqual([]);
   });
 });

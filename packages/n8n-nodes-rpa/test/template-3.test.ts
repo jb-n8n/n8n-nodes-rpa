@@ -49,7 +49,10 @@ describe('3-approve-steps.json', () => {
     expect(targets(t, 'Settings')).toEqual([['Create steps table', 'Desktop steps?']]);
     expect(byName(t, 'Create steps table').position[1]).toBeLessThan(byName(t, 'Desktop steps?').position[1]);
     expect(targets(t, 'Create steps table')).toEqual([['Create run log table']]);
-    expect(targets(t, 'Create run log table')).toEqual([['Mark pending']]);
+    // Steps whose name and version another row already holds stop here, before any row is written or mail sent.
+    expect(targets(t, 'Create run log table')).toEqual([['Rows of this version']]);
+    expect(targets(t, 'Rows of this version')).toEqual([['Version taken?']]);
+    expect(targets(t, 'Version taken?')).toEqual([['Version taken'], ['Mark pending']]);
     expect(targets(t, 'Mark pending')).toEqual([['The approved version']]);
     expect(targets(t, 'The approved version')).toEqual([['Check the approved version']]);
     expect(targets(t, 'Check the approved version')).toEqual([['The active version']]);
@@ -821,5 +824,27 @@ describe('the comparison runs in n8n as it runs here', () => {
       }
     }
     expect(blocks).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('3-approve-steps.json refuses a version another row of the name already holds', () => {
+  const t3 = load('3-approve-steps.json');
+  const taken = (item: { hash: string; version: number }, rows: { hash: string; status: string }[]) => evaluate(
+    String((byName(t3, 'Version taken?').parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue),
+    { $: (name: string) => (name === 'Rows of this version' ? { all: () => rows.map((json) => ({ json })) } : { item: { json: item } }) },
+  );
+  it('other steps active, superseded or waiting at this version: refused with a stop, before Mark pending', () => {
+    for (const status of ['active', 'superseded', 'pending']) expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status }]), status).toBe(true);
+    expect(byName(t3, 'Version taken').type).toBe('n8n-nodes-base.stopAndError');
+    expect(String(byName(t3, 'Version taken').parameters.errorMessage)).toContain('already has other steps in playwright_steps');
+    expect(byName(t3, 'Version taken?').executeOnce).toBe(true);
+    const rows = table(byName(t3, 'Rows of this version'));
+    expect(rows.filters?.conditions.map((c) => c.keyName)).toEqual(['name', 'version']);
+    expect(rows.filters?.conditions[0].keyValue).toBe("={{ $('Settings').item.json.name }}");
+  });
+  it('the same steps sent again (their own row), a rejected or expired version, or no row: sent as before', () => {
+    expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'pending' }])).toBe(false);
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'rejected' }, { hash: 'c', status: 'expired' }])).toBe(false);
+    expect(taken({ hash: 'b', version: 3 }, [{} as { hash: string; status: string }])).toBe(false);
   });
 });

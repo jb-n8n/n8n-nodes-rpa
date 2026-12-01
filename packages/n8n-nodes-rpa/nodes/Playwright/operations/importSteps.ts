@@ -21,7 +21,6 @@ import {
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
 } from './common.js';
 import { DEFAULT_SIGN_INS_PER_HOUR, giveBackSignIns, SIGN_IN_BUDGET_FIX, takeSignIns } from '../sign-in-budget.js';
-import { siteLoginKey } from '../guard.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
 import { signingPolicy } from './signSteps.js';
 
@@ -590,12 +589,11 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
         guard,
         call: async () => {
           // Taken under the run lock, so two tries of one account cannot both take the last sign-in of the hour, and
-          // given back when the try stopped before any browser opened.
-          const key = siteLoginKey(siteLoginId, siteLogin.secrets.username);
-          const taken = takeSignIns(ctx.getWorkflowStaticData('global'), key, signsIn ? 1 : 0, p.signInsPerHour);
+          // given back when the try ran no step (nothing signed in).
+          const taken = await takeSignIns(guard.store, guard.key, signsIn ? 1 : 0, p.signInsPerHour);
           if (!taken.ok) return { budget: taken.message };
           const r = await run();
-          if (!r.ok || r.result.ran === 0) giveBackSignIns(ctx.getWorkflowStaticData('global'), key, taken);
+          if (!r.ok || r.result.ran === 0) await giveBackSignIns(guard.store, guard.key, taken);
           return r;
         },
         loginFailure: (r) => {
@@ -783,12 +781,11 @@ async function adoptAll(
         ...(guard ? { guard } : {}),
         call: async () => {
           // Taken under the run lock, as in a try, and given back when the import refused the steps before any browser.
-          if (!siteLogin || !siteLoginId) return engine.adoptDraft(input);
-          const key = siteLoginKey(siteLoginId, siteLogin.secrets.username);
-          const taken = takeSignIns(ctx.getWorkflowStaticData('global'), key, signIns, p.signInsPerHour);
+          if (!guard) return engine.adoptDraft(input);
+          const taken = await takeSignIns(guard.store, guard.key, signIns, p.signInsPerHour);
           if (!taken.ok) return { budget: taken.message };
           const r = await engine.adoptDraft(input);
-          if (!r.ok && r.configError) giveBackSignIns(ctx.getWorkflowStaticData('global'), key, taken);
+          if (!r.ok && r.configError) await giveBackSignIns(guard.store, guard.key, taken);
           return r;
         },
         loginFailure: (r) => { if ('budget' in r) return undefined; const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },

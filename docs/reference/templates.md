@@ -233,8 +233,11 @@ with no model call.
 
 ## RPA: 3 Approve steps
 
-Called by the data feed, or by template 5 with `approval` set to `by email`. It writes a `pending` row that expires
-after `approvalTimeoutHours` (72), then:
+Called by the data feed, by template 5 with `approval` set to `by email`, or by **RPA: 7 Agent entry**'s `approve`.
+It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
+steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again reuse their row,
+and a rejected or expired version may be proposed again. Then it writes a `pending` row that expires after
+`approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or site), the evidence, the change list and the
   before and after screenshots. Then an approval email with the same steps (⚠ before such a description), **Approve**

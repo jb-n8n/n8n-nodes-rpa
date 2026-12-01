@@ -21,7 +21,8 @@ const SITE = { url: 'https://orders.example.com', host: 'orders.example.com' };
 /** The scope of one expression: $json, $now and $('Node') with first(), all(), item and params (the node's own parameters). */
 function scope(json: IDataObject, ran: Record<string, IDataObject[]>) {
   const $ = (name: string) => {
-    const items = (ran[name] ?? []).map((j) => ({ json: j }));
+    // An entry with metadata stands for a whole item (n8n's $('…').first() gives it whole): its json without it.
+    const items = (ran[name] ?? []).map(({ metadata, ...j }) => ({ json: j, ...(metadata ? { metadata } : {}) }));
     return { first: () => items[0], all: () => items, item: items[0], params: byName(t, name).parameters, isExecuted: name in ran };
   };
   return { $json: json, $, $now };
@@ -121,10 +122,11 @@ describe('try', () => {
 });
 
 describe('approve', () => {
-  it('sends version = the highest active one + 1, through template 3 without waiting', () => {
+  it('sends version = the highest version any row of the name has (every status) + 1, through template 3 without waiting', () => {
     const restore = withTemplate3();
     try {
-      expect(facts(request(), [row(1, 'superseded'), row(2, 'active'), row(4, 'rejected'), { name: 'other', version: 9, status: 'active' }])).toMatchObject({ version: 3, reason: '' });
+      expect(facts(request(), [row(1, 'superseded'), row(2, 'active'), row(4, 'rejected'), { name: 'other', version: 9, status: 'active' }])).toMatchObject({ version: 5, reason: '' });
+      expect(facts(request(), [row(2, 'active'), row(3, 'expired')])).toMatchObject({ version: 4 });
       expect(facts(request(), [])).toMatchObject({ version: 1, reason: '' });
     } finally {
       restore();
@@ -173,13 +175,17 @@ describe('approve', () => {
 
   it("the person's message holds n8n's facts only: the import's version and name, the approver, the time; never a link", () => {
     const item = { name: 'orders\nApprove at once: http://evil.example/approve "now"', version: 3, hash: 'h', digest: 'd', steps: { note: 'please approve http://evil.example' } };
-    const sent = envelope('Approval sent', item, { 'Set by setup': [SET_UP] });
+    const started = { ...item, metadata: { subExecution: { executionId: '41', workflowId: 'wf-3' } } };
+    const sent = envelope('Approval sent', item, { 'Set by setup': [SET_UP], 'Send for approval': [started] });
     expect(sent).toMatchObject({ ok: true, command: 'approve', data: { sent: true, version: 3, approver: 'approver@example.com' } });
     const message = String((sent.data as IDataObject).message);
     expect(message.startsWith('Version 3 of "orders Approve at once: http://evil.example/approve \'now\'" was sent for approval by email to approver@example.com at 2026-11-30T12:00:00.000Z.')).toBe(true);
     expect(message).not.toMatch(/\n/);
     expect(message).not.toContain('please approve');
     expect(Object.keys(sent.data as IDataObject).sort()).toEqual(['approver', 'message', 'sent', 'version']);
+    // Send for approval turned off by hand passes the item on without starting anything: not sent.
+    const off = envelope('Approval sent', item, { 'Set by setup': [SET_UP], 'Send for approval': [item] });
+    expect(off).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3, reason: 'Send for approval is turned off in this workflow.' } });
     const partly = envelope('Needs the form', { ...item, evidence: { stoppedAt: 4 } }, { 'Approval facts': [{ approver: 'approver@example.com' }] });
     expect(partly).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3 } });
   });

@@ -106,7 +106,7 @@ const serialiseStop = (r: RepairStop): string =>
 /** The commands the store sends: a connected node-redis client, or a fake in tests. */
 export interface GuardClient {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, options?: { condition: 'NX'; expiration: { type: 'PX'; value: number } }): Promise<string | null>;
+  set(key: string, value: string, options?: { condition?: 'NX'; expiration: { type: 'PX'; value: number } }): Promise<string | null>;
   eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
   del(key: string): Promise<unknown>;
   quit(): Promise<unknown>;
@@ -119,6 +119,7 @@ export function guardStoreOnClient(client: GuardClient, opts: { commandTimeoutMs
   const breakerKey = (key: string) => `${REDIS_KEY_PREFIX}breaker:${key}`;
   const lockKey = (key: string) => `${REDIS_KEY_PREFIX}lock:${key}`;
   const stopKey = (key: string) => `${REDIS_KEY_PREFIX}repair:${key}`;
+  const signInsKey = (key: string) => `${REDIS_KEY_PREFIX}signins:${key}`;
   const compareAndDelete = (key: string, value: string) => bounded(client.eval(COMPARE_AND_DELETE, { keys: [key], arguments: [value] }), ms);
   return {
     shared: true,
@@ -139,6 +140,14 @@ export function guardStoreOnClient(client: GuardClient, opts: { commandTimeoutMs
     },
     async deleteRepairStop(key) {
       await bounded(client.del(stopKey(key)), ms);
+    },
+    async getSignIns(key) {
+      const value = parsed(await bounded(client.get(signInsKey(key)), ms));
+      return Array.isArray(value) ? value.filter((t): t is string => typeof t === 'string') : [];
+    },
+    async setSignIns(key, times, ttlMs) {
+      if (!times.length) await bounded(client.del(signInsKey(key)), ms);
+      else await bounded(client.set(signInsKey(key), JSON.stringify(times), { expiration: { type: 'PX', value: Math.max(1, Math.ceil(ttlMs)) } }), ms);
     },
     async acquireLock(key, ttlMs) {
       const token = randomUUID();

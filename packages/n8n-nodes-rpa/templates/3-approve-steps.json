@@ -133,6 +133,63 @@
     {
       "parameters": {
         "resource": "row",
+        "operation": "get",
+        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000335",
+      "name": "Rows of this version",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1000, -460],
+      "alwaysOutputData": true,
+      "notes": "The rows of playwright_steps with this name and version. Create steps table made the table first."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b8",
+              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && r.json.hash !== $('Repaired steps received').item.json.hash && !['rejected', 'expired'].includes(r.json.status)) }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000336",
+      "name": "Version taken?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1220, -460],
+      "executeOnce": true,
+      "notes": "Other steps already hold this name and version (active, superseded or waiting): no two rows share a name and version, so these are not sent. The same steps sent again reuse their row, and a rejected or expired version may be proposed again."
+    },
+    {
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Not sent for approval: version {{ $('Repaired steps received').item.json.version }} of {{ $('Settings').item.json.name }} already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed."
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000337",
+      "name": "Version taken",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [1440, -460]
+    },
+    {
+      "parameters": {
+        "resource": "row",
         "operation": "upsert",
         "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
         "matchType": "allConditions",
@@ -625,7 +682,9 @@
     "Repaired steps received": { "main": [[{ "node": "Settings", "type": "main", "index": 0 }]] },
     "Settings": { "main": [[{ "node": "Create steps table", "type": "main", "index": 0 }, { "node": "Desktop steps?", "type": "main", "index": 0 }]] },
     "Create steps table": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }]] },
-    "Create run log table": { "main": [[{ "node": "Mark pending", "type": "main", "index": 0 }]] },
+    "Create run log table": { "main": [[{ "node": "Rows of this version", "type": "main", "index": 0 }]] },
+    "Rows of this version": { "main": [[{ "node": "Version taken?", "type": "main", "index": 0 }]] },
+    "Version taken?": { "main": [[{ "node": "Version taken", "type": "main", "index": 0 }], [{ "node": "Mark pending", "type": "main", "index": 0 }]] },
     "Mark pending": { "main": [[{ "node": "The approved version", "type": "main", "index": 0 }]] },
     "The approved version": { "main": [[{ "node": "Check the approved version", "type": "main", "index": 0 }]] },
     "Check the approved version": { "main": [[{ "node": "The active version", "type": "main", "index": 0 }]] },

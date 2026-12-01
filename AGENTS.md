@@ -256,7 +256,9 @@ says beforehand how far a try goes.
 
 The same workflow's `approve` action sends a step document to the approver by email (through **RPA: 3 Approve
 steps**, when the person set it up; otherwise it answers `needsForm` and the person approves on the import form), and
-never returns the approval link. `status`, `list` and `steps` say what waits and what runs, and `doctor` what is
+never returns the approval link. It sends one approval of a bot at a time; two `approve` calls close together can
+both pass that check, because RPA: 3 Approve steps writes the pending row a moment later, so wait for the answer of one
+before you send another. `status`, `list` and `steps` say what waits and what runs, and `doctor` what is
 missing in the setup. The full guide to these actions is coming. When `approve` answers `needsForm`, hand the steps
 to the person as in **Today, from steps to a running bot**.
 

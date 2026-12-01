@@ -26,6 +26,19 @@ export function guardStoreContract(name: string, make: () => Promise<GuardStore>
       await reset();
     };
 
+    it('keeps the sign-ins of an account for Sign-Ins Per Hour, as every store (worker) sees them, until they expire', async () => {
+      await beforeEachTest();
+      const [a, b] = [await made(), await made()];
+      expect(await a.getSignIns(K)).toEqual([]);
+      await a.setSignIns(K, ['2026-10-20T10:00:00.000Z', '2026-10-20T10:01:00.000Z'], 10_000);
+      expect(await b.getSignIns(K)).toEqual(['2026-10-20T10:00:00.000Z', '2026-10-20T10:01:00.000Z']);
+      await b.setSignIns(K, [], 10_000);
+      expect(await a.getSignIns(K)).toEqual([]);
+      await a.setSignIns(K, ['2026-10-20T10:00:00.000Z'], 30);
+      await sleep(60);
+      expect(await b.getSignIns(K)).toEqual([]);
+    });
+
     it('only one of two stores gets the lock', async () => {
       await beforeEachTest();
       const [a, b] = [await made(), await made()];

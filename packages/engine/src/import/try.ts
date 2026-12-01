@@ -138,7 +138,8 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     step: e.index + 1, intent: e.intent, status: e.status,
     ...(e.status === 'failed' && !r.ok ? { note: `${r.code}: ${r.message}` } : e.note ? { note: e.note } : {}),
   }));
-  const found = r.ok ? [] : r.found ?? [];
+  // Every write the run blocked, on a run that passed too (a background post the steps make goes on without it).
+  const found = (r as { found?: FoundRequest[] }).found ?? [];
   const missing = !r.ok && r.code === 'drift_detected' ? r.missingControls?.[0] : undefined;
   const mismatch = missing
     ? {

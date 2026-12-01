@@ -61,7 +61,7 @@ function mapRedis(): { client: () => GuardClient; reset: () => void } {
     client: () => ({
       get: async (key) => live(key)?.value ?? null,
       set: async (key, value, options) => {
-        if (options && live(key)) return null;
+        if (options?.condition === 'NX' && live(key)) return null;
         data.set(key, { value, expiresAt: options ? Date.now() + options.expiration.value : Infinity });
         return 'OK';
       },
