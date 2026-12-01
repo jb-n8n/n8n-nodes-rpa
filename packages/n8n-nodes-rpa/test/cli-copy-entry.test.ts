@@ -8,8 +8,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseWorkflowCode, parseWorkflowCodeToBuilder } from '@n8n/workflow-sdk';
+import { NodeHelpers, type INode } from 'n8n-workflow';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { EXIT, runCli } from '../setup/cli.mjs';
 import { ENTRY_NODE, entryNodes, loadEntryTemplate } from '../setup/entry.mjs';
 import { evaluate } from './template-harness.js';
@@ -65,6 +68,19 @@ function normal(c: Connections): string {
   });
   return JSON.stringify(sorted);
 }
+/**
+ * The slots n8n's create_workflow_from_code fills (n8n 2.45, mcp/tools/workflow-builder/credentials-auto-assign.ts): on
+ * each node that is not disabled, every credential slot its description shows for its parameters (with defaults) and
+ * that has no id gets the project's first credential of that type. Here for the RPA nodes, with their real description.
+ */
+const RPA = new Playwright().description;
+function n8nWouldFill(nodes: Node[]): string[] {
+  return nodes.filter((x) => x.type === RPA_NODE_TYPE && x.disabled !== true).flatMap((x) => {
+    const node = { id: 'x', position: [0, 0], ...x } as unknown as INode;
+    const p = NodeHelpers.getNodeParameters(RPA.properties, node.parameters, true, false, node, RPA) ?? node.parameters;
+    return (RPA.credentials ?? []).filter((c) => NodeHelpers.displayParameter(p, c, node, RPA) && !x.credentials?.[c.name]?.id).map((c) => `${x.name}: ${c.name}`);
+  });
+}
 const sortedKeys = (v: unknown): unknown => (Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortedKeys((v as Record<string, unknown>)[k])])) : v);
 
 describe('npx n8n-nodes-rpa workflow copy-entry', () => {
@@ -87,7 +103,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(checked.errors, JSON.stringify(checked.errors)).toEqual([]);
   });
 
-  it('changes only the name, the trigger\'s path and webhook id, and the Site Login on the three nodes', async () => {
+  it('changes only the name, the trigger\'s path and webhook id, the Site Login on the three nodes, and fills the signing slots the entry left empty', async () => {
     const source = entry();
     const r = await copied({ workflow: source });
     const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] };
@@ -108,7 +124,8 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
       } else {
         expect(sortedKeys(now.parameters), was.name).toEqual(sortedKeys(was.parameters));
       }
-      const wantCredentials = siteNodes.includes(was.name) ? { ...was.credentials, [CREDENTIALS.siteLogin]: OTHER } : was.credentials;
+      const passedOn = was.name === ENTRY_NODE.tryNode || was.name === ENTRY_NODE.importNode ? { [CREDENTIALS.signing]: { id: 'Sig0000000000000', name: 'RPA Step Signing' } } : {};
+      const wantCredentials = siteNodes.includes(was.name) ? { ...was.credentials, ...passedOn, [CREDENTIALS.siteLogin]: OTHER } : was.credentials;
       expect(sortedKeys(now.credentials), was.name).toEqual(sortedKeys(wantCredentials));
     }
     // Check Only stays on: the copy signs nothing.
@@ -131,6 +148,45 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(copy.connections['Signs for this Site Login?'].main[1]?.[0]?.node).toBe('Other Site Login');
     // The entry's own steps still go to RPA: 3 Approve steps.
     expect(evaluate(same, { ...scope, $json: { ...item, siteLogin: SITE } })).toBe(true);
+  });
+
+  it('binds every credential slot n8n shows on its RPA nodes, so create_workflow_from_code fills none; data.credentials says each node\'s', async () => {
+    const source = entry();
+    // The entry as setup makes it leaves Try steps' and Import for approval's RPA Step Signing empty: n8n 2.45 filled them.
+    expect(n8nWouldFill(source.nodes).sort()).toEqual(['Import for approval: playwrightScriptSigningApi', 'Try steps: playwrightScriptSigningApi']);
+    const r = await copied({ workflow: source });
+    expect(r.code, out + err).toBe(EXIT.ok);
+    const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] };
+    expect(n8nWouldFill(copy.nodes)).toEqual([]);
+    // The signing key the entry checks with (Check the active version), only passed on to the workflow file an import makes.
+    const signing = { id: 'Sig0000000000000', name: 'RPA Step Signing' };
+    for (const name of [ENTRY_NODE.tryNode, ENTRY_NODE.importNode]) {
+      expect(copy.nodes.find((x) => x.name === name)?.credentials?.[CREDENTIALS.signing], name).toEqual(signing);
+    }
+    expect(r.env.data.filled).toEqual([
+      { node: ENTRY_NODE.tryNode, credentialType: CREDENTIALS.signing, credential: signing },
+      { node: ENTRY_NODE.importNode, credentialType: CREDENTIALS.signing, credential: signing },
+    ]);
+    expect(r.env.data.open).toEqual([]);
+    // What the read-back compares: each node's credentials by type, id and name, exactly as the code binds them.
+    const bound = Object.fromEntries(copy.nodes.filter((x) => x.credentials && Object.keys(x.credentials).length).map((x) => [x.name, x.credentials]));
+    expect(sortedKeys(r.env.data.credentials)).toEqual(sortedKeys(bound));
+    expect(Object.keys(r.env.data.credentials).sort()).toEqual(['Agent request', ENTRY_NODE.check, ENTRY_NODE.importNode, ENTRY_NODE.tryNode].sort());
+    expect(r.env.data.changed.join(' ')).toContain('RPA Step Signing');
+  });
+
+  it('a slot the entry binds nowhere is named in data.open: n8n would fill it with the project\'s first credential of that type', async () => {
+    const source = entry();
+    for (const x of source.nodes) if (x.credentials) delete x.credentials[CREDENTIALS.browser];
+    const r = await copied({ workflow: source });
+    expect(r.code, out + err).toBe(EXIT.ok);
+    expect(r.env.data.open).toEqual([
+      { node: ENTRY_NODE.tryNode, credentialType: CREDENTIALS.browser },
+      { node: ENTRY_NODE.importNode, credentialType: CREDENTIALS.browser },
+    ]);
+    expect(n8nWouldFill((parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] }).nodes).sort())
+      .toEqual(['Import for approval: playwrightBrowserApi', 'Try steps: playwrightBrowserApi']);
+    expect(r.env.data.next.join(' ')).toMatch(/RPA Browser on Try steps and Import for approval/);
   });
 
   it('reads the MCP tool\'s whole answer (structuredContent or its text), { workflow }, or the workflow itself', async () => {

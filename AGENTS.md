@@ -423,13 +423,20 @@ Repaired Steps output, and `validate_workflow` does not notice.
    `list_credentials`. With several, ask the person which.
 2. `get_workflow_details` on the entry. Save its whole answer to a file.
 3. `n8n-nodes-rpa workflow copy-entry <file> --name "RPA: 7 Agent entry (<site>)" --site-login-id <its id>
-   --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes` and
-   `data.nodeNames`. The copy differs from the entry only in its name, the path of **Agent request** (its own), and
-   that Site Login on **Try steps**, **Import for approval** and **Check the active version**. Every other credential
-   keeps the id the entry has: the RPA Browser, the header credential on **Agent request**, RPA Step Signing on **Check
-   the active version**, and RPA Redis where the entry has it.
+   --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes`,
+   `data.nodeNames` and `data.credentials` (each node's credentials, by type, id and name). The copy differs from the
+   entry only in its name, the path of **Agent request** (its own), and that Site Login on **Try steps**, **Import for
+   approval** and **Check the active version**. Every other credential keeps the id the entry has: the RPA Browser, the
+   header credential on **Agent request**, RPA Step Signing on **Check the active version**, and RPA Redis where the
+   entry has it. `create_workflow_from_code` fills every credential slot the code leaves empty with the project's first
+   credential of that type, so the code leaves none: a slot the entry has empty gets the entry's own credential of that
+   type (RPA Step Signing on **Try steps** and **Import for approval**, only passed on to the workflow file an import
+   makes), listed in `data.filled`. `data.open` lists the slots the entry has no credential for: n8n fills those.
 4. `create_workflow_from_code` with `data.code`, in the same project. Read the copy back with `get_workflow_details`: it
-   must have `data.nodes` nodes, named as in `data.nodeNames`. If one is missing, archive the copy and tell the person.
+   must have `data.nodes` nodes, named as in `data.nodeNames`, and each node exactly the credentials of
+   `data.credentials`, compared by type and id, with no other. If `data.open` is not empty, tell the person which
+   credential n8n put there. If a node or a credential is missing or differs, or n8n added one, archive the copy and
+   tell the person.
 5. `validate_workflow`, then `publish_workflow`. Call the copy as the entry, with its own id.
 
 Keep **Check Only** on in **Check the active version**, change no other setting, and keep the copy available in MCP

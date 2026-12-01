@@ -38,7 +38,8 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 - For a bot on another site, copy the entry with `n8n-nodes-rpa workflow copy-entry` (from what get_workflow_details
   returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login bound by
   id; every other credential keeps the entry's id. Create it with create_workflow_from_code in the same project, check
-  it has every node the command listed, keep it available in MCP and its Check Only on, then publish it (the guide:
+  it has every node the command listed and each node exactly the credentials it listed (data.credentials, by type and
+  id), keep it available in MCP and its Check Only on, then publish it (the guide:
   Another site). RPA: 3 Approve steps signs for one Site Login: while it is another one, the copy's `approve` answers
   needsForm and the person approves this site's bots on its own import form, which they make once.
 - You reach n8n only through the n8n MCP, never through its API, a webhook or a shell on its machine. The person

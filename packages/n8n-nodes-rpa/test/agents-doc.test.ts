@@ -265,6 +265,8 @@ describe('AGENTS.md: the agent entry', () => {
       // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
       /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
       /must have `data.nodes` nodes, named as in `data.nodeNames`/,
+      // n8n's create_workflow_from_code fills an empty slot (the rehearsal: RPA Step Signing): the read-back compares credentials too.
+      /each node exactly the credentials of `data.credentials`, compared by type and id, with no other/, /`data.open`/, /`data.filled`/,
       // A second site's approvals (J20): RPA: 3 Approve steps signs for one Site Login; the copy's approve says so.
       /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
       /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
