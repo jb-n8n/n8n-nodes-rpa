@@ -1,6 +1,6 @@
 // Draft mode. Reachable only through adoptDraft and the agent entry's try (import/try.ts): runTask never reads a draft
-// flag, TaskInput has none, and this module is not exported from the package. Nothing a caller passes to runTask can
-// turn it on.
+// flag, TaskInput has none, and the package exports none of this module's functions (only the TriedFile type). Nothing
+// a caller passes to runTask can turn it on.
 import { IMPORT_EMPTY, IMPORT_REFUSES_WRITES, importStepMessage } from '../messages.js';
 import { noWritePolicy } from '../policy/derive.js';
 import { flattenSteps } from '../policy/validate.js';
@@ -29,11 +29,7 @@ export const draftWrites = (steps: Script['steps']) =>
  * delivered. Never throws.
  */
 export async function runDraft(input: DraftTaskInput): Promise<TaskResult> {
-  const r = await draftRun(input, false);
-  // A control not found: the advice is for the person on the form (the step's own failure, which self-repair reads, is kept).
-  if (r.ok) return { ...r, rows: [], files: [], outputs: [] };
-  const { files: _files, ...failed } = r;
-  return { ...failed, message: importStepMessage(r.message) };
+  return nothingDelivered(await draftRun(input, false));
 }
 
 /** A file a try's run downloaded: its name and size only, never its bytes. */
@@ -48,9 +44,15 @@ export async function tryRun(input: DraftTaskInput): Promise<{ result: TaskResul
   const { repair: _repair, ...withoutRepair } = input;
   const r = await draftRun(withoutRepair, true);
   const files = (r.files ?? []).map((f) => ({ name: f.fileName, size: f.data.length }));
-  if (r.ok) return { result: { ...r, rows: [], files: [], outputs: [] }, files };
+  return { result: nothingDelivered(r), files };
+}
+
+/** A draft-mode run's result as runDraft and tryRun give it: rows, files and captures off a success, files off a failure. */
+function nothingDelivered(r: TaskResult): TaskResult {
+  if (r.ok) return { ...r, rows: [], files: [], outputs: [] };
+  // A control not found: the advice is for the person on the form (the step's own failure, which self-repair reads, is kept).
   const { files: _files, ...failed } = r;
-  return { result: { ...failed, message: importStepMessage(r.message) }, files };
+  return { ...failed, message: importStepMessage(r.message) };
 }
 
 /** The draft-mode run of runDraft and tryRun, as it ran (rows and files still on it). */
