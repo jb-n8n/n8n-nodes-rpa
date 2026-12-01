@@ -72,6 +72,14 @@ describe('Import Steps with Try Only', () => {
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
   });
 
+  it('a Site Login with no sign-in pages listed: the try is told, so the pages it needs name the Login Page URL too', async () => {
+    const { engine, tries } = tryEngine();
+    await run(params(DOC), engine);
+    expect(tries[0]).not.toHaveProperty('defaultLoginPage');
+    await run(params(DOC), engine, { credentials: { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), login: '' } } });
+    expect(tries[1]).toMatchObject({ defaultLoginPage: true, policy: { login: [{ host: SITE.host, path: '/acme/login' }] } });
+  });
+
   it('Allow Private Network as the person set it, a private address only for the hosts the person named', async () => {
     const { engine, tries } = tryEngine();
     // On, with a Site Login: a private address only for the credential's sites.

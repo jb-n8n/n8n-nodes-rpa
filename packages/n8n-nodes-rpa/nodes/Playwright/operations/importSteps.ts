@@ -587,7 +587,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const signsIn = siteLogin !== undefined && draft.script.steps.slice(0, upTo).some((step) => 'signIn' in step);
   const signal = ctx.getExecutionCancelSignal();
   const run = () => engine.tryDraft({
-    draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
+    draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(siteLogin?.defaultLoginPage ? { defaultLoginPage: true } : {}), ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
     endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
     viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
   });

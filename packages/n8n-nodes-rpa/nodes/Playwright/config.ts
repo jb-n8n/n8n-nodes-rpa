@@ -227,6 +227,7 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
       ...(strict ? { signedRequestsNeedForms: true } : {}),
     },
     secrets: { username, password, ...(totp ? { totpSecret: totp } : {}) },
+    ...(listedLogin.length ? {} : { defaultLoginPage: true as const }),
   };
 }
 
@@ -486,6 +487,11 @@ export type PolicyOperation = 'quick' | 'fillForm' | 'runSteps' | 'signSteps';
 export interface SiteLogin {
   policy: PortalPolicy;
   secrets: PortalSecrets;
+  /**
+   * Pages Where the Password May Be Typed is empty, so `policy.login` is the Login Page URL's page alone: a list the
+   * person types replaces it (a try's pages name it too, import/try.ts). Absent when pages are listed.
+   */
+  defaultLoginPage?: true;
 }
 
 /** A URL the run may not open. The node reports it as policy_violation, never as a configuration error. */
