@@ -139,7 +139,7 @@ describe('try mode', () => {
     const always = await tryIt(doc, { saveTrace: 'always' });
     if (!always.ok) throw new Error(always.message);
     expect(always.traceFile?.length).toBeGreaterThan(1000);
-    expect(Object.keys(always).sort()).toEqual(['ok', 'result', 'traceFile']);
+    expect(Object.keys(always).sort()).toEqual(['ok', 'result', 'signInTried', 'traceFile']);
     portal.reset();
     const never = await tryIt(doc, { saveTrace: 'never' });
     expect(never.ok && never.traceFile).toBeUndefined();
@@ -230,6 +230,23 @@ describe('try mode', () => {
     }));
     expect(offList.siteLoginNeeds?.sites).toEqual([other]);
     expect(offList).toMatchObject({ ran: 0, stopped: { code: 'policy_violation' } });
+  });
+
+  it('says whether it reached the sign-in: typed into it (passed or rejected), or stopped before anything was typed', async () => {
+    const signIn = { startUrl: `${portal.url}/acme/login`, steps: SIGN_IN_STEPS };
+    const refused = await tryIt(signIn, { policy: { ...policyFor(portal), login: [{ host: portal.host, path: '/acme/mfa' }] } });
+    expect(refused).toMatchObject({ ok: true, signInTried: false, result: { ran: 1, stopped: { code: 'policy_violation' } } });
+    expect(portal.state().logins).toBe(0);
+    const passed = await tryIt(signIn);
+    expect(passed).toMatchObject({ ok: true, signInTried: true });
+    expect(passed.ok && passed.result.stopped).toBeUndefined();
+    const rejected = await tryIt(signIn, { secrets: { ...SECRETS, password: 'not-the-password' } });
+    expect(rejected).toMatchObject({ ok: true, signInTried: true, result: { stopped: { code: 'login_failed' } } });
+    const noSignIn: Script = { startUrl: `${portal.url}/public/table`, steps: [{ intent: 'Open the table', goto: `${portal.url}/public/table` }] };
+    expect(await tryIt(noSignIn, { policy: publicPolicy(portal), secrets: undefined })).toMatchObject({ ok: true, signInTried: false });
+    // Refused before any browser: nothing reached.
+    const offList = await tryIt({ startUrl: `${portal.url}/acme/login`, steps: [{ intent: 'Open', goto: 'https://elsewhere.example/' }] });
+    expect(offList).toMatchObject({ ok: true, signInTried: false, result: { ran: 0 } });
   });
 
   it('a passing try still lists a write a click sent and the run blocked, and the Site Login change it needs', async () => {

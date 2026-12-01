@@ -65,9 +65,12 @@ export interface TryResult {
 /**
  * A try's outcome. `traceFile`: the run's Playwright trace (a zip) when the caller's saveTrace asked for one (Debug Trace), scrubbed
  * by the lane with the run's masker and policy and again as a try's (no download body, no write's response body); beside
- * the result, never in it.
+ * the result, never in it. `signInTried`: whether the try reached the sign-in, that is began to type the Site Login's
+ * credentials (RunState.credentialsSubmitted), whether the site took them or not; false when it stopped before (a
+ * policy that refused the sign-in page, a step before it that failed, no browser). A caller's sign-in budget counts only
+ * a try that reached it.
  */
-export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer } | { ok: false; code: 'policy_violation'; message: string };
+export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer; signInTried: boolean } | { ok: false; code: 'policy_violation'; message: string };
 
 const unique = (list: string[]) => [...new Set(list)];
 const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : '');
@@ -146,14 +149,14 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const total = script.steps.length;
   const empty: TryResult = { ran: 0, upTo, total, trace: [], notTried, foundRequests: [], files: [] };
   const declaredNeeds = siteLogin ? needs(script, policy, [], []) : undefined;
-  if (upTo === 0) return { ok: true, result: withNeeds(empty, declaredNeeds) };
+  if (upTo === 0) return { ok: true, result: withNeeds(empty, declaredNeeds), signInTried: false };
   const tried: Script = { ...script, steps: script.steps.slice(0, upTo) };
   // The same check an import makes before its run (the run checks it again): a step the policy refuses opens no browser,
   // and the result says why, with what the Site Login would need.
   const checked = validateScript(tried, { policy: { ...noWritePolicy(policy), learnWrites: true }, secrets: input.secrets, mode: 'load' });
   if (!checked.ok) {
     const stopped = { code: 'policy_violation', message: shownMessage(checked.violations.join('; '), masker) };
-    return { ok: true, result: masked(withNeeds({ ...empty, stopped }, declaredNeeds)) };
+    return { ok: true, result: masked(withNeeds({ ...empty, stopped }, declaredNeeds)), signInTried: false };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
   // A try delivers nothing, its trace included: no download body, no response of a write (the sign-in's included).
@@ -180,5 +183,9 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     ...(siteLoginNeeds ? { siteLoginNeeds } : {}),
     ...(r.ok ? {} : { stopped: { code: r.code, message: r.message } }),
   };
-  return { ok: true, result: masked(result), ...(traceFile ? { traceFile } : {}) };
+  // A run that passed signed in when its signIn step ran (no `when` skipped it); a failure says so itself.
+  const signInTried = r.ok
+    ? r.log.some((e) => e.status === 'ok' && 'signIn' in (tried.steps[e.index] ?? {}))
+    : r.credentialsSubmitted === true;
+  return { ok: true, result: masked(result), ...(traceFile ? { traceFile } : {}), signInTried };
 }

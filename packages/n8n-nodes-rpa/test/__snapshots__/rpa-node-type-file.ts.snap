@@ -814,7 +814,7 @@ export interface PlaywrightV2Params {
      * @default false
      */
     tryOnly?: boolean;
-    /** With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. Must be set directly, not with an expression.
+    /** With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try that reaches the sign-in counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. Must be set directly, not with an expression.
      * @displayOptions.show { /operation: ["importSteps"] }
      * @default 10
      */
