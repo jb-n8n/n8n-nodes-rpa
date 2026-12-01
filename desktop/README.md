@@ -107,7 +107,14 @@ AI Repair on and a chat model connected):
   deletes, cancels, rejects or signs out (the engine's denylist, plus discard, matched after the engine's normalization:
   invisible characters, accents and look-alike letters do not hide a word). The control must be
   a button, menu item, link, tab, list item or tree item (not a combo box item), in a window whose title and static
-  text have no write word: a dialog's default button does whatever the dialog says. A run makes at most 12 probe acts.
+  text have no write word: a dialog's default button does whatever the dialog says. The words are English, so probe
+  mode also reads the structure, in any language. A command is a link, a split button, or a button or menu item
+  unless it opens a submenu or a drop-down (UI Automation's ExpandCollapse pattern) or its label ends in an ellipsis
+  (`...` or `…`, Windows' sign for "opens a dialog"). Probe mode clicks no command in a dialog: a `Window` with an owner window
+  (WinForms `ShowDialog` and Win32 dialogs set one) or of class `#32770` (message boxes, file dialogs), the target's
+  own window or one between it and the target. While the policy lists no write control of the app (by its exe name),
+  it clicks no command at all, only tabs, list and tree items and what opens a menu or a dialog: list the app's write
+  controls before you turn on AI repair. A run makes at most 12 probe acts.
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,

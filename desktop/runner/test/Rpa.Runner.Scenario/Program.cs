@@ -465,8 +465,11 @@ internal sealed class Scenario(Uri url, string token, string fingerprint, string
                 Observe($"main-form snapshot with Confirm export open: {Nodes(mainF1).Count} nodes, has btnConfirmExport: {Nodes(mainF1).Any(n => Str(n, "automationId") == "btnConfirmExport")}, has Window \"Confirm export\": {HasNode(mainF1, "Window", "Confirm export")}");
                 // G1: no menu is open, so a repair-mode Escape (which would press the dialog's Cancel) is refused.
                 await ExpectError(-32003, () => Call("act", new { runId = _runId, action = "key", value = "Escape", mode = "repair", timeoutMs = 5000 }));
-                // G4/G5: Continue's id (btnConfirmExport) and the dialog's title have the write word "confirm".
-                await ExpectError(-32003, () => Act(TW("Confirm export", new { controlType = "Button", name = "Continue" }), "click", new { mode = "probe" }));
+                // G5: Continue is a command in a dialog (ShowDialog gave the window an owner): refused whatever its words
+                // (M4), before the write word "confirm" in its id and the dialog's title is read.
+                var probe = await ExpectError(-32003, () => Act(TW("Confirm export", new { controlType = "Button", name = "Continue" }), "click", new { mode = "probe" }));
+                Expect(probe.RunnerMessage.Contains("the target runs a command in a dialog", StringComparison.Ordinal),
+                    $"the probe refusal names the dialog, not only the words (got \"{probe.RunnerMessage}\")");
                 list = await WaitWindows("after the refused Escape and probe", l => l.Any(w => Str(w, "title") == "Confirm export"));
                 Expect(list.Any(w => Str(w, "title") == "Confirm export"), "Confirm export is still open");
                 Observe($"Escapes needed to clean up: {await CloseNewWindows(baseline)}");

@@ -612,8 +612,9 @@ public sealed class ServiceTests : IDisposable
     private static object Probe(object target, string action = "click", object? extra = null) => Act(target, action, extra ?? new { mode = "probe" });
 
     [Fact]
-    public void Probe_mode_clicks_a_plain_button_in_a_plain_dialog()
+    public void Probe_mode_clicks_a_plain_button_in_a_window_without_an_owner()
     {
+        // A window without an owner is not a dialog (a real dialog has one: see Probe_mode_clicks_no_command_in_a_dialog...).
         var main = _h.BeginWithApp();
         Dialog(main, "Export options", "OptionsForm", ("Text", "Export 12 line items as CSV.", "lblInfo"), ("Button", "Next", "btnNext"), ("Button", "Cancel", "btnCancel"));
         _h.Ok("act", Probe(Harness.T(new { controlType = "Button", automationId = "btnNext" })));
@@ -876,6 +877,186 @@ public sealed class ServiceTests : IDisposable
         for (var i = 0; i < RunnerService.MaxProbesPerRun; i++) _h.Ok("act", Probe(Harness.T(new { automationId = "btnNext" })));
         var e = _h.Err("act", Probe(Harness.T(new { automationId = "btnNext" })), RpcErrors.PolicyRefusedCode);
         Assert.Equal($"policy_refused: a run may make at most {RunnerService.MaxProbesPerRun} probe acts", e["message"]!.GetValue<string>());
+    }
+
+    // M4: the hold-back does not depend on the UI's language. The write words stay as an extra signal; what follows reads
+    // the structure: no command in a dialog, and, until the policy lists the app's write controls, no command anywhere
+    // (a command: a button, link or menu item that neither opens a submenu nor ends in an ellipsis).
+
+    private const string DialogCommandRefusal =
+        "policy_refused: the target runs a command in a dialog, whose buttons answer whatever it asks in any language; probe mode clicks there only tabs, list and tree items, and what opens a menu or ends in an ellipsis (...)";
+
+    private const string NoWriteControlsRefusal =
+        "policy_refused: the policy lists no write control of ErpDemo.exe, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy";
+
+    /// <summary>A harness whose policy allows the app at <paramref name="app"/>'s path (keep that harness until the test
+    /// ends: it holds the file) and lists the given write controls (none by default).</summary>
+    private static Harness WithWriteControls(Harness app, string writeControls = "") => new($$"""
+        { "allowedApps": [{ "exe": "ErpDemo.exe", "path": {{System.Text.Json.JsonSerializer.Serialize(app.AppPath)}} }], "writeControls": [{{writeControls}}] }
+        """);
+
+    /// <summary>Begins a run with the app and puts a window of it in front that is not a dialog (no owner) and whose
+    /// title and text have no write word (the main window's Post has one).</summary>
+    private static FakeNode BeginWithPlainWindow(Harness h)
+    {
+        var main = h.BeginWithApp();
+        var w = new FakeNode("Window", "Kreditorenbuchhaltung", "BelegForm");
+        main.Add(w);
+        h.Desktop.Windows.Insert(0, w);
+        h.Desktop.Foreground = w;
+        return w;
+    }
+
+    private static object ProbeId(string id) =>
+        new { runId = Harness.RunId, target = Harness.T(new { automationId = id }), action = "click", mode = "probe", timeoutMs = 0 };
+
+    [Theory]
+    [InlineData("Beleg buchen?", "Weiter", "btnWeiter")]
+    [InlineData("Beleg buchen?", "Ja", "btnJa")]
+    [InlineData("Enregistrer la facture ?", "Continuer", "btnSuite")]
+    [InlineData("仕訳を転記しますか?", "続行", "button1")]
+    [InlineData("Export options", "Next", "btnNext")]
+    public void Probe_mode_clicks_no_command_in_a_dialog_in_any_language(string title, string name, string id)
+    {
+        // ERP Demo v2's Confirm export in other languages: a dialog's buttons answer whatever it asks. The policy lists
+        // the app's write controls (btnPost), so only the dialog holds the click back.
+        var main = _h.BeginWithApp();
+        var d = Dialog(main, title, "AskForm", ("Text", "…", "lblAsk"), ("Button", name, id), ("Button", "Abbrechen", "btnAbbrechen"));
+        d.Owner = main;
+        var e = _h.Err("act", Probe(Id(id)), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(DialogCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Theory]
+    [InlineData("Ja", "6")]
+    [InlineData("Oui", "6")]
+    [InlineData("Wiederholen", "4")]
+    [InlineData("确定", "1")]
+    public void Probe_mode_clicks_no_command_in_a_win32_dialog_in_any_language(string name, string id)
+    {
+        // A message box (class #32770), found without its owner.
+        var main = _h.BeginWithApp();
+        var d = Dialog(main, "Buchhaltung", "", ("Text", "Beleg 4711 jetzt buchen?", "65535"), ("Button", name, id));
+        d.ClassName = "#32770";
+        var e = _h.Err("act", Probe(Id(id)), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(DialogCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Probe_mode_finds_a_dialog_nested_under_the_window_it_was_asked_for()
+    {
+        // UI Automation nests an owned window under its owner: a target looked up in the main window can be a dialog's button.
+        var main = _h.BeginWithApp();
+        var d = Dialog(main, "Beleg buchen?", "AskForm", ("Button", "Ja", "btnJa"));
+        d.Owner = main;
+        _h.Desktop.Windows.Remove(d);
+        _h.Desktop.Foreground = main;
+        var e = _h.Err("act", Probe(Harness.T(new { automationId = "btnJa" })), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(DialogCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Theory]
+    [InlineData("TabItem", "Positionen", "tabPositionen", false)]
+    [InlineData("ListItem", "Zeile 1", "row1", false)]
+    [InlineData("Button", "Durchsuchen...", "btnDurchsuchen", false)]
+    [InlineData("Button", "Optionen", "btnOptionen", true)]
+    public void Probe_mode_in_a_dialog_still_clicks_what_selects_or_opens_something(string type, string name, string id, bool expandable)
+    {
+        var main = _h.BeginWithApp();
+        var d = Dialog(main, "Beleg buchen?", "AskForm");
+        d.Owner = main;
+        d.Child(type, name, id, n => n.Expandable = expandable);
+        _h.Ok("act", Probe(Id(id)));
+        Assert.Single(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Probe_mode_clicks_a_leaf_item_of_a_popup_menu_which_is_not_a_dialog()
+    {
+        // A drop-down menu is a top-level window its owner holds, but a Menu, not a Window.
+        var main = _h.BeginWithApp();
+        var menu = new FakeNode("Menu", "Stammdaten", "", main.ProcessId) { Owner = main, ClassName = "#32768" };
+        menu.Child("MenuItem", "Kunden", "mnuKunden");
+        _h.Desktop.Windows.Insert(0, menu);
+        _h.Desktop.Foreground = menu;
+        _h.Ok("act", Probe(Id("mnuKunden")));
+        Assert.Single(_h.Desktop.Performed);
+    }
+
+    [Theory]
+    [InlineData("Button", "Buchen", "btnBuchen")]
+    [InlineData("Button", "Speichern", "button3")]
+    [InlineData("Button", "Enregistrer", "btnEnregistrer")]
+    [InlineData("Button", "Process", "btnProcess")]
+    [InlineData("Button", "Finalize", "btnFinalize")]
+    [InlineData("SplitButton", "Verarbeiten", "splVerarbeiten")]
+    [InlineData("Hyperlink", "Freigeben", "lnkFreigeben")]
+    [InlineData("MenuItem", "Drucken", "mnuDrucken")]
+    [InlineData("MenuItem", "Valider", "mnuValider")]
+    public void Probe_mode_without_the_apps_write_controls_clicks_no_command_in_any_language(string type, string name, string id)
+    {
+        // A fresh install lists no write control of the app: a control that runs a command may write, whatever it is called.
+        using var app = new Harness();
+        using var h = WithWriteControls(app);
+        BeginWithPlainWindow(h).Child(type, name, id);
+        var e = h.Err("act", ProbeId(id), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NoWriteControlsRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Write_controls_of_another_app_do_not_count()
+    {
+        using var app = new Harness();
+        using var h = WithWriteControls(app, """{ "exe": "Other.exe", "automationId": "btnPost" }""");
+        BeginWithPlainWindow(h).Child("Button", "Buchen", "btnBuchen");
+        var e = h.Err("act", ProbeId("btnBuchen"), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(NoWriteControlsRefusal, e["message"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("MenuItem", "Berichte", "mnuBerichte", true)]
+    [InlineData("MenuItem", "Exportieren…", "mnuExport", false)]
+    [InlineData("MenuItem", "Exporter...\tCtrl+E", "mnuExporter", false)]
+    [InlineData("Button", "Durchsuchen...", "btnDurchsuchen", false)]
+    [InlineData("Button", "Optionen", "btnOptionen", true)]
+    [InlineData("TabItem", "Übersicht", "tabUebersicht", false)]
+    [InlineData("ListItem", "Zeile 1", "row1", false)]
+    [InlineData("TreeItem", "Kreditoren", "nodeKreditoren", false)]
+    public void Probe_mode_without_the_apps_write_controls_still_clicks_what_opens_a_menu_a_dialog_or_a_view(string type, string name, string id, bool expandable)
+    {
+        using var app = new Harness();
+        using var h = WithWriteControls(app);
+        BeginWithPlainWindow(h).Child(type, name, id, n => n.Expandable = expandable);
+        h.Ok("act", ProbeId(id));
+        Assert.Single(h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Probe_mode_with_the_apps_write_controls_clicks_a_plain_button_in_a_window_that_is_not_a_dialog()
+    {
+        // ERP Demo v2's Find in the main window: the policy lists btnPost of the app, so the repair's retargeted search
+        // runs before approval.
+        var w = BeginWithPlainWindow(_h);
+        w.Child("Button", "Suchen", "btnSuchen");
+        _h.Ok("act", Probe(Id("btnSuchen")));
+        Assert.Single(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void A_re_resolved_element_gets_the_structural_probe_checks()
+    {
+        var main = _h.BeginWithApp();
+        var d = Dialog(main, "Beleg buchen?", "AskForm", ("Button", "Optionen", "btnWeiter"));
+        d.Owner = main;
+        ((FakeNode)d.GetChildren().Single()).Expandable = true;
+        SwapOnFirstInput(d, "btnWeiter", new FakeNode("Button", "Weiter", "btnWeiter"));
+        var e = _h.Err("act", Probe(Id("btnWeiter"), "click", new { mode = "probe", timeoutMs = 5000 }), RpcErrors.PolicyRefusedCode);
+        Assert.Equal(DialogCommandRefusal, e["message"]!.GetValue<string>());
+        Assert.Empty(_h.Desktop.Performed);
     }
 
     [Fact]
