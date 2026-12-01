@@ -175,6 +175,24 @@ describe('scrubTrace', () => {
     ]) expect(all, needle).not.toContain(needle);
     for (const kept of ['shoes', 'KEEP-1', '"user":"Ada"', '"count":3']) expect(all, kept).toContain(kept);
   });
+  it('a secret used as a JSON key is scrubbed too, and a __proto__ key stays an ordinary key', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const body = '{"https://idp.example/cb?state=s&access_token=KEYTOK-1":1,"X-Api-Key: KEYHDR-1":true,"__proto__":{"password":"PROTO-1","note":"PROTO-KEPT"}}';
+    const event = JSON.stringify({ type: 'before', method: 'evaluate', params: { arg: { 'https://h/p?code=EVKEY-1': 'v' } } });
+    const raw = zipSync({ 'resources/keys.json': strToU8(body), 'trace.trace': strToU8(event) });
+    const all = textOf(scrubTrace(Buffer.from(raw), { masker, policy }));
+    for (const needle of ['KEYTOK-1', 'KEYHDR-1', 'PROTO-1', 'EVKEY-1']) expect(all, needle).not.toContain(needle);
+    expect(all).toContain('"__proto__":{"password":"[removed]","note":"PROTO-KEPT"}');
+    expect(all).toContain('state=s');
+  });
+  it('a secret header name of any length is found, however long its parts and however many', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const lines = [`X-${'a'.repeat(50)}-Api-Key: LONGRUN-1`, `X-${'b'.repeat(200)}Token: LONGRUN-2`, 'X-a-b-c-d-e-f-g-h-i-j-k-l-Auth-Token: MANYSEG-1'];
+    const raw = zipSync({ 'resources/page.html': strToU8(`<pre>${lines.join('\n')}\nContent-Type: text/html</pre>`) });
+    const all = textOf(scrubTrace(Buffer.from(raw), { masker, policy }));
+    for (const needle of ['LONGRUN-1', 'LONGRUN-2', 'MANYSEG-1']) expect(all, needle).not.toContain(needle);
+    expect(all).toContain('Content-Type: text/html');
+  });
   it('wantTrace follows the saveTrace mode', () => {
     expect([wantTrace(undefined, false), wantTrace(undefined, true)]).toEqual([true, false]);
     expect([wantTrace('always', true), wantTrace('never', false), wantTrace('onFailure', false)]).toEqual([true, false, true]);

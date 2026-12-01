@@ -24,10 +24,12 @@ const BINARY_NAME = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|zip|pdf)$
 const REMOVED = '[removed]';
 const RAW_HEADER_NAMES = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'api-key']);
 /**
- * A header name and its colon, anywhere in a line (e.g. inside a snapshot's HTML): at most 10 parts of at most 40 letters
- * or digits, joined by '-'. Each part ends at a character the next cannot start with, so the match is linear.
+ * A hyphenated word anywhere in a line (e.g. inside a snapshot's HTML): letters or digits, joined by '-'. A match is the
+ * whole word, and the next search starts after it, so the scan is linear however long the word or its parts are.
  */
-const HEADER_NAME = /\b([a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,9})[ \t]*:/gi;
+const HEADER_WORD = /[a-z0-9]+(?:-[a-z0-9]+)*/gi;
+/** The colon after a header name, read right after the word. */
+const HEADER_COLON = /[ \t]*:/y;
 /** Where a raw header value ends: end of line, '<' or a quote. */
 const HEADER_VALUE_END = /[\r\n<"']/g;
 /** Cookie, Authorization and hyphenated names with a secret word (X-API-Key, X-Auth-Token). "Author:" or "Session:" in page text is not a header. */
@@ -50,18 +52,19 @@ const URL_PARAM = /(&amp;|&#0*38;|&#x0*26;|%26|\\u0026|[?&#;])([^=&#?;/\s"'<>\\]
  */
 const URL_VALUE = /(?:[^&#%\s"'<>\\]|%(?!26)|\\(?!u0026)[^\s"])*/y;
 
-/** Removes the value after every secret header name in raw text; other names are passed over, their text kept. */
+/** Removes the value after every secret header name in raw text; other words are passed over, their text kept. */
 function scrubHeaderText(text: string): string {
   let out = '';
   let last = 0;
-  HEADER_NAME.lastIndex = 0;
-  for (let m = HEADER_NAME.exec(text); m; m = HEADER_NAME.exec(text)) {
-    if (!secretHeader(m[1])) continue;
-    HEADER_VALUE_END.lastIndex = HEADER_NAME.lastIndex;
+  HEADER_WORD.lastIndex = 0;
+  for (let m = HEADER_WORD.exec(text); m; m = HEADER_WORD.exec(text)) {
+    HEADER_COLON.lastIndex = HEADER_WORD.lastIndex;
+    if (!HEADER_COLON.test(text) || !secretHeader(m[0])) continue;
+    HEADER_VALUE_END.lastIndex = HEADER_COLON.lastIndex;
     const end = HEADER_VALUE_END.exec(text)?.index ?? text.length;
-    out += `${text.slice(last, m.index)}${m[1]}: ${REMOVED}`;
+    out += `${text.slice(last, m.index)}${m[0]}: ${REMOVED}`;
     last = end;
-    HEADER_NAME.lastIndex = end;
+    HEADER_WORD.lastIndex = end;
   }
   return out + text.slice(last);
 }
@@ -113,13 +116,16 @@ function scrubValue(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(scrubValue);
   if (!v || typeof v !== 'object') return v;
   const o = v as Record<string, unknown>;
-  if (typeof o.name === 'string' && 'value' in o && secretPair(o.name)) return { ...o, value: REMOVED };
-  const out: Record<string, unknown> = {};
+  // A null-prototype object: a "__proto__" key (JSON.parse makes it an own key) stays an ordinary key, scrubbed like any.
+  const out = Object.create(null) as Record<string, unknown>;
+  const pair = typeof o.name === 'string' && 'value' in o && secretPair(o.name);
   for (const [k, val] of Object.entries(o)) {
+    // Keys are text too: a URL or a header line used as a key loses its secret like a value does.
+    const key = scrubRaw(k);
     if (k === 'storageState') continue;
-    if (k === 'cookies' && Array.isArray(val)) { out[k] = []; continue; }
-    if (RAW_HEADER_NAMES.has(k.toLowerCase()) || SECRET_KEY.test(k)) { out[k] = REMOVED; continue; }
-    out[k] = scrubValue(val);
+    if (k === 'cookies' && Array.isArray(val)) { out[key] = []; continue; }
+    if ((pair && k === 'value') || RAW_HEADER_NAMES.has(k.toLowerCase()) || SECRET_KEY.test(k)) { out[key] = REMOVED; continue; }
+    out[key] = scrubValue(val);
   }
   return out;
 }
