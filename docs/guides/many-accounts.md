@@ -32,9 +32,9 @@ The value after `??` is the **fallback**: the account used when the item has no 
 because it signs in once to try the steps and its item has no account. The TOTP Secret has no `??` fallback: the
 fallback account's key is used only when the item names no account at all (the import's test run), so an account whose
 row has no key gets none and stops, and never types another account's code. A key that is not a base32 authenticator
-key stops that account's run before its password is typed. Each field shows `[ERROR: No path back to
-node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the sites and pages fixed: they
-decide what the approved steps may open and post to.
+key stops that account's run before its password is typed, when its steps make a code from the key. Each field shows
+`[ERROR: No path back to node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the
+sites and pages fixed: they decide what the approved steps may open and post to.
 
 The fallback has two costs. n8n masks a password field only when it holds a plain value, so anyone who can edit this
 Site Login can read the fallback password: use an account made for testing. And an item without a `username` field

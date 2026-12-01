@@ -94,6 +94,22 @@ describe('signIn / detect / interrupts', () => {
     }
     expect(portal.state().logins ?? 0).toBe(0);
   });
+  it('a TOTP Secret that is not a base32 key does not stop a run whose steps type no code from it', async () => {
+    const base = baselineScript(portal.url);
+    const noCode = (totp?: object): Script => ({
+      ...base,
+      steps: base.steps.map((s) => ('signIn' in s ? { ...s, signIn: { ...s.signIn, totp: totp as never } } : s)),
+    });
+    // A sign-in without a code step, and one whose code comes from the One-Time Code Workflow: the key is never used.
+    const r = await runTask(signedLaneInput(noCode(), { endpoint: LOCAL, policy: policyFor(portal), secrets: { ...SECRETS, totpSecret: 'JBSWY3DP' } }));
+    if (!r.ok) throw new Error(r.message);
+    expect(portal.state().logins).toBe(1);
+    const fromWorkflow = noCode({ ...(SIGN_IN_STEPS[0] as { signIn: { totp: object } }).signIn.totp, source: 'workflow' });
+    const w = await runTask(signedLaneInput(fromWorkflow, {
+      endpoint: LOCAL, policy: policyFor(portal), secrets: { ...SECRETS, totpSecret: 'JBSW-Y3DP' }, codeProvider: async () => '000000',
+    }));
+    if (!w.ok) throw new Error(w.message);
+  });
   it('detects SMS MFA and failed logins', async () => {
     portal.setState({ mfa: 'sms' });
     let ctx = await atLogin();

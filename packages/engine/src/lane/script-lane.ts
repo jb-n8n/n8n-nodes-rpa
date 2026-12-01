@@ -156,6 +156,21 @@ export function takesCodeFromWorkflow(raw: unknown): boolean {
   });
 }
 
+/**
+ * Whether the steps make a code from the Site Login's TOTP Secret: a signIn with a `totp` step whose code is not from
+ * the One-Time Code Workflow, at any depth (a paginate body included).
+ */
+export function typesCodeFromSecret(raw: unknown): boolean {
+  const walk = (v: unknown): boolean => {
+    if (Array.isArray(v)) return v.some(walk);
+    if (typeof v !== 'object' || v === null) return false;
+    const totp = (v as { signIn?: { totp?: { source?: unknown } } }).signIn?.totp;
+    if (!!totp && typeof totp === 'object' && totp.source !== 'workflow') return true;
+    return Object.values(v).some(walk);
+  };
+  return walk(Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined);
+}
+
 /** The run's code provider settings for a step context: only the ones that are set. */
 export function codeSettings(input: { codeProvider?: CodeProvider; codeTimeoutMs?: number }): { codeProvider?: CodeProvider; codeTimeoutMs?: number } {
   return {
@@ -516,9 +531,10 @@ export async function startScriptLane(
       return { run: { result: { ...laneFailure(t0, masker, 'policy_violation', masker.mask(groupVarInvalid(g.name, g.from, g.to)), { version, hash }), configError: true } } };
     }
   }
-  // A TOTP Secret that cannot make codes stops the run before the password is typed: a code made from it would be
-  // wrong, and the wrong code after the right password counts against the account.
-  const totpProblem = input.secrets?.totpSecret ? totpSecretProblem(input.secrets.totpSecret) : undefined;
+  // A TOTP Secret that cannot make codes stops a run whose steps make a code from it, before the password is typed: the
+  // code would be wrong, and a wrong code after the right password counts against the account. A run that types no code
+  // from it is not stopped by it.
+  const totpProblem = input.secrets?.totpSecret && typesCodeFromSecret(script.steps) ? totpSecretProblem(input.secrets.totpSecret) : undefined;
   if (totpProblem) return { run: { result: { ...laneFailure(t0, masker, 'policy_violation', totpProblem, { version, hash }), configError: true } } };
   const skippedGroups = groups.flatMap((g) => (g.value === 'true' ? [] : [{ name: g.name, from: g.from, to: g.to, why: groupSkipped(g.name, g.value === 'unset' ? 'unset' : 'false') }]));
   for (const [name, value] of Object.entries(input.vars ?? {})) {

@@ -257,11 +257,12 @@ code" or "Send me the code". `totp.check` lists 1 to 5 checkboxes to tick before
 ```
 
 **Code from the TOTP Secret.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`).
-The run checks the key before the browser opens: one with a character outside A to Z and 2 to 7, or shorter than 16
-characters, stops the run as a configuration error that names the problem, not the key. When the site keeps its code
-page after the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site refused the
-code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a wrong
-password: a corrected TOTP Secret gets one try. A code may take up to 15 seconds to leave the code page.
+When the steps make a code from the key, the run checks it before the browser opens: one with a character outside A to
+Z and 2 to 7, or shorter than 16 characters, stops the run as a configuration error that names the problem, not the
+key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site keeps
+its code page after the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
+refused the code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a
+wrong password: a corrected TOTP Secret gets one try. A code may take up to 15 seconds to leave the code page.
 
 **Code from a workflow.** When
 the code comes from somewhere else, such as an email or a desktop authenticator app, set `"source": "workflow"` in
