@@ -304,7 +304,7 @@ Describe 'Get-RpaInstallPlan' {
   }
 
   Context 'who may connect' {
-    BeforeAll { $script:SayWhich = 'Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.' }
+    BeforeAll { $script:SayWhich = 'Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.' }
 
     It 'refuses a first install with firewall rules and neither -AllowFrom nor -AllowFromAnyAddress' {
       $parameters = New-TestParameters @{ UserPassword = New-TestPassword; AllowFrom = @() }
@@ -459,7 +459,7 @@ Describe 'Get-RpaInstallPlan' {
 
   Context 'on which networks the firewall rules apply' {
     BeforeAll {
-      $script:PublicRefusal = "This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n address>, or add -IncludePublicNetwork, or use -NoFirewall."
+      $script:PublicRefusal = "This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n's IP address>, or add -IncludePublicNetwork, or use -NoFirewall."
       $script:PublicWarning = 'This machine is on a network that Windows treats as Public. The firewall rules are for Domain and Private networks, so they let nothing in on that network.'
       $script:PublicWarningOne = 'This machine is on a network that Windows treats as Public. The firewall rule is for Domain and Private networks, so it lets nothing in on that network.'
     }
@@ -551,7 +551,7 @@ Describe 'Get-RpaInstallPlan' {
     It '-IncludePublicNetwork alone does not say which addresses may connect' {
       $parameters = New-TestParameters @{ UserPassword = New-TestPassword; AllowFrom = @(); IncludePublicNetwork = $true }
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
-      $plan.Refusals | Should -BeExactly @('Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.')
+      $plan.Refusals | Should -BeExactly @('Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.')
     }
 
     It 'a rule for every network names all three kinds; one without Public names Domain and Private' {
@@ -5126,7 +5126,7 @@ Describe 'Get-Rpa.ps1' {
   AfterAll { Remove-Item -LiteralPath $script:GetRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
   It 'dot-sourced, defines its functions and does nothing else' {
-    Get-Command Expand-RpaPackage, Add-RpaBrowser, Open-RpaBrowserZip, Get-RpaInstallArguments, Get-RpaPublishedHash -CommandType Function | Should -HaveCount 5
+    Get-Command Expand-RpaPackage, Add-RpaBrowser, Open-RpaBrowserZip, Get-RpaInstallArguments, Get-RpaPublishedHash, Get-RpaUnpackedHash, Get-RpaOtherBuild -CommandType Function | Should -HaveCount 7
   }
 
   It 'downloads from the release it belongs to, at an address written in the script' {
@@ -5260,13 +5260,50 @@ Describe 'Get-Rpa.ps1' {
       Test-Path -LiteralPath $root | Should -BeFalse
     }
 
-    It 'does not unpack into a folder that is there already' {
+    It 'does not unpack into a folder that is there already: of the same zip, it says to install from it; else that it holds another build' {
       $zip = New-TestZip 'rpa-windows-x64.zip'
       $root = Join-Path $script:GetRoot 'there'
       New-Item -ItemType Directory -Path (Join-Path $root '0.3.0') | Out-Null
       $folder = Join-Path $root '0.3.0'
-      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder exists already. To install from it, run $(Join-Path (Join-Path $folder 'rpa-windows-x64') 'Install-Rpa.ps1') with the same parameters; to unpack again, remove $folder first.")
+      $record = Join-Path $folder 'rpa-windows-x64.zip.sha256'
+      # No record of the zip it came from (a Get-Rpa.ps1 from before the release, or by hand): maybe another build.
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder holds a package of version 0.3.0 with no record of the zip it was unpacked from ($record), so it may be another build than $($zip.Zip): remove $folder first, then run this again. Nothing was unpacked.")
       @(Get-ChildItem -LiteralPath $folder).Count | Should -Be 0
+      [IO.File]::WriteAllText($record, ('{0}  rpa-windows-x64.zip' -f $script:Other))
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder holds another build of version 0.3.0: it was unpacked from a zip whose SHA-256 is $($script:Other), not $($zip.Hash), the SHA-256 of $($zip.Zip). Remove $folder first, then run this again. Nothing was unpacked.")
+      [IO.File]::WriteAllText($record, ('{0}  rpa-windows-x64.zip' -f $zip.Hash))
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder exists already. To install from it, run $(Join-Path (Join-Path $folder 'rpa-windows-x64') 'Install-Rpa.ps1') with the same parameters; to unpack again, remove $folder first.")
+      @(Get-ChildItem -LiteralPath $folder | ForEach-Object { $_.Name }) | Should -BeExactly @('rpa-windows-x64.zip.sha256')
+    }
+
+    It 'records the SHA-256 of the zip it unpacked beside the package, as a .sha256 file reads' {
+      $zip = New-TestZip 'rpa-windows-x64.zip'
+      $root = Join-Path $script:GetRoot 'recorded'
+      $result = Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation
+      $record = Join-Path (Join-Path $root '0.3.0') 'rpa-windows-x64.zip.sha256'
+      [IO.File]::ReadAllText($record) | Should -BeExactly ('{0}  rpa-windows-x64.zip' -f $zip.Hash)
+      Get-RpaUnpackedHash (Split-Path -Parent $result.Package) | Should -BeExactly $zip.Hash
+      Get-RpaOtherBuild (Split-Path -Parent $result.Package) '0.3.0' $zip.Hash 'the zip' | Should -BeNullOrEmpty
+    }
+
+    It 'says when the package folder of the release holds another build: <Why>' -ForEach @(
+      @{ Why = 'no record'; RecordHash = $null; Expected = '{0} holds a package of version 0.3.0 with no record of the zip it was unpacked from ({1}), so it may be another build than the zip this Get-Rpa.ps1 of release 0.3.0 names: remove {0} first, then run this again. Nothing was unpacked.' }
+      @{ Why = 'another SHA-256'; RecordHash = 'cd' * 32; Expected = '{0} holds another build of version 0.3.0: it was unpacked from a zip whose SHA-256 is {2}, not {3}, the SHA-256 of the zip this Get-Rpa.ps1 of release 0.3.0 names. Remove {0} first, then run this again. Nothing was unpacked.' }
+      @{ Why = 'a record that is not a SHA-256'; RecordHash = 'not-a-hash'; Expected = '{0} holds a package of version 0.3.0 with no record of the zip it was unpacked from ({1}), so it may be another build than the zip this Get-Rpa.ps1 of release 0.3.0 names: remove {0} first, then run this again. Nothing was unpacked.' }
+    ) {
+      $folder = Join-Path (Join-Path $script:GetRoot ('other-' + [guid]::NewGuid().ToString('N'))) '0.3.0'
+      New-Item -ItemType Directory -Path $folder | Out-Null
+      $recordFile = Join-Path $folder 'rpa-windows-x64.zip.sha256'
+      if ($RecordHash) { [IO.File]::WriteAllText($recordFile, ('{0}  rpa-windows-x64.zip' -f $RecordHash)) }
+      Get-RpaOtherBuild $folder '0.3.0' $script:Other 'the zip this Get-Rpa.ps1 of release 0.3.0 names' | Should -BeExactly ($Expected -f $folder, $recordFile, $RecordHash, $script:Other)
+    }
+
+    It 'the script checks the package folder of the release against the SHA-256 it names before it uses that folder' {
+      $source = Get-Content -Raw -LiteralPath $script:GetRpa
+      $check = $source.IndexOf("`$other = Get-RpaOtherBuild `$folder `$Version `$PackageSha256 ('the zip this Get-Rpa.ps1 of release {0} names' -f `$Version)")
+      $check | Should -BeGreaterThan 0
+      $check | Should -BeLessThan $source.IndexOf('if (-not $WithBrowser) { Stop-Rpa')
+      $source | Should -Match ([regex]::Escape('if ($other) { Stop-Rpa $other }'))
     }
 
     It 'hashes and unpacks the zip through one handle that nobody can write through meanwhile' {

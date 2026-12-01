@@ -376,7 +376,7 @@ jobs:
             echo
             echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick}. The attestation shows which workflow of this repository attested a zip, from which tag and commit. It does not show that the commit was reviewed, or that the zip is what the source code would build elsewhere."
             echo
-            echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. It names the SHA-256 of each zip and is attested too, so the command above run on ${tick}Get-Rpa.ps1${tick} covers the zips."
+            echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n's IP address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. It names the SHA-256 of each zip and is attested too, so the command above run on ${tick}Get-Rpa.ps1${tick} covers the zips."
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"
