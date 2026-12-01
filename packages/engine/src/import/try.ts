@@ -48,6 +48,13 @@ export interface SiteLoginNeeds {
   sites?: string[];
   /** Forms It May Submit: METHOD host/path. */
   forms?: string[];
+  /**
+   * Where each entry of pages, sites and forms comes from: `seen` when the run's traffic asked for it (a page it typed
+   * the password on, a site it was stopped from opening, a write it sent), `declared` when only the document names it (a
+   * goto, a submit or a download's via the try did not reach or the policy refused before any browser). A declared entry
+   * was never seen: check it before adding it to the Site Login.
+   */
+  labels?: Record<string, 'seen' | 'declared'>;
 }
 
 export interface TryResult {
@@ -116,8 +123,9 @@ function maskDeep<T>(value: T, mask: (s: string) => string): T {
 
 /**
  * The Site Login changes the run found: a sign-in's write and a password typed on a page off the list (pages), a site
- * the run was stopped from opening (sites), and the writes the other steps send, found by the run or declared by a
- * submit or a download through a form that the try did not run (forms). Only what the policy does not have already,
+ * the run was stopped from opening or a goto names (sites), and the writes the other steps send, found by the run or
+ * declared by a submit or a download through a form that the try did not run (forms). Each is labelled `seen` (the
+ * run's traffic) or `declared` (only the document). Only what the policy does not have already,
  * except that pages name the default sign-in page first when the list is the default (`defaultLoginPage`): the
  * Site Login has nothing listed, and a list replaces the default.
  */
@@ -131,17 +139,25 @@ function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], viol
   if (defaultLoginPage && pages.length) pages.unshift(...unique(policy.login.map((l) => `${l.host}${l.path}`)));
   // A goto to a site off the list (the policy check refuses it before any browser), and a site the run was stopped from opening.
   const gotos = flattenSteps(script.steps).flatMap((s: Step) => ('goto' in s && !s.goto.includes('{{') ? [hostOf(s.goto)] : []));
-  const sites = unique([...gotos, ...violations.filter((v) => v.kind === 'host' && v.fatal).map((v) => v.host ?? hostOf(v.url))])
-    .filter((h) => h && !policy.navHosts.includes(h));
+  const stopped = violations.filter((v) => v.kind === 'host' && v.fatal).map((v) => v.host ?? hostOf(v.url));
+  const sites = unique([...gotos, ...stopped]).filter((h) => h && !policy.navHosts.includes(h));
   const start = URL.canParse(script.startUrl ?? '') ? hostOf(script.startUrl as string) : hostOf(policy.startUrl);
   const declared = flattenSteps(script.steps).flatMap((s: Step) => {
     const target = 'submit' in s ? s.submit : 'download' in s ? s.download.via : undefined;
     return target ? [{ method: (target.method ?? 'POST').toUpperCase(), host: target.host ?? start, path: target.path }] : [];
   });
   const allowed = (f: { method: string; host: string; path: string }) => policy.allowedSubmits.some((a) => a.method.toUpperCase() === f.method && a.host === f.host && a.path === f.path);
-  const forms = unique([...found.filter((f) => !signInStep(f.step)), ...declared].filter((f) => f.host && !allowed(f)).map((f) => `${f.method} ${f.host}${f.path}`));
+  const form = (f: { method: string; host: string; path: string }) => `${f.method} ${f.host}${f.path}`;
+  const sent = found.filter((f) => !signInStep(f.step));
+  const forms = unique([...sent, ...declared].filter((f) => f.host && !allowed(f)).map(form));
   const out: SiteLoginNeeds = { ...(pages.length ? { pages } : {}), ...(sites.length ? { sites } : {}), ...(forms.length ? { forms } : {}) };
-  return Object.keys(out).length ? out : undefined;
+  if (!Object.keys(out).length) return undefined;
+  const seenForms = new Set(sent.map(form));
+  const labels: Record<string, 'seen' | 'declared'> = {};
+  for (const p of pages) labels[p] = 'seen';
+  for (const h of sites) labels[h] = stopped.includes(h) ? 'seen' : 'declared';
+  for (const f of forms) labels[f] = seenForms.has(f) ? 'seen' : 'declared';
+  return { ...out, labels };
 }
 
 /**
