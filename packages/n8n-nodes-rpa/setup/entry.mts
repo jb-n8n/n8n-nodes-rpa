@@ -15,7 +15,7 @@ import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
 import { BROWSER, SIGNING } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
-import { NODE } from './template.mjs';
+import { NODE, settingsWith } from './template.mjs';
 
 export const ENTRY_NAME = 'RPA: 7 Agent entry';
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
@@ -33,10 +33,8 @@ export function loadEntryTemplate() {
   return JSON.parse(readFileSync(TEMPLATE_URL, 'utf8'));
 }
 
-/** The settings this command writes on the entry: the workflow's own (n8n's default order when it has none), with availableInMCP true. */
-export const entrySettings = (settings: unknown): Record<string, unknown> => ({
-  ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP: true,
-});
+/** The settings this command writes on the entry: availableInMCP true, the one RPA workflow the MCP sees. */
+export const entrySettings = (settings: unknown): Record<string, unknown> => settingsWith(settings, true);
 
 /**
  * What the template wires on Try steps and Import for approval: put back on every run. Every other parameter and option
