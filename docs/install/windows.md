@@ -67,8 +67,9 @@ nothing about a copy you did not check first with `gh attestation verify`. It th
 its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one the script names, and checks
 the build attestation with the GitHub CLI when `gh` is installed and signed in (without it, one line says so and gives
 the command to check it elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only
-administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed check stops
-it before anything is unpacked. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
+administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed hash or
+attestation check stops it before anything is unpacked; the check of the folder's access rules comes after the unpack,
+before the installer starts. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
 zip you downloaded already (with its `.sha256` beside it).
 
 The install has no browser unless you add `-WithBrowser`. With it, `Get-Rpa.ps1` also downloads

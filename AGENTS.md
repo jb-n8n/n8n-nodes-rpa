@@ -54,7 +54,8 @@ you. The person trusts you to keep them, as they would trust a person who runs t
 6. **Keep the run's checks on.** Never turn off **Require Signed Steps**, never turn on **Allow Unsigned Writes**, and
    never put steps inline on a Run Steps node. Run Steps reads the approved row: its **Steps (JSON)**, **Signature**,
    **Approved By** and **Expected Version** come from the row of `playwright_steps` whose `status` is `active`, as in
-   the workflow the import form hands over. These keep true that nothing you write runs before a person approved it.
+   the workflow the import form hands over. These keep true that no bot runs steps you wrote, and nothing you wrote
+   sends a write, before a person approved it. A try and an import's test run open the site with every write blocked.
 
 And:
 - You reach n8n only through the n8n MCP: never through n8n's API, a webhook or a shell on n8n's machine, even where
@@ -339,7 +340,7 @@ Page URL**.
 
 It runs the steps in the browser service, signed in with the entry's RPA Site Login, up to the first step a try may not
 run (`steps check`'s `tryable` says which), once, with every write blocked and recorded, and AI repair off. Nothing is
-sent for approval and nothing is saved. A variable takes its value from **Try steps → Options → Variables** (and in
+sent for approval and no row or file is kept; n8n keeps the execution, as its settings say. A variable takes its value from **Try steps → Options → Variables** (and in
 `approve` from **Import for approval → Options → Variables**): ask the person to add a value to try for each one.
 
 Returns as `data`:
@@ -460,7 +461,7 @@ Keep **Check Only** on in **Check the active version**, change no other setting,
 Its `approve` goes to the same **RPA: 3 Approve steps**, which signs for one RPA Site Login: the one on its own
 **Sign steps**. Steps imported with another one would fail `script_untrusted` once approved there, so the copy's
 `approve` answers `needsForm`, with a `fix` and `decidedBy: "person"`, and sends nothing; and Sign Steps refuses to
-sign steps imported with another Site Login than its own, wherever they come from. So this site's bots are approved on
+sign steps whose item names another Site Login than its own (Import Steps names it on every browser item it imports). So this site's bots are approved on
 an import form of this site. Before the copy's first `approve`, ask the person to set that up once: they run
 `n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`, which makes an import form for this site's Site Login
 (beside the first one, signing with the same RPA Step Signing key). For each bot of this site, hand them the step
