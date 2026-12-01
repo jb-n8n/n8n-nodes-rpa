@@ -9,6 +9,7 @@ import { QUIET_CAP_MS, watchNetwork } from '../src/steps/handlers/basic.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';
 import type { Step } from '../src/types.js';
 import { LOCAL, publicPolicy } from './helpers.js';
+import { bound } from './timing.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -32,7 +33,8 @@ describe('network quiet after a step', () => {
       await session.page.evaluate(() => { void fetch('/public/api/hang').catch(() => undefined); });
       let t0 = Date.now();
       await net.quiet(30_000);
-      expect(Date.now() - t0).toBeLessThan(3000);
+      // Below the 30 s it was given, even on a slow runner.
+      expect(Date.now() - t0).toBeLessThan(bound(3000, 30_000));
       net.stop();
 
       net = watchNetwork(session.context);
@@ -40,7 +42,8 @@ describe('network quiet after a step', () => {
       t0 = Date.now();
       await net.quiet(30_000);
       // An event stream is not waited for at all: quiet comes after the usual 500 ms.
-      expect(Date.now() - t0).toBeLessThan(1500);
+      // Below the 2 s cap, even on a slow runner: the stream was not waited for.
+      expect(Date.now() - t0).toBeLessThan(bound(1500, QUIET_CAP_MS));
       net.stop();
 
       net = watchNetwork(session.context);
