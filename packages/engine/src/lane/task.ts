@@ -91,6 +91,8 @@ export interface TaskInput {
   repair?: RepairInput;
   /** Report Every Missing Control (ScriptLaneInput.reportEveryMissing): the import's replay sets it. Off by default. */
   reportEveryMissing?: boolean;
+  /** Offer Roles (ScriptLaneInput.offerRoles): the agent entry's try sets it. Off by default. */
+  offerRoles?: boolean;
 }
 export interface AgentActionSummary {
   tool: string;

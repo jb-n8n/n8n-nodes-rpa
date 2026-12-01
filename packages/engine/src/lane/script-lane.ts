@@ -72,6 +72,8 @@ export interface ScriptLaneInput {
    * replay sets it (lane/draft.ts). Off by default: only the failed step's control is reported.
    */
   reportEveryMissing?: boolean;
+  /** With a missing control, also give each name the page offers with its role (MissingControl.candidates): the agent entry's try sets it. */
+  offerRoles?: boolean;
 }
 
 export type LaneSuccess = {
@@ -381,7 +383,7 @@ async function executeScript(
     const look = code === 'drift_detected' && res.missing
       ? await lookAtPage({
         page: ctx.page, policy: input.policy, masker, vars: ctx.vars, steps: script.steps, failed: res.failure.index, missing: res.missing,
-        every: input.reportEveryMissing === true,
+        every: input.reportEveryMissing === true, roles: input.offerRoles === true,
       })
       : undefined;
     const message = masker.mask(look ? withPageLook(shown, look) : shown);

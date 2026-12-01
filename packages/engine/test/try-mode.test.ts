@@ -1,0 +1,164 @@
+// The agent entry's try (import/try.ts) against the sandbox portal: the steps up to the first one a try may not run,
+// once, with every write blocked, Allow Private Network and AI repair off, and what comes back masked.
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startPortal } from 'n8n-rpa-sandbox/testing.js';
+import type { ChatModel } from '../src/agent/model.js';
+import { tryDraft, type TryInput, type TryOutcome, type TryResult } from '../src/import/try.js';
+import { tryableUpTo } from '../src/steps/tryable.js';
+import type { Script, Step } from '../src/types.js';
+import { erpScript, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, SIGN_IN_STEPS } from './helpers.js';
+
+// TaskInput has no address seam (by design): the module's classifier is replaced. 127.0.0.1 is public here unless a
+// test says loopback is private, as it is on a real n8n.
+const loopback = vi.hoisted(() => ({ private: false }));
+vi.mock('../src/browser/address.js', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../src/browser/address.js')>();
+  return { ...mod, isPrivateAddress: (ip: string) => (loopback.private || !ip.startsWith('127.')) && mod.isPrivateAddress(ip) };
+});
+
+let portal: Awaited<ReturnType<typeof startPortal>>;
+beforeAll(async () => { portal = await startPortal(); });
+afterAll(async () => { await portal.close(); });
+beforeEach(() => { portal.reset(); loopback.private = false; });
+
+const tryIt = (draft: Script, over: Partial<TryInput> = {}): Promise<TryOutcome> => tryDraft({
+  draft, policy: policyFor(portal), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, siteLogin: true, ...over,
+});
+const result = (o: TryOutcome): TryResult => {
+  if (!o.ok) throw new Error(o.message);
+  return o.result;
+};
+/** No Site Login secret anywhere in the result, in any case. */
+const noSecrets = (r: unknown, more: string[] = []) => {
+  const text = JSON.stringify(r).toLowerCase();
+  for (const s of [SECRETS.username, SECRETS.password, SECRETS.totpSecret as string, ...more]) expect(text).not.toContain(s.toLowerCase());
+};
+
+/** Sign in, open Reports, set the date, then a declared submit and a step after it. */
+function withSubmit(): Script {
+  return {
+    name: 'report-export',
+    startUrl: `${portal.url}/acme/login`,
+    steps: [
+      ...SIGN_IN_STEPS,
+      { intent: 'Open Reports', click: { role: 'link', name: 'Reports', exact: true, within: { role: 'navigation' } } },
+      { intent: 'Set the start date', fill: { field: { label: 'From' }, value: '2026-01-01' } },
+      { intent: 'Export the report', submit: { button: { role: 'button', name: 'Export CSV' }, path: '/acme/reports/export' } },
+      { intent: 'Read the confirmation', waitFor: { target: { text: 'Exported' } } },
+    ],
+  };
+}
+
+describe('try mode', () => {
+  it('runs up to a later submit once, lists it and the rest as not tried, and sends nothing', async () => {
+    const doc = withSubmit();
+    const r = result(await tryIt(doc));
+    // The one rule steps check uses (R-b): tryableUpTo decides how far it runs.
+    expect({ upTo: r.upTo, notTried: r.notTried }).toEqual(tryableUpTo(doc));
+    expect(r).toMatchObject({ upTo: 5, total: 7, ran: 5 });
+    expect(r.notTried).toEqual([
+      { step: 6, why: 'it submits a form (submit)' },
+      { step: 7, why: 'after step 6, which a try does not run' },
+    ]);
+    expect(r.trace.map((t) => [t.step, t.status])).toEqual([[1, 'ok'], [2, 'skipped'], [3, 'ok'], [4, 'ok'], [5, 'ok']]);
+    expect(r.stopped).toBeUndefined();
+    expect(r.mismatch).toBeUndefined();
+    expect(r.files).toEqual([]);
+    // One run: one sign-in, no replay in a fresh browser, and the export never posted.
+    expect(portal.state().logins).toBe(1);
+    expect(portal.state().exportPosts ?? 0).toBe(0);
+    // The declared submit is not on this Site Login's Forms It May Submit list here: the try says so, as data.
+    const strict = result(await tryIt(doc, { policy: { ...policyFor(portal), allowedSubmits: [] } }));
+    expect(strict.siteLoginNeeds).toEqual({ forms: [`POST ${portal.host}/acme/reports/export`] });
+    noSecrets(r);
+  });
+
+  it('a document whose first step a try may not run opens no browser', async () => {
+    const doc: Script = { startUrl: `${portal.url}/acme/login`, steps: [{ intent: 'Type the export password', fill: { field: { label: 'Password' }, value: '{{var.exportPassword}}', secret: true } }] };
+    const r = result(await tryIt(doc, { endpoint: { mode: 'playwright', wsUrl: 'ws://127.0.0.1:9/' } }));
+    expect(r).toMatchObject({ ran: 0, upTo: 0, total: 1, trace: [], notTried: [{ step: 1, why: 'it types a secret (fill with secret: true)' }] });
+    expect(portal.state().logins).toBe(0);
+  });
+
+  it('Allow Private Network is off even when the policy has it on', async () => {
+    loopback.private = true;
+    const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: true } }));
+    expect(r.stopped?.message).toMatch(/private/i);
+    expect(r.ran).toBe(0);
+    expect(portal.state().logins).toBe(0);
+  });
+
+  it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {
+    let called = 0;
+    const model: ChatModel = { bindTools: () => ({ invoke: async () => { called++; throw new Error('the model must not be called'); } }) };
+    const doc: Script = {
+      startUrl: `${portal.url}/acme/login`,
+      steps: [...SIGN_IN_STEPS, { intent: 'Open the inbox', click: { role: 'link', name: 'Inbox of messages' } }],
+    };
+    const input = { ...({ repair: { model, goal: 'Open the inbox' } } as object) } as Partial<TryInput>;
+    const r = result(await tryIt(doc, input));
+    expect(called).toBe(0);
+    expect(r.stopped?.code).toBe('drift_detected');
+    expect(r.mismatch?.step).toBe(4);
+    expect(r.mismatch?.candidates.length).toBeGreaterThan(0);
+    expect(r.mismatch?.candidates.every((c) => ['link', 'button'].includes(c.role) && c.name !== '' && c.label === undefined)).toBe(true);
+    expect(r.trace.at(-1)).toMatchObject({ step: 4, status: 'failed' });
+    expect(r.trace.at(-1)?.note).toMatch(/^drift_detected: /);
+  });
+
+  it('a mismatch on a page with a password and a code gives roles, names and labels, never a typed value or a secret', async () => {
+    const typed = '424242';
+    const passwordOnly = SIGN_IN_STEPS[0] as Extract<Step, { signIn: unknown }>;
+    const { totp: _totp, ...withoutCode } = passwordOnly.signIn;
+    const doc: Script = {
+      startUrl: `${portal.url}/acme/login`,
+      steps: [
+        { intent: 'Sign in', signIn: withoutCode },
+        { intent: 'Type the code', fill: { field: { label: 'Authentication code' }, value: typed } },
+        { intent: 'Confirm the code', click: { role: 'button', name: 'Confirm' } },
+        { intent: 'Type the backup code', fill: { field: { label: 'Backup code' }, value: typed } },
+      ],
+    };
+    // The sign-in asks for an authenticator code: the run stops on the code page, which has a code field and Verify.
+    portal.setState({ mfa: 'totp' });
+    const r = result(await tryIt(doc));
+    expect(r.mismatch).toEqual({ step: 3, candidates: [{ role: 'button', name: 'Verify' }] });
+    noSecrets(r, [typed]);
+    // A field's mismatch: its candidates are the page's fields, each with its label.
+    const field = result(await tryIt({ ...doc, steps: [doc.steps[0], doc.steps[3]] }));
+    expect(field.mismatch).toEqual({ step: 2, candidates: [{ role: 'textbox', name: 'Authentication code', label: 'Authentication code' }] });
+    noSecrets(field, [typed]);
+  });
+
+  it('the Site Login changes it needs: a page where the password is typed and a site it may open', async () => {
+    const policy = { ...policyFor(portal), login: [{ host: portal.host, path: '/acme/mfa' }] };
+    const r = result(await tryIt({ startUrl: `${portal.url}/acme/login`, steps: SIGN_IN_STEPS }, { policy }));
+    expect(r.siteLoginNeeds?.pages).toEqual([`${portal.host}/acme/login`]);
+    expect(portal.state().logins).toBe(0);
+    const other = `localhost:${portal.port}`;
+    const offList = result(await tryIt({
+      startUrl: `${portal.url}/acme/login`,
+      steps: [{ intent: 'Open the other site', goto: `http://${other}/public/table` }],
+    }));
+    expect(offList.siteLoginNeeds?.sites).toEqual([other]);
+    expect(offList).toMatchObject({ ran: 0, stopped: { code: 'policy_violation' } });
+  });
+
+  it('a checked download runs and is listed by name and size, without its bytes', async () => {
+    const doc = erpScript(portal.url);
+    const r = result(await tryIt(doc, { policy: sapPolicy(portal), vars: SAP_VARS }));
+    expect(r.stopped).toBeUndefined();
+    expect(r.upTo).toBe(doc.steps.length);
+    expect(r.files).toHaveLength(1);
+    expect(r.files[0]).toEqual({ name: expect.stringMatching(/^LINEITEMS_1000_.*\.csv$/), size: expect.any(Number) });
+    expect(r.files[0].size).toBeGreaterThan(0);
+    expect(Object.keys(r.files[0]).sort()).toEqual(['name', 'size']);
+  });
+
+  it('a document that does not parse is refused; one the policy refuses opens no browser and says what the Site Login needs', async () => {
+    const bad = await tryIt({ steps: [{ intent: 'Nothing' }] } as unknown as Script);
+    expect(bad.ok).toBe(false);
+    const r = result(await tryIt({ startUrl: `${portal.url}/acme/login`, steps: [{ intent: 'Open', goto: 'https://elsewhere.example/' }] }, { endpoint: { mode: 'playwright', wsUrl: 'ws://127.0.0.1:9/' } }));
+    expect(r).toMatchObject({ ran: 0, stopped: { code: 'policy_violation' }, siteLoginNeeds: { sites: ['elsewhere.example'] } });
+  });
+});

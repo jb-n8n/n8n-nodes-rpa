@@ -378,6 +378,11 @@ export interface MissingControl {
   offered: string[];
   /** How many more the page shows than `offered` lists. */
   more: number;
+  /**
+   * The agent entry's try only (Offer Roles): each offered name with the role of its control (button, link, textbox,
+   * combobox, checkbox and so on; '' when the page gives none). Names only, never a field's value.
+   */
+  candidates?: { role: string; name: string }[];
 }
 /**
  * Mutable state of one run, shared by all steps. `detected` maps detect-step names to the check that matched;

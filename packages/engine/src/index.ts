@@ -46,12 +46,15 @@ export * from './agent/loop.js';
 export * from './compile/compile.js';
 export * from './proposal/proposal.js';
 export * from './lane/task.js';
-// Imports: importSource and adoptDraft are the entry points; the parsers, stripSecrets and buildDraft are
-// internal, and so is draft mode (lane/draft.ts: runDraft is reachable only through adoptDraft, never from runTask).
+// Imports: importSource, adoptDraft and tryDraft are the entry points; the parsers, stripSecrets and buildDraft are
+// internal, and so is draft mode (lane/draft.ts: reachable only through adoptDraft and tryDraft, never from runTask).
 export type * from './import/types.js';
 export { importSource } from './import/index.js';
 export { detectImportSource } from './import/detect.js';
 export { adoptDraft, filesEvidenceProblem, statedIdPattern, type AdoptInput, type AdoptResult } from './import/adopt.js';
+// The agent entry's try: the steps up to the first one a try may not run, once, nothing delivered (import/try.ts).
+export { tryDraft, type Candidate, type SiteLoginNeeds, type TriedStep, type TryInput, type TryOutcome, type TryResult } from './import/try.js';
+export type { TriedFile } from './lane/draft.js';
 // Desktop step sets: the desktop lane, the runner client and the protocol's typed errors.
 export {
   checkDesktopTrust, DEFAULT_LEASE_MS, DESKTOP_REPAIR_AFTER_WRITE, DESKTOP_REPAIR_FILE_CHECK, DESKTOP_REPAIR_NEEDS_SIGNED, DESKTOP_REPAIR_NOT_RESPONDING,

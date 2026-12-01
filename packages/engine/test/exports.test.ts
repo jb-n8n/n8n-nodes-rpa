@@ -50,7 +50,7 @@ const EXPORTS = [
   'runDesktopTask', 'runSteps', 'runTask', 'runnerAddress', 'runnerConnected', 'runnerError', 'sanitizeFileName',
   'screenshotMasks', 'scriptHash', 'scrubTrace', 'settle', 'shownFailure', 'shownUrl', 'signDesktopSteps', 'signScript',
   'signSteps', 'snapshot', 'sniffMime', 'startHostOf', 'statedIdPattern', 'stepChanges', 'stopTrace', 'stripShownPrefix',
-  'substituteVars', 'toErrorCode', 'toModelMessage', 'totp', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf',
+  'substituteVars', 'toErrorCode', 'toModelMessage', 'totp', 'tryDraft', 'tryableUpTo', 'unsignedWrites', 'validateScript', 'valueNotTaken', 'verbOf',
   'verifyRows', 'verifyScript', 'violationMessage', 'wantTrace', 'withoutLearning',
 ];
 

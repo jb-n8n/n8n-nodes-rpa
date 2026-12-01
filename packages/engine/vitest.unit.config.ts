@@ -9,7 +9,7 @@ const BROWSER_TESTS = [
   'prove', 'run-auth', 'run-auth-via', 'run-basic', 'run-capture', 'run-change-password', 'run-code-workflow',
   'run-code-workflow-resend', 'run-data', 'run-files', 'run-input', 'run-locator-vars', 'run-secret-fill', 'run-writes',
   'script-lane', 'session', 'session-connect', 'session-egress', 'session-redirects', 'snapshot', 'start-page', 'step-hooks',
-  'surface-browser', 'task', 'trace',
+  'surface-browser', 'task', 'trace', 'try-mode',
 ];
 
 export default mergeConfig(base, defineConfig({ test: { exclude: [...configDefaults.exclude, ...BROWSER_TESTS.map((name) => `test/${name}.test.ts`)] } }));
