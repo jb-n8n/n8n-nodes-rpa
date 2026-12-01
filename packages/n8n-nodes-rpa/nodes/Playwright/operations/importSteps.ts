@@ -521,7 +521,7 @@ function trySetup(ctx: NodeContext, p: ImportParams): IDataObject {
 /**
  * Options → Try Only (the agent entry's try): one browser step document, tried by engine.tryDraft behind the Site
  * Login's breaker and run lock, with Options → Sign-Ins Per Hour taken under the lock when the tried steps sign in.
- * Allow Private Network and AI Repair are off whatever the node says. Nothing goes to Repaired Steps. Every answer is
+ * AI Repair is off whatever the node says; Options → Allow Private Network is as the person set it. Nothing goes to Repaired Steps. Every answer is
  * one Data item: `setup` (trySetup), and `try` (the engine's result) or `refused` (TryRefusal). With no step document
  * (empty Recording or Code) nothing runs and the item has `setup` only.
  */
@@ -565,8 +565,8 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   try {
     const start = p.startUrl || draft.script.startUrl || '';
     if (!siteLogin && !start) throw new ConfigError(IMPORT_NEEDS_START);
-    // Never a private address in a try, whatever Options → Allow Private Network says.
-    policy = policyFor({ siteLogin, url: start || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: false, operation: 'runSteps' });
+    // Options → Allow Private Network as the person set it; a private address is admitted only for the navigation hosts.
+    policy = policyFor({ siteLogin, url: start || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' });
   } catch (error) {
     return refused('DOCUMENT', mask(errorMessage(error)), FIX.document, 'agent');
   }

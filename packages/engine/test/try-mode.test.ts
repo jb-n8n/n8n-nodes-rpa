@@ -1,5 +1,5 @@
 // The agent entry's try (import/try.ts) against the sandbox portal: the steps up to the first one a try may not run,
-// once, with every write blocked, Allow Private Network and AI repair off, and what comes back masked.
+// once, with every write blocked, AI repair off, Allow Private Network as the person set it, and what comes back masked.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatModel } from '../src/agent/model.js';
@@ -80,9 +80,30 @@ describe('try mode', () => {
     expect(portal.state().logins).toBe(0);
   });
 
-  it('Allow Private Network is off even when the policy has it on', async () => {
+  it('Allow Private Network as the person set it: on, a private host on the list is reached', async () => {
     loopback.private = true;
     const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: true } }));
+    expect(r.stopped).toBeUndefined();
+    expect(r).toMatchObject({ upTo: 5, ran: 5 });
+    expect(portal.state().logins).toBe(1);
+  });
+
+  it('Allow Private Network on: a private host off the list is still refused', async () => {
+    loopback.private = true;
+    const other = `localhost:${portal.port}`;
+    const doc: Script = {
+      startUrl: `${portal.url}/public/table`,
+      steps: [{ intent: 'Open the redirect', goto: `${portal.url}/public/redirect?to=${encodeURIComponent(`http://${other}/public/table`)}` }],
+    };
+    const r = result(await tryIt(doc, { policy: publicPolicy(portal, { allowPrivateNetwork: true }), secrets: undefined }));
+    expect(r.stopped?.code).toBe('policy_violation');
+    expect(r.stopped?.message).toContain(other);
+    expect(r.trace).toEqual([expect.objectContaining({ step: 1, status: 'failed' })]);
+  });
+
+  it('Allow Private Network off: a private host is refused, even on the list', async () => {
+    loopback.private = true;
+    const r = result(await tryIt(withSubmit(), { policy: { ...policyFor(portal), allowPrivateNetwork: false } }));
     expect(r.stopped?.message).toMatch(/private/i);
     expect(r.ran).toBe(0);
     expect(portal.state().logins).toBe(0);

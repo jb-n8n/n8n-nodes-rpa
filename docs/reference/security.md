@@ -231,9 +231,13 @@ self-approval, by accident or on purpose, harder and visible:
   an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
 - **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
   one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on, so it signs nothing. Its `try` runs
-  the steps up to the first one a try may not run, once, with every write blocked, **Allow Private Network** and AI
-  repair off, and nothing sent for approval; its `approve` hands the steps to **RPA: 3 Approve steps** and never
-  returns the approval link. The address of its trigger answers only a header whose random value the setup command
+  the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
+  for approval. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
+  in the template). With it on, a try may open private addresses on the sites it may open, and on no others: with a
+  Site Login, its **Sites the Browser May Open**, which the agent cannot change; without one, the start URL's site
+  plus **Also Allow These Sites**, and the start URL comes from the agent's request. So with it on and no Site Login,
+  the agent can open any address on your own network that n8n can reach. Its `approve` hands the steps to **RPA: 3
+  Approve steps** and never returns the approval link. The address of its trigger answers only a header whose random value the setup command
   made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
   beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at

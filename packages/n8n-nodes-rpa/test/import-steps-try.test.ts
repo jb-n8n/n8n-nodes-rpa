@@ -1,5 +1,5 @@
 // Import Steps with Options → Try Only (the agent entry's try): the engine's tryDraft behind the breaker and the run
-// lock, Allow Private Network and AI Repair off whatever the node says, nothing on Repaired Steps, every answer one
+// lock, AI Repair off whatever the node says, Options → Allow Private Network as the person set it, nothing on Repaired Steps, every answer one
 // Data item, and Options → Sign-Ins Per Hour taken per account in the workflow's static data.
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IDataObject } from 'n8n-workflow';
@@ -54,12 +54,11 @@ async function run(p: Record<string, unknown>, engine: ReturnType<typeof tryEngi
 }
 
 describe('Import Steps with Try Only', () => {
-  it('tries the steps once, with Allow Private Network and AI repair off, and puts nothing on Repaired Steps', async () => {
+  it('tries the steps once, with AI repair off, and puts nothing on Repaired Steps', async () => {
     const { engine, tries } = tryEngine();
     const { out } = await run(params(DOC), engine);
     expect(tries).toHaveLength(1);
     const [input] = tries;
-    expect(input.policy.allowPrivateNetwork).toBe(false);
     expect(input).not.toHaveProperty('repair');
     expect(input.siteLogin).toBe(true);
     expect(input.saveTrace).toBe('never');
@@ -70,6 +69,21 @@ describe('Import Steps with Try Only', () => {
       try: { ran: 2, upTo: 2, notTried: [{ step: 3, why: 'it submits a form (submit)' }] },
     });
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
+  });
+
+  it('Allow Private Network as the person set it: on with a Site Login, on without one, and off', async () => {
+    const { engine, tries } = tryEngine();
+    // On, with a Site Login: the credential's sites are the navigation hosts, the only hosts a private address is admitted for.
+    await run(params(DOC), engine);
+    expect(tries[0].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host] });
+    // On, without a Site Login: the start URL's host plus Allowed Hosts.
+    await run(params(DOC, { allowedHosts: 'intranet.example' }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[1].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host, 'intranet.example'] });
+    // Off (the default).
+    await run(params(DOC, { allowPrivateNetwork: false }), engine);
+    expect(tries[2].policy.allowPrivateNetwork).toBe(false);
+    await run(params(DOC, { allowPrivateNetwork: undefined }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[3].policy.allowPrivateNetwork).toBe(false);
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {
