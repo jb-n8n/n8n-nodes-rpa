@@ -13,7 +13,7 @@
     (r, rows, f, wf) => (
       (waiting) => ({
         name: r.name,
-        version: Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))) + 1,
+        version: HIGHEST_VERSION(rows) + 1,
         waiting,
         approver: String(f.approver ?? ''),
         reason: r.name === ''
@@ -26,7 +26,7 @@
           ? 'NEEDS_FORM'
           : ''
       })
-    )(rows.filter(WAITING_ROW).map((x) => Number(x.version)))
+    )(WAITING_VERSIONS(rows))
   )(
     $('Request').first().json,
     $('Rows of the bot').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name),

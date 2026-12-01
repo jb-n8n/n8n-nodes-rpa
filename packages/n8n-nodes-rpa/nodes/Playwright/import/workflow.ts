@@ -358,7 +358,8 @@ const rowExpression = (fields: string): string =>
   `={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ ${fields} }, ((c) => (c.length ? c : ${JSON.stringify(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)).replace(/"/g, "'")}))([].concat($('${LOG.create}').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`;
 /**
  * A successful run: Run steps' Data item. What was not counted is left empty (null), never false or 0: rows and their
- * check only when the steps read rows, and the file's name when the run returned one.
+ * check only when the steps read rows, and the file's name when the run returned one. The workflow patterns take this,
+ * LOG_FAILED_ROW and STOP_MESSAGE from here (`pnpm --filter n8n-nodes-rpa templates` writes them into each pattern).
  */
 export const LOG_RUN_ROW = rowExpression([
   "name: $json.name ?? ''", "code: ''", "message: ''", "guidance: ''",

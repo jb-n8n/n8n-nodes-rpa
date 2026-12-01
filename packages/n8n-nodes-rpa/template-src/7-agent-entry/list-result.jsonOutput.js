@@ -7,24 +7,20 @@
 ={{
   (
     (rows) => ({
-      envelope: {
-        ok: true,
-        command: 'list',
-        data: [...new Set(rows.map((x) => x.name))].sort().map(
-          (name) => (
-            (mine) => (
-              (active, waiting) => ({
-                name,
-                version: active.length ? Math.max(...active) : Math.max(0, ...mine.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))),
-                state: waiting.length ? 'waiting' : active.length ? 'active' : 'none'
-              })
-            )(
-              mine.filter((x) => x.status === 'active').map((x) => Number(x.version)),
-              mine.filter(WAITING_ROW).map((x) => Number(x.version))
-            )
-          )(rows.filter((x) => x.name === name))
-        )
-      }
+      envelope: ENVELOPE_OK('list', [...new Set(rows.map((x) => x.name))].sort().map(
+        (name) => (
+          (mine) => (
+            (active, waiting) => ({
+              name,
+              version: active.length ? Math.max(...active) : HIGHEST_VERSION(mine),
+              state: waiting.length ? 'waiting' : active.length ? 'active' : 'none'
+            })
+          )(
+            mine.filter((x) => x.status === 'active').map((x) => Number(x.version)),
+            WAITING_VERSIONS(mine)
+          )
+        )(rows.filter((x) => x.name === name))
+      ))
     })
   )($('Every row').all().map((i) => i.json).filter((x) => typeof x.name === 'string' && x.name !== ''))
 }}

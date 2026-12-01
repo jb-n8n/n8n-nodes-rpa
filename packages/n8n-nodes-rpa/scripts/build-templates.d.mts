@@ -4,9 +4,11 @@ export interface Source { template: string; file: string; node: string; paramete
 export declare const TEMPLATES: string;
 export declare const SOURCES: string;
 export declare const LONG: number;
+export interface Shape { params: string[]; text: string }
 export declare function readSnippets(file?: string): Map<string, string>;
-export declare function fold(text: string, pieces?: Map<string, string>): string;
-export declare function readSource(file: string, pieces?: Map<string, string>): Omit<Source, 'template'>;
+export declare function readShapes(file?: string): Map<string, Shape>;
+export declare function fold(text: string, pieces?: Map<string, string>, shapes?: Map<string, Shape>): string;
+export declare function readSource(file: string, pieces?: Map<string, string>, shapes?: Map<string, Shape>): Omit<Source, 'template'>;
 export declare function readSources(): Source[];
 export declare function parameterAt(workflow: Workflow, node: string, parameter: string): unknown;
 export declare function longParameters(workflow: Workflow): { node: string; parameter: string }[];

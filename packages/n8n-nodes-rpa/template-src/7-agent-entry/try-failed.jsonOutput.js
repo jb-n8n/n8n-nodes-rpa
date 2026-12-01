@@ -7,16 +7,12 @@
 ={{
   (
     (e) => ({
-      envelope: {
-        ok: false,
-        command: $('Request').first().json.action,
-        error: {
-          code: 'SETTING',
-          message: String(e.message ?? e.error ?? ''),
-          fix: String(e.details?.guidance ?? '') || 'Ask the person to correct the settings of Try steps in this workflow, as the message says.',
-          decidedBy: 'person'
-        }
-      }
+      envelope: ENVELOPE_ERROR($('Request').first().json.action, {
+        code: 'SETTING',
+        message: String(e.message ?? e.error ?? ''),
+        fix: String(e.details?.guidance ?? '') || 'Ask the person to correct the settings of Try steps in this workflow, as the message says.',
+        decidedBy: 'person'
+      })
     })
   )($json)
 }}

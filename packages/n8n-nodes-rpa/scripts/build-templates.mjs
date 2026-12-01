@@ -21,6 +21,14 @@
 // indented lines, the last of which ends in a `;` that is not part of the piece. A piece folds by the same rule (its
 // lines are joined as inside a block, without the spaces at either end). Inside a block of a source file, or inside
 // another piece, NAME as a whole word stands for the piece's folded text.
+//
+// A piece with parameters (`const NAME(a, b) =`) is a shape filled in at build time: inside a block of a source file,
+// NAME(x, y) stands for the piece's text with each parameter (a whole word) replaced by its argument's text, so the
+// template holds the shape written out, as if typed there. The arguments are split at the commas outside brackets and
+// quotes (an argument holds no regular expression literal with a quote or a bracket in it), and may use NAME(…) and
+// the other pieces. A parameter's name stands for the argument wherever it is a whole word in the piece: name it
+// apart from the piece's other words. Such a piece is used only as NAME(…), and only in source files and in pieces
+// with parameters.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,24 +48,101 @@ function foldBlock(inner) {
     .replace(/[ \t]*\n\s*/g, (gap, at, all) => ('(['.includes(all[at - 1]) || ')]'.includes(all[at + gap.length]) ? '' : ' '));
 }
 
-/** The shared pieces of template-src/snippets.js, by name, each folded but not yet expanded. */
-export function readSnippets(file = join(SOURCES, 'snippets.js')) {
+/**
+ * The shared pieces of template-src/snippets.js, each folded but not yet expanded: `pieces` by name, and `shapes`
+ * (the pieces with parameters) by name, each with its parameters and its text.
+ */
+function readSnippetFile(file) {
   const lines = read(file).split('\n');
   const pieces = new Map();
+  const shapes = new Map();
   for (let i = 0; i < lines.length; i++) {
-    const head = /^const ([A-Z][A-Z0-9_]*) =$/.exec(lines[i]);
+    const head = /^const ([A-Z][A-Z0-9_]*)(?:\(([a-z][A-Za-z0-9]*(?:, [a-z][A-Za-z0-9]*)*)\))? =$/.exec(lines[i]);
     if (!head) {
-      if (lines[i] !== '' && !lines[i].startsWith('//')) throw new Error(`${file}:${i + 1}: expected a // comment, an empty line or "const NAME ="`);
+      if (lines[i] !== '' && !lines[i].startsWith('//')) throw new Error(`${file}:${i + 1}: expected a // comment, an empty line, "const NAME =" or "const NAME(a, b) ="`);
       continue;
     }
+    const [, name, params] = head;
     const body = [];
     while (i + 1 < lines.length && /^[ \t]/.test(lines[i + 1])) body.push(lines[++i]);
-    if (!body.length || !body[body.length - 1].endsWith(';')) throw new Error(`${file}: ${head[1]} must end in ";" on its last indented line`);
-    if (pieces.has(head[1])) throw new Error(`${file}: ${head[1]} is defined twice`);
+    if (!body.length || !body[body.length - 1].endsWith(';')) throw new Error(`${file}: ${name} must end in ";" on its last indented line`);
+    if (pieces.has(name) || shapes.has(name)) throw new Error(`${file}: ${name} is defined twice`);
     body[body.length - 1] = body[body.length - 1].slice(0, -1);
-    pieces.set(head[1], foldBlock(`\n${body.join('\n')}\n`).trim());
+    const text = foldBlock(`\n${body.join('\n')}\n`).trim();
+    if (params === undefined) pieces.set(name, text);
+    else {
+      const names = params.split(', ');
+      for (const p of names) if (!new RegExp(`\\b${p}\\b`).test(text)) throw new Error(`${file}: ${name} does not use its parameter ${p}`);
+      shapes.set(name, { params: names, text });
+    }
   }
-  return pieces;
+  if (shapes.size) {
+    const shape = new RegExp(`\\b(?:${[...shapes.keys()].join('|')})\\b`);
+    for (const [name, text] of pieces) if (shape.test(text)) throw new Error(`${file}: ${name} uses ${shape.exec(text)[0]}: only a source file or a piece with parameters may`);
+  }
+  return { pieces, shapes };
+}
+
+/** The shared pieces of template-src/snippets.js without parameters, by name, each folded but not yet expanded. */
+export const readSnippets = (file = join(SOURCES, 'snippets.js')) => readSnippetFile(file).pieces;
+
+/** The shared pieces of template-src/snippets.js with parameters, by name: their parameters and their folded text. */
+export const readShapes = (file = join(SOURCES, 'snippets.js')) => readSnippetFile(file).shapes;
+
+/**
+ * The arguments of the call whose "(" is at `open` in `text`, each trimmed, and where the call ends (after its ")").
+ * They are split at the commas outside brackets and quotes.
+ */
+function argumentsAt(text, open) {
+  const args = [];
+  let depth = 0;
+  let quote = '';
+  let start = open + 1;
+  for (let i = open + 1; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (`'"\``.includes(c)) quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && depth > 0) depth--;
+    else if (c === ')' || (c === ',' && depth === 0)) {
+      args.push(text.slice(start, i).trim());
+      if (c === ')') return { args, end: i + 1 };
+      start = i + 1;
+    } else if (')]}'.includes(c)) break;
+  }
+  throw new Error(`a call that does not close: ${text.slice(Math.max(0, open - 40), open + 40)}`);
+}
+
+/** Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it. */
+function filler(shapes) {
+  if (!shapes.size) return (text) => text;
+  const names = [...shapes.keys()].join('|');
+  const fill = (text, within = []) => {
+    const calls = new RegExp(`\\b(${names})\\(`, 'g');
+    let out = '';
+    let at = 0;
+    for (let m = calls.exec(text); m; m = calls.exec(text)) {
+      const [call, name] = m;
+      if (within.includes(name)) throw new Error(`${name} holds itself (${[...within, name].join(' → ')})`);
+      const { params, text: shape } = shapes.get(name);
+      const { args, end } = argumentsAt(text, m.index + call.length - 1);
+      if (args.length !== params.length) throw new Error(`${name} takes ${params.length} arguments (${params.join(', ')}), not ${args.length}: ${text.slice(m.index, end)}`);
+      const filled = args.map((a) => fill(a, within));
+      const written = shape.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), (p) => filled[params.indexOf(p)]);
+      out += text.slice(at, m.index) + fill(written, [...within, name]);
+      at = end;
+      calls.lastIndex = end;
+    }
+    return out + text.slice(at);
+  };
+  return (text) => {
+    const out = fill(text);
+    const left = new RegExp(`\\b(?:${names})\\b`).exec(out);
+    if (left) throw new Error(`${left[0]} has parameters: write it as ${left[0]}(…), in a source file or a piece with parameters`);
+    return out;
+  };
 }
 
 /** Replaces each piece's name (a whole word) with its text, the names inside a piece too. */
@@ -71,14 +156,18 @@ function expander(pieces) {
   return expand;
 }
 
-/** Folds a source file's text (the part after its header): every {{ … }} block folded and its names expanded. */
-export function fold(text, pieces = new Map()) {
+/**
+ * Folds a source file's text (the part after its header): every {{ … }} block folded, the calls of its pieces with
+ * parameters written out, and its names expanded.
+ */
+export function fold(text, pieces = new Map(), shapes = new Map()) {
   const expand = expander(pieces);
-  return text.replace(/\{\{([\s\S]*?)\}\}/g, (_, inner) => `{{${expand(foldBlock(inner))}}}`);
+  const fill = filler(shapes);
+  return text.replace(/\{\{([\s\S]*?)\}\}/g, (_, inner) => `{{${expand(fill(foldBlock(inner)))}}}`);
 }
 
 /** One source file: which parameter it is, and the parameter's text it folds to. */
-export function readSource(file, pieces = readSnippets()) {
+export function readSource(file, pieces = readSnippets(), shapes = readShapes()) {
   const all = read(file);
   const end = all.indexOf('\n\n');
   const header = end < 0 ? [] : all.slice(0, end).split('\n');
@@ -88,14 +177,15 @@ export function readSource(file, pieces = readSnippets()) {
   const parameter = field('Parameter');
   if (!node || !parameter) throw new Error(`${file}: the header names no Node or no Parameter`);
   if (!all.endsWith('\n')) throw new Error(`${file}: expected a line break at the end`);
-  return { file, node, parameter, text: fold(all.slice(end + 2, -1), pieces) };
+  return { file, node, parameter, text: fold(all.slice(end + 2, -1), pieces, shapes) };
 }
 
 /** Every source file, with the template it belongs to (template-src/<name>/ for templates/<name>.json). */
 export function readSources() {
-  const pieces = readSnippets();
-  return readdirSync(SOURCES, { withFileTypes: true }).filter((d) => d.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((d) =>
-    readdirSync(join(SOURCES, d.name)).filter((f) => f.endsWith('.js')).sort().map((f) => ({ template: `${d.name}.json`, ...readSource(join(SOURCES, d.name, f), pieces) })));
+  const { pieces, shapes } = readSnippetFile(join(SOURCES, 'snippets.js'));
+  // template-src/patterns/ is not a template's: scripts/build-patterns.mjs builds it.
+  return readdirSync(SOURCES, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== 'patterns').sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((d) =>
+    readdirSync(join(SOURCES, d.name)).filter((f) => f.endsWith('.js')).sort().map((f) => ({ template: `${d.name}.json`, ...readSource(join(SOURCES, d.name, f), pieces, shapes) })));
 }
 
 const pathOf = (parameter) => parameter.split(/\.|(?=\[)/).map((k) => (/^\[\d+\]$/.test(k) ? Number(k.slice(1, -1)) : k));

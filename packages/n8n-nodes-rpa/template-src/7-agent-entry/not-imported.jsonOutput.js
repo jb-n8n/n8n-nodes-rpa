@@ -7,16 +7,12 @@
 ={{
   (
     (drafts) => ({
-      envelope: {
-        ok: false,
-        command: 'approve',
-        error: {
-          code: 'NOT_IMPORTED',
-          message: drafts.length ? drafts.map((d) => String(d.reason ?? '')).filter((s) => s !== '').join(' ') || 'The import gave no step list to approve.' : 'The import gave no step list to approve.',
-          fix: 'Correct the step document as the message says, try it, then send it again.',
-          decidedBy: 'agent'
-        }
-      }
+      envelope: ENVELOPE_ERROR('approve', {
+        code: 'NOT_IMPORTED',
+        message: drafts.length ? drafts.map((d) => String(d.reason ?? '')).filter((s) => s !== '').join(' ') || 'The import gave no step list to approve.' : 'The import gave no step list to approve.',
+        fix: 'Correct the step document as the message says, try it, then send it again.',
+        decidedBy: 'agent'
+      })
     })
   )(Array.isArray($json.drafts) ? $json.drafts : [])
 }}

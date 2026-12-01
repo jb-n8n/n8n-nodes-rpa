@@ -2,7 +2,8 @@
 // Inside {{ … }} in a source file, or in another piece, NAME as a whole word stands for the piece's text. The
 // templates hold no Code node, and each {{ … }} block is a scope of its own: that is why a piece is copied into every
 // expression that uses it. Spellings that differ (the three HTML escapes) are kept apart, so the bytes of the
-// templates stay as they are.
+// templates stay as they are. A piece with parameters, `const NAME(a, b) =`, is a shape: NAME(x, y) in a source file
+// stands for its text with x and y written in, at build time (the template holds no function for it).
 
 // HTML escape for text on a form page: & < > " and ' become entities. Template 5.
 const ESCAPE_HTML =
@@ -918,3 +919,20 @@ const BOT_NAME =
 // when it asks; a row without one counts as waiting). Template 7.
 const WAITING_ROW =
   (x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis());
+
+// The answer of an action that worked, as every command of npx n8n-nodes-rpa gives it (setup/envelope.mts): the
+// command and its data. Template 7.
+const ENVELOPE_OK(cmd, result) =
+  { ok: true, command: cmd, data: result };
+
+// The answer of an action that failed: the command and its error, { code, message, fix, decidedBy }. Template 7.
+const ENVELOPE_ERROR(cmd, problem) =
+  { ok: false, command: cmd, error: problem };
+
+// The versions of a bot's rows that wait for the approver (WAITING_ROW). Template 7.
+const WAITING_VERSIONS(rows) =
+  rows.filter(WAITING_ROW).map((x) => Number(x.version));
+
+// The highest version any of a bot's rows has, whatever its status, or 0. Template 7.
+const HIGHEST_VERSION(rows) =
+  Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v)));
