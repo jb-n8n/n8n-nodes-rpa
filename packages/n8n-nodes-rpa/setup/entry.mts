@@ -7,7 +7,8 @@
 // it, what it found about approval by email in Set by setup, and there the Site Login Import for approval imports with
 // (approve compares the two before it imports). What a person set on the entry is kept: its
 // credentials, the trigger's address, and every setting on Try steps and Import for approval but the template's wiring
-// (ENTRY_WIRING). With --allow-private-network, Allow Private Network is turned on on both.
+// (ENTRY_WIRING); each kept option looser than the template's is named (keptLooser). With --allow-private-network,
+// Allow Private Network is turned on on both.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
@@ -203,6 +204,38 @@ export function entryChanges(old: any, nodes: any[]): string[] {
 }
 
 /**
+ * The options a person set on Try steps and Import for approval that the rebuilt entry keeps (entryNodes) and that are
+ * looser than the template's security defaults, one line each: Sign-Ins Per Hour 0 (no limit) or higher than the
+ * template's, Debug Trace other than Never, Allow Private Network on (unless this run's --allow-private-network turned it
+ * on), AI Repair on Try steps, and sites in Also Allow These Sites. Each line names the nodes that carry it.
+ */
+export function keptLooser(nodes: any[], o: { allowPrivateNetwork?: boolean } = {}): string[] {
+  const template = loadEntryTemplate();
+  const TRACE: Record<string, string> = { never: 'Never', onFailure: 'On Failure', always: 'Always' };
+  const found = new Map<string, string[]>();
+  const note = (line: string, node: string) => found.set(line, [...(found.get(line) ?? []), node]);
+  for (const name of [ENTRY_NODE.tryNode, ENTRY_NODE.importNode]) {
+    const n = nodeIn({ nodes }, name);
+    const t = nodeIn(template, name);
+    if (!n || !t) continue;
+    const opts = n.parameters?.options ?? {};
+    const def = t.parameters?.options ?? {};
+    const limit = Number(opts.signInsPerHour);
+    const defLimit = Number(def.signInsPerHour);
+    if (opts.signInsPerHour !== undefined && Number.isFinite(limit) && Number.isFinite(defLimit) && (limit === 0 || limit > defLimit)) {
+      note(`Sign-Ins Per Hour ${limit}${limit === 0 ? ', no limit' : ''} (the template has ${defLimit})`, name);
+    }
+    const trace = opts.saveTrace ?? 'onFailure';
+    if (trace !== (def.saveTrace ?? 'onFailure')) note(`Debug Trace ${TRACE[String(trace)] ?? clean(String(trace))} (the template has ${TRACE[String(def.saveTrace)] ?? 'On Failure'})`, name);
+    if (opts.allowPrivateNetwork === true && def.allowPrivateNetwork !== true && !o.allowPrivateNetwork) note('Allow Private Network on (the template has it off)', name);
+    if (name === ENTRY_NODE.tryNode && n.parameters?.aiRepair === true && t.parameters?.aiRepair !== true) note('AI Repair on (the template has it off)', name);
+    const hosts = typeof opts.allowedHosts === 'string' ? opts.allowedHosts.split(',').map((h: string) => h.trim()).filter(Boolean) : [];
+    if (hosts.length && !def.allowedHosts) note(`Also Allow These Sites ${hosts.map((h: string) => clean(h)).join(', ')} (the template has none)`, name);
+  }
+  return [...found].map(([line, on]) => `  Kept on the agent entry (${on.join(', ')}), as set there: ${line}.`);
+}
+
+/**
  * Makes or updates the entry in the project `home` and publishes it. `form` is the import form this run ended with (its
  * Site Login, browser, One-Time Code Workflow, Approve steps and Notify approvers say what the entry gets), `site` the
  * Site Login --site-login named. Returns the entry, or throws Stop: the caller says so and the form stays set up.
@@ -214,7 +247,7 @@ export async function setupEntry(c: {
   allowPrivateNetwork?: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
   codeWorkflow?: Ref;
-}): Promise<{ id: string; name: string; made: boolean; changed: boolean; changes: string[] }> {
+}): Promise<{ id: string; name: string; made: boolean; changed: boolean; changes: string[]; /** keptLooser: what a person set there that is looser than the template. */ kept: string[] }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
   const listed = c.workflows.filter((w) => mine(w) && w?.name === ENTRY_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
@@ -264,9 +297,11 @@ export async function setupEntry(c: {
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);
+  // Only an entry that was there has options a person set.
+  const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   if (old && holds(old, nodes, template.connections, settings)) {
     detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
-    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [] };
+    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [], kept };
   }
   let w: any;
   if (old) {
@@ -283,7 +318,7 @@ export async function setupEntry(c: {
   const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
   if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${ENTRY_NAME}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
   if (!approvalRef) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
-  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [] };
+  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [], kept };
 }
 
 /** The closing line about the entry: its id, for the person to give the agent. */

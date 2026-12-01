@@ -2858,6 +2858,39 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(plain.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
   });
 
+  it("rebuilding the entry keeps the person's options, and names each one that is looser than the template's, one line each", async () => {
+    const fake = await n8n();
+    const first = await run(setup(fake.url), ENV);
+    expect(first.code, first.out).toBe(0);
+    expect(first.stdout).not.toContain('Kept on the agent entry');
+    const entry = entryOf(fake.state.workflows);
+    const tryNode = nodeIn(entry, 'Try steps');
+    const importNode = nodeIn(entry, 'Import for approval');
+    tryNode.parameters.aiRepair = true;
+    Object.assign(tryNode.parameters.options, { signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    Object.assign(importNode.parameters.options, { signInsPerHour: 0, saveTrace: 'onFailure' });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const kept = lines(r.stdout).filter((l) => l.includes('Kept on the agent entry'));
+    expect(kept).toEqual([
+      '  Kept on the agent entry (Try steps, Import for approval), as set there: Sign-Ins Per Hour 0, no limit (the template has 10).',
+      '  Kept on the agent entry (Try steps), as set there: Debug Trace Always (the template has Never).',
+      '  Kept on the agent entry (Try steps), as set there: Allow Private Network on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: AI Repair on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: Also Allow These Sites cdn.example.com (the template has none).',
+      '  Kept on the agent entry (Import for approval), as set there: Debug Trace On Failure (the template has Never).',
+    ]);
+    // Kept as they were.
+    const now = entryOf(fake.state.workflows);
+    expect(nodeIn(now, 'Try steps').parameters.options).toMatchObject({ signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    expect(nodeIn(now, 'Try steps').parameters.aiRepair).toBe(true);
+    // A higher limit is looser too; a lower one is not named.
+    nodeIn(now, 'Try steps').parameters.options.signInsPerHour = 50;
+    nodeIn(now, 'Import for approval').parameters.options.signInsPerHour = 3;
+    const again = await run(setup(fake.url), ENV);
+    expect(lines(again.stdout).filter((l) => l.includes('Sign-Ins Per Hour'))).toEqual(['  Kept on the agent entry (Try steps), as set there: Sign-Ins Per Hour 50 (the template has 10).']);
+  });
+
   it('approval by email: RPA: 3 Approve steps of the project on Send for approval, and what doctor reads in Set by setup', async () => {
     const fake = await n8n({ workflows: [approvalWorkflow()] });
     const r = await run(setup(fake.url), ENV);

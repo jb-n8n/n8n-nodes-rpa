@@ -1107,6 +1107,8 @@ async function run(inputs: Inputs): Promise<number> {
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
       });
       entry = e;
+      // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
+      for (const line of e.kept) say(line);
       // Said in the closing's first line. Made beside a form made now, it has a closing line of its own (Agent entry).
       if (e.changed) record.changed.push(`the agent entry "${e.name}" (${e.changes.join(', ')})`);
       else if (e.made && reused) record.made.push(`the agent entry "${e.name}"`);
