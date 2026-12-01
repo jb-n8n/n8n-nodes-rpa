@@ -13,6 +13,8 @@ export const signStepsProperties: INodeProperties[] = [
     default: false,
     hint: 'Off records a rejection',
     description: 'Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.',
+    // The notice above reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
+    builderHint: { propertyHint: SIGN_INPUT_NOTICE },
     displayOptions: signSteps,
   },
   {

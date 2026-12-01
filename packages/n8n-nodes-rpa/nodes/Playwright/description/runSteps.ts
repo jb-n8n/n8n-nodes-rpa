@@ -183,6 +183,8 @@ export const runStepsProperties: INodeProperties[] = [
     default: true,
     noDataExpression: true,
     description: 'Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.',
+    // The notice below reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
+    builderHint: { propertyHint: `Keep it on. ${UNSIGNED_NOTICE}` },
     displayOptions: runSteps,
   },
   {

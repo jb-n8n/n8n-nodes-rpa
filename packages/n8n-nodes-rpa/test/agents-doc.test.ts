@@ -16,8 +16,8 @@ const AGENTS = read('AGENTS.md');
 const SKILL = read('skills/rpa-bot-builder/SKILL.md');
 const DOCS = { 'AGENTS.md': AGENTS, 'the skill': SKILL } as const;
 
-/** Commands the plan adds later (Task 6): named only where the paragraph says they are coming. */
-const COMING = ['workflow new', 'site-login sheet'];
+/** Commands the plan adds later: named only where the paragraph says they are coming (none left). */
+const COMING: string[] = [];
 const ROUTED: string[] = COMMANDS.map((c) => c.name);
 const usageOf = (name: string) => COMMANDS.find((c) => c.name === name)?.help ?? '';
 const ALL_USAGE = [CLI_USAGE, ...COMMANDS.map((c) => c.help)].join('\n');
@@ -131,7 +131,7 @@ describe('AGENTS.md: its sections and rules', () => {
       'Trying steps on the site (coming)',
       'Sending steps for approval (coming)',
       'Reading a failure',
-      'Workflow patterns (coming)',
+      'Workflow patterns',
     ]);
   });
 

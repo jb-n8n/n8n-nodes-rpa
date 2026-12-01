@@ -1,0 +1,372 @@
+// The workflow patterns (template-src/patterns/<name>/) and `npx n8n-nodes-rpa workflow new`: each pattern's Workflow
+// SDK code builds and validates offline with @n8n/workflow-sdk as the n8n MCP's create_workflow_from_code does, its JSON
+// is what the code builds and imports as a well-formed workflow, and it runs only approved steps: no Sign Steps, no
+// approver, Require Signed Steps on, every setting that must be typed literal at its default, no secret.
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { validateWorkflow } from '@n8n/workflow-sdk';
+import { USE_CASE_WORDS } from 'n8n-rpa-engine';
+import { Workflow, type INodeParameters, type INodeProperties, type INodeTypes } from 'n8n-workflow';
+import { afterAll, describe, expect, it } from 'vitest';
+import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
+import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { builderOf, buildPattern, readPatterns } from '../scripts/build-patterns.mjs';
+import { EXIT } from '../setup/envelope.mjs';
+import { BOT_NAME, BOT_TOKEN, codeFor, PATTERNS, workflowFor, workflowNew } from '../setup/patterns.mjs';
+import { WORKFLOW_NEW_USAGE } from '../setup/options.mjs';
+import { tablesNotMadeFirst } from './tables-made-first.js';
+
+interface Node { id: string; name: string; type: string; typeVersion: number; position: [number, number]; parameters: Record<string, unknown>; credentials?: Record<string, unknown>; disabled?: boolean; onError?: string; executeOnce?: boolean; notes?: string }
+interface Flow { name: string; nodes: Node[]; connections: Record<string, Record<string, { node: string; type: string; index: number }[][]>>; settings?: Record<string, unknown> }
+
+const RPA = 'n8n-nodes-rpa.playwright';
+const STICKY = 'n8n-nodes-base.stickyNote';
+const description = new Playwright().description;
+const OPTION_NAMES = new Set(((description.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[]).map((o) => o.name));
+const PARAMETER_NAMES = new Set(description.properties.map((p) => p.name));
+/**
+ * n8n's node types as the MCP's validation gets them: the RPA node's real description, nothing else known. (The SDK has
+ * its own n8n-workflow, 2.45's, so the type is the SDK's.)
+ */
+const nodeTypesProvider = {
+  getByName: (type: string) => (type === RPA ? { description } : undefined),
+  getByNameAndVersion: (type: string) => (type === RPA ? { description } : undefined),
+  getKnownTypes: () => ({}),
+} as unknown as NonNullable<Parameters<typeof validateWorkflow>[1]>['nodeTypesProvider'];
+
+const NAMES = ['bot-with-repair', 'desktop-bot', 'many-logins-code-export', 'one-bot-schedule'];
+const BOT = 'line-item export';
+const built = readPatterns();
+const flowOf = (name: string): Flow => workflowFor(PATTERNS.find((p) => p.name === name)!, BOT) as Flow;
+const byName = (w: Flow, name: string): Node => {
+  const n = w.nodes.find((x) => x.name === name);
+  if (!n) throw new Error(`no node named "${name}" (have: ${w.nodes.map((x) => x.name).join(', ')})`);
+  return n;
+};
+const targets = (w: Flow, from: string, output = 0, type = 'main') => (w.connections[from]?.[type]?.[output] ?? []).map((c) => c.node);
+const rpaNodes = (w: Flow) => w.nodes.filter((n) => n.type === RPA);
+/** Every string in a value, with its path. */
+function strings(value: unknown, path = ''): [string, string][] {
+  if (typeof value === 'string') return [[path, value]];
+  if (Array.isArray(value)) return value.flatMap((v, i) => strings(v, `${path}[${i}]`));
+  if (value && typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => strings(v, path ? `${path}.${k}` : k));
+  return [];
+}
+const options = (n: Node) => (n.parameters.options ?? {}) as Record<string, unknown>;
+
+describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
+  it('are the four patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
+    expect(built.map((p) => p.name)).toEqual(NAMES);
+    expect(PATTERNS.map((p) => p.name).sort()).toEqual(NAMES);
+    for (const p of built) {
+      expect(p.before, `template-src/patterns/${p.name}/workflow.json is stale: run pnpm --filter n8n-nodes-rpa templates`).toBe(p.after);
+      const own = PATTERNS.find((x) => x.name === p.name)!;
+      expect(own.code).toBe(p.code);
+      expect(own.json).toBe(p.after);
+      // The usage lists each one.
+      expect(WORKFLOW_NEW_USAGE).toMatch(new RegExp(`^ +${p.name} `, 'm'));
+    }
+  });
+
+  it.each(NAMES)('%s builds and validates as create_workflow_from_code does: no error, no warning', (name) => {
+    const { code } = built.find((p) => p.name === name)!;
+    const builder = builderOf(code);
+    const graph = builder.validate({ nodeTypesProvider });
+    expect(graph.errors).toEqual([]);
+    expect(graph.warnings).toEqual([]);
+    const json = validateWorkflow(builder.toJSON(), { nodeTypesProvider, allowDisconnectedNodes: true, allowNoTrigger: true });
+    expect(json.errors).toEqual([]);
+    expect(json.warnings).toEqual([]);
+    // The bot's name is in one place only: the line workflow new writes it into.
+    expect(code.split(BOT_TOKEN)).toHaveLength(2);
+    expect(code).toContain(`const BOT = '${BOT_TOKEN}';`);
+    // With a name in, it builds the same workflow with that name.
+    expect(buildPattern(codeFor(PATTERNS.find((p) => p.name === name)!, BOT))).toEqual(flowOf(name));
+  });
+
+  it.each(NAMES)('%s imports as a well-formed workflow', (name) => {
+    const w = flowOf(name);
+    expect(w.name).toBe(`RPA bot: ${BOT}`);
+    expect(w).not.toHaveProperty('id');
+    expect(w.settings).toMatchObject({ executionOrder: 'v1' });
+    expect(new Set(w.nodes.map((n) => n.name)).size).toBe(w.nodes.length);
+    expect(new Set(w.nodes.map((n) => n.id)).size).toBe(w.nodes.length);
+    for (const [from, byType] of Object.entries(w.connections)) {
+      expect(byName(w, from).type).not.toBe(STICKY);
+      for (const [type, outputs] of Object.entries(byType)) for (const out of outputs) for (const c of out) {
+        expect(byName(w, c.node).type).not.toBe(STICKY);
+        expect(c.type).toBe(type);
+      }
+    }
+    for (const m of JSON.stringify(w.nodes).matchAll(/\$\('([^']+)'\)/g)) byName(w, m[1]);
+    expect(tablesNotMadeFirst(w as never)).toEqual([]);
+    // n8n loads it: every node, with the RPA node's real description.
+    const types = { getByName: (t: string) => (t === RPA ? { description } : { description: { properties: [], inputs: ['main'], outputs: ['main'], version: 1 } }), getByNameAndVersion: (t: string) => (t === RPA ? { description } : { description: { properties: [], inputs: ['main'], outputs: ['main'], version: 1 } }), getKnownTypes: () => ({}) } as unknown as INodeTypes;
+    const loaded = new Workflow({ nodes: structuredClone(w.nodes) as never, connections: w.connections as never, active: false, nodeTypes: types });
+    for (const n of rpaNodes(w)) {
+      // What n8n keeps of the RPA node's parameters is what the pattern gives it: nothing is dropped as not shown.
+      expect(loaded.getNode(n.name)!.parameters).toMatchObject(n.parameters as INodeParameters);
+      for (const key of Object.keys(n.parameters)) expect(PARAMETER_NAMES, `${n.name}: ${key}`).toContain(key);
+      for (const key of Object.keys(options(n))) expect(OPTION_NAMES, `${n.name}: options.${key}`).toContain(key);
+      expect(n.onError).toBe('continueErrorOutput');
+    }
+    // The tables: only their own columns.
+    const columns: Record<string, string[]> = { [STEPS_TABLE]: STEPS_TABLE_COLUMNS.map((c) => c.name), [RUN_TABLE]: RUN_TABLE_COLUMNS.map((c) => c.name) };
+    for (const n of w.nodes.filter((x) => x.type === 'n8n-nodes-base.dataTable' && x.parameters.resource === 'row' && x.name !== 'Get accounts')) {
+      const p = n.parameters as { dataTableId: { value: string }; filters?: { conditions: { keyName: string }[] }; columns?: { schema?: { id: string }[] } };
+      expect(columns[p.dataTableId.value], n.name).toBeDefined();
+      for (const c of p.filters?.conditions ?? []) expect(columns[p.dataTableId.value]).toContain(c.keyName);
+      expect((p.columns?.schema ?? []).map((s) => s.id), n.name).toEqual(p.columns?.schema ? columns[RUN_TABLE] : []);
+    }
+    // Words a person reads: no use-case word, and Playwright only where it is a stored identifier.
+    for (const n of w.nodes) {
+      expect(n.name).not.toMatch(USE_CASE_WORDS);
+      expect(`${n.notes ?? ''} ${String(n.parameters.content ?? '')}`, n.name).not.toMatch(USE_CASE_WORDS);
+    }
+    expect(JSON.stringify(w).replaceAll(RPA, '').replaceAll(STEPS_TABLE, '').replaceAll(RUN_TABLE, '').match(/playwright/gi) ?? []).toEqual([]);
+    // No sticky covers a node.
+    for (const st of w.nodes.filter((n) => n.type === STICKY)) {
+      const [x, y] = st.position;
+      const { width = 240, height = 160 } = st.parameters as { width?: number; height?: number };
+      for (const n of w.nodes.filter((m) => m.type !== STICKY)) expect(n.position[0] + 100 > x && n.position[0] < x + width && n.position[1] + 100 > y && n.position[1] < y + height, `${st.name} covers ${n.name}`).toBe(false);
+    }
+  });
+
+  it.each(NAMES)('%s runs the approved row of its bot, on a schedule, with the run log', (name) => {
+    const w = flowOf(name);
+    const [run] = rpaNodes(w);
+    expect(rpaNodes(w)).toHaveLength(1);
+    expect(run.name).toBe('Run steps');
+    // Triggers: by hand and on a schedule (on), each through the tables first.
+    expect(byName(w, 'On a schedule')).toMatchObject({ type: 'n8n-nodes-base.scheduleTrigger' });
+    expect(byName(w, 'On a schedule').disabled).toBeUndefined();
+    for (const t of ['Run the bot', 'On a schedule']) expect(targets(w, t)).toEqual(['Create steps table']);
+    // The approved row: the newest active version of this bot, read once.
+    expect(byName(w, 'Get active steps')).toMatchObject({
+      executeOnce: true,
+      parameters: { dataTableId: { value: STEPS_TABLE }, filters: { conditions: [{ keyName: 'name', condition: 'eq', keyValue: BOT }, { keyName: 'status', condition: 'eq', keyValue: 'active' }] }, limit: 1, orderBy: true, orderByColumn: 'version', orderByDirection: 'DESC' },
+    });
+    expect(run.parameters).toMatchObject({
+      operation: 'runSteps',
+      steps: "={{ $('Get active steps').first().json.steps ?? '' }}",
+      signature: "={{ $('Get active steps').first().json.signature }}",
+      approvedBy: "={{ $('Get active steps').first().json.approvedBy }}",
+      options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
+    });
+    // The run log, as the workflow the import form hands over writes it.
+    const errorOutput = name === 'bot-with-repair' ? 2 : 1;
+    expect(targets(w, 'Run steps', 0)).toContain('Log run');
+    expect(targets(w, 'Run steps', errorOutput)).toEqual(['Log failed run']);
+    expect(targets(w, 'Log run')).toEqual(['Write run row']);
+    expect(targets(w, 'Log failed run')).toEqual(['Write failed run row']);
+    expect(targets(w, 'Write failed run row')).toEqual(['Stop and Error']);
+    expect(byName(w, 'Log run').parameters.jsonOutput).toBe(LOG_RUN_ROW);
+    expect(byName(w, 'Log failed run').parameters.jsonOutput).toBe(LOG_FAILED_ROW);
+    expect(byName(w, 'Stop and Error').parameters.errorMessage).toBe(STOP_MESSAGE);
+    for (const write of ['Write run row', 'Write failed run row']) expect(byName(w, write).parameters).toMatchObject({ resource: 'row', operation: 'insert', dataTableId: { value: RUN_TABLE }, columns: { mappingMode: 'autoMapInputData' } });
+    expect(byName(w, 'Write failed run row').onError).toBe('continueRegularOutput');
+  });
+});
+
+describe('the patterns run only approved steps', () => {
+  const SIGN_FIELDS = ['approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'checkOnly'];
+
+  it.each(NAMES)('%s: no Sign Steps node, no approver field, no address', (name) => {
+    const w = flowOf(name);
+    for (const n of rpaNodes(w)) {
+      expect(n.parameters.operation).not.toBe('signSteps');
+      for (const f of SIGN_FIELDS) expect(n.parameters, `${n.name}: ${f}`).not.toHaveProperty(f);
+    }
+    expect(JSON.stringify(w)).not.toMatch(/approverAllowlist|approvalFormPage|approverId|"signSteps"/);
+    expect(JSON.stringify(w)).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+    expect(built.find((p) => p.name === name)!.code).not.toMatch(/signSteps|approverAllowlist|[\w.+-]+@[\w-]+\.[\w.]+/);
+  });
+
+  it.each(NAMES)('%s: every setting that must be typed is typed, at its default; Options is never one expression', (name) => {
+    for (const n of rpaNodes(flowOf(name))) {
+      expect(n.parameters.requireSignedSteps).toBe(true);
+      expect(typeof n.parameters.options).toBe('object');
+      const o = options(n);
+      for (const key of ['allowPrivateNetwork', 'allowUnsignedWrites', 'deliverUnconfirmed', 'breakerResetKey', 'repairResetKey', 'showModelScreenshots', 'tryOnly', 'signInsPerHour']) {
+        expect(o, `${n.name}: options.${key}`).not.toHaveProperty(key);
+      }
+      // The One-Time Code Workflow, where it is: the workflow picker, typed, empty until it is filled in.
+      if ('codeWorkflowId' in o) expect(o.codeWorkflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: 6 One-time code' });
+      // No setting at all is an expression where n8n refuses one (noDataExpression).
+      const literalOnly = description.properties.filter((p) => p.noDataExpression).map((p) => p.name);
+      for (const key of literalOnly) if (key in n.parameters) expect(String(n.parameters[key]), key).not.toMatch(/^=/);
+    }
+  });
+
+  it.each(NAMES)('%s: holds no secret: no credential value, no typed password, credentials only as placeholders', (name) => {
+    const w = flowOf(name);
+    for (const n of w.nodes) expect(n.credentials ?? {}, n.name).toEqual({});
+    for (const [path, value] of strings(w.nodes.map((n) => n.parameters))) {
+      if (/password|secret|token|totp/i.test(path.split('.').pop() ?? '')) expect(value, path).toBe('');
+    }
+    for (const n of rpaNodes(w)) {
+      for (const v of ((options(n).variables as { values?: { name: string; value: string }[] } | undefined)?.values ?? [])) expect(v.value).toMatch(/^$|^=\{\{ \$json\.\w+ \}\}$/);
+    }
+    const { code } = built.find((p) => p.name === name)!;
+    // In the code, every credential is newCredential('<display name>') with no id: it is bound by id when filled in.
+    const creds = [...code.matchAll(/newCredential\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(creds.length).toBeGreaterThan(0);
+    for (const c of creds) expect(c).toMatch(/^'[^',]+'$/);
+  });
+});
+
+describe('many-logins-code-export', () => {
+  const w = flowOf('many-logins-code-export');
+  const run = byName(w, 'Run steps');
+
+  it('loops over the logins: Get accounts (the person\'s, off until picked) gives one item each, and Run steps runs every item', () => {
+    expect(targets(w, 'Get active steps')).toEqual(['Get accounts']);
+    expect(targets(w, 'Get accounts')).toEqual(['Run steps']);
+    expect(byName(w, 'Get accounts')).toMatchObject({ disabled: true, parameters: { resource: 'row', operation: 'get', returnAll: true, dataTableId: { value: '' } } });
+    expect(run.executeOnce).toBeUndefined();
+    // Every login runs the one approved row, read by node name, not from the login's item.
+    expect(run.parameters.steps).toBe("={{ $('Get active steps').first().json.steps ?? '' }}");
+  });
+
+  it('takes the code from the One-Time Code Workflow and makes exports optional through Options → Variables', () => {
+    expect(options(run).codeWorkflowId).toMatchObject({ __rl: true, value: '' });
+    expect(options(run).variables).toEqual({ values: [{ name: 'exportSales', value: '={{ $json.exportSales }}' }] });
+  });
+
+  it('writes each file to /home/node/.n8n-files, named after its login, and saves no execution data', () => {
+    expect(targets(w, 'Run steps', 0)).toEqual(['Log run', 'One item per file']);
+    expect(byName(w, 'One item per file')).toMatchObject({ type: 'n8n-nodes-base.splitOut', parameters: { fieldToSplitOut: 'files', include: 'selectedOtherFields', fieldsToInclude: 'account', options: { includeBinary: true } } });
+    expect(targets(w, 'One item per file')).toEqual(['Write the export']);
+    const write = byName(w, 'Write the export');
+    expect(write).toMatchObject({ type: 'n8n-nodes-base.readWriteFile', parameters: { operation: 'write', dataPropertyName: '={{ $json.files.binaryProperty }}' } });
+    expect(write.parameters.fileName).toMatch(/^=\/home\/node\/\.n8n-files\/\{\{/);
+    expect(w.settings).toMatchObject({ saveDataErrorExecution: 'none', saveDataSuccessExecution: 'none', saveManualExecutions: false });
+  });
+});
+
+describe('desktop-bot and bot-with-repair', () => {
+  it('desktop-bot runs on the RPA Desktop Runner, with no browser credential', () => {
+    const run = byName(flowOf('desktop-bot'), 'Run steps');
+    expect(run.parameters).toMatchObject({ runsOn: 'desktop', aiRepair: false });
+    expect(built.find((p) => p.name === 'desktop-bot')!.code).toMatch(/rpaDesktopRunnerApi: newCredential\('RPA Desktop Runner'\)/);
+    expect(built.find((p) => p.name === 'desktop-bot')!.code).not.toMatch(/playwrightBrowserApi|playwrightSiteLoginApi/);
+  });
+
+  it('bot-with-repair: a chat model on Run steps, AI Repair off while a repaired version waits, repairs to RPA: 3 Approve steps without waiting', () => {
+    const w = flowOf('bot-with-repair');
+    expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
+    expect(byName(w, 'Run steps').parameters.aiRepair).toBe("={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}");
+    expect(byName(w, 'Get pending').parameters).toMatchObject({ filters: { conditions: [{ keyName: 'name', keyValue: BOT }, { keyName: 'status', keyValue: 'pending' }] } });
+    expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
+    expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: 3 Approve steps' }, options: { waitForSubWorkflow: false } });
+    // n8n gives Run steps three outputs here: Data, Repaired Steps and error.
+    expect(Object.keys(w.connections['Run steps'].main)).toHaveLength(3);
+  });
+});
+
+describe('npx n8n-nodes-rpa workflow new', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rpa-workflow-new-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const FORBIDDEN_FILL = /requireSignedSteps|allowUnsignedWrites|allowPrivateNetwork|deliverUnconfirmed|breakerResetKey|repairResetKey|showModelScreenshots|approver|approval|signature|approvedBy|^steps$|password|totpSecret|token/i;
+
+  it('prints SDK code by default, with the bot\'s name and what is left to fill, each fill a node and field of the pattern', () => {
+    for (const p of PATTERNS) {
+      const r = workflowNew(['--pattern', p.name, '--bot', BOT]);
+      expect(r.env).toMatchObject({ ok: true, command: 'workflow new', data: { pattern: p.name, bot: BOT, format: 'code' } });
+      const data = (r.env as { data: { code: string; fill: { node: string; field: string; why: string; decidedBy: string }[] } }).data;
+      expect(data.code).toBe(codeFor(p, BOT));
+      expect(data.code).toContain(`const BOT = '${BOT}';`);
+      expect(data.code).not.toContain(BOT_TOKEN);
+      expect(r.text).toBe(data.code.replace(/\n$/, ''));
+      const w = flowOf(p.name);
+      expect(data.fill.length).toBeGreaterThan(2);
+      for (const f of data.fill) {
+        const n = byName(w, f.node);
+        expect(['agent', 'person']).toContain(f.decidedBy);
+        expect(f.why.length).toBeGreaterThan(20);
+        expect(f.field, `${p.name}: ${f.node} ${f.field}`).not.toMatch(FORBIDDEN_FILL);
+        if (f.field.startsWith('credentials.')) {
+          expect(n.type === RPA || n.type.includes('lmChat'), f.node).toBe(true);
+          expect(f.why).toMatch(/by its id/);
+        } else {
+          // A field the pattern sets, or an RPA option it leaves for the agent to add (desktop variables).
+          const at = f.field.split('.').reduce<unknown>((v, k) => (v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined), n.parameters);
+          if (at === undefined) expect(n.type === RPA && f.field.startsWith('options.') && OPTION_NAMES.has(f.field.slice('options.'.length)), `${p.name}: ${f.node} ${f.field}`).toBe(true);
+        }
+        // The sticky a person reads names every node to fill.
+        expect(String(byName(w, 'Fill in').parameters.content)).toContain(`**${f.node}`);
+      }
+      // Every credential in the code is listed to bind.
+      for (const m of p.code.matchAll(/(\w+): newCredential\(/g)) expect(data.fill.map((f) => f.field)).toContain(`credentials.${m[1]}`);
+    }
+  });
+
+  it('--format json gives the workflow, as n8n imports it', () => {
+    const r = workflowNew(['--pattern', 'desktop-bot', '--bot', BOT, '--format', 'json', '--json']);
+    expect(r.env.ok).toBe(true);
+    expect((r.env as { data: { workflow: unknown } }).data.workflow).toEqual(flowOf('desktop-bot'));
+    expect(JSON.parse(r.text!)).toEqual(flowOf('desktop-bot'));
+  });
+
+  it('--out writes a new file, never over one', () => {
+    const out = join(dir, 'bot.workflow.js');
+    const r = workflowNew(['--pattern', 'one-bot-schedule', '--bot', BOT, '--out', out]);
+    expect(r.env).toMatchObject({ ok: true, data: { written: true } });
+    expect(r.env).not.toHaveProperty('data.code');
+    expect(readFileSync(out, 'utf8')).toBe(codeFor(PATTERNS.find((p) => p.name === 'one-bot-schedule')!, BOT));
+    expect(r.text).toMatch(/Fill in:\n {2}On a schedule, rule: /);
+    const again = workflowNew(['--pattern', 'one-bot-schedule', '--bot', BOT, '--out', out]);
+    expect(again.env).toMatchObject({ ok: false, error: { code: 'FILE_EXISTS', decidedBy: 'agent' } });
+    const json = join(dir, 'bot.workflow.json');
+    expect(workflowNew(['--pattern', 'one-bot-schedule', '--bot', BOT, '--format', 'json', '--out', json]).env.ok).toBe(true);
+    expect(JSON.parse(readFileSync(json, 'utf8'))).toEqual(flowOf('one-bot-schedule'));
+    const missing = workflowNew(['--pattern', 'one-bot-schedule', '--bot', BOT, '--out', join(dir, 'no-such-folder', 'x.js')]);
+    expect(missing.env).toMatchObject({ ok: false, error: { code: 'FILE_NOT_WRITTEN' } });
+    expect(existsSync(join(dir, 'no-such-folder'))).toBe(false);
+  });
+
+  it('refuses a bot name that could end a string or start an expression, an unknown pattern or format, and never echoes them', () => {
+    for (const bot of ["x'; evil()", '={{ 1 }}', 'a{{b}}', ' lead', 'trail ', '', 'x'.repeat(96), 'line\nbreak', 'name$', 'a/b']) {
+      expect(BOT_NAME.test(bot), bot).toBe(false);
+      const r = workflowNew(['--pattern', 'one-bot-schedule', '--bot', bot]);
+      expect(r.env).toMatchObject({ ok: false, command: 'workflow new', error: { code: 'USAGE' } });
+      if (bot) expect(JSON.stringify(r)).not.toContain(bot);
+    }
+    for (const bot of ['a', 'line-item-export', 'Sales report 2', 'x.y_z', 'x'.repeat(95)]) expect(BOT_NAME.test(bot), bot).toBe(true);
+    for (const argv of [['--bot', BOT], ['--pattern', 'sk-typed-secret-0123', '--bot', BOT], ['--pattern', 'desktop-bot', '--bot', BOT, '--format', 'yaml'], ['--pattern', 'desktop-bot'], ['extra', '--pattern', 'desktop-bot', '--bot', BOT], ['--token', 'x']]) {
+      const r = workflowNew(argv);
+      expect(r.env).toMatchObject({ ok: false, error: { code: 'USAGE', decidedBy: 'agent' } });
+      expect(JSON.stringify(r)).not.toContain('sk-typed-secret-0123');
+    }
+    expect(workflowNew(['--help']).text).toBe(WORKFLOW_NEW_USAGE);
+  });
+
+  it('exit codes: 0 ok, 1 usage, 2 a file it may not write (and site-login sheet\'s)', async () => {
+    const { runCli } = await import('../setup/cli.mjs');
+    const write = process.stdout.write.bind(process.stdout);
+    const ewrite = process.stderr.write.bind(process.stderr);
+    let out = '';
+    process.stdout.write = ((c: string) => ((out += c), true)) as typeof process.stdout.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(await runCli(['workflow', 'new', '--pattern', 'one-bot-schedule', '--bot', BOT, '--json'])).toBe(EXIT.ok);
+      expect(JSON.parse(out)).toMatchObject({ ok: true, command: 'workflow new' });
+      expect(await runCli(['workflow', 'new', '--json'])).toBe(EXIT.usage);
+      expect(await runCli(['workflow', 'old'])).toBe(EXIT.usage);
+      const taken = join(dir, 'taken.js');
+      writeFileSync(taken, 'x');
+      expect(await runCli(['workflow', 'new', '--pattern', 'one-bot-schedule', '--bot', BOT, '--out', taken])).toBe(EXIT.problems);
+      expect(readFileSync(taken, 'utf8')).toBe('x');
+      // A `setup` after workflow is its argument, not the setup command.
+      expect(await runCli(['workflow', 'new', '--bot', 'setup'])).toBe(EXIT.usage);
+      expect(await runCli(['site-login', 'sheet', 'setup'])).toBe(EXIT.usage);
+      expect(await runCli(['site-login', 'sheet', '--json'])).toBe(EXIT.ok);
+      expect(await runCli(['site-login', 'list'])).toBe(EXIT.usage);
+    } finally {
+      process.stdout.write = write;
+      process.stderr.write = ewrite;
+    }
+  });
+});

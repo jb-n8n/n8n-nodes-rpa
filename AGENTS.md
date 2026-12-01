@@ -89,7 +89,9 @@ settings as they are and says what to set in n8n by hand.
    `policy_violation` at its first run. Then `n8n-nodes-rpa setup --site-login "<its name>"` picks it on the
    import form; for another site, `n8n-nodes-rpa setup --new-workflow --site-login "<its name>"` gives that one an
    import form of its own. Tell the person what belongs in each list from what you learned of the site; the person
-   types the secrets. `n8n-nodes-rpa site-login sheet` (coming) will print every field and the value to fill.
+   types the secrets. `n8n-nodes-rpa site-login sheet --json` lists every field by the name n8n shows, with what to
+   fill in, for you to hand to the person; `--from <file>` with a try's answer adds the pages, sites and forms the try
+   found the Site Login needs. It never holds a secret: the person types those.
 4. **Approval by email, and its mail account** (only when a second person should approve). By default the person
    approves on the import form's review page. For approval by email, the person imports **RPA: 3 Approve steps**,
    follows its **Set once** note (an SMTP credential on its email nodes, the RPA Step Signing and RPA Site Login
@@ -279,9 +281,13 @@ only (`includeData` false) it exits 2 with the call to make. n8n keeps no data o
 read the run log, `playwright_runs`, with `get_data_table_rows`, and give `explain` those rows. It decides with the
 error catalogue the package ships as `dist/error-catalogue.json`; [Errors](docs/reference/errors.md) explains each code.
 
-## Workflow patterns (coming)
+## Workflow patterns
 
-`n8n-nodes-rpa workflow new` (coming) will write ready-to-fill workflows as Workflow SDK code for
-`create_workflow_from_code`: one bot on a schedule; many logins with a one-time code, exports and a run log; a desktop
-bot; a bot that repairs itself with AI. Today, start from the workflow the import form hands over, or from a template
-in `templates/` ([Templates](docs/reference/templates.md)).
+`n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` writes a ready-to-fill workflow that runs an approved
+bot, as Workflow SDK code for `create_workflow_from_code` (`--format json` gives the JSON for n8n's Import from File).
+The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-export` (many logins in turn, with a
+one-time code, optional exports, each file written to disk and a run log), `desktop-bot` (a Windows desktop bot) and
+`bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: 3 Approve steps** for a person).
+`--bot` is the name the steps were imported under. Every pattern runs only the approved row, signs nothing and holds
+no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
+id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.

@@ -1,0 +1,871 @@
+/**
+ * RPA Node Types
+ *
+ * Robotic process automation for n8n: screenshots, page text, PDFs, tables, forms and downloads, plus signed step lists that repair themselves with AI. Self-hosted only.
+ */
+
+
+export interface PlaywrightV2Params {
+  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps';
+/**
+ * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
+ * @hint Choosing A browser or A Windows desktop app removes a credential whose slot it hides
+ * @displayOptions.show { operation: ["runSteps", "importSteps"] }
+ * @default browserAndDesktop
+ */
+    runsOn?: 'browserAndDesktop' | 'browser' | 'desktop';
+/**
+ * The page to open (http or https)
+ * @hint Only this site is visited. Other sites are blocked. Add more under Options → Also Allow These Sites.
+ * @displayOptions.show { operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download"] }
+ * @required when the displayOptions conditions above match
+ */
+    url?: string | Expression<string>;
+/**
+ * What to capture as a PNG
+ * @displayOptions.show { operation: ["screenshot"] }
+ * @default fullPage
+ */
+    capture?: 'fullPage' | 'viewport' | 'element' | Expression<string>;
+/**
+ * The element to capture. It must match exactly one element.
+ * @displayOptions.show { operation: ["screenshot"], capture: ["element"] }
+ * @default {}
+ */
+    element?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+/**
+ * What to return. Text and HTML stop at 5 MB; a longer page comes back cut, with truncated: true.
+ * @displayOptions.show { operation: ["getPage"] }
+ * @default text
+ */
+    pageContent?: 'text' | 'html' | 'titleUrl' | Expression<string>;
+/**
+ * Paper size of the PDF. Saving as PDF needs headless Chromium.
+ * @displayOptions.show { operation: ["pdf"] }
+ * @default A4
+ */
+    paper?: 'A4' | 'Letter' | Expression<string>;
+/**
+ * What the data looks like on the page
+ * @displayOptions.show { operation: ["extract"] }
+ * @default table
+ */
+    shape?: 'table' | 'list';
+/**
+ * The table to read. It must match exactly one table element. Headers come from the header row, else the first row.
+ * @displayOptions.show { operation: ["extract"], shape: ["table"] }
+ * @default {}
+ */
+    table?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+/**
+ * Matches every item in the list. Each match becomes one row.
+ * @displayOptions.show { operation: ["extract"], shape: ["list"] }
+ * @default {}
+ */
+    item?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+/**
+ * The values to read from each item. Leave empty to get each item's text in a field named text.
+ * @displayOptions.show { operation: ["extract"], shape: ["list"] }
+ * @default {}
+ */
+    fields?: {
+        /** Field
+     */
+    field?: Array<{
+      /** The key of this value in each row
+       */
+      name?: string | Expression<string>;
+      /** Where to find this value inside each item
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+      /** What to read from the element. Links and image sources come back as absolute URLs.
+       * @default text
+       */
+      attribute?: 'text' | 'href' | 'src' | 'title' | 'alt' | 'aria-label' | Expression<string>;
+    }>;
+  };
+/**
+ * Text fields to fill in, in order (use Run Steps for selects and checkboxes). Each locator must match exactly one field.
+ * @builderHint Submits a form on the URL's site. Posts to other sites are blocked. Do not type passwords here.
+ * @displayOptions.show { operation: ["fillForm"] }
+ * @default {}
+ */
+    formFields?: {
+        /** Field
+     */
+    field?: Array<{
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+      /** What to type into the field, at most 10,000 characters. It is passed to the page as a value, never written into the steps. The debug trace records typed values.
+       */
+      value?: string | Expression<string>;
+    }>;
+  };
+/**
+ * The button that submits the form. Up to 3 posts to the URL's site (or Also Allow These Sites) are allowed while it is clicked.
+ * @displayOptions.show { operation: ["fillForm"] }
+ * @default {}
+ */
+    submitButton?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+/**
+ * The link or button that starts the download. Clicking it must start a GET download; a download that needs a form post is a Run Steps job.
+ * @displayOptions.show { operation: ["download"] }
+ * @default {}
+ */
+    downloadTrigger?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+/**
+ * A step document { name?, version?, startUrl?, steps: [...] } or a bare array of steps, as JSON text or an object. Map it from an item with an expression, for example {{ $json.steps }}. Empty means a first run, which needs AI Repair.
+ * @hint Verbs and JSON shape: docs/reference/steps.md in the repository
+ * @displayOptions.show { operation: ["runSteps"] }
+ */
+    steps?: IDataObject | string | Expression<string>;
+/**
+ * Browser steps only: where the run starts when the steps do not say, and the site it may visit. Required without a Site Login; with one, it must be one of the credential's Sites the Browser May Open.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { runsOn: ["desktop"] }
+ */
+    startUrl?: string | Expression<string>;
+/**
+ * Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.
+ * @builderHint Keep it on. Unsigned steps run as written. Only turn this off for steps you typed here.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @default true
+ */
+    requireSignedSteps?: boolean;
+/**
+ * The signature Sign Steps recorded, for example {{ $json.signature }}. A non-empty signature is always checked, even with Require Signed Steps off.
+ * @displayOptions.show { operation: ["runSteps"] }
+ */
+    signature?: string | Expression<string>;
+/**
+ * Who approved the steps, as Sign Steps recorded it, for example {{ $json.approvedBy }}
+ * @displayOptions.show { operation: ["runSteps"] }
+ */
+    approvedBy?: string | Expression<string>;
+/**
+ * Whether a connected chat model repairs the run when the page no longer matches the steps. Repaired steps come out on the Repaired Steps output and never run until Sign Steps signs them.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @default false
+ */
+    aiRepair?: boolean | Expression<boolean>;
+/**
+ * What the data is, in plain words. The chat model uses it when it repairs the steps or builds the first version.
+ * @displayOptions.show { operation: ["runSteps"], aiRepair: [true] }
+ */
+    goal?: string | Expression<string>;
+/**
+ * Used when AI repair builds the first version of steps that download a file. Steps that already exist carry their own checks on the download step (check).
+ * @displayOptions.show { operation: ["runSteps"], aiRepair: [true] }
+ * @displayOptions.hide { runsOn: ["desktop"] }
+ * @default {}
+ */
+    expectedFile?: {
+        /** Expected File
+     */
+    file?: {
+      /** The kinds of file the download may be. Empty means the default list.
+       * @default []
+       */
+      fileType?: Array<'csv' | 'xlsx' | 'pdf' | 'text' | 'json' | 'zip'>;
+      /** A regular expression the downloaded file name must match
+       */
+      namePattern?: string | Expression<string>;
+      /** The smallest the file may be. 0 means no minimum.
+       * @default 0
+       */
+      minBytes?: number | Expression<number>;
+      /** Comma-separated column headings the file must have (CSV and Excel)
+       */
+      requiredColumns?: string | Expression<string>;
+      /** The fewest data rows the file may have. 0 means no minimum.
+       * @default 0
+       */
+      minRows?: number | Expression<number>;
+    };
+  };
+/**
+ * Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.
+ * @hint Off records a rejection
+ * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed.
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default false
+ */
+    approved?: boolean | Expression<boolean>;
+/**
+ * Where the approver comes from. Either way, the approver must be on the Approver Allowlist.
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default approvedBy
+ */
+    approverFrom?: 'approvedBy' | 'formSignIn' | Expression<string>;
+/**
+ * With Approver set to who signed in to n8n: the name of the form page where the approver decides. The email of the n8n user who submitted that page is recorded as the approver. Must be set directly, not with an expression.
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default Review and approve
+ */
+    approvalFormPage?: string;
+/**
+ * Who decided: an address on the Approver Allowlist. Leave it empty when the allowlist holds one address: that address is recorded. With more than one, it is required. Not used when Approver is who signed in to n8n.
+ * @displayOptions.show { operation: ["signSteps"] }
+ */
+    approverId?: string | Expression<string>;
+/**
+ * Comma-separated approvers who may approve or reject repaired steps. Must be set directly, not with an expression.
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @required when the displayOptions conditions above match
+ */
+    approverAllowlist?: string;
+/**
+ * Desktop steps only: the numbers of the steps that save, post or submit, as the approver declared them (the change list numbers every step; the safety flags list the candidates). Listed steps are signed as writes, so the desktop runner lets them act on the write controls and gated keys of its policy. The runner refuses a write only on those: leaving a step unlisted does not stop it from saving unless its control is in the runner policy. Map it from the approval answer. Browser steps refuse a value here.
+ * @hint Desktop steps only. Leave empty when no step saves, posts or submits.
+ * @displayOptions.show { operation: ["signSteps"] }
+ */
+    writeSteps?: string | Expression<string>;
+/**
+ * Browser steps only: the groups of steps the approver made optional, one per line as first-last variable. Steps 9 to 14 then run only when the run variable exportSales is true (Run Steps → Options → Variables, true or false). Signed with the steps. Map it from the approval answer.
+ * @hint Browser steps only. Leave empty when every step always runs.
+ * @displayOptions.show { operation: ["signSteps"] }
+ */
+    optionalGroups?: string | Expression<string>;
+/**
+ * Browser steps only: the requests the approver allowed, one per line as step METHOD host/path. Each may be sent only while its step runs, exactly as written, at most 3 times a run of the step. Signed with the steps. With a Site Login, it must also be in its Forms It May Submit unless the Site Login's Approvers May Allow Requests is on. Map it from the approval answer.
+ * @hint Browser steps only. Leave empty to allow none.
+ * @displayOptions.show { operation: ["signSteps"] }
+ */
+    allowedRequests?: string | Expression<string>;
+/**
+ * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: 5 Import a bot does this before its review page.
+ * @hint On signs and records nothing
+ * @displayOptions.show { operation: ["signSteps"] }
+ * @default false
+ */
+    checkOnly?: boolean | Expression<boolean>;
+/**
+ * What the file holds
+ * @builderHint Imported steps make no form submissions or writes; Requests That Only Read still pass. Each step list runs once and is replayed in a fresh browser, so allow about twice Options → Max Seconds per step list. On sites with an authenticator code, the import needs either the TOTP Secret in the Site Login or Options → One-Time Code Workflow, and Max Seconds must leave room for up to a 30 s wait. What passes comes out on Repaired Steps for approval and Sign Steps. Desktop steps (from a UiPath project, a step document or an RPA recording) are not replayed: they go to approval as written.
+ * @displayOptions.show { operation: ["importSteps"] }
+ * @default chrome
+ */
+    source?: 'auto' | 'chrome' | 'playwright' | 'uipath' | 'steps' | 'recording' | Expression<string>;
+/**
+ * Where the recording, code or step document comes from
+ * @displayOptions.show { operation: ["importSteps"] }
+ * @displayOptions.hide { source: ["uipath", "recording"] }
+ * @default binary
+ */
+    inputFrom?: 'binary' | 'text' | Expression<string>;
+/**
+ * The binary field of the input item that holds the file
+ * @hint The name of the input binary field containing the file. At most 20 MiB.
+ * @displayOptions.show { operation: ["importSteps"] }
+ * @displayOptions.hide { inputFrom: ["text"] }
+ * @default data
+ */
+    binaryPropertyName?: string | Expression<string>;
+/**
+ * The recording, code or step document as text: Chrome Recorder JSON, JavaScript or TypeScript code, or a step document as JSON
+ * @displayOptions.show { operation: ["importSteps"], inputFrom: ["text"] }
+ * @displayOptions.hide { source: ["uipath", "recording"] }
+ */
+    sourceText?: string | Expression<string>;
+/**
+ * Names the imported steps. A UiPath project gives one step list per sequence, named &lt;name&gt;-1, &lt;name&gt;-2 and so on. Every other source gives one step list, named &lt;name&gt;.
+ * @displayOptions.show { operation: ["importSteps"] }
+ * @required when the displayOptions conditions above match
+ */
+    stepsName?: string | Expression<string>;
+/**
+ * A regular expression that matches the ID every record has, such as INV-\d{4} for INV-0417. Required when the imported steps read rows: the replay checks the rows by it. Leave empty for steps that download a file.
+ * @hint Not sure? Paste one real ID into regex101.com and describe its shape: digits \d, letters [A-Z], repeats {4}.
+ * @displayOptions.show { operation: ["importSteps"] }
+ * @displayOptions.hide { source: ["recording"] }
+ */
+    idPattern?: string | Expression<string>;
+/**
+ * Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.
+ * @displayOptions.show { operation: ["runSteps", "importSteps"] }
+ * @displayOptions.hide { runsOn: ["desktop"] }
+ * @default false
+ */
+    shareAcrossWorkers?: boolean;
+/**
+ * Options
+ * @displayOptions.show { operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps", "signSteps"] }
+ * @default {}
+ */
+    options?: {
+    /** When the page counts as opened
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download"] }
+     * @default load
+     */
+    waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | Expression<string>;
+    /** An element to wait for (visible) before acting
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download"] }
+     * @default {}
+     */
+    waitFor?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+    /** Name of the binary field that receives the PNG
+     * @displayOptions.show { /operation: ["screenshot"] }
+     * @default screenshot
+     */
+    screenshotProperty?: string | Expression<string>;
+    /** Whether to print background colours and images
+     * @displayOptions.show { /operation: ["pdf"] }
+     * @default false
+     */
+    printBackground?: boolean | Expression<boolean>;
+    /** Name of the binary field that receives the PDF
+     * @displayOptions.show { /operation: ["pdf"] }
+     * @default pdf
+     */
+    pdfProperty?: string | Expression<string>;
+    /** How the rows come out of the node
+     * @displayOptions.show { /operation: ["extract"] }
+     * @default rowPerItem
+     */
+    outputMode?: 'rowPerItem' | 'allInOne' | Expression<string>;
+    /** The link or button that opens the next page of results. Leave empty to read the first page only.
+     * @displayOptions.show { /operation: ["extract"] }
+     * @default {}
+     */
+    nextPage?: {
+        /** Locator
+     */
+    locator?: {
+      /** How to find the element. It must match exactly one element.
+       * @default text
+       */
+      findBy?: 'text' | 'label' | 'role' | 'testId' | 'css' | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["text"] }
+       */
+      text?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["label"] }
+       */
+      label?: string | Expression<string>;
+      /** Role
+       * @displayOptions.show { findBy: ["role"] }
+       * @default button
+       */
+      role?: 'button' | 'link' | 'textbox' | 'checkbox' | 'radio' | 'combobox' | 'heading' | 'row' | 'cell' | 'tab' | 'menuitem' | Expression<string>;
+      /** The accessible name, such as the button text
+       * @displayOptions.show { findBy: ["role"] }
+       */
+      roleName?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["testId"] }
+       */
+      testId?: string | Expression<string>;
+      /** Value
+       * @displayOptions.show { findBy: ["css"] }
+       */
+      css?: string | Expression<string>;
+      /** Whether the whole text must match exactly (case-sensitive), instead of part of it ignoring case
+       * @displayOptions.show { findBy: ["text", "label", "role"] }
+       * @default false
+       */
+      exact?: boolean | Expression<boolean>;
+    };
+  };
+    /** The most pages to read when Next Page is set. If a next page is still there after this many, the run fails as incomplete.
+     * @displayOptions.show { /operation: ["extract"] }
+     * @default 10
+     */
+    maxPages?: number | Expression<number>;
+    /** The file types the download may be, checked by the file contents. Files are never unpacked: a ZIP stays one file.
+     * @displayOptions.show { /operation: ["download"] }
+     * @default ["text/csv","text/plain","application/pdf","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
+     */
+    allowedFileTypes?: Array<'text/csv' | 'text/plain' | 'application/pdf' | 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' | 'application/json' | 'application/zip' | 'image/png' | 'image/jpeg' | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'>;
+    /** In MB (1 MB = 1,048,576 bytes), at most 200. A larger file fails the run as incomplete.
+     * @displayOptions.show { /operation: ["download"] }
+     * @default 50
+     */
+    maxFileSizeMb?: number | Expression<number>;
+    /** Name of the binary field that receives the downloaded file
+     * @displayOptions.show { /operation: ["download"] }
+     * @default file
+     */
+    fileProperty?: string | Expression<string>;
+    /** How long each step may wait for its page or element
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @default 30
+     */
+    timeout?: number | Expression<number>;
+    /** One deadline for the whole run, AI repair and proof included
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @default 180
+     */
+    maxSeconds?: number | Expression<number>;
+    /** Browser window size in pixels
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @default {"size":{"width":1280,"height":800}}
+     */
+    viewport?: {
+        /** Size
+     */
+    size?: {
+      /** Width
+       * @default 1280
+       */
+      width?: number | Expression<number>;
+      /** Height
+       * @default 800
+       */
+      height?: number | Expression<number>;
+    };
+  };
+    /** Extra sites the browser may open or load files from, separated by commas. Exact hosts only, no wildcards. Leave empty when a Site Login is attached: the credential sets the allowed sites.
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     */
+    allowedHosts?: string | Expression<string>;
+    /** Whether the allowed sites may be on a private network address, such as 10.x, 192.168.x or localhost. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @default false
+     */
+    allowPrivateNetwork?: boolean;
+    /** Optional. A regular expression that matches the ID every record has, such as INV-\d{4} for INV-0417. When set, the node keeps only rows whose ID matches, and removes duplicates by ID. To check the count against a total the page states, set Stated Total Pattern. Leave empty to return everything found. Required for AI repair.
+     * @hint Not sure? Paste one real ID into regex101.com and describe its shape: digits \d, letters [A-Z], repeats {4}.
+     * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     */
+    idPattern?: string | Expression<string>;
+    /** A regular expression whose first group is the total the page states, such as (\d+) results. The row count must equal it; confirmed is true only then.
+     * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     */
+    totalPattern?: string | Expression<string>;
+    /** Comma-separated row fields that must not be empty. A row missing one fails the run.
+     * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     * @displayOptions.hide { /shape: ["table"] }
+     */
+    requiredFields?: string | Expression<string>;
+    /** Lets a run with no rows succeed, but only when the page shows text matching this (case-insensitive). Leave empty to treat zero rows as a failure.
+     * @displayOptions.show { /operation: ["extract", "runSteps"] }
+     */
+    emptyPattern?: string | Expression<string>;
+    /** Values for {{var.name}} in the steps. In Run Steps, a password or another secret goes in an RPA Secret Variables credential instead: a value here is masked only where a secret fill or a desktop step types it.
+     * @hint Not n8n expressions; {{var.name}} is replaced inside steps.
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
+     * @default {}
+     */
+    variables?: {
+        /** Variable
+     */
+    values?: Array<{
+      /** Name
+       */
+      name?: string | Expression<string>;
+      /** Value
+       */
+      value?: string | Expression<string>;
+    }>;
+  };
+    /** Names the step list. Required for a first run (empty steps with AI Repair on). With signed steps, it must equal the signed name.
+     * @displayOptions.show { /operation: ["runSteps"] }
+     */
+    name?: string | Expression<string>;
+    /** With signed steps, the signed version must equal this whole number. Map it from the newest active row, so an edited version column fails.
+     * @displayOptions.show { /operation: ["runSteps"] }
+     */
+    expectedVersion?: string | Expression<string>;
+    /** Whether unsigned steps may sign in, submit a form or download through a form. With this on, whoever can set the steps drives the Site Login and, on a login page that copies typed values into the page, can read its password out through step outcomes. Turn it on only when everyone who can set the steps is trusted with that credential. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["runSteps"] }
+     * @default false
+     */
+    allowUnsignedWrites?: boolean;
+    /** Whether rows read during AI repair go to Data even when the proof in a fresh browser did not pass. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     * @default false
+     */
+    deliverUnconfirmed?: boolean;
+    /** Most browser actions the chat model may take while repairing
+     * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     * @default 40
+     */
+    maxActions?: number | Expression<number>;
+    /** Most chat model tokens one run may use
+     * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     * @default 200000
+     */
+    maxTokens?: number | Expression<number>;
+    /** Whether AI repair of desktop steps also shows the chat model screenshots of the app's windows, with a number on each control. Before a screenshot leaves the runner, black boxes cover password fields, the fields the run typed into and every control showing a value the run masks. Off, the model reads the text view of the controls only. Browser steps never send screenshots. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     * @displayOptions.hide { /runsOn: ["browser"] }
+     * @default true
+     */
+    showModelScreenshots?: boolean;
+    /** A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself. Type it, not an expression.
+     * @displayOptions.show { /operation: ["runSteps"], /aiRepair: [true] }
+     */
+    repairResetKey?: string;
+    /** The workflow that returns the sign-in's one-time code when the sign-in takes it from a workflow ("source": "workflow"). It starts with an Execute Workflow Trigger, gets requestedAt and returns one item whose code field holds 6 to 10 digits; publish it first. In Import Steps, a recorded sign-in then takes its code from it (a step document sets "source" itself); give Run Steps the same workflow. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
+     */
+    codeWorkflowId?: { __rl: true; mode: 'list' | 'id'; value: string | number; cachedResultName?: string; cachedResultUrl?: string };
+    /** How long the sign-in waits for the One-Time Code Workflow. Max Seconds still bounds the whole run.
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
+     * @default 120
+     */
+    codeTimeout?: number | Expression<number>;
+    /** The version the imported steps get. 1 for a new bot. To change an approved bot, give one more than the highest version any row of its name has in the steps table (active, rejected or superseded), so the new steps are a new version under the same name and no two rows share a name and version: the import form does this. A version in a step document is never used.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     * @default 1
+     */
+    version?: number | Expression<number>;
+    /** Whether to only try a browser step document, for coding agents (the workflow RPA: 7 Agent entry): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked, Allow Private Network and AI Repair off, and nothing goes to Repaired Steps or to approval. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     * @default false
+     */
+    tryOnly?: boolean;
+    /** With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. Must be set directly, not with an expression.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     * @default 10
+     */
+    signInsPerHour?: number;
+    /** Whether this workflow approves the imported steps before it hands the workflow file over, as the import form does. When on, the notes in the workflow file do not ask to import and approve the steps.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     * @default false
+     */
+    approvedBeforeHandOver?: boolean | Expression<boolean>;
+    /** The name of the workflow whose form imports and approves these steps. The notes in the workflow file send the reader there to change the steps or sign them again. Empty: RPA: 5 Import a bot. The import form sets it.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     */
+    importFormName?: string | Expression<string>;
+    /** The address of that form (http or https), shown beside its name in the workflow file's notes. Empty: no address. The import form sets it.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     */
+    importFormAddress?: string | Expression<string>;
+    /** Whether the workflow file reads the accounts of a bot that signs in to one Site Login with many accounts: a Get accounts node (a Data Table read, off until you pick the table) before each browser Run Steps, and a password change's new password from each account's item. A Site Login's own import form sets it.
+     * @displayOptions.show { /operation: ["importSteps"] }
+     * @default false
+     */
+    handOverAccounts?: boolean | Expression<boolean>;
+    /** With a Site Login, a failed login stops further logins until its username, password or TOTP Secret is changed, which gets one try. If the login was right, or the account is unlocked now, change this value (for example to today's date) to allow the next login. Type it, not an expression: a login that fails stays blocked for the rest of the execution.
+     * @displayOptions.show { /operation: ["runSteps", "importSteps"] }
+     */
+    breakerResetKey?: string;
+    /** When to attach a scrubbed browser trace as binary "trace"
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps"] }
+     * @default onFailure
+     */
+    saveTrace?: 'onFailure' | 'always' | 'never' | Expression<string>;
+    /** More input items than this fail the execution before any run
+     * @displayOptions.show { /operation: ["screenshot", "getPage", "pdf", "extract", "fillForm", "download", "runSteps", "importSteps", "signSteps"] }
+     * @default 100
+     */
+    maxItems?: number | Expression<number>;
+  };
+}
+
+export interface PlaywrightV2Credentials {
+  playwrightBrowserApi?: CredentialReference;
+  playwrightSiteLoginApi?: CredentialReference;
+  playwrightScriptSigningApi?: CredentialReference;
+  playwrightRedisApi?: CredentialReference;
+  rpaDesktopRunnerApi?: CredentialReference;
+  rpaSecretVariablesApi?: CredentialReference;
+}
+
+export type PlaywrightV2Node = {
+  type: 'playwright';
+  version: 1 | 2;
+  config: NodeConfig<PlaywrightV2Params> & { credentials?: PlaywrightV2Credentials };
+};
+
+export type PlaywrightNode = PlaywrightV2Node;
