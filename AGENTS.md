@@ -316,7 +316,10 @@ Then call `get_workflow_execution` until the execution has finished, and read it
 "data": ... }`, or `{ "ok": false, "command": "<action>", "error": { "code", "message", "fix", "decidedBy" } }`. Do a
 fix that `decidedBy` says is yours; ask the person for the others. Any action may answer `UNKNOWN_ACTION` (agent: the
 action is not one of the six) or `SETTING` (person: a setting or credential of the entry, which the message names).
-A `try` takes from seconds to minutes: a sign-in with a one-time code by email waits for the mail.
+A `try` takes from seconds to minutes: a sign-in with a one-time code by email waits for the mail, and one with an
+authenticator code (the Site Login's **TOTP Secret**) often takes 30 s or more, as it waits for a fresh 30-second code
+when the site refuses one or the current code is about to expire. Keep polling: a try is not stuck before **Try steps →
+Options → Max Seconds** (180 by default), the deadline at which it stops by itself.
 
 Two things n8n 2.45 does here:
 - After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s. After you

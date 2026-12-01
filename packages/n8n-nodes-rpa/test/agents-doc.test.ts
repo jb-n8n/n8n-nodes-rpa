@@ -246,6 +246,12 @@ describe('AGENTS.md: the agent entry', () => {
     }
   });
 
+  it('says how long a try may take, so an agent does not take an authenticator sign-in for a stuck run', () => {
+    const e = oneLine(entry());
+    expect(e).toMatch(/one with an authenticator code \(the Site Login's \*\*TOTP Secret\*\*\) often takes 30 s or more/);
+    expect(e).toMatch(/not stuck before \*\*Try steps → Options → Max Seconds\*\* \(180 by default\)/);
+  });
+
   it('names every error code the entry answers with', () => {
     expect(ENTRY_CODES.length).toBeGreaterThan(10);
     for (const code of ENTRY_CODES) expect(entry(), code).toContain(`\`${code}\``);
