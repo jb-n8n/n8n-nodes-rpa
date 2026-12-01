@@ -170,7 +170,7 @@ export function checkDocument(doc: unknown, opts: { startUrl?: string } = {}): D
   else browserSecretFills(rawSteps, problems);
   if (problems.some((p) => p.level === 'error')) tryable = { upTo: 0, notTried: [] };
 
-  // The document's own problems first, then by step; the order found within a step.
-  const ordered = problems.map((p, i) => ({ p, i })).sort((a, b) => (a.p.step ?? 0) - (b.p.step ?? 0) || a.i - b.i).map(({ p }) => p);
+  // The document's own problems first, then by step; the order found within a step (sort is stable).
+  const ordered = [...problems].sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
   return { problems: ordered, steps: rawSteps.length, surface, tryable };
 }

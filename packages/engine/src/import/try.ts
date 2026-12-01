@@ -10,7 +10,8 @@ import { noWritePolicy } from '../policy/derive.js';
 import { parseScript } from '../steps/parse.js';
 import { shownMessage } from '../steps/urls.js';
 import { tryableUpTo, type NotTried } from '../steps/tryable.js';
-import type { FoundRequest, PortalPolicy, Script, Step } from '../types.js';
+import type { FoundRequest, PortalPolicy, Script, Step, Violation } from '../types.js';
+import type { Masker } from '../secrets/mask.js';
 import { laneMasker } from '../lane/script-lane.js';
 import { tryRun, type TriedFile } from '../lane/draft.js';
 import { scrubTrace } from '../trace/trace.js';
@@ -69,9 +70,11 @@ export interface TryResult {
 export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer } | { ok: false; code: 'policy_violation'; message: string };
 
 const unique = (list: string[]) => [...new Set(list)];
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : '');
+const pageOf = (url: string) => (URL.canParse(url) ? `${new URL(url).host}${new URL(url).pathname}` : '');
 
 /** The run's trace, scrubbed again as a try's (scrubTrace asTry); none when it cannot be read. */
-function tryTrace(raw: Buffer | undefined, opts: { masker: Parameters<typeof scrubTrace>[1]['masker']; policy: PortalPolicy }): Buffer | undefined {
+function tryTrace(raw: Buffer | undefined, opts: { masker: Masker; policy: PortalPolicy }): Buffer | undefined {
   if (!raw) return undefined;
   try {
     return scrubTrace(raw, { ...opts, asTry: true });
@@ -96,20 +99,18 @@ function maskDeep<T>(value: T, mask: (s: string) => string): T {
  * the run was stopped from opening (sites), and the writes the other steps send, found by the run or declared by a
  * submit or a download through a form that the try did not run (forms). Only what the policy does not have already.
  */
-function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], violations: { kind: string; url: string; host?: string; fatal: boolean }[]): SiteLoginNeeds | undefined {
-  const pageOf = (url: string) => (URL.canParse(url) ? `${new URL(url).host}${new URL(url).pathname}` : '');
+function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], violations: Violation[]): SiteLoginNeeds | undefined {
   const listedPage = (page: string) => policy.login.some((l) => `${l.host}${l.path}` === page);
   const signInStep = (n: number) => { const s = script.steps[n - 1]; return s !== undefined && 'signIn' in s; };
   const pages = unique([
     ...found.filter((f) => signInStep(f.step)).map((f) => `${f.host}${f.path}`),
     ...violations.filter((v) => v.kind === 'signin').map((v) => pageOf(v.url)),
   ].filter((p) => p && !listedPage(p)));
-  const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : '');
   // A goto to a site off the list (the policy check refuses it before any browser), and a site the run was stopped from opening.
   const gotos = flattenSteps(script.steps).flatMap((s: Step) => ('goto' in s && !s.goto.includes('{{') ? [hostOf(s.goto)] : []));
   const sites = unique([...gotos, ...violations.filter((v) => v.kind === 'host' && v.fatal).map((v) => v.host ?? hostOf(v.url))])
     .filter((h) => h && !policy.navHosts.includes(h));
-  const start = URL.canParse(script.startUrl ?? '') ? new URL(script.startUrl as string).host : URL.canParse(policy.startUrl) ? new URL(policy.startUrl).host : '';
+  const start = URL.canParse(script.startUrl ?? '') ? hostOf(script.startUrl as string) : hostOf(policy.startUrl);
   const declared = flattenSteps(script.steps).flatMap((s: Step) => {
     const target = 'submit' in s ? s.submit : 'download' in s ? s.download.via : undefined;
     return target ? [{ method: (target.method ?? 'POST').toUpperCase(), host: target.host ?? start, path: target.path }] : [];
@@ -131,6 +132,8 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const { draft: raw, siteLogin, ...rest } = input;
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint });
   const refuse = (message: string): TryOutcome => ({ ok: false, code: 'policy_violation', message: shownMessage(masker.mask(message), masker) });
+  const masked = (result: TryResult): TryResult => maskDeep(result, (t) => masker.mask(t));
+  const withNeeds = (result: TryResult, siteLoginNeeds: SiteLoginNeeds | undefined): TryResult => (siteLoginNeeds ? { ...result, siteLoginNeeds } : result);
   // A private address only for the hosts the person named: none unless the caller says which.
   const policy: PortalPolicy = { ...input.policy, privateHosts: [...(input.policy.privateHosts ?? [])] };
   let script: Script;
@@ -143,14 +146,14 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const total = script.steps.length;
   const empty: TryResult = { ran: 0, upTo, total, trace: [], notTried, foundRequests: [], files: [] };
   const declaredNeeds = siteLogin ? needs(script, policy, [], []) : undefined;
-  if (upTo === 0) return { ok: true, result: { ...empty, ...(declaredNeeds ? { siteLoginNeeds: declaredNeeds } : {}) } };
+  if (upTo === 0) return { ok: true, result: withNeeds(empty, declaredNeeds) };
   const tried: Script = { ...script, steps: script.steps.slice(0, upTo) };
   // The same check an import makes before its run (the run checks it again): a step the policy refuses opens no browser,
   // and the result says why, with what the Site Login would need.
   const checked = validateScript(tried, { policy: { ...noWritePolicy(policy), learnWrites: true }, secrets: input.secrets, mode: 'load' });
   if (!checked.ok) {
     const stopped = { code: 'policy_violation', message: shownMessage(checked.violations.join('; '), masker) };
-    return { ok: true, result: maskDeep({ ...empty, stopped, ...(declaredNeeds ? { siteLoginNeeds: declaredNeeds } : {}) }, (t) => masker.mask(t)) };
+    return { ok: true, result: masked(withNeeds({ ...empty, stopped }, declaredNeeds)) };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
   // A try delivers nothing, its trace included: no download body, no response of a write (the sign-in's included).
@@ -177,5 +180,5 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     ...(siteLoginNeeds ? { siteLoginNeeds } : {}),
     ...(r.ok ? {} : { stopped: { code: r.code, message: r.message } }),
   };
-  return { ok: true, result: maskDeep(result, (t) => masker.mask(t)), ...(traceFile ? { traceFile } : {}) };
+  return { ok: true, result: masked(result), ...(traceFile ? { traceFile } : {}) };
 }

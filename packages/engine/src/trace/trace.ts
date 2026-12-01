@@ -35,6 +35,8 @@ const HEADER_COLON = /[ \t]*:/y;
 const HEADER_VALUE_END = /[\r\n<"']/g;
 /** Cookie, Authorization and hyphenated names with a secret word (X-API-Key, X-Auth-Token). "Author:" or "Session:" in page text is not a header. */
 const secretHeader = (name: string) => RAW_HEADER_NAMES.has(name.toLowerCase()) || (name.includes('-') && SECRET_NAME.test(name));
+/** A JSON key whose value is removed: Cookie, Authorization and the like, or a key with a secret word (SECRET_KEY). */
+const secretKey = (key: string) => RAW_HEADER_NAMES.has(key.toLowerCase()) || SECRET_KEY.test(key);
 /** A name/value pair whose value is removed: a secret header, a secret JSON key or a sensitive URL parameter name. */
 const secretPair = (name: string) => SECRET_NAME.test(name) || SECRET_KEY.test(name) || sensitiveParam(name);
 // JSON keys and pair names are matched up to 200 characters, so a quote-heavy text that holds none is passed over in
@@ -113,28 +115,31 @@ function isDownload(snap: NetworkSnapshot): boolean {
   return /^\s*attachment\b/i.test(header(snap, 'content-disposition')) || DOWNLOAD_TYPE.test(type);
 }
 /**
+ * A write whose answer is dropped: any write but a POST the policy lists as read-only (readPosts), which is a read and
+ * keeps its body as the page it feeds does.
+ */
+function writeAnswerDropped(req: NonNullable<NetworkSnapshot['request']>, policy: PortalPolicy): boolean {
+  return isWrite(req.method) && !(req.url && typeof req.method === 'string' && matchingReadPost(policy, req.url, req.method));
+}
+
+/**
  * A try's trace (asTry): the response bodies it keeps none of, as a try delivers nothing. A download (the run's file
- * rule: names and sizes only), and any write: one the try blocked or learned, and the sign-in's. A POST the policy lists
- * as read-only (readPosts) is a read and keeps its body, as the page it feeds does.
+ * rule: names and sizes only), and any write (writeAnswerDropped): one the try blocked or learned, and the sign-in's.
  */
 function tryDropsResponse(snap: NetworkSnapshot, policy: PortalPolicy): boolean {
   const req = snap.request;
   if (!req) return false;
-  if (isDownload(snap)) return true;
-  if (!isWrite(req.method)) return false;
-  return !(req.url && typeof req.method === 'string' && matchingReadPost(policy, req.url, req.method));
+  return isDownload(snap) || writeAnswerDropped(req, policy);
 }
 
 /**
- * Every trace drops the answer of a login page and of every write (an OAuth token endpoint's access_token, a saved
- * record), but a POST the policy lists as read-only (readPosts), which is a read and keeps its body as the page it feeds
- * does.
+ * Every trace drops the answer of a login page and of every write (writeAnswerDropped): an OAuth token endpoint's
+ * access_token, a saved record.
  */
 function dropsAnswer(snap: NetworkSnapshot, policy: PortalPolicy): boolean {
   const req = snap.request;
   if (!req) return false;
-  if (req.url && isLoginPage(policy, req.url)) return true;
-  return isWrite(req.method) && !(req.url && typeof req.method === 'string' && matchingReadPost(policy, req.url, req.method));
+  return (!!req.url && isLoginPage(policy, req.url)) || writeAnswerDropped(req, policy);
 }
 
 /** Any method other than GET/HEAD/OPTIONS, or a missing one (the bodies of all writes are removed). */
@@ -160,7 +165,7 @@ function scrubValue(v: unknown): unknown {
     const key = scrubRaw(k);
     if (k === 'storageState') continue;
     if (k === 'cookies' && Array.isArray(val)) { out[key] = []; continue; }
-    if ((pair && k === 'value') || RAW_HEADER_NAMES.has(k.toLowerCase()) || SECRET_KEY.test(k)) { out[key] = REMOVED; continue; }
+    if ((pair && k === 'value') || secretKey(k)) { out[key] = REMOVED; continue; }
     out[key] = scrubValue(val);
   }
   return out;
@@ -169,7 +174,7 @@ function scrubValue(v: unknown): unknown {
 function scrubRaw(text: string): string {
   return scrubUrlParams(scrubHeaderText(text)
     .replace(RAW_JSON_PAIR, (m, name: string) => (secretPair(name) ? `{"name":"${name}","value":"${REMOVED}"}` : m))
-    .replace(RAW_JSON_VALUE, (m, key: string, colon: string) => (RAW_HEADER_NAMES.has(key.toLowerCase()) || SECRET_KEY.test(key) ? `"${key}"${colon}"${REMOVED}"` : m)));
+    .replace(RAW_JSON_VALUE, (m, key: string, colon: string) => (secretKey(key) ? `"${key}"${colon}"${REMOVED}"` : m)));
 }
 
 /** A kept file that is JSON as a whole (an API answer) is scrubbed as parsed JSON, so values of every type are reached. */

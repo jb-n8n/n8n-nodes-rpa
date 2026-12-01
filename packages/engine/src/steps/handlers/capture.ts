@@ -8,6 +8,7 @@ import { PolicyError } from '../errors.js';
 import { assertRowTextRoom, assertRunBinaryRoom, regexSubject } from '../limits.js';
 import { resolveUnique } from '../locator.js';
 import { screenshotMasks } from '../masks.js';
+import { AS_DATA } from '../../secrets/mask.js';
 import { secretFillValues } from '../../secrets/secret-fills.js';
 import { outputUrl, shownUrl } from '../urls.js';
 import type { Handler, StepContext } from '../run.js';
@@ -20,8 +21,6 @@ export const MAX_SCREENSHOT_HEIGHT = 16_384;
 export const MAX_CAPTURE_BYTES = 52_428_800;
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
-/** Rows, read values and their evidence are data: the user name is masked there only when it is not short (Masker.mask). */
-const DATA = { data: true } as const;
 const firstLine = (err: unknown) => (err instanceof Error ? err.message : String(err)).split('\n')[0];
 /** Chromium's ways of saying it cannot print (headed browsers, some CDP vendors). */
 const PDF_UNSUPPORTED = /(pdf|print)[^\n]*(headless|not available|not supported|unsupported)|(headless|not available|not supported|unsupported)[^\n]*(pdf|print)/i;
@@ -222,20 +221,20 @@ const read: Handler = async (ctx, step, state) => {
     // cap, so truncateUtf8 might keep that partial. Whole secrets are masked first; then the last maxLength characters of
     // a cut text are dropped: an unmasked partial is always shorter than that and always at the very end. (Dropping
     // before masking would only move the cut into the middle of another secret.)
-    const masked = ctx.masker.mask(page.s, DATA);
+    const masked = ctx.masker.mask(page.s, AS_DATA);
     const kept = page.cut ? masked.slice(0, Math.max(0, masked.length - ctx.masker.maxLength)) : masked;
     const { text, truncated } = truncateUtf8(kept, MAX_TEXT_BYTES);
     out[what] = text;
     if (truncated || page.cut) out.truncated = true;
   } else if (what === 'title') {
     // Masked first, then capped, like text and HTML.
-    const { text, truncated } = truncateUtf8(ctx.masker.mask(await ctx.page.title(), DATA), MAX_TEXT_BYTES);
+    const { text, truncated } = truncateUtf8(ctx.masker.mask(await ctx.page.title(), AS_DATA), MAX_TEXT_BYTES);
     out.title = text;
     if (truncated) out.truncated = true;
   } else {
     // The page's own URL, query included (it is output, not a message), sanitised by outputUrl: no userinfo or
     // fragment, credential-named query values redacted. Then masked.
-    out.url = ctx.masker.mask(outputUrl(ctx.page.url()), DATA);
+    out.url = ctx.masker.mask(outputUrl(ctx.page.url()), AS_DATA);
   }
   state.outputs.push(out);
 };
@@ -254,12 +253,12 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
     return { headers: head ? Array.from(head.cells).map(cellText) : [], rows: body.map((r) => Array.from(r.cells).map(cellText)) };
   });
   if (!grid) throw new Error(NOT_A_TABLE(describeForUser(t.table)));
-  const headers = tableHeaders(grid.headers.map((h) => ctx.masker.mask(h, DATA)));
+  const headers = tableHeaders(grid.headers.map((h) => ctx.masker.mask(h, AS_DATA)));
   const idRe = t.idPattern !== undefined ? new RegExp(t.idPattern) : undefined;
   const seen = new Set(state.rows.flatMap((r) => (r.id !== undefined ? [r.id] : [])));
   const fresh: Row[] = [];
   for (const cells of grid.rows) {
-    const values = cells.map((c) => ctx.masker.mask(c, DATA));
+    const values = cells.map((c) => ctx.masker.mask(c, AS_DATA));
     const row: Row = {};
     headers.forEach((h, j) => { row[h] = values[j] ?? ''; });
     if (idRe) {
@@ -275,7 +274,7 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
   // Evidence is the page's visible text: grounding finds every cell, and a stated total outside the table still counts.
   const pageText = await ctx.page.evaluate(() => document.body?.innerText ?? '');
   assertRowTextRoom(state, fresh);
-  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(pageText.replace(/\s+/g, ' ').trim(), DATA) });
+  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(pageText.replace(/\s+/g, ' ').trim(), AS_DATA) });
   state.rows.push(...fresh);
   state.extractRan = true;
   return candidate;

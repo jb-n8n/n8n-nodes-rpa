@@ -143,17 +143,21 @@ export type LaneResult = LaneSuccess | LaneFailure;
 
 export { screenshotMasks } from '../steps/masks.js';
 
+/** The steps of a raw step document: the document itself when it is an array, else its `steps`. */
+const rawStepsOf = (raw: unknown): unknown => (Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined);
+/** A raw step's signIn.totp, when it is an object. */
+function totpOf(step: unknown): { source?: unknown } | undefined {
+  const totp = (step as { signIn?: { totp?: { source?: unknown } } } | null)?.signIn?.totp;
+  return !!totp && typeof totp === 'object' ? totp : undefined;
+}
+
 /**
  * Whether a raw step document has a signIn whose code comes from the workflow (totp.source 'workflow'). signIn is only
  * allowed at the top level. Never throws.
  */
 export function takesCodeFromWorkflow(raw: unknown): boolean {
-  const steps = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined;
-  if (!Array.isArray(steps)) return false;
-  return steps.some((s) => {
-    const totp = (s as { signIn?: { totp?: { source?: unknown } } } | null)?.signIn?.totp;
-    return !!totp && typeof totp === 'object' && totp.source === 'workflow';
-  });
+  const steps = rawStepsOf(raw);
+  return Array.isArray(steps) && steps.some((s) => totpOf(s)?.source === 'workflow');
 }
 
 /**
@@ -164,11 +168,11 @@ export function typesCodeFromSecret(raw: unknown): boolean {
   const walk = (v: unknown): boolean => {
     if (Array.isArray(v)) return v.some(walk);
     if (typeof v !== 'object' || v === null) return false;
-    const totp = (v as { signIn?: { totp?: { source?: unknown } } }).signIn?.totp;
-    if (!!totp && typeof totp === 'object' && totp.source !== 'workflow') return true;
+    const totp = totpOf(v);
+    if (totp && totp.source !== 'workflow') return true;
     return Object.values(v).some(walk);
   };
-  return walk(Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined);
+  return walk(rawStepsOf(raw));
 }
 
 /** The run's code provider settings for a step context: only the ones that are set. */

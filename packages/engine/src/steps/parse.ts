@@ -281,7 +281,6 @@ function checkGroups(steps: Step[], secret: Set<string>, issues: string[]) {
   }
 }
 
-/** The optional groups of parsed steps: each variable name with its first and last step (from 1), in step order. */
 /**
  * An optional group's run variable as a run reads it: `true` or `false` in any case with spaces around it; no value (or
  * only spaces) is `unset`, and skips the group like false; anything else is `invalid`, which the lane refuses before the
@@ -292,6 +291,7 @@ export function groupValue(value: string | undefined): 'true' | 'false' | 'unset
   return v === '' ? 'unset' : v === 'true' || v === 'false' ? v : 'invalid';
 }
 
+/** The optional groups of parsed steps: each variable name with its first and last step (from 1), in step order. */
 export function optionalGroups(steps: readonly Step[]): { name: string; from: number; to: number }[] {
   const out: { name: string; from: number; to: number }[] = [];
   steps.forEach((s, i) => {
