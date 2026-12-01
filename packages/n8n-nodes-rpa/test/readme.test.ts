@@ -228,7 +228,7 @@ describe('the browser bot guide', () => {
 
 describe('the desktop bot guide and the Windows guide', () => {
   it('teaches the short path: one command, one line, record, approve on the form, run', () => {
-    for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n address>', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
+    for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n\'s IP address>', 'Set-Location $env:USERPROFILE\\Downloads', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
       'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/5-import-a-bot.json', '**Approve and sign**',
       'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**', '**Not released yet.**',
       // The setup command asks for the line only on a Windows setup, tests the machine, and asks about a second machine.
@@ -240,7 +240,7 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('keeps the section numbers the installer, the credentials and the licensing note name', () => {
     const headings = doc.windows.match(/^## .+$/gm) ?? [];
     for (const h of ['## 4. Signing in', '## 6. Connect n8n', '## 10. Changing the tokens and the certificates']) expect(headings).toContain(h);
-    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(480);
+    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(490);
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }

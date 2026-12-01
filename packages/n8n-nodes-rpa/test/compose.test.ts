@@ -20,11 +20,20 @@ function substitute(value: string, env: Record<string, string>): string {
   return value.replace(/\$\{([A-Z0-9_]+)(?::-([^}]*))?\}/g, (_, name: string, fallback?: string) => env[name] || (fallback ?? ''));
 }
 
-/** The n8n editor's published port mapping and N8N_WEBHOOK_URL of a stack file, as written. */
+/** The address another machine reaches n8n at, and the address of this computer n8n is published on (desktop-bot.md). */
+const PUBLIC_URL = /^\$\{RPA_N8N_PUBLIC_URL:-(.+)\}$/;
+const BIND = /^\$\{RPA_N8N_BIND_ADDRESS:-127\.0\.0\.1\}:/;
+
+/**
+ * The n8n editor's published port mapping and N8N_WEBHOOK_URL of a stack file, as written, and as they are when neither
+ * RPA_N8N_PUBLIC_URL nor RPA_N8N_BIND_ADDRESS is set (urls, ports): what every stack must agree on by default.
+ */
 function n8nAddress(compose: string) {
-  const urls = [...compose.matchAll(/^\s*N8N_WEBHOOK_URL:\s*(\S+)\s*$/gm)].map((m) => m[1]);
-  const ports = [...service(compose, 'n8n').matchAll(/^\s*- "([^"]*):5678"/gm)].map((m) => m[1]);
-  return { urls, ports };
+  const written = [...compose.matchAll(/^\s*N8N_WEBHOOK_URL:\s*(\S+)\s*$/gm)].map((m) => m[1]);
+  const published = [...service(compose, 'n8n').matchAll(/^\s*- "([^"]*):5678"/gm)].map((m) => m[1]);
+  const urls = written.map((u) => PUBLIC_URL.exec(u)?.[1] ?? u);
+  const ports = published.map((p) => p.replace(BIND, '127.0.0.1:'));
+  return { urls, ports, written, published };
 }
 
 describe('the compose stacks', () => {
@@ -70,7 +79,8 @@ describe('the compose stacks', () => {
     const dev = read('docker-compose.dev.yml');
     const example = read('.env.example');
     // Every published port of the stack and of its dev override: 127.0.0.1, a variable with today's port as its default.
-    const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[1], m[2]]);
+    // n8n's may name another address of this computer (RPA_N8N_BIND_ADDRESS, default 127.0.0.1: the next test).
+    const published = [...`${compose}\n${dev}`.matchAll(/^\s*- "([^"]*):(\d+)"/gm)].map((m) => [m[2] === '5678' ? m[1].replace(BIND, '127.0.0.1:') : m[1], m[2]]);
     expect(published.map(([, target]) => target).sort()).toEqual(['3000', '5678', '8025', '8080']);
     const variables = published.map(([host, target]) => {
       const m = /^127\.0\.0\.1:\$\{(RPA_[A-Z0-9_]+_PORT):-(\d+)\}$/.exec(host);
@@ -85,6 +95,27 @@ describe('the compose stacks', () => {
     expect(service(compose, 'sandbox')).not.toMatch(/^ {4}image:/m);
     const guide = read('docs/guides/browser-bot.md');
     for (const v of ['COMPOSE_PROJECT_NAME', 'RPA_N8N_PORT', 'RPA_SANDBOX_PORT', 'RPA_MAILPIT_PORT', 'RPA_BROWSER_PORT']) expect(guide, v).toContain(v);
+  });
+
+  it('n8n can be opened from another machine only when .env says so: RPA_N8N_PUBLIC_URL names it, RPA_N8N_BIND_ADDRESS publishes it (launch review I1)', () => {
+    const compose = read('docker-compose.yml');
+    const n8n = service(compose, 'n8n');
+    const { written, published } = n8nAddress(compose);
+    expect(written).toEqual(['${RPA_N8N_PUBLIC_URL:-http://localhost:${RPA_N8N_PORT:-5678}/}']);
+    // n8n's sign-in and authorize pages follow its editor address: the same setting, and nothing when it is not set.
+    expect(n8n).toMatch(/^ {6}N8N_EDITOR_BASE_URL: \$\{RPA_N8N_PUBLIC_URL:-\}$/m);
+    expect(published).toEqual(['${RPA_N8N_BIND_ADDRESS:-127.0.0.1}:${RPA_N8N_PORT:-5678}']);
+    // The queue stack stays on this computer.
+    const queue = n8nAddress(read('docker-compose.queue.yml'));
+    expect(queue.written.some((u) => PUBLIC_URL.test(u))).toBe(false);
+    expect(queue.published.some((p) => BIND.test(p))).toBe(false);
+    // Both are off in .env.example, with the caution; the desktop guide says when to use them.
+    const example = read('.env.example');
+    for (const v of ['RPA_N8N_PUBLIC_URL', 'RPA_N8N_BIND_ADDRESS']) expect(example).toMatch(new RegExp(`^# ${v}=`, 'm'));
+    expect(example).toMatch(/Caution: n8n is then open to everyone who reaches that address/);
+    const guide = read('docs/guides/desktop-bot.md');
+    for (const v of ['RPA_N8N_PUBLIC_URL', 'RPA_N8N_BIND_ADDRESS', 'Show the file']) expect(guide, v).toContain(v);
+    expect(guide).not.toContain('in place of `localhost`');
   });
 
   it('the exports folder is n8n\'s only file folder, a host folder of the checkout, on the workers too', () => {

@@ -36,10 +36,11 @@ Guide: [Your first browser bot](docs/guides/browser-bot.md).
 
 ### A Windows desktop bot
 
-1. On Windows Server, run `.\Get-Rpa.ps1 -AllowFrom <n8n address>` as administrator. It gives a **Connection Line**.
+1. On Windows Server, run `.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>` as administrator. It gives a **Connection Line**.
 2. Set up n8n with one command: the **Import a bot** form, and the Windows machine from the line you paste, which it
    tests.
-3. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Open the import form**.
+3. Record the work with the **RPA Recorder**, allow the app with one button, and choose **Show the file** (or
+   **Open the import form**, when the Windows machine reaches n8n).
 4. Upload the recording on the form, review the steps and approve them.
 5. Import the workflow the form gives you, add the password, and run it.
 
@@ -80,7 +81,7 @@ The node does not ship a browser. The **RPA Browser** credential points at one:
 | A hosted browser such as Browserless | No browser to run yourself |
 
 If n8n cannot connect, start the compose stack's browser with `docker compose up -d browser`, or on a Windows machine
-run `rpa status` there. Every option, the token gate, TLS and version matching:
+run `rpa status` there, in an administrator PowerShell: `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Every option, the token gate, TLS and version matching:
 [Operator guide](docs/reference/operator.md#where-the-browser-runs).
 
 ## Where things live

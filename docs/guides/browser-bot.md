@@ -14,12 +14,16 @@ site changes. To move a bot you already have instead, see [Move a bot](move-a-bo
 In the repository folder, write the two keys the stack needs, then start it (the first build takes a few minutes):
 
 ```bash
-printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
 docker compose up --build -d
 ```
 
 `BROWSER_TOKEN` is the password n8n uses to reach the browser. `N8N_ENCRYPTION_KEY` is the key n8n encrypts its
-credentials with. Keep `.env`: without the same key, n8n cannot read the credentials it saved. A stack started before
+credentials with. `test -f .env ||` writes the keys only when there is no `.env` yet: new keys over a stack that runs
+would leave n8n unable to start with the credentials it saved. Keep `.env`: without the same key, n8n cannot read the
+credentials it saved. If you change `BROWSER_TOKEN` later, the **RPA Browser** credential still holds the old one:
+run the command of step 2 again at a terminal and answer `y` when it asks to replace the address and token, or paste
+the new token into that credential in n8n. A stack started before
 `N8N_ENCRYPTION_KEY` existed has its key in the `n8n_data` volume, and n8n then refuses to start with a new one
 (`Mismatching encryption keys`). Print the old key with
 `docker run --rm -v n8n-rpa_n8n_data:/data:ro --entrypoint cat n8n-rpa/n8n:local /data/config` (with another project
@@ -107,9 +111,16 @@ with you (the n8n owner) as its approver. `--sample-site` also turns on **Allow 
 on your own network: a bot opens private addresses only with this on. For your own site, see **Your own site** below.
 `--verbose` prints every step the command takes.
 
-Run the command again at any time: it reuses what is there and changes nothing. It uses your project's **RPA Step
+Run the command again at any time: it reuses what is there. It uses your project's **RPA Step
 Signing** and **RPA Browser** credentials whatever their names, such as `RPA Step Signing account`; with several, it
-asks which, or takes `--signing-key "<its name>"`. If **RPA: 5 Import a bot** differs from this version's template, for
+asks which, or takes `--signing-key "<its name>"`. It never changes the address and token of an **RPA Browser** you
+have on its own: with `--browser-url` it says that it kept them, and at a terminal it asks
+`Replace its address and token with <address> and the token in RPA_BROWSER_TOKEN? (y/N)`. `y` tests the new ones
+first with the RPA node's own test and replaces them when it passes; a failed test keeps the old ones, and where the
+test cannot run it asks once more. The token is never shown. On a form
+there already, such as the one the [desktop bot guide](desktop-bot.md) made, it puts the RPA Browser, the Site Login
+and **Allow Private Network** where the form has none, and says what it set: it never replaces one that is set, and
+names what to set by hand instead. If **RPA: 5 Import a bot** differs from this version's template, for
 example after an upgrade, it lists what differs and asks `Update this form to this version? (y/N)`. `y` updates it in
 place and keeps its address, approvers and credentials. Anything else changed by hand in it is lost, and the question
 names what. A form RPA 0.1.0 made gets the same question: the command says so, and lists only what was changed by hand
