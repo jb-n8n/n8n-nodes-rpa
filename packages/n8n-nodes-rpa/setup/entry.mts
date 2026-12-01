@@ -15,7 +15,7 @@ import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
 import { BROWSER, SIGNING } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
-import { NODE } from './template.mjs';
+import { NODE, settingsWith } from './template.mjs';
 
 export const ENTRY_NAME = 'RPA: 7 Agent entry';
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
@@ -33,10 +33,8 @@ export function loadEntryTemplate() {
   return JSON.parse(readFileSync(TEMPLATE_URL, 'utf8'));
 }
 
-/** The settings this command writes on the entry: the workflow's own (n8n's default order when it has none), with availableInMCP true. */
-export const entrySettings = (settings: unknown): Record<string, unknown> => ({
-  ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP: true,
-});
+/** The settings this command writes on the entry: availableInMCP true, the one RPA workflow the MCP sees. */
+export const entrySettings = (settings: unknown): Record<string, unknown> => settingsWith(settings, true);
 
 /**
  * What the template wires on Try steps and Import for approval: put back on every run. Every other parameter and option
@@ -192,14 +190,15 @@ export async function setupEntry(c: {
   }
   const { ref: approvalRef, facts } = approvalFacts(c.form, approval);
   const formImport = nodeIn(c.form, NODE.importSteps);
+  const formRedis = refOf(formImport?.credentials?.[CREDENTIALS.redis]);
+  // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
+  const formSharesRedis = formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2;
   const nodes = entryNodes(old, {
     header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
-    // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
-    ...(refOf(formImport?.credentials?.[CREDENTIALS.redis]) && (formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2)
-      ? { redis: refOf(formImport.credentials[CREDENTIALS.redis]) } : {}),
+    ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);

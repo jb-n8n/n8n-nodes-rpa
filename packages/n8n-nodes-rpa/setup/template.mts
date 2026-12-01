@@ -19,15 +19,16 @@ export const NODE = { form: 'Import a bot', importSteps: 'Import steps', signSte
 /** The node that mails the approvers for every signed version: off in the template, until a person picks a mail account. */
 const NOTIFY = 'Notify approvers';
 
-/**
- * The settings this command writes on a form: the workflow's own (n8n's default order when it has none), with
- * availableInMCP false. An agent connected through n8n's MCP then does not see the form that signs, so it cannot change
- * it or run it with a pinned review page. Set on every write, on both ways in (n8n's public API, where n8n may otherwise
- * expose new workflows to the MCP, and its command line).
- */
-export const formSettings = (settings: unknown): Record<string, unknown> => ({
-  ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP: false,
+/** A workflow's own settings (n8n's default order when it has none), with Available in MCP as this command sets it. */
+export const settingsWith = (settings: unknown, availableInMCP: boolean): Record<string, unknown> => ({
+  ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP,
 });
+/**
+ * The settings this command writes on a form: availableInMCP false. An agent connected through n8n's MCP then does not
+ * see the form that signs, so it cannot change it or run it with a pinned review page. Set on every write, on both ways
+ * in (n8n's public API, where n8n may otherwise expose new workflows to the MCP, and its command line).
+ */
+export const formSettings = (settings: unknown): Record<string, unknown> => settingsWith(settings, false);
 
 export function loadTemplate() {
   const t = JSON.parse(readFileSync(TEMPLATE_URL, 'utf8'));

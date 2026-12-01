@@ -3,9 +3,8 @@
 // lines a try found the Site Login needs (siteLoginNeeds: pages, sites, forms) are added to their fields. Offline: the
 // file is only read. Only siteLoginNeeds is read from it, each line checked for its field's format; nothing else in the
 // try result reaches the output, and no field shows a secret: the person types those.
-import { readFileSync, statSync } from 'node:fs';
-import { parseArgs } from 'node:util';
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
+import { failure, isObj, parseJson, readArgs, readTextFile, usageAnswer } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { SITE_LOGIN_SHEET_USAGE } from './options.mjs';
 
@@ -64,22 +63,20 @@ export interface SheetField {
   how: string;
 }
 
-const failed = (code: string, message: string, fix: string): Outcome => ({ env: { ok: false, command: COMMAND, error: { code, message, fix, decidedBy: 'agent' } } });
+const failed = (code: string, message: string, fix: string): Outcome => failure(COMMAND, code, message, fix);
 const NOT_A_TRY = failed('NOT_A_TRY_RESULT', 'The --from file is not a try result: it has no envelope, no try data and no siteLoginNeeds.', "Give the try's answer as RPA: 7 Agent entry returned it: its envelope, or the envelope's data.");
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** The try's result in what the file holds: an item list, an item, { envelope }, the envelope, or its data. */
 function tryResultOf(doc: unknown): { result: Record<string, unknown> } | Outcome {
   let v: unknown = Array.isArray(doc) && doc.length === 1 ? doc[0] : doc;
-  if (isObject(v) && isObject(v.json)) v = v.json;
-  if (isObject(v) && isObject(v.envelope)) v = v.envelope;
-  if (isObject(v) && typeof v.ok === 'boolean') {
+  if (isObj(v) && isObj(v.json)) v = v.json;
+  if (isObj(v) && isObj(v.envelope)) v = v.envelope;
+  if (isObj(v) && typeof v.ok === 'boolean') {
     if (v.command !== 'try') return NOT_A_TRY;
     if (!v.ok) return failed('TRY_FAILED', 'The try result is a failure: it says what stopped the try, and holds no Site Login changes.', 'Fix what its error says, try again, and give the new result.');
     v = v.data;
   }
-  if (!isObject(v) || !('siteLoginNeeds' in v || typeof v.upTo === 'number' || Array.isArray(v.trace))) return NOT_A_TRY;
+  if (!isObj(v) || !('siteLoginNeeds' in v || typeof v.upTo === 'number' || Array.isArray(v.trace))) return NOT_A_TRY;
   return { result: v };
 }
 
@@ -91,23 +88,18 @@ function linesOf(need: Need, raw: unknown): { lines: string[]; skipped: number }
 }
 
 function readTry(path: string): { needs: Partial<Record<Need, string[]>>; skipped: number } | Outcome {
-  let text: string;
-  try {
-    if (!statSync(path).isFile()) return failed('FILE_NOT_READ', 'The --from file is not a file.', "Give the path of a file that holds the try's answer.");
-    if (statSync(path).size > MAX_BYTES) return failed('FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it.");
-    text = readFileSync(path, 'utf8');
-  } catch {
-    return failed('FILE_NOT_READ', 'The --from file could not be read: there is no such file, or this user may not read it.', "Give the path of a file that holds the try's answer.");
-  }
-  let doc: unknown;
-  try {
-    doc = JSON.parse(text.replace(/^﻿/, ''));
-  } catch {
-    return failed('NOT_JSON', 'The --from file is not valid JSON.', "Save the try's answer as JSON, as RPA: 7 Agent entry returned it.");
-  }
-  const read = tryResultOf(doc);
+  const fix = "Give the path of a file that holds the try's answer.";
+  const text = readTextFile(path, MAX_BYTES, {
+    notFile: failed('FILE_NOT_READ', 'The --from file is not a file.', fix),
+    tooLarge: failed('FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it."),
+    unreadable: failed('FILE_NOT_READ', 'The --from file could not be read: there is no such file, or this user may not read it.', fix),
+  });
+  if (typeof text !== 'string') return text;
+  const json = parseJson(text);
+  if (!json) return failed('NOT_JSON', 'The --from file is not valid JSON.', "Save the try's answer as JSON, as RPA: 7 Agent entry returned it.");
+  const read = tryResultOf(json.value);
   if ('env' in read) return read;
-  const raw = isObject(read.result.siteLoginNeeds) ? read.result.siteLoginNeeds : {};
+  const raw = isObj(read.result.siteLoginNeeds) ? read.result.siteLoginNeeds : {};
   const needs: Partial<Record<Need, string[]>> = {};
   let skipped = 0;
   for (const need of ['pages', 'sites', 'forms'] as const) {
@@ -150,19 +142,10 @@ function textOf(fields: SheetField[], found: boolean, skipped: number): string {
 
 /** `site-login sheet` with its arguments (after `site-login sheet`). */
 export function siteLoginSheet(argv: string[]): Outcome {
-  let values: { from?: string; help?: boolean };
-  let positionals: string[];
-  try {
-    ({ values, positionals } = parseArgs({
-      args: argv,
-      options: { json: { type: 'boolean' }, from: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
-      strict: true,
-      allowPositionals: true,
-    }));
-  } catch {
-    return usageError(COMMAND, 'Unknown option, or an option without its value.', SITE_LOGIN_SHEET_USAGE);
-  }
-  if (values.help) return { env: { ok: true, command: COMMAND, data: { usage: SITE_LOGIN_SHEET_USAGE } }, text: SITE_LOGIN_SHEET_USAGE };
+  const args = readArgs(COMMAND, argv, SITE_LOGIN_SHEET_USAGE, { from: { type: 'string' } });
+  if ('env' in args) return args;
+  const { values, positionals } = args;
+  if (values.help) return usageAnswer(COMMAND, SITE_LOGIN_SHEET_USAGE);
   if (positionals.length) return usageError(COMMAND, 'site-login sheet takes no arguments: give the try result with --from.', SITE_LOGIN_SHEET_USAGE);
   let needs: Partial<Record<Need, string[]>> = {};
   let skipped = 0;

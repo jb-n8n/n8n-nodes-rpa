@@ -1132,6 +1132,13 @@ function onSignals() {
   }
 }
 
+/** Removes, in turn, what this run started and did not finish: a credential that tested new values, a half-made form. */
+async function removeStarted() {
+  await removeTrial();
+  await removeBrowserTrial();
+  await removeHalfMade();
+}
+
 /** `npx n8n-nodes-rpa setup ...`: the whole command line (cli.mts routes it here), read as it always was. */
 async function setupCommand(argv: string[]): Promise<number> {
   process.title = 'n8n-nodes-rpa setup';
@@ -1150,14 +1157,10 @@ async function setupCommand(argv: string[]): Promise<number> {
     replayDetails();
     if (err instanceof Stop) {
       warn(err.message);
-      await removeTrial();
-      await removeBrowserTrial();
-      await removeHalfMade();
+      await removeStarted();
       return err.code;
     }
-    await removeTrial();
-    await removeBrowserTrial();
-    await removeHalfMade();
+    await removeStarted();
     warn(`Setup failed: ${(err as Error)?.message ?? String(err)}`);
     return 1;
   }

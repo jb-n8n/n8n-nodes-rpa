@@ -1,31 +1,23 @@
 // The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `explain` (explain.mts), `guide`
-// (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet` (site-login-sheet.mts) and `help`. Only setup reaches n8n; the others work offline. With --json every command but setup prints
-// one envelope (Envelope) and exits with its code (EXIT). What a person typed is never echoed: a secret may have been
-// typed in the wrong place.
-import { parseArgs } from 'node:util';
+// (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet`
+// (site-login-sheet.mts) and `help`. Only setup reaches n8n; the others work offline and share command.mts. With --json
+// every command but setup prints one envelope (Envelope) and exits with its code (EXIT). What a person typed is never
+// echoed: a secret may have been typed in the wrong place.
 import { stepsCheck } from './check.mjs';
 import { explain } from './explain.mjs';
 import { guide } from './guide.mjs';
 import { workflowCopyEntry } from './copy-entry.mjs';
 import { workflowNew } from './patterns.mjs';
 import { siteLoginSheet } from './site-login-sheet.mjs';
+import { readArgs } from './command.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
 import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
 
 export { EXIT, respond, type Envelope, type EnvelopeError } from './envelope.mjs';
 
-/** Reads a command's own flags: only --json (and --help) where a command takes none. */
-function onlyJson(command: string, argv: string[], usage: string): { help: boolean; positionals: string[] } | Outcome {
-  try {
-    const { values, positionals } = parseArgs({ args: argv, options: { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } }, strict: true, allowPositionals: true });
-    return { help: values.help === true, positionals };
-  } catch {
-    return usageError(command, 'Unknown option.', usage);
-  }
-}
-
 function help(argv: string[]): Outcome {
-  const read = onlyJson('help', argv, HELP_USAGE);
+  // Its --help lists the commands, as help alone does.
+  const read = readArgs('help', argv, HELP_USAGE);
   if ('env' in read) return read;
   const names = read.positionals.join(' ');
   const commands = COMMANDS.map((c) => ({ name: c.name, summary: c.summary, usage: c.help.split('\n')[0].replace(/^Usage: /, '') }));

@@ -5,10 +5,9 @@
 // It reads only the RPA node's error fields (error, message, details; a thrown error's message, description and
 // context): an error item also carries every field of the item that came in, such as each account's password, and none
 // of those is ever printed. A value of those fields that a message holds anyway is printed as [secret].
-import { readFileSync, statSync } from 'node:fs';
-import { parseArgs } from 'node:util';
 import type { ErrorCode } from 'n8n-rpa-engine';
 import { AGENT_NOTES, CAUSES, CONFIG_GUIDANCE, decisionFor, GROUP_VAR_GUIDANCE, ERRORS_DOCS, GUIDANCE, MESSAGE_SAYS, type DecidedBy } from '../nodes/Playwright/guidance.js';
+import { failure, isObj, parseJson, readArgs, readTextFile, toolAnswer, usageAnswer, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { EXPLAIN_USAGE } from './options.mjs';
 
@@ -17,8 +16,6 @@ const COMMAND = 'explain';
 const MAX_BYTES = 64 * 1024 * 1024;
 const SECRET = '[secret]';
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const isCode = (v: unknown): v is ErrorCode => typeof v === 'string' && Object.prototype.hasOwnProperty.call(GUIDANCE, v);
 
@@ -54,7 +51,7 @@ export interface Explanation {
   failures: number;
 }
 
-const problem = (code: string, message: string, fix: string, decidedBy: DecidedBy = 'agent'): Outcome => ({ env: { ok: false, command: COMMAND, error: { code, message, fix, decidedBy } } });
+const problem = (code: string, message: string, fix: string, decidedBy?: DecidedBy): Outcome => failure(COMMAND, code, message, fix, decidedBy);
 const NOT_READ = () => problem('FILE_NOT_READ', 'The file could not be read: there is no such file, or this user may not read it.', 'Give the path of the file that holds what get_workflow_execution returned, or - to read it from standard input.');
 const TOO_LARGE = () => problem('TOO_LARGE', `The input is larger than ${MAX_BYTES / 1024 / 1024} MiB, so it was not read.`, "Read the execution with the RPA node's data only: includeData true, nodeNames with the RPA node's name, truncateData 1.");
 const NOT_AN_EXECUTION = () => problem(
@@ -110,6 +107,12 @@ function valuesIn(v: unknown, depth = 0, out: string[] = []): string[] {
     }
   }
   return out;
+}
+
+/** The items of a task's main outputs (a node's run in the run data). */
+function outputItems(task: Obj): unknown[] {
+  const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
+  return outputs.flatMap((items) => (Array.isArray(items) ? items : []));
 }
 
 /** The fields of a details object (or a thrown error's context) explain reads: the bot, the step and the missing control. */
@@ -183,8 +186,7 @@ function fromRunData(runData: Obj, resultError: unknown, lastNode: string | unde
       if (!isObj(task)) continue;
       const at = typeof task.executionIndex === 'number' ? task.executionIndex : typeof task.startTime === 'number' ? task.startTime : position;
       const thrown = fromError(node, task.error);
-      const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
-      const items = outputs.flatMap((items) => (Array.isArray(items) ? items : [])).map((item) => (isObj(item) && isObj(item.json) ? fromItem(node, item.json) : undefined));
+      const items = outputItems(task).map((item) => (isObj(item) && isObj(item.json) ? fromItem(node, item.json) : undefined));
       for (const found of [thrown, ...items]) {
         if (!found) continue;
         failures++;
@@ -324,8 +326,7 @@ function redactionOf(data: Obj, result: Obj): string | undefined {
     for (const task of Array.isArray(tasks) ? tasks : []) {
       if (!isObj(task)) continue;
       if (task.redactedError !== undefined) return 'redacted';
-      const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
-      for (const item of outputs.flatMap((items) => (Array.isArray(items) ? items : []))) {
+      for (const item of outputItems(task)) {
         if (!isObj(item)) continue;
         if (isObj(item.redaction) && item.redaction.redacted === true) return str(item.redaction.reason) ?? 'redacted';
         if (isObj(item.json) && Object.values(item.json).some((v) => isObj(v) && v.__redacted === true)) return 'node_defined_field';
@@ -335,17 +336,11 @@ function redactionOf(data: Obj, result: Obj): string | undefined {
   return undefined;
 }
 
-function understand(input: unknown, unwrapped = false): RunData | { rows: unknown[] } | Outcome {
+function understand(answer: unknown): RunData | { rows: unknown[] } | Outcome {
   // The MCP tool's whole answer: its structuredContent, or the JSON in its text content.
-  if (!unwrapped && isObj(input) && (isObj(input.structuredContent) || Array.isArray(input.content))) {
-    if (isObj(input.structuredContent)) return understand(input.structuredContent, true);
-    const text = (input.content as unknown[]).map((c) => (isObj(c) && c.type === 'text' ? str(c.text) : undefined)).find((t) => t !== undefined);
-    try {
-      return text === undefined ? NOT_AN_EXECUTION() : understand(JSON.parse(text), true);
-    } catch {
-      return NOT_AN_EXECUTION();
-    }
-  }
+  const unwrapped = toolAnswer(answer);
+  if (!('value' in unwrapped)) return NOT_AN_EXECUTION();
+  const input = unwrapped.value;
   if (Array.isArray(input)) return input.every(isObj) && input.some((r) => 'code' in r) ? { rows: input } : NOT_AN_EXECUTION();
   if (!isObj(input)) return NOT_AN_EXECUTION();
   if (Array.isArray(input.rows)) return { rows: input.rows };
@@ -387,37 +382,22 @@ async function readInput(path: string): Promise<string | Outcome> {
     }
     return Buffer.concat(chunks).toString('utf8');
   }
-  try {
-    const stat = statSync(path);
-    if (!stat.isFile()) return NOT_READ();
-    if (stat.size > MAX_BYTES) return TOO_LARGE();
-    return readFileSync(path, 'utf8');
-  } catch {
-    return NOT_READ();
-  }
+  return readTextFile(path, MAX_BYTES, { notFile: NOT_READ(), tooLarge: TOO_LARGE(), unreadable: NOT_READ() });
 }
 
 /** `explain` with its arguments (after `explain`). */
 export async function explain(argv: string[]): Promise<Outcome> {
-  let values: { help?: boolean };
-  let positionals: string[];
-  try {
-    ({ values, positionals } = parseArgs({ args: argv, options: { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } }, strict: true, allowPositionals: true }));
-  } catch {
-    return usageError(COMMAND, 'Unknown option.', EXPLAIN_USAGE);
-  }
-  if (values.help) return { env: { ok: true, command: COMMAND, data: { usage: EXPLAIN_USAGE } }, text: EXPLAIN_USAGE };
+  const args = readArgs(COMMAND, argv, EXPLAIN_USAGE);
+  if ('env' in args) return args;
+  const { values, positionals } = args;
+  if (values.help) return usageAnswer(COMMAND, EXPLAIN_USAGE);
   if (positionals.length !== 1) return usageError(COMMAND, 'Give one file, or - for standard input: npx n8n-nodes-rpa explain <file>.', EXPLAIN_USAGE);
 
   const text = await readInput(positionals[0]);
   if (typeof text !== 'string') return text;
-  let input: unknown;
-  try {
-    input = JSON.parse(text.replace(/^﻿/, ''));
-  } catch {
-    return problem('NOT_JSON', 'The input is not valid JSON.', 'Give what get_workflow_execution returned, as it returned it.');
-  }
-  const read = understand(input);
+  const json = parseJson(text);
+  if (!json) return problem('NOT_JSON', 'The input is not valid JSON.', 'Give what get_workflow_execution returned, as it returned it.');
+  const read = understand(json.value);
   if ('env' in read) return read;
   const found = 'rows' in read ? fromRows(read.rows) : fromRunData(read.runData, read.resultError, read.lastNode);
   if (!found && 'redacted' in read && read.redacted) return REDACTED(read.redacted, read.meta.executionId);

@@ -9,9 +9,10 @@
 // node, adds each one, and connects every output by number (`.connect(from, output, to, input)`), so no branch depends on
 // how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { parseArgs } from 'node:util';
+import { readFileSync } from 'node:fs';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { ENTRY_NODE } from './entry.mjs';
+import { failure, isObj, parseJson, readArgs, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_COPY_ENTRY_USAGE } from './options.mjs';
 
@@ -19,16 +20,14 @@ const COMMAND = 'workflow copy-entry';
 /** An entry's JSON is a few hundred kilobytes at most. */
 const MAX_BYTES = 4 * 1024 * 1024;
 const RPA_NODE = 'n8n-nodes-rpa.playwright';
-/** The entry's nodes the copy changes: by name, as the template names them (setup/entry.mts ENTRY_NODE). */
-const TRIGGER = 'Agent request';
-const SITE_NODES = ['Try steps', 'Import for approval', 'Check the active version'] as const;
+/** The entry's nodes the copy changes: by name, as the template names them. */
+const TRIGGER = ENTRY_NODE.trigger;
+const SITE_NODES = [ENTRY_NODE.tryNode, ENTRY_NODE.importNode, ENTRY_NODE.check] as const;
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 interface WorkflowNode extends Obj { name: string; type: string; typeVersion: number; parameters?: Obj; credentials?: Record<string, unknown> }
 interface Workflow { name?: unknown; nodes: WorkflowNode[]; connections: Obj; settings?: unknown }
 
-const failed = (code: string, message: string, fix: string, decidedBy: 'agent' | 'person' = 'agent'): Outcome => ({ env: { ok: false, command: COMMAND, error: { code, message, fix, decidedBy } } });
+const failed = (code: string, message: string, fix: string, decidedBy?: 'agent' | 'person'): Outcome => failure(COMMAND, code, message, fix, decidedBy);
 const NOT_THE_ENTRY = (why: string) => failed(
   'NOT_THE_ENTRY',
   `This is not RPA: 7 Agent entry as get_workflow_details returns it: ${why}.`,
@@ -36,16 +35,10 @@ const NOT_THE_ENTRY = (why: string) => failed(
 );
 
 /** The workflow in what the file holds: the MCP tool's whole answer (structuredContent or its text), { workflow }, or the workflow. */
-function workflowOf(input: unknown, unwrapped = false): Workflow | Outcome {
-  if (!unwrapped && isObj(input) && (isObj(input.structuredContent) || Array.isArray(input.content))) {
-    if (isObj(input.structuredContent)) return workflowOf(input.structuredContent, true);
-    const text = (input.content as unknown[]).map((c) => (isObj(c) && c.type === 'text' && typeof c.text === 'string' ? c.text : undefined)).find((t) => t !== undefined);
-    try {
-      return text === undefined ? NOT_THE_ENTRY('it holds no workflow') : workflowOf(JSON.parse(text), true);
-    } catch {
-      return NOT_THE_ENTRY('its text is not JSON');
-    }
-  }
+function workflowOf(answer: unknown): Workflow | Outcome {
+  const unwrapped = toolAnswer(answer);
+  if ('problem' in unwrapped) return NOT_THE_ENTRY(unwrapped.problem === 'noText' ? 'it holds no workflow' : 'its text is not JSON');
+  const input = unwrapped.value;
   const w = isObj(input) && isObj(input.workflow) ? input.workflow : input;
   if (!isObj(w) || !Array.isArray(w.nodes) || !isObj(w.connections)) return NOT_THE_ENTRY('it has no nodes and connections');
   const nodes = w.nodes.filter(isObj);
@@ -150,15 +143,20 @@ export function sdkCode(w: Workflow): string {
 }
 
 function readInput(path: string): string | Outcome {
-  try {
-    if (path === '-') return readFileSync(0, 'utf8');
-    const stat = statSync(path);
-    if (!stat.isFile()) return failed('NOT_READ', 'The file could not be read: it is missing, or it is a folder.', 'Give the file you saved get_workflow_details\' answer in.');
-    if (stat.size > MAX_BYTES) return failed('FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', 'Give the file you saved get_workflow_details\' answer in.');
-    return readFileSync(path, 'utf8');
-  } catch {
-    return failed('NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', 'Give the file you saved get_workflow_details\' answer in.');
+  const fix = 'Give the file you saved get_workflow_details\' answer in.';
+  const unreadable = failed('NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix);
+  if (path === '-') {
+    try {
+      return readFileSync(0, 'utf8');
+    } catch {
+      return unreadable;
+    }
   }
+  return readTextFile(path, MAX_BYTES, {
+    notFile: failed('NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
+    tooLarge: failed('FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', fix),
+    unreadable,
+  });
 }
 
 /** A workflow or credential name as n8n takes it: 1 to 128 characters, no control character. */
@@ -168,22 +166,12 @@ const goodId = (s: string | undefined): s is string => s !== undefined && /^[A-Z
 
 /** `workflow copy-entry` with its arguments (after `workflow copy-entry`). */
 export function workflowCopyEntry(argv: string[]): Outcome {
-  let values: { name?: string; 'site-login-id'?: string; 'site-login-name'?: string; out?: string; help?: boolean };
-  let positionals: string[];
-  try {
-    ({ values, positionals } = parseArgs({
-      args: argv,
-      options: {
-        json: { type: 'boolean' }, name: { type: 'string' }, 'site-login-id': { type: 'string' }, 'site-login-name': { type: 'string' }, out: { type: 'string' },
-        help: { type: 'boolean', short: 'h' },
-      },
-      strict: true,
-      allowPositionals: true,
-    }));
-  } catch {
-    return usageError(COMMAND, 'Unknown option, or an option without its value.', WORKFLOW_COPY_ENTRY_USAGE);
-  }
-  if (values.help) return { env: { ok: true, command: COMMAND, data: { usage: WORKFLOW_COPY_ENTRY_USAGE } }, text: WORKFLOW_COPY_ENTRY_USAGE };
+  const args = readArgs(COMMAND, argv, WORKFLOW_COPY_ENTRY_USAGE, {
+    name: { type: 'string' }, 'site-login-id': { type: 'string' }, 'site-login-name': { type: 'string' }, out: { type: 'string' },
+  });
+  if ('env' in args) return args;
+  const { values, positionals } = args;
+  if (values.help) return usageAnswer(COMMAND, WORKFLOW_COPY_ENTRY_USAGE);
   if (positionals.length !== 1) return usageError(COMMAND, 'Give one file, the entry as get_workflow_details returned it, or - for standard input.', WORKFLOW_COPY_ENTRY_USAGE);
   const name = values.name;
   if (!goodName(name)) return usageError(COMMAND, 'Give --name, the copy\'s name, such as "RPA: 7 Agent entry (<site>)": 1 to 128 characters, no control character.', WORKFLOW_COPY_ENTRY_USAGE);
@@ -195,13 +183,9 @@ export function workflowCopyEntry(argv: string[]): Outcome {
 
   const text = readInput(positionals[0]);
   if (typeof text !== 'string') return text;
-  let input: unknown;
-  try {
-    input = JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch {
-    return failed('NOT_JSON', 'The input is not valid JSON.', 'Give get_workflow_details\' answer as it returned it.');
-  }
-  const entry = workflowOf(input);
+  const json = parseJson(text);
+  if (!json) return failed('NOT_JSON', 'The input is not valid JSON.', 'Give get_workflow_details\' answer as it returned it.');
+  const entry = workflowOf(json.value);
   if ('env' in entry) return entry;
   const refused = notAnEntry(entry);
   if (refused) return refused;
@@ -218,14 +202,8 @@ export function workflowCopyEntry(argv: string[]): Outcome {
     ],
   };
   if (values.out !== undefined) {
-    const out = values.out;
-    if (!out.trim()) return usageError(COMMAND, '--out needs a file name.', WORKFLOW_COPY_ENTRY_USAGE);
-    if (existsSync(out)) return failed('FILE_EXISTS', 'The --out file is there already: workflow copy-entry never writes over a file.', 'Give the name of a new file, or remove that one first.');
-    try {
-      writeFileSync(out, code, { flag: 'wx' });
-    } catch {
-      return failed('FILE_NOT_WRITTEN', 'The --out file could not be written: its folder is missing, or this user may not write there.', 'Give a file in a folder this user may write to.');
-    }
+    const notWritten = writeNewFile(COMMAND, WORKFLOW_COPY_ENTRY_USAGE, values.out, code);
+    if (notWritten) return notWritten;
     return { env: { ok: true, command: COMMAND, data: { ...base, written: true } }, text: `Wrote the Workflow SDK code of the copy, ${nodeNames.length} nodes. ${base.next.join(' ')}` };
   }
   return { env: { ok: true, command: COMMAND, data: { ...base, code } }, text: code.replace(/\n$/, '') };

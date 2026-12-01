@@ -7,6 +7,7 @@ import { build } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noPlaywright, playwrightFolders } from '../scripts/no-playwright.mjs';
 import { EXIT, respond, runCli } from '../setup/cli.mjs';
+import { EXPLAIN_USAGE, GUIDE_USAGE, SITE_LOGIN_SHEET_USAGE, STEPS_CHECK_USAGE, WORKFLOW_COPY_ENTRY_USAGE, WORKFLOW_NEW_USAGE } from '../setup/options.mjs';
 import { CLI, run } from './fixtures/fake-n8n-api.js';
 
 let out = '';
@@ -89,6 +90,58 @@ describe('npx n8n-nodes-rpa <command>', () => {
     out = '';
     expect(await runCli(['help', 'setup'], { setup })).toBe(EXIT.ok);
     expect(out).toMatch(/^Usage: npx n8n-nodes-rpa setup /);
+  });
+});
+
+// Each offline command reads its own flags (setup/command.mts readArgs): --help answers with its usage, and an unknown flag
+// is a usage error that says whether the command has flags that take a value.
+const OFFLINE = [
+  { argv: ['steps', 'check'], usage: STEPS_CHECK_USAGE, takesValues: true },
+  { argv: ['explain'], usage: EXPLAIN_USAGE, takesValues: false },
+  { argv: ['guide'], usage: GUIDE_USAGE, takesValues: false },
+  { argv: ['workflow', 'new'], usage: WORKFLOW_NEW_USAGE, takesValues: true },
+  { argv: ['workflow', 'copy-entry'], usage: WORKFLOW_COPY_ENTRY_USAGE, takesValues: true },
+  { argv: ['site-login', 'sheet'], usage: SITE_LOGIN_SHEET_USAGE, takesValues: true },
+];
+
+describe('the offline commands\' flags', () => {
+  it('--help and -h answer with the command\'s usage, as text and as data', async () => {
+    for (const c of OFFLINE) {
+      const command = c.argv.join(' ');
+      for (const flag of ['--help', '-h']) {
+        out = '';
+        expect(await runCli([...c.argv, flag]), command).toBe(EXIT.ok);
+        expect(out, command).toBe(`${c.usage}\n`);
+        out = '';
+        expect(await runCli([...c.argv, flag, '--json']), command).toBe(EXIT.ok);
+        expect(JSON.parse(out), command).toEqual({ ok: true, command, data: { usage: c.usage } });
+      }
+    }
+  });
+
+  it('an unknown flag is a usage error with the command\'s usage, never echoing the flag', async () => {
+    for (const c of OFFLINE) {
+      const command = c.argv.join(' ');
+      const message = c.takesValues ? 'Unknown option, or an option without its value.' : 'Unknown option.';
+      out = '';
+      err = '';
+      expect(await runCli([...c.argv, '--sk-typed-secret-0123']), command).toBe(EXIT.usage);
+      expect(err, command).toBe(`${message}\n\n${c.usage}\n`);
+      out = '';
+      expect(await runCli([...c.argv, '--sk-typed-secret-0123', '--json']), command).toBe(EXIT.usage);
+      expect(JSON.parse(out), command).toEqual({
+        ok: false, command, error: { code: 'USAGE', message, fix: 'Run npx n8n-nodes-rpa help for the commands and their options.', decidedBy: 'agent' },
+      });
+      expect(out + err).not.toContain('sk-typed-secret');
+    }
+  });
+
+  it('help --help lists the commands, as help alone does', async () => {
+    expect(await runCli(['help', '--help'])).toBe(EXIT.ok);
+    const listed = out;
+    out = '';
+    expect(await runCli(['help'])).toBe(EXIT.ok);
+    expect(listed).toBe(out);
   });
 });
 
