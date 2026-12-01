@@ -2769,6 +2769,7 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(nodeIn(entry, 'Send for approval').disabled).toBe(true);
     expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
       ['emailApproval', false], ['approver', ''], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+      ['importSiteLoginId', ''], ['importSiteLogin', ''],
     ]);
     expect(r.stdout).toContain(`  Agent entry: "RPA: 7 Agent entry" (id ${entry.id}), for a coding agent through the n8n MCP (the only RPA workflow it sees).\n`);
     // The form is still the last line, and every other RPA workflow stays hidden from the MCP.
@@ -2866,13 +2867,14 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(nodeIn(entry, 'Send for approval').parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' });
     expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
       ['emailApproval', true], ['approver', 'boss@example.com'], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+      ['importSiteLoginId', ''], ['importSiteLogin', ''],
     ]);
     // The Site Login its Sign steps signs for, by id and name: approve sends only steps imported with that one.
     const signsFor = approvalWorkflow();
     signsFor.nodes.find((n: any) => n.name === 'Sign steps').credentials = { playwrightSiteLoginApi: { id: 'c-site', name: 'Orders' } };
     const withSite = await n8n({ workflows: [signsFor] });
     expect((await run(setup(withSite.url), ENV)).code).toBe(0);
-    expect(nodeIn(entryOf(withSite.state.workflows), 'Set by setup').parameters.assignments.assignments.slice(3).map((a: any) => [a.name, a.value]))
+    expect(nodeIn(entryOf(withSite.state.workflows), 'Set by setup').parameters.assignments.assignments.slice(3, 5).map((a: any) => [a.name, a.value]))
       .toEqual([['approvalSiteLoginId', 'c-site'], ['approvalSiteLogin', 'Orders']]);
     // Unpublished, or with an email node without a mail account: not set up.
     for (const w of [approvalWorkflow({ active: false }), { ...approvalWorkflow(), nodes: approvalWorkflow().nodes.map((n: any) => (n.name === 'Ask for approval' ? { ...n, credentials: undefined } : n)) }]) {
@@ -2904,7 +2906,7 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(lines(remade.stdout)).toContain('Made the agent entry "RPA: 7 Agent entry".');
   });
 
-  it('--site-login: the entry tries, imports and checks with that Site Login', async () => {
+  it('--site-login: the entry tries, imports and checks with that Site Login, and Set by setup names the one it imports with', async () => {
     const fake = await n8n({ credentials: [SITE] });
     const r = await run(setup(fake.url, '--site-login', 'Orders'), ENV);
     expect(r.code, r.out).toBe(0);
@@ -2912,6 +2914,13 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     for (const name of ['Try steps', 'Import for approval', 'Check the active version']) {
       expect(nodeIn(entry, name).credentials.playwrightSiteLoginApi, name).toEqual({ id: 'c-site', name: 'Orders' });
     }
+    // approve compares it with the one RPA: 3 Approve steps signs for before Import for approval signs in.
+    const named = (w: any) => nodeIn(w, 'Set by setup').parameters.assignments.assignments.filter((a: any) => a.name.startsWith('import')).map((a: any) => [a.name, a.value]);
+    expect(named(entry)).toEqual([['importSiteLoginId', 'c-site'], ['importSiteLogin', 'Orders']]);
+    // One a person set on Import for approval by hand is kept, and named.
+    nodeIn(entry, 'Import for approval').credentials.playwrightSiteLoginApi = { id: 'c-hand', name: 'By hand' };
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(named(entryOf(fake.state.workflows))).toEqual([['importSiteLoginId', 'c-hand'], ['importSiteLogin', 'By hand']]);
   });
 
   it("n8n's command line way: the same entry, imported with Available in MCP on and published", async () => {

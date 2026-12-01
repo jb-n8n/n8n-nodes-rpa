@@ -4,7 +4,8 @@
 // writes on the entry: the header its trigger's own address asks for (a credential with a random value, made once,
 // never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the signing
 // key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when this project has
-// it, and what it found about approval by email in Set by setup. What a person set on the entry is kept: its
+// it, what it found about approval by email in Set by setup, and there the Site Login Import for approval imports with
+// (approve compares the two before it imports). What a person set on the entry is kept: its
 // credentials, the trigger's address, and every setting on Try steps and Import for approval but the template's wiring
 // (ENTRY_WIRING). With --allow-private-network, Allow Private Network is turned on on both.
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -82,7 +83,8 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  * as it is) has a person may set: credentials on its nodes, every parameter and option on Try steps and Import for
  * approval that is not the template's wiring (ENTRY_WIRING), the trigger's address and webhook id. The One-Time Code
  * Workflow is the entry's own, else the form's; `allowPrivateNetwork` (--allow-private-network) turns that option on. The Site Login is the one --site-login named (`siteLogin`), else the entry's own,
- * else the form's (`formSiteLogin`); the browser the entry's own, else this run's, else the form's.
+ * else the form's (`formSiteLogin`); the browser the entry's own, else this run's, else the form's. Set by setup gets
+ * `facts` and the Site Login Import for approval gets (importSiteLoginId and importSiteLogin, empty for none).
  */
 export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
@@ -91,7 +93,16 @@ export function entryNodes(old: any | undefined, w: {
   /** --code-workflow: the One-Time Code Workflow it names, set on Try steps and Import for approval in place of any other. */
   namedCodeWorkflow?: Ref;
 }): Record<string, any>[] {
-  return loadEntryTemplate().nodes.map((node: Record<string, any>) => {
+  const template = loadEntryTemplate();
+  /** The Site Login a node of `template` gets: --site-login's, else the entry's own on that node, else the form's. */
+  const siteOf = (n: Record<string, any>) => {
+    const o = nodeIn(old, n.name);
+    return w.siteLogin ?? (o?.type === n.type ? refOf(o?.credentials?.[CREDENTIALS.siteLogin]) : undefined) ?? w.formSiteLogin;
+  };
+  // Named in Set by setup: approve compares it with approvalSiteLoginId before Import for approval signs in.
+  const imports = siteOf(nodeIn(template, ENTRY_NODE.importNode));
+  const own: Record<string, string> = { importSiteLoginId: imports?.id ?? '', importSiteLogin: imports?.name ?? '' };
+  return template.nodes.map((node: Record<string, any>) => {
     const n: Record<string, any> = structuredClone(node);
     const o = nodeIn(old, n.name);
     const kept = (type: string) => (o?.type === n.type ? refOf(o?.credentials?.[type]) : undefined);
@@ -103,7 +114,7 @@ export function entryNodes(old: any | undefined, w: {
     }
     if (n.name === ENTRY_NODE.tryNode || n.name === ENTRY_NODE.importNode) {
       const browser = kept(BROWSER.type) ?? w.browser;
-      const site = w.siteLogin ?? kept(CREDENTIALS.siteLogin) ?? w.formSiteLogin;
+      const site = siteOf(n);
       // The RPA Redis: the form's, else the entry's own when it shares the breaker across workers.
       const keptRedis = o?.parameters?.[SHARE_ACROSS_WORKERS] === true ? kept(CREDENTIALS.redis) : undefined;
       const redis = w.redis ?? keptRedis;
@@ -128,7 +139,7 @@ export function entryNodes(old: any | undefined, w: {
       n.parameters.options = options;
     }
     if (n.name === ENTRY_NODE.check) {
-      const site = w.siteLogin ?? kept(CREDENTIALS.siteLogin) ?? w.formSiteLogin;
+      const site = siteOf(n);
       n.credentials = { [SIGNING.type]: w.signing, ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
     }
     if (n.name === ENTRY_NODE.send && w.approval) {
@@ -136,7 +147,10 @@ export function entryNodes(old: any | undefined, w: {
       delete n.disabled;
     }
     if (n.name === ENTRY_NODE.facts) {
-      for (const a of n.parameters.assignments.assignments) if (a.name in w.facts) a.value = w.facts[a.name as keyof EntryFacts];
+      for (const a of n.parameters.assignments.assignments) {
+        if (a.name in w.facts) a.value = w.facts[a.name as keyof EntryFacts];
+        if (a.name in own) a.value = own[a.name];
+      }
     }
     return n;
   });
