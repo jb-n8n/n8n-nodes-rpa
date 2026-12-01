@@ -159,7 +159,7 @@
           "conditions": [
             {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b8",
-              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && (r.json.hash === $('Repaired steps received').item.json.hash ? r.json.status === 'active' : ['active', 'superseded'].includes(r.json.status) || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json))) }}",
+              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && (r.json.hash === $('Repaired steps received').item.json.hash ? r.json.status === 'active' || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json) : ['active', 'superseded'].includes(r.json.status) || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json))) }}",
               "rightValue": "",
               "operator": { "type": "boolean", "operation": "true", "singleValue": true }
             }
@@ -177,7 +177,7 @@
       "notes": "Other steps already hold this name and version (active, superseded, or pending and not past its expiresAt), or these same steps are already its active row: nothing is sent, and Mark pending does not move an active row back to pending. No two rows share a name and version. The same steps sent again reuse their row, and a rejected, expired, failed or lapsed pending version may be proposed again."
     },
     {
-      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ $('Rows of this version').all().some((r) => r.json.hash === $('Repaired steps received').item.json.hash && r.json.status === 'active') ? 'Not sent for approval: these steps of ' + $('Settings').item.json.name + ' are already approved as version ' + $('Repaired steps received').item.json.version + ', and they are the ones in use. Nothing changed.' : 'Not sent for approval: version ' + $('Repaired steps received').item.json.version + ' of ' + $('Settings').item.json.name + ' already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed.' }}" },
+      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ $('Rows of this version').all().some((r) => r.json.hash === $('Repaired steps received').item.json.hash && r.json.status === 'active') ? 'Not sent for approval: these steps of ' + $('Settings').item.json.name + ' are already approved as version ' + $('Repaired steps received').item.json.version + ', and they are the ones in use. Nothing changed.' : $('Rows of this version').all().some((r) => r.json.hash === $('Repaired steps received').item.json.hash && ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json)) ? 'Not sent for approval: these steps of ' + $('Settings').item.json.name + ' already wait for the approver as version ' + $('Repaired steps received').item.json.version + '. Wait for that answer. Nothing was signed.' : 'Not sent for approval: version ' + $('Repaired steps received').item.json.version + ' of ' + $('Settings').item.json.name + ' already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed.' }}" },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000337",
       "name": "Version taken",
       "type": "n8n-nodes-base.stopAndError",
@@ -405,7 +405,8 @@
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -481,7 +482,8 @@
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -572,7 +574,8 @@
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -649,7 +652,8 @@
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -777,7 +781,8 @@
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
