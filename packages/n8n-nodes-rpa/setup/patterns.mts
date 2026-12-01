@@ -5,8 +5,6 @@
 // (scripts/build-patterns.mjs), which the command itself never runs. Every pattern runs only approved steps: no Sign
 // Steps node, no approver, Require Signed Steps on, and every setting that must be typed at its default. Credentials are
 // placeholders, bound by id: the MCP otherwise picks the first credential of each type.
-import { existsSync, writeFileSync } from 'node:fs';
-import { parseArgs } from 'node:util';
 import manyLoginsCode from '../template-src/patterns/many-logins-code-export/workflow.js?raw';
 import manyLoginsJson from '../template-src/patterns/many-logins-code-export/workflow.json?raw';
 import oneBotCode from '../template-src/patterns/one-bot-schedule/workflow.js?raw';
@@ -15,6 +13,7 @@ import desktopCode from '../template-src/patterns/desktop-bot/workflow.js?raw';
 import desktopJson from '../template-src/patterns/desktop-bot/workflow.json?raw';
 import repairCode from '../template-src/patterns/bot-with-repair/workflow.js?raw';
 import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?raw';
+import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
 
@@ -163,25 +162,12 @@ const NEXT = {
   json: ['Fill in data.fill, then the person imports the file in n8n: Workflows → Import from File.'],
 };
 
-const failed = (code: string, message: string, fix: string): Outcome => ({ env: { ok: false, command: COMMAND, error: { code, message, fix, decidedBy: 'agent' } } });
-
 /** `workflow new` with its arguments (after `workflow new`). */
 export function workflowNew(argv: string[]): Outcome {
-  let values: { pattern?: string; bot?: string; format?: string; out?: string; help?: boolean };
-  let positionals: string[];
-  try {
-    ({ values, positionals } = parseArgs({
-      args: argv,
-      options: {
-        json: { type: 'boolean' }, pattern: { type: 'string' }, bot: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' }, help: { type: 'boolean', short: 'h' },
-      },
-      strict: true,
-      allowPositionals: true,
-    }));
-  } catch {
-    return usageError(COMMAND, 'Unknown option, or an option without its value.', WORKFLOW_NEW_USAGE);
-  }
-  if (values.help) return { env: { ok: true, command: COMMAND, data: { usage: WORKFLOW_NEW_USAGE } }, text: WORKFLOW_NEW_USAGE };
+  const args = readArgs(COMMAND, argv, WORKFLOW_NEW_USAGE, { pattern: { type: 'string' }, bot: { type: 'string' }, format: { type: 'string' }, out: { type: 'string' } });
+  if ('env' in args) return args;
+  const { values, positionals } = args;
+  if (values.help) return usageAnswer(COMMAND, WORKFLOW_NEW_USAGE);
   if (positionals.length) return usageError(COMMAND, 'workflow new takes no arguments: give --pattern and --bot.', WORKFLOW_NEW_USAGE);
   const pattern = PATTERNS.find((p) => p.name === values.pattern);
   if (!pattern) return usageError(COMMAND, `Give --pattern, one of: ${PATTERNS.map((p) => p.name).join(', ')}.`, WORKFLOW_NEW_USAGE);
@@ -197,15 +183,8 @@ export function workflowNew(argv: string[]): Outcome {
   const content = code ?? `${JSON.stringify(workflow, null, 2)}\n`;
   const base = { pattern: pattern.name, bot, format, summary: pattern.summary, fill: pattern.fill, next: NEXT[format] };
   if (values.out !== undefined) {
-    const out = values.out;
-    if (!out.trim()) return usageError(COMMAND, '--out needs a file name.', WORKFLOW_NEW_USAGE);
-    if (existsSync(out)) return failed('FILE_EXISTS', 'The --out file is there already: workflow new never writes over a file.', 'Give the name of a new file, or remove that one first.');
-    try {
-      // wx: never over a file that appeared since the check above.
-      writeFileSync(out, content, { flag: 'wx' });
-    } catch {
-      return failed('FILE_NOT_WRITTEN', 'The --out file could not be written: its folder is missing, or this user may not write there.', 'Give a file in a folder this user may write to.');
-    }
+    const notWritten = writeNewFile(COMMAND, WORKFLOW_NEW_USAGE, values.out, content);
+    if (notWritten) return notWritten;
     const lines = [`Wrote the ${format === 'code' ? 'Workflow SDK code' : 'workflow JSON'} of ${pattern.name} for ${bot}. Fill in:`, ...pattern.fill.map((f) => `  ${f.node}, ${f.field}: ${f.why}`)];
     return { env: { ok: true, command: COMMAND, data: { ...base, written: true } }, text: lines.join('\n') };
   }
