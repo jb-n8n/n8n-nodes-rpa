@@ -152,7 +152,8 @@ first, before anything reads or writes them.
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
   open at the same time, may have been answered first, or a repair of the data feed sent for approval by email. Then
   nothing is signed or rejected, and **Approved meanwhile** (titled Another version came first) says that another
-  version was approved or rejected meanwhile, or that it waits for its approver by email, and to start again. The check runs a moment before
+  version was approved or rejected meanwhile, that it waits for its approver by email, or that it was approved by email
+  but could not be signed (`failed`), and to start again. The check runs a moment before
   **Save signed steps** writes, not in one step with it (n8n has no transaction across nodes): two answers sent within
   that moment, well under a second, can still both be saved. A reader of `playwright_steps` then sees two rows of that
   name and version, the one saved last `active` and the other `superseded` (**Supersede older versions** takes only

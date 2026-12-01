@@ -1465,6 +1465,11 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     expect(waiting.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed (version 7) was sent for approval by email and waits for its approver.');
     const both = after([list('feed', 7), list('feed-1', 7)], [row('feed', 7, 'pending'), row('feed-1', 7)]);
     expect(both.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed-1 (version 7) was approved or rejected; another version of feed (version 7) was sent for approval by email and waits for its approver.');
+    // A version approved by email that RPA: 3 Approve steps could not sign (failed) is named as such, apart from the
+    // others: it holds the version, though nothing was approved or rejected.
+    const failed = after([list('feed', 7), list('feed-1', 7), list('feed-2', 7)], [row('feed', 7, 'failed'), row('feed-1', 7), row('feed-2', 7, 'pending')]);
+    expect(failed.next).toBe(false);
+    expect(failed.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed-1 (version 7) was approved or rejected; another version of feed-2 (version 7) was sent for approval by email and waits for its approver; another version of feed (version 7) was approved by email but could not be signed.');
     // A new bot (an empty table, which still gives one empty item) and another name's rows do not stop it.
     expect(after([list('feed', 1)], [{ json: {} }]).next).toBe(true);
     expect(after([list('feed', 1)], [row('other', 9)]).next).toBe(true);

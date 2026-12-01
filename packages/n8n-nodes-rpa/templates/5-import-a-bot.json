@@ -1087,7 +1087,7 @@
         "operation": "completion",
         "respondWith": "text",
         "completionTitle": "Another version came first",
-        "completionMessage": "={{ ((rows, lists, e) => ((taken) => ((said) => 'Nothing was signed or rejected. While this page was open, ' + [said(taken.filter((x) => x.row.status !== 'pending'), ' was approved or rejected'), said(taken.filter((x) => x.row.status === 'pending'), ' was sent for approval by email and waits for its approver')].filter((x) => x).join('; ') + '.\\nOpen the form again and start again: it shows the version that runs now.')((some, what) => (some.length ? 'another version of ' + some.map((x) => e(x.name) + ' (version ' + e(x.row.version) + ')').join(', ') + what : '')))(lists.filter((l) => rows.some((r) => r.name === l.name && Number(r.version) >= Number(l.version))).map((l) => ({ name: l.name, row: rows.filter((r) => r.name === l.name).sort((a, b) => Number(b.version) - Number(a.version))[0] }))))($('Versions now').all().map((i) => i.json).filter((r) => typeof r.name === 'string'), $('Import steps').all(1).map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
+        "completionMessage": "={{ ((rows, lists, e) => ((taken) => ((said) => 'Nothing was signed or rejected. While this page was open, ' + [said(taken.filter((x) => !['pending', 'failed'].includes(x.row.status)), ' was approved or rejected'), said(taken.filter((x) => x.row.status === 'pending'), ' was sent for approval by email and waits for its approver'), said(taken.filter((x) => x.row.status === 'failed'), ' was approved by email but could not be signed')].filter((x) => x).join('; ') + '.\\nOpen the form again and start again: it shows the version that runs now.')((some, what) => (some.length ? 'another version of ' + some.map((x) => e(x.name) + ' (version ' + e(x.row.version) + ')').join(', ') + what : '')))(lists.filter((l) => rows.some((r) => r.name === l.name && Number(r.version) >= Number(l.version))).map((l) => ({ name: l.name, row: rows.filter((r) => r.name === l.name).sort((a, b) => Number(b.version) - Number(a.version))[0] }))))($('Versions now').all().map((i) => i.json).filter((r) => typeof r.name === 'string'), $('Import steps').all(1).map((i) => i.json), (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c])) }}",
         "limitWaitTime": true,
         "limitType": "afterTimeInterval",
         "resumeAmount": 1,
@@ -1102,7 +1102,7 @@
         3960,
         40
       ],
-      "notes": "Another version of a step list on the review page was approved, rejected or sent for approval by email while the page was open: nothing is signed or rejected, and this page says which. The run pauses here until the browser shows this page, at most 1 hour."
+      "notes": "Another version of a step list on the review page was approved, rejected, sent for approval by email, or approved by email but not signed (failed) while the page was open: nothing is signed or rejected, and this page says which. The run pauses here until the browser shows this page, at most 1 hour."
     },
     {
       "parameters": {

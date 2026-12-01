@@ -4,7 +4,8 @@
 //
 // Another version of a reviewed step list was approved, rejected or sent for approval by email while the review page was
 // open: the page names those lists with their newest version, a version that only waits for its approver (pending)
-// apart from one approved or rejected. Nothing was signed or rejected.
+// and one approved by email that RPA: 3 Approve steps could not sign (failed) apart from one approved or rejected.
+// Nothing was signed or rejected.
 
 ={{
   (
@@ -12,8 +13,9 @@
       (taken) => (
         (said) => 'Nothing was signed or rejected. While this page was open, '
           + [
-            said(taken.filter((x) => x.row.status !== 'pending'), ' was approved or rejected'),
-            said(taken.filter((x) => x.row.status === 'pending'), ' was sent for approval by email and waits for its approver')
+            said(taken.filter((x) => !['pending', 'failed'].includes(x.row.status)), ' was approved or rejected'),
+            said(taken.filter((x) => x.row.status === 'pending'), ' was sent for approval by email and waits for its approver'),
+            said(taken.filter((x) => x.row.status === 'failed'), ' was approved by email but could not be signed')
           ].filter((x) => x).join('; ')
           + '.\nOpen the form again and start again: it shows the version that runs now.'
       )(
