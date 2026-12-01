@@ -229,6 +229,13 @@ self-approval, by accident or on purpose, harder and visible:
   command line. An agent connected through the MCP then cannot find, change or run them there. A form the setup
   command reuses as it is keeps its settings: when the MCP may see it, the command says so. A workflow imported from
   an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
+- **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
+  one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on, so it signs nothing. Its `try` runs
+  the steps up to the first one a try may not run, once, with every write blocked, **Allow Private Network** and AI
+  repair off, and nothing sent for approval; its `approve` hands the steps to **RPA: 3 Approve steps** and never
+  returns the approval link. The address of its trigger answers only a header whose random value the setup command
+  made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
+  (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included.
 - **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
   never to bind RPA Step Signing to a Sign Steps node, and never to read the approver's mail.
 

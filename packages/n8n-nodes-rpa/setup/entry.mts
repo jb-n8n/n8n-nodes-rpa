@@ -1,0 +1,194 @@
+// The agent entry, "RPA: 7 Agent entry" (templates/7-agent-entry.json): the one RPA workflow a coding agent sees through
+// the n8n MCP. The setup command makes it on its first run and brings it up to this version's template on every run,
+// on both ways in (n8n's public API and its command line, which share the client), with Available in MCP on. What it
+// writes on the entry: the header its trigger's own address asks for (a credential with a random value, made once,
+// never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the signing
+// key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when this project has
+// it, and what it found about approval by email in Set by setup. What a person set on the entry (its credentials, the
+// One-Time Code Workflow, Sign-Ins Per Hour, the trigger's address) is kept.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import type { Client } from './n8n-api.mjs';
+import { clean } from './n8n-api.mjs';
+import { detail, redactor, Stop } from './io.mjs';
+import { BROWSER, SIGNING } from './options.mjs';
+import { ownerProject, type Ref } from './ownership.mjs';
+import { NODE } from './template.mjs';
+
+export const ENTRY_NAME = 'RPA: 7 Agent entry';
+/** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
+export const ENTRY_HEADER = { name: 'RPA agent entry header', type: 'httpHeaderAuth' };
+export const ENTRY_NODE = {
+  trigger: 'Agent request', tryNode: 'Try steps', importNode: 'Import for approval', check: 'Check the active version', send: 'Send for approval', facts: 'Set by setup',
+} as const;
+/** The approval workflow's names: the template's, or a dated copy. */
+const APPROVAL_NAMES = /^RPA: 3 Approve steps(?: \(.*\))?$/;
+/** The approver template 3 ships with: not an approver. */
+const EXAMPLE_APPROVER = 'approver@example.com';
+
+const TEMPLATE_URL = new URL('../templates/7-agent-entry.json', import.meta.url);
+export function loadEntryTemplate() {
+  return JSON.parse(readFileSync(TEMPLATE_URL, 'utf8'));
+}
+
+/** The settings this command writes on the entry: the workflow's own (n8n's default order when it has none), with availableInMCP true. */
+export const entrySettings = (settings: unknown): Record<string, unknown> => ({
+  ...(settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : { executionOrder: 'v1' }), availableInMCP: true,
+});
+
+const nodeIn = (w: any, name: string) => (Array.isArray(w?.nodes) ? w.nodes.find((n: any) => n?.name === name) : undefined);
+const refOf = (c: any): Ref | undefined => (c && c.id !== undefined && c.id !== null && String(c.id) !== '' ? { id: String(c.id), name: String(c.name ?? '') } : undefined);
+/** A workflow this command made as the entry: its name and its trigger. */
+const isEntry = (w: any) => w?.name === ENTRY_NAME && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
+
+/** What the setup command found about approval by email, as Set by setup holds it. */
+export interface EntryFacts { emailApproval: boolean; approver: string; notifyApprovers: boolean }
+
+/** The approval workflow the form names on Approve steps, else the project's only one named as template 3; with its facts. */
+export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: EntryFacts } {
+  const notify = nodeIn(form, 'Notify approvers');
+  const notifyApprovers = !!notify && notify.disabled !== true && !!notify.credentials && Object.keys(notify.credentials).length > 0;
+  if (!approval) return { facts: { emailApproval: false, approver: '', notifyApprovers } };
+  const settings = nodeIn(approval, 'Settings')?.parameters?.assignments?.assignments;
+  const raw = Array.isArray(settings) ? settings.find((a: any) => a?.name === 'approver')?.value : undefined;
+  const approver = typeof raw === 'string' && raw.trim() !== '' && !raw.startsWith('=') && raw.trim() !== EXAMPLE_APPROVER ? raw.trim() : '';
+  const mails = (Array.isArray(approval.nodes) ? approval.nodes : []).filter((n: any) => /\.emailSend$/.test(String(n?.type)) && n?.disabled !== true);
+  const mailReady = mails.length > 0 && mails.every((n: any) => n.credentials && Object.keys(n.credentials).length > 0);
+  return {
+    ref: { id: String(approval.id), name: String(approval.name) },
+    facts: { emailApproval: approval.active === true && mailReady && approver !== '', approver, notifyApprovers },
+  };
+}
+
+/**
+ * The entry's nodes: this version's template with the credentials and settings `w` gives, keeping what `old` (the entry
+ * as it is) has a person may set: credentials on its nodes, the One-Time Code Workflow, Sign-Ins Per Hour, the
+ * trigger's address and webhook id. The Site Login is the one --site-login named (`siteLogin`), else the entry's own,
+ * else the form's (`formSiteLogin`); the browser the entry's own, else this run's, else the form's.
+ */
+export function entryNodes(old: any | undefined, w: {
+  header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts;
+}): Record<string, any>[] {
+  return loadEntryTemplate().nodes.map((node: Record<string, any>) => {
+    const n: Record<string, any> = structuredClone(node);
+    const o = nodeIn(old, n.name);
+    const kept = (type: string) => (o?.type === n.type ? refOf(o?.credentials?.[type]) : undefined);
+    if (n.name === ENTRY_NODE.trigger) {
+      n.webhookId = typeof o?.webhookId === 'string' && o.webhookId ? o.webhookId : randomUUID();
+      // Its own address: one nobody guesses, kept once made (a copy of the entry needs another).
+      n.parameters.path = typeof o?.parameters?.path === 'string' && o.parameters.path ? o.parameters.path : randomUUID();
+      n.credentials = { [ENTRY_HEADER.type]: w.header };
+    }
+    if (n.name === ENTRY_NODE.tryNode || n.name === ENTRY_NODE.importNode) {
+      const browser = kept(BROWSER.type) ?? w.browser;
+      const site = w.siteLogin ?? kept(CREDENTIALS.siteLogin) ?? w.formSiteLogin;
+      const creds = { ...(browser ? { [BROWSER.type]: browser } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
+      if (Object.keys(creds).length) n.credentials = creds;
+      const options = { ...n.parameters.options };
+      const code = o?.parameters?.options?.codeWorkflowId ?? w.codeWorkflow;
+      if (code !== undefined && code !== '') options.codeWorkflowId = structuredClone(code);
+      if (o?.parameters?.options?.codeTimeout !== undefined) options.codeTimeout = o.parameters.options.codeTimeout;
+      if (o?.parameters?.options?.signInsPerHour !== undefined) options.signInsPerHour = o.parameters.options.signInsPerHour;
+      n.parameters.options = options;
+    }
+    if (n.name === ENTRY_NODE.check) {
+      const site = w.siteLogin ?? kept(CREDENTIALS.siteLogin) ?? w.formSiteLogin;
+      n.credentials = { [SIGNING.type]: w.signing, ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
+    }
+    if (n.name === ENTRY_NODE.send && w.approval) {
+      n.parameters.workflowId = { __rl: true, mode: 'list', value: w.approval.id, cachedResultName: w.approval.name };
+      delete n.disabled;
+    }
+    if (n.name === ENTRY_NODE.facts) {
+      for (const a of n.parameters.assignments.assignments) if (a.name in w.facts) a.value = w.facts[a.name as keyof EntryFacts];
+    }
+    return n;
+  });
+}
+
+/** Whether the entry holds these nodes, connections and settings already (nothing to write). */
+function holds(old: any, nodes: unknown, connections: unknown, settings: unknown): boolean {
+  const strip = (list: any[]) => list.map(({ id: _id, position: _p, ...rest }) => rest);
+  return old?.active === true && JSON.stringify(strip(old.nodes ?? [])) === JSON.stringify(strip(nodes as any[]))
+    && JSON.stringify(old.connections) === JSON.stringify(connections) && JSON.stringify(old.settings) === JSON.stringify(settings);
+}
+
+/**
+ * Makes or updates the entry in the project `home` and publishes it. `form` is the import form this run ended with (its
+ * Site Login, browser, One-Time Code Workflow, Approve steps and Notify approvers say what the entry gets), `site` the
+ * Site Login --site-login named. Returns the entry, or throws Stop: the caller says so and the form stays set up.
+ */
+export async function setupEntry(c: {
+  client: Client; credentials: any[]; workflows: any[]; home: string | undefined; projectId: string | undefined;
+  signing: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
+}): Promise<{ id: string; name: string; made: boolean; changed: boolean }> {
+  const { client, home } = c;
+  const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
+  const listed = c.workflows.filter((w) => mine(w) && w?.name === ENTRY_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+  let old: any;
+  for (const w of listed) {
+    const r = await client.api('GET', `/workflows/${encodeURIComponent(String(w.id))}`);
+    if (r.status === 200 && isEntry(r.json) && r.json.isArchived !== true) {
+      old = r.json;
+      break;
+    }
+  }
+  // The header: the one on the entry's trigger when this project owns it, else a new one with a random value.
+  const onTrigger = refOf(nodeIn(old, ENTRY_NODE.trigger)?.credentials?.[ENTRY_HEADER.type]);
+  const ours = onTrigger && c.credentials.find((x) => String(x?.id) === onTrigger.id && x?.type === ENTRY_HEADER.type && (!home || ownerProject(x, 'credential') === home));
+  let header: Ref;
+  if (ours) {
+    header = { id: String(ours.id), name: String(ours.name) };
+  } else {
+    const value = `Bearer ${randomBytes(32).toString('base64url')}`;
+    redactor.add(value);
+    const r = await client.api('POST', '/credentials', { name: ENTRY_HEADER.name, type: ENTRY_HEADER.type, data: { name: 'Authorization', value }, ...(c.projectId ? { projectId: c.projectId } : {}) });
+    if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the credential "${ENTRY_HEADER.name}" (${client.reason(r)}).`);
+    header = { id: String(r.json.id), name: ENTRY_HEADER.name };
+    detail(`created  credential "${ENTRY_HEADER.name}" (id ${clean(header.id)}): the header the agent entry's own address asks for, a random value nobody keeps`);
+  }
+  // RPA: 3 Approve steps: the one the form's Approve steps picks, else the project's only one of its name.
+  const formApproval = nodeIn(c.form, 'Approve steps')?.parameters?.workflowId?.value;
+  const named = c.workflows.filter((w) => mine(w) && APPROVAL_NAMES.test(String(w?.name ?? '')));
+  const approvalId = typeof formApproval === 'string' && formApproval ? formApproval : named.length === 1 ? String(named[0].id) : undefined;
+  let approval: any;
+  if (approvalId) {
+    const r = await client.api('GET', `/workflows/${encodeURIComponent(approvalId)}`);
+    if (r.status === 200 && r.json?.isArchived !== true && Array.isArray(r.json?.nodes)) approval = r.json;
+  }
+  const { ref: approvalRef, facts } = approvalFacts(c.form, approval);
+  const formImport = nodeIn(c.form, NODE.importSteps);
+  const nodes = entryNodes(old, {
+    header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
+    ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
+    codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
+  });
+  const template = loadEntryTemplate();
+  const settings = entrySettings(old?.settings ?? template.settings);
+  if (old && holds(old, nodes, template.connections, settings)) {
+    detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
+    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false };
+  }
+  let w: any;
+  if (old) {
+    const r = await client.api('PUT', `/workflows/${encodeURIComponent(String(old.id))}`, { name: old.name, nodes, connections: template.connections, settings });
+    if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${ENTRY_NAME}" (id ${clean(old.id)}) (${client.reason(r)}).`);
+    w = r.json;
+    detail(`updated  workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, with this version's template`);
+  } else {
+    const r = await client.api('POST', '/workflows', { name: ENTRY_NAME, nodes, connections: template.connections, settings, ...(c.projectId ? { projectId: c.projectId } : {}) });
+    if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the workflow "${ENTRY_NAME}" (${client.reason(r)}).`);
+    w = r.json;
+    detail(`created  workflow "${ENTRY_NAME}" (id ${clean(w.id)}): the agent entry`);
+  }
+  const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
+  if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${ENTRY_NAME}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
+  if (!approvalRef) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
+  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old };
+}
+
+/** The closing line about the entry: its id, for the person to give the agent. */
+export const entryLine = (e: { id: string }) => `  Agent entry: "${ENTRY_NAME}" (id ${clean(e.id)}), for a coding agent through the n8n MCP (the only RPA workflow it sees).`;
+/** When the entry could not be set up: the form is set up all the same. */
+export const entryFailed = (why: string) => `Note: the agent entry "${ENTRY_NAME}" was not set up (${why}). The import form is ready; run this again to make the entry.`;

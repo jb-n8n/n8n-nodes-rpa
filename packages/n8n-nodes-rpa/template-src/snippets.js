@@ -825,3 +825,18 @@ const DESKTOP_IN_USE =
 const PLAIN_LINE =
   (s) =>
     String(s ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\u200b');
+
+// A bot's name in a message the agent passes on to a person: one line, without control characters, double quotes and
+// angle brackets replaced, at most 80 characters. Template 7.
+const BOT_NAME =
+  (s) =>
+    ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(
+      Array.from(
+        String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().replace(/"/g, "'").replace(/</g, '‹').replace(/>/g, '›')
+      )
+    );
+
+// Whether a row of playwright_steps is an approval that waits: pending, and not past its expiresAt (template 3 sets it
+// when it asks; a row without one counts as waiting). Template 7.
+const WAITING_ROW =
+  (x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis());

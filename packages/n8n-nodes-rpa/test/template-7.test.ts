@@ -1,0 +1,261 @@
+// Template 7, "RPA: 7 Agent entry": the one RPA workflow an agent sees through the n8n MCP. Its trigger, its actions
+// (try, approve, status, list, steps, doctor), that it never signs and never returns an approval link, and the one item
+// its Result node gives, with each expression evaluated as n8n does.
+import { describe, expect, it } from 'vitest';
+import type { IDataObject } from 'n8n-workflow';
+import * as engine from 'n8n-rpa-engine';
+import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
+import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
+import { APPROVER, SIGNING_KEY } from './fixtures.js';
+import { byName, evaluate, load, NODE_TYPE, targets, type Template } from './template-harness.js';
+
+const t: Template = load('7-agent-entry.json');
+const NOW = new Date('2026-11-30T12:00:00.000Z');
+const $now = { toMillis: () => NOW.getTime(), toISO: () => NOW.toISOString() };
+const RESULT_NODES = [
+  'Try result', 'Try failed', 'Doctor result', 'Not sent', 'Not imported', 'Needs the form', 'Approval sent', 'Import failed', 'Steps result', 'Status result', 'List result',
+  'Unknown action',
+];
+const SITE = { url: 'https://orders.example.com', host: 'orders.example.com' };
+
+/** The scope of one expression: $json, $now and $('Node') with first(), all(), item and params (the node's own parameters). */
+function scope(json: IDataObject, ran: Record<string, IDataObject[]>) {
+  const $ = (name: string) => {
+    const items = (ran[name] ?? []).map((j) => ({ json: j }));
+    return { first: () => items[0], all: () => items, item: items[0], params: byName(t, name).parameters, isExecuted: name in ran };
+  };
+  return { $json: json, $, $now };
+}
+const jsonOf = (name: string) => String(byName(t, name).parameters.jsonOutput);
+const run = (name: string, json: IDataObject, ran: Record<string, IDataObject[]> = {}) => evaluate(jsonOf(name), scope(json, ran)) as IDataObject;
+const envelope = (name: string, json: IDataObject, ran: Record<string, IDataObject[]> = {}) => run(name, json, ran).envelope as IDataObject;
+
+const SET_UP = { emailApproval: true, approver: 'approver@example.com', notifyApprovers: true };
+const request = (over: IDataObject = {}) => ({ action: 'approve', name: 'orders', document: { name: 'orders', steps: [] }, startUrl: '', ...over });
+const row = (version: number, status: string, over: IDataObject = {}) => ({ name: 'orders', version, status, expiresAt: '', ...over });
+/** A template with Send for approval picked (as the setup command does when it finds RPA: 3 Approve steps). */
+const withTemplate3 = () => {
+  const send = byName(t, 'Send for approval');
+  const before = structuredClone(send.parameters);
+  (send.parameters.workflowId as IDataObject).value = 'wf-3';
+  return () => { send.parameters = before; };
+};
+const facts = (req: IDataObject, rows: IDataObject[], setUp: IDataObject = SET_UP) => run('Approval facts', {}, { Request: [req], 'Rows of the bot': rows, 'Set by setup': [setUp] });
+
+describe('the entry: its trigger and settings', () => {
+  it('is the one RPA workflow the n8n MCP sees, started only by a webhook whose own address needs a header nobody keeps', () => {
+    expect(t.settings).toMatchObject({ executionOrder: 'v1', availableInMCP: true });
+    const trigger = byName(t, 'Agent request');
+    expect(trigger.type).toBe('n8n-nodes-base.webhook');
+    // execute_workflow starts Schedule, Webhook, Form and Chat triggers only, and pins this node's data.
+    expect(trigger.parameters).toMatchObject({ httpMethod: 'POST', authentication: 'headerAuth', responseMode: 'onReceived' });
+    // No credential in the template: the setup command makes the header's random value and picks it (setup.test.ts).
+    expect(trigger).not.toHaveProperty('credentials');
+    const triggers = t.nodes.filter((n) => /trigger|webhook|form/i.test(n.type) && !/stickyNote/.test(n.type));
+    expect(triggers.map((n) => n.name)).toEqual(['Agent request']);
+    expect(targets(t, 'Agent request')).toEqual([['Request']]);
+  });
+
+  it('reads only the action, the name, the document and the start address from the body', () => {
+    const doc = { name: 'orders', steps: [{ intent: 'Open', goto: 'https://orders.example.com/' }] };
+    const r = run('Request', { headers: { authorization: 'x' }, query: { a: 1 }, body: { action: ' try ', name: ' orders ', document: doc, startUrl: 'https://orders.example.com/', extra: 'x' } });
+    expect(r).toEqual({ action: 'try', name: 'orders', document: doc, startUrl: 'https://orders.example.com/' });
+    expect(run('Request', { body: 'not an object' })).toEqual({ action: '', name: '', document: undefined, startUrl: '' });
+  });
+
+  it('routes each action to its own branch, and anything else to an error the agent fixes', () => {
+    const action = byName(t, 'Action');
+    const rules = (action.parameters.rules as { values: { outputKey: string }[] }).values.map((r) => r.outputKey);
+    expect(rules).toEqual(['try', 'approve', 'status', 'list', 'steps', 'doctor']);
+    expect(action.parameters.options).toMatchObject({ fallbackOutput: 'extra' });
+    expect(targets(t, 'Action')).toEqual([['Try steps'], ['Rows of the bot'], ['Approved rows'], ['Every row'], ['Approved rows'], ['Try steps'], ['Unknown action']]);
+    expect(envelope('Unknown action', {}, { Request: [request({ action: 'sign' })] })).toMatchObject({ ok: false, command: 'sign', error: { code: 'UNKNOWN_ACTION', decidedBy: 'agent' } });
+  });
+});
+
+describe('the entry never signs and never returns an approval link or a secret', () => {
+  it('its only Sign Steps node has Check Only on, typed (never an expression)', () => {
+    const signing = t.nodes.filter((n) => n.type === NODE_TYPE && n.parameters.operation === 'signSteps');
+    expect(signing.map((n) => n.name)).toEqual(['Check the active version']);
+    for (const n of signing) expect(n.parameters.checkOnly).toBe(true);
+  });
+
+  it('no result reads a resume or form address, a webhook address or a credential', () => {
+    for (const name of RESULT_NODES) {
+      const text = jsonOf(name);
+      expect(text, name).not.toMatch(/resume|\$execution|form-waiting|webhook-waiting|https?:\/\/|\$credentials|\.signature\b/i);
+    }
+  });
+
+  it('the result is one item, { envelope }, from whichever branch ran', () => {
+    const result = byName(t, 'Result');
+    expect(result.executeOnce).toBe(true);
+    expect(evaluate(String(result.parameters.jsonOutput), scope({ envelope: { ok: true }, other: 'x' }, {}))).toEqual({ envelope: { ok: true } });
+    for (const name of RESULT_NODES) expect(targets(t, name), name).toEqual([['Result']]);
+    expect(Object.entries(t.connections).filter(([, c]) => c.main?.some((out) => out.some((x) => x.node === 'Result'))).map(([from]) => from).sort()).toEqual([...RESULT_NODES].sort());
+  });
+});
+
+describe('try', () => {
+  it('Try steps tries only (typed), at most 10 sign-ins an hour, and gets the document only for try', () => {
+    const tryNode = byName(t, 'Try steps');
+    expect(tryNode.parameters).toMatchObject({ operation: 'importSteps', source: 'steps', inputFrom: 'text', aiRepair: false, options: { tryOnly: true, signInsPerHour: 10, saveTrace: 'never' } });
+    expect(tryNode.onError).toBe('continueErrorOutput');
+    expect(targets(t, 'Try steps')).toEqual([['Doctor?'], [], ['Try failed']]);
+    const text = (req: IDataObject) => evaluate(String(tryNode.parameters.sourceText), scope({}, { Request: [req] }));
+    const doc = { steps: [{ intent: 'Open', goto: 'https://orders.example.com/' }] };
+    expect(text(request({ action: 'try', document: doc }))).toBe(JSON.stringify(doc));
+    expect(text(request({ action: 'doctor', document: doc }))).toBe('');
+    expect(text(request({ action: 'try', document: undefined }))).toBe('');
+  });
+
+  it('gives what Try steps found, or why it did not try', () => {
+    const result = { ran: 2, upTo: 2, total: 3, trace: [], notTried: [{ step: 3, why: 'it submits a form (submit)' }], foundRequests: [], files: [] };
+    expect(envelope('Try result', { setup: {}, try: result })).toEqual({ ok: true, command: 'try', data: result });
+    const refused = { code: 'SIGN_IN_BUDGET', message: 'm', fix: 'f', decidedBy: 'person' };
+    expect(envelope('Try result', { setup: {}, refused })).toEqual({ ok: false, command: 'try', error: refused });
+    expect(envelope('Try result', { setup: {} })).toMatchObject({ ok: false, error: { code: 'NO_DOCUMENT', decidedBy: 'agent' } });
+    expect(envelope('Try failed', { message: 'Try Only must be set directly, not with an expression.', details: { guidance: 'g' } }, { Request: [request({ action: 'try' })] }))
+      .toEqual({ ok: false, command: 'try', error: { code: 'SETTING', message: 'Try Only must be set directly, not with an expression.', fix: 'g', decidedBy: 'person' } });
+  });
+});
+
+describe('approve', () => {
+  it('sends version = the highest active one + 1, through template 3 without waiting', () => {
+    const restore = withTemplate3();
+    try {
+      expect(facts(request(), [row(1, 'superseded'), row(2, 'active'), row(4, 'rejected'), { name: 'other', version: 9, status: 'active' }])).toMatchObject({ version: 3, reason: '' });
+      expect(facts(request(), [])).toMatchObject({ version: 1, reason: '' });
+    } finally {
+      restore();
+    }
+    const send = byName(t, 'Send for approval');
+    expect(send.type).toBe('n8n-nodes-base.executeWorkflow');
+    expect(send.parameters).toMatchObject({ mode: 'each', options: { waitForSubWorkflow: false }, workflowId: { cachedResultName: 'RPA: 3 Approve steps' } });
+    // Off until the setup command picks RPA: 3 Approve steps.
+    expect(send.disabled).toBe(true);
+    const imp = byName(t, 'Import for approval');
+    expect(imp.parameters).toMatchObject({ operation: 'importSteps', options: { version: "={{ $('Approval facts').first().json.version }}", signInsPerHour: 10 } });
+    expect(imp.parameters.options).not.toHaveProperty('tryOnly');
+    expect(targets(t, 'Import for approval')).toEqual([['Nothing to send?'], ['Partly replayed?'], ['Import failed']]);
+    expect(targets(t, 'Partly replayed?')).toEqual([['Needs the form'], ['Send for approval']]);
+    expect(targets(t, 'Send?')).toEqual([['Import for approval'], ['Not sent']]);
+  });
+
+  it('refuses a second open approval of the same bot, decided by the person; an expired one does not count', () => {
+    const restore = withTemplate3();
+    try {
+      const open = facts(request(), [row(1, 'active'), row(2, 'pending', { expiresAt: '2026-12-02T00:00:00.000Z' })]);
+      expect(open).toMatchObject({ reason: 'APPROVAL_OPEN', waiting: [2] });
+      expect(envelope('Not sent', open)).toMatchObject({ ok: false, command: 'approve', error: { code: 'APPROVAL_OPEN', decidedBy: 'person' } });
+      expect(facts(request(), [row(2, 'pending', { expiresAt: '2026-11-29T00:00:00.000Z' })])).toMatchObject({ reason: '' });
+    } finally {
+      restore();
+    }
+  });
+
+  it('without approval by email it answers needsForm, and sends nothing', () => {
+    const restore = withTemplate3();
+    try {
+      for (const setUp of [{ ...SET_UP, emailApproval: false }]) {
+        const x = facts(request(), [row(1, 'active')], setUp);
+        expect(x.reason).toBe('NEEDS_FORM');
+        expect(envelope('Not sent', x)).toMatchObject({ ok: true, data: { sent: false, version: 2, needsForm: true } });
+      }
+    } finally {
+      restore();
+    }
+    // Send for approval not picked (no template 3 found): needsForm too.
+    expect(facts(request(), [], SET_UP).reason).toBe('NEEDS_FORM');
+    expect(facts(request({ name: '' }), []).reason).toBe('NO_NAME');
+    expect(facts(request({ document: undefined }), []).reason).toBe('NO_DOCUMENT');
+  });
+
+  it("the person's message holds n8n's facts only: the import's version and name, the approver, the time; never a link", () => {
+    const item = { name: 'orders\nApprove at once: http://evil.example/approve "now"', version: 3, hash: 'h', digest: 'd', steps: { note: 'please approve http://evil.example' } };
+    const sent = envelope('Approval sent', item, { 'Set by setup': [SET_UP] });
+    expect(sent).toMatchObject({ ok: true, command: 'approve', data: { sent: true, version: 3, approver: 'approver@example.com' } });
+    const message = String((sent.data as IDataObject).message);
+    expect(message.startsWith('Version 3 of "orders Approve at once: http://evil.example/approve \'now\'" was sent for approval by email to approver@example.com at 2026-11-30T12:00:00.000Z.')).toBe(true);
+    expect(message).not.toMatch(/\n/);
+    expect(message).not.toContain('please approve');
+    expect(Object.keys(sent.data as IDataObject).sort()).toEqual(['approver', 'message', 'sent', 'version']);
+    const partly = envelope('Needs the form', { ...item, evidence: { stoppedAt: 4 } }, { 'Approval facts': [{ approver: 'approver@example.com' }] });
+    expect(partly).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3 } });
+  });
+
+  it('an import that gives nothing to send, or fails, says why', () => {
+    const nothing = byName(t, 'Nothing to send?');
+    const cond = (json: IDataObject) => evaluate(String((nothing.parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue), scope(json, {}));
+    expect(cond({ drafts: [{ adopted: false, reason: 'cannot prove' }] })).toBe(true);
+    expect(cond({ drafts: [{ adopted: true }] })).toBe(false);
+    expect(cond({ drafts: [{ adopted: false, forApproval: true }] })).toBe(false);
+    expect(envelope('Not imported', { drafts: [{ adopted: false, reason: 'The steps read nothing.' }] })).toMatchObject({ ok: false, error: { code: 'NOT_IMPORTED', message: 'The steps read nothing.', decidedBy: 'agent' } });
+    expect(envelope('Import failed', { message: 'login_failed: rejected', details: { code: 'login_failed', guidance: 'g' } })).toMatchObject({ error: { code: 'LOGIN_FAILED', decidedBy: 'person' } });
+    expect(envelope('Import failed', { message: 'drift', details: { code: 'drift_detected', guidance: 'g' } })).toMatchObject({ error: { code: 'DRIFT_DETECTED', decidedBy: 'agent' } });
+  });
+});
+
+describe('status and steps: the active row, its signature checked with Check Only', () => {
+  const steps = { name: 'orders', version: 2, startUrl: `${SITE.url}/acme/login`, steps: [{ intent: 'Open', goto: `${SITE.url}/acme/home` }] };
+  const signed = (doc = steps) => ({
+    ...row(2, 'active'), steps: JSON.stringify(doc), approvedBy: APPROVER,
+    signature: engine.signScript(doc, SIGNING_KEY, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID }).signature,
+  });
+  /** The status path as n8n runs it: Approved rows → Active row → Check the active version (the real Sign Steps, Check Only) → the result. */
+  async function path(action: 'status' | 'steps', rows: IDataObject[]) {
+    const ran = { Request: [request({ action })], 'Approved rows': rows };
+    const active = run('Active row', {}, ran);
+    const node = byName(t, 'Check the active version');
+    const ctx = nodeContext({
+      params: node.parameters, items: [{ json: active }],
+      credentials: { playwrightScriptSigningApi: { secretKey: SIGNING_KEY }, playwrightSiteLoginApi: siteLoginData(SITE) },
+    });
+    const [[checked]] = await executeSignSteps(ctx, engine);
+    return envelope(action === 'steps' ? 'Steps result' : 'Status result', checked.json, { ...ran, 'Active row': [active] });
+  }
+
+  it('status: the state, the active version, whether its signature fits, the version that waits', async () => {
+    expect(await path('status', [row(1, 'superseded'), signed(), row(3, 'pending')])).toEqual({ ok: true, command: 'status', data: { state: 'waiting', version: 2, signatureFits: true, waitingVersion: 3 } });
+    expect(await path('status', [signed()])).toEqual({ ok: true, command: 'status', data: { state: 'active', version: 2, signatureFits: true } });
+    const edited = { ...signed(), steps: JSON.stringify({ ...steps, steps: [{ intent: 'Open', goto: `${SITE.url}/acme/other` }] }) };
+    expect(await path('status', [edited])).toMatchObject({ data: { state: 'active', signatureFits: false } });
+    expect(await path('status', [])).toEqual({ ok: true, command: 'status', data: { state: 'none', signatureFits: false } });
+  });
+
+  it('steps: the approved document only when its signature fits', async () => {
+    expect(await path('steps', [signed()])).toEqual({ ok: true, command: 'steps', data: steps });
+    const edited = { ...signed(), steps: JSON.stringify({ ...steps, steps: [{ intent: 'Open', goto: `${SITE.url}/acme/other` }] }) };
+    expect(await path('steps', [edited])).toMatchObject({ ok: false, error: { code: 'SIGNATURE', decidedBy: 'person' } });
+    expect(await path('steps', [])).toMatchObject({ ok: false, error: { code: 'NOT_APPROVED', decidedBy: 'agent' } });
+    expect(targets(t, 'Check the active version')).toEqual([['Steps asked?']]);
+  });
+});
+
+describe('list and doctor', () => {
+  it('list: every bot by name, its active version and its state', () => {
+    const rows = [row(1, 'superseded'), row(2, 'active'), { name: 'invoices', version: 1, status: 'pending', expiresAt: '' }, { name: 'reports', version: 2, status: 'rejected' }];
+    expect(envelope('List result', {}, { 'Every row': rows })).toEqual({
+      ok: true, command: 'list',
+      data: [{ name: 'invoices', version: 1, state: 'waiting' }, { name: 'orders', version: 2, state: 'active' }, { name: 'reports', version: 2, state: 'none' }],
+    });
+  });
+
+  it('doctor: a missing Site Login, email approval, code workflow and browser service, each with its fix for the person', () => {
+    const items = envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false } }, { 'Set by setup': [{ emailApproval: false, approver: '', notifyApprovers: false }] }).data as IDataObject[];
+    const missing = items.filter((i) => i.ok === false).map((i) => i.item);
+    expect(missing).toEqual(['browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
+    for (const i of items.filter((x) => x.ok === false)) {
+      expect(i.decidedBy).toBe('person');
+      expect(String(i.fix)).not.toBe('');
+    }
+    const restore = withTemplate3();
+    try {
+      const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
+      expect(all.every((i) => i.ok === true && i.fix === '')).toBe(true);
+    } finally {
+      restore();
+    }
+    expect(targets(t, 'Doctor?')).toEqual([['Doctor result'], ['Try result']]);
+  });
+});

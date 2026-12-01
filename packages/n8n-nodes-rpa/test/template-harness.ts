@@ -41,6 +41,7 @@ export const FILES = {
   '3-approve-steps.json': 'RPA: 3 Approve steps',
   '5-import-a-bot.json': 'RPA: 5 Import a bot',
   '6-one-time-code.json': 'RPA: 6 One-time code',
+  '7-agent-entry.json': 'RPA: 7 Agent entry',
   'hello-world.json': 'RPA: Hello world',
 } as const;
 /** Template 6's own Data Table: the codes a person types on its Type a code form, until a code request uses one. */

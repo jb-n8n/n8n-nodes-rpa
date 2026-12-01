@@ -243,17 +243,22 @@ what each tool does, and trust the tool list your MCP server gives you.
 
 ## Trying steps on the site (coming)
 
-A workflow for agents, **RPA: 7 Agent entry**, will take a `try` action through `execute_workflow`: the import's test
-run without an approval request, with every write blocked, that returns each step's result and, on a mismatch, the
-page's candidates (labels, roles and names, masked). This is coming. Today, `steps check` says how far a try would
-go, and the real test run is the import's, which the person starts on the form.
+The setup command makes the workflow for agents, **RPA: 7 Agent entry**, the only RPA workflow the n8n MCP shows
+you. Start it with `execute_workflow`: trigger node `Agent request`, inputs `{ "webhookData": { "body": { "action":
+"try", "name": "<bot>", "document": <the step document> } } }`. Then read its **Result** node with
+`get_workflow_execution` (`includeData: true`, `nodeNames: ["Result"]`): one item, `{ envelope }`. A `try` runs the
+steps up to the first one a try may not run, once, with every write blocked and nothing sent for approval, and returns
+each step's result, the steps not tried and why, and on a mismatch the page's candidates (roles, names and labels,
+masked). It signs in at most 10 times an hour per account. The full guide to this workflow is coming; `steps check`
+says beforehand how far a try goes.
 
 ## Sending steps for approval (coming)
 
-The entry workflow's `approve` action will send a step document to the approver without the form, never returning
-the approval link, and `status`, `list`, `steps` and `doctor` will say what waits, what runs and what is missing in the
-setup. This is coming. Today, hand the steps to the person as in **Today, from steps to a running bot**, and read
-`playwright_steps` to see the version that runs.
+The same workflow's `approve` action sends a step document to the approver by email (through **RPA: 3 Approve
+steps**, when the person set it up; otherwise it answers `needsForm` and the person approves on the import form), and
+never returns the approval link. `status`, `list` and `steps` say what waits and what runs, and `doctor` what is
+missing in the setup. The full guide to these actions is coming. When `approve` answers `needsForm`, hand the steps
+to the person as in **Today, from steps to a running bot**.
 
 ## Reading a failure (coming)
 

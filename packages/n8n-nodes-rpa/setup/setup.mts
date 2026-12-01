@@ -59,6 +59,7 @@ import {
   personalProject, projectCredentials, projectOf, record, type Ref, replaceData, sameName, setProject, shared, useFound,
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
+import { entryFailed, entryLine, setupEntry } from './entry.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
   formSettings, isOwnForm, loadTemplate, namesFor, NODE,
@@ -482,6 +483,8 @@ interface Closing {
   newMachine?: boolean;
   /** The approver this run put on the allowlist (a form it made, or a 0.1.0 form it updated), else undefined. */
   approver?: string;
+  /** The agent entry, "RPA: 7 Agent entry", when this run made or kept it. */
+  entry?: { id: string };
 }
 
 /** Names for one sentence: "a", "a and b", "a, b and c". */
@@ -502,7 +505,7 @@ function madeLine(): string {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry } = closing;
   // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -553,6 +556,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
   if (runnerTest && runnerRef) {
     for (const line of closingRunner(runnerTest, runnerRef, handsOther && !newMachine)) say(line);
   }
+  if (entry) say(entryLine(entry));
   if (!inputs.cli) say(keyAdvice(inputs.keyExpires));
   // Last, where a reader looks: what to do, then the address alone.
   const where = formUrl && !inputs.formBase ? ' (with the host and port you open n8n with, if they differ)' : '';
@@ -1042,11 +1046,24 @@ async function run(inputs: Inputs): Promise<number> {
     if (corrected) runnerTest = await testRunner(inputs, runnerRef, undefined, corrected);
   }
 
+  // The agent entry, beside the first import form (a Site Login's own form leaves it alone): made or brought up to date.
+  // A problem with it never undoes the form, which is ready: the run says so and ends well.
+  let entry: { id: string } | undefined;
+  if (!siteForm) {
+    try {
+      entry = await setupEntry({
+        client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, browser: browserRef, site: siteRef, form: workflow,
+      });
+    } catch (err) {
+      warn(entryFailed(err instanceof Stop ? err.message : clean(redact((err as Error)?.message))));
+    }
+  }
+
   const keptLogin = formRef && formRef.name !== FORM.name ? formRef : undefined;
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
-    newMachine, approver: !reused || made010 ? approver : undefined, codeOn,
+    newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}),
   });
   return 0;
 }
