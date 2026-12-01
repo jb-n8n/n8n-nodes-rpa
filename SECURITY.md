@@ -10,7 +10,7 @@ Please keep the report private until a fixed version is published or we agree on
 
 ## Supported versions
 
-Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the latest `ghcr.io/jb-n8n/rpa-browser` image, and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
+Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the `ghcr.io/jb-n8n/rpa-browser` image of the most recent `browser-v<version>` tag (no `latest` tag is published), and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
 
 ## Scope
 
