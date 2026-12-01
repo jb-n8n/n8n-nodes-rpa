@@ -24,11 +24,19 @@ line of text with all n8n needs to reach the Windows machine: its address, a tok
 ## 1. Install RPA on Windows
 
 On the Windows machine, open **Windows PowerShell** as administrator (Start, type `Windows PowerShell`, right-click it,
-**Run as administrator**). Download the installer script and run it, with your n8n's address after `-AllowFrom`:
+**Run as administrator**). Download the installer script and check it with the [GitHub CLI](https://cli.github.com/),
+with the release's version in place of `<version>`:
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v<version>/Get-Rpa.ps1 -OutFile Get-Rpa.ps1
+gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
+```
+
+When `gh` says the verification succeeded, run it, with your n8n's address after `-AllowFrom` (no GitHub CLI on
+this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand)):
+
+```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n address>
 ```

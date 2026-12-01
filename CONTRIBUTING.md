@@ -88,6 +88,10 @@ the workflows cut out the section whose heading starts `## <version>` and do not
   creates the GitHub Release `desktop-v<version>`. A manual run on `main` is a dry run that publishes nothing
   ([desktop/README.md](desktop/README.md#releasing-the-windows-package)).
 
+Before the first tag, turn on **Enable release immutability** in the repository settings (General, Releases): a
+release published after that keeps its files and its tag. Both release workflows create the release as a draft,
+upload its files and only then publish it, which immutable releases require.
+
 A maintainer sets the version in both files, writes the `CHANGELOG.md` section, and pushes the tags in this order: the
 image, the node, then the Windows package, on the same commit. Each release then points only at what is published
 already: the node's guides name the image, and the Windows package needs that node version.
