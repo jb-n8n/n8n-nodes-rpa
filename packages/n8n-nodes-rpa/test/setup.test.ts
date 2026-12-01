@@ -2744,6 +2744,57 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(r.stdout).toMatch(/updated +workflow "RPA: 7 Agent entry"/);
   });
 
+  it("an entry brought up to date keeps every setting a person set on Try steps and Import for approval; only the template's wiring is refreshed", async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    const personal = {
+      allowPrivateNetwork: true, saveTrace: 'onFailure', maxSeconds: 300, timeout: 60, viewport: { size: { width: 1600, height: 900 } },
+      allowedHosts: 'intranet.example', breakerResetKey: 'k1', signInsPerHour: 3,
+    };
+    for (const name of ['Try steps', 'Import for approval']) {
+      const node = nodeIn(entry, name);
+      node.parameters.aiRepair = true;
+      node.parameters.idPattern = 'ORD-\\d+';
+      node.parameters.options = { ...node.parameters.options, ...personal };
+      // The template's wiring, changed by hand: put back.
+      node.parameters.sourceText = 'changed';
+      node.parameters.operation = 'runSteps';
+    }
+    nodeIn(entry, 'Try steps').parameters.options.tryOnly = false;
+    nodeIn(entry, 'Import for approval').parameters.options.version = 7;
+    // An option the template brings that the person never had is filled in.
+    delete nodeIn(entry, 'Try steps').parameters.options.signInsPerHour;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const after = entryOf(fake.state.workflows);
+    const template = JSON.parse(readFileSync(new URL('../templates/7-agent-entry.json', import.meta.url), 'utf8'));
+    for (const name of ['Try steps', 'Import for approval']) {
+      const node = nodeIn(after, name);
+      const t = template.nodes.find((n: any) => n.name === name);
+      expect(node.parameters, name).toMatchObject({ aiRepair: true, idPattern: 'ORD-\\d+', sourceText: t.parameters.sourceText, operation: 'importSteps' });
+      const { signInsPerHour: _s, ...rest } = personal;
+      expect(node.parameters.options, name).toMatchObject(rest);
+    }
+    expect(nodeIn(after, 'Try steps').parameters.options).toMatchObject({ tryOnly: true, signInsPerHour: 10 });
+    expect(nodeIn(after, 'Import for approval').parameters.options).toMatchObject({ version: nodeIn({ nodes: template.nodes }, 'Import for approval').parameters.options.version, signInsPerHour: 3 });
+  });
+
+  it('--allow-private-network turns Allow Private Network on on the entry\'s Try steps and Import for approval, made or kept', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url, '--allow-private-network'), ENV)).code).toBe(0);
+    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(fake.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
+    // Without the flag, an entry made with it on keeps it; a new one is made with it off.
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(fake.state.workflows), 'Try steps').parameters.options.allowPrivateNetwork).toBe(true);
+    const plain = await n8n();
+    expect((await run(setup(plain.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(plain.state.workflows), 'Try steps').parameters.options).not.toHaveProperty('allowPrivateNetwork');
+    // An entry that had it off gets it on with the flag.
+    expect((await run(setup(plain.url, '--allow-private-network'), ENV)).code).toBe(0);
+    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(plain.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
+  });
+
   it('approval by email: RPA: 3 Approve steps of the project on Send for approval, and what doctor reads in Set by setup', async () => {
     const fake = await n8n({ workflows: [approvalWorkflow()] });
     const r = await run(setup(fake.url), ENV);

@@ -1055,6 +1055,7 @@ async function run(inputs: Inputs): Promise<number> {
     try {
       entry = await setupEntry({
         client, credentials: list.items, workflows: workflows.items, home, projectId, signing: signing.ref, browser: browserRef, site: siteRef, form: workflow,
+        allowPrivateNetwork: options.allowPrivateNetwork,
       });
     } catch (err) {
       warn(entryFailed(err instanceof Stop ? err.message : clean(redact((err as Error)?.message))));

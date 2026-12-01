@@ -60,7 +60,11 @@ export interface TryResult {
   stopped?: { code: string; message: string };
 }
 
-export type TryOutcome = { ok: true; result: TryResult } | { ok: false; code: 'policy_violation'; message: string };
+/**
+ * A try's outcome. `traceFile`: the run's Playwright trace (a zip) when the caller's saveTrace asked for one (Debug Trace), scrubbed
+ * by the lane with the run's masker and policy; beside the result, never in it.
+ */
+export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer } | { ok: false; code: 'policy_violation'; message: string };
 
 const unique = (list: string[]) => [...new Set(list)];
 
@@ -107,7 +111,7 @@ function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], viol
 /**
  * Tries a step document: parsed, checked against the policy (validateScript, as an import checks it), then the steps up
  * to tryableUpTo run once in draft mode (lane/draft.ts tryRun: the no-write policy, the writes learned and never sent,
- * nothing delivered), with no repair whatever the caller passed. Allow Private Network is the policy's, as the caller passed
+ * nothing delivered), with no repair whatever the caller passed, and the trace the caller's saveTrace asks for. Allow Private Network is the policy's, as the caller passed
  * it, and admits private addresses only for policy.privateHosts (none when the caller passed no list). No second run in a
  * fresh browser. A document whose first step a try may not run opens no browser. Every string is masked. Never throws.
  */
@@ -137,6 +141,7 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     return { ok: true, result: maskDeep({ ...empty, stopped, ...(declaredNeeds ? { siteLoginNeeds: declaredNeeds } : {}) }, (t) => masker.mask(t)) };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
+  const traceFile = (r as { trace?: Buffer }).trace;
   const trace: TriedStep[] = r.log.map((e) => ({
     step: e.index + 1, intent: e.intent, status: e.status,
     ...(e.status === 'failed' && !r.ok ? { note: `${r.code}: ${r.message}` } : e.note ? { note: e.note } : {}),
@@ -159,5 +164,5 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     ...(siteLoginNeeds ? { siteLoginNeeds } : {}),
     ...(r.ok ? {} : { stopped: { code: r.code, message: r.message } }),
   };
-  return { ok: true, result: maskDeep(result, (t) => masker.mask(t)) };
+  return { ok: true, result: maskDeep(result, (t) => masker.mask(t)), ...(traceFile ? { traceFile } : {}) };
 }

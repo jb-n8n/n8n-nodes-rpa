@@ -133,6 +133,26 @@ describe('try mode', () => {
     expect(portal.state().logins).toBe(0);
   });
 
+  it('Debug Trace as the person set it: a trace beside the result, never inside it, and none with never', async () => {
+    const doc = withSubmit();
+    const always = await tryIt(doc, { saveTrace: 'always' });
+    if (!always.ok) throw new Error(always.message);
+    expect(always.traceFile?.length).toBeGreaterThan(1000);
+    expect(Object.keys(always).sort()).toEqual(['ok', 'result', 'traceFile']);
+    portal.reset();
+    const never = await tryIt(doc, { saveTrace: 'never' });
+    expect(never.ok && never.traceFile).toBeUndefined();
+    portal.reset();
+    // On failure (the default): none on a try that passed, one on a try that stopped.
+    const passed = await tryIt(doc);
+    expect(passed.ok && passed.traceFile).toBeUndefined();
+    portal.reset();
+    const stopped = await tryIt({ ...doc, steps: [...SIGN_IN_STEPS, { intent: 'Open the inbox', click: { role: 'link', name: 'Inbox of messages' } }] });
+    if (!stopped.ok) throw new Error(stopped.message);
+    expect(stopped.result.stopped?.code).toBe('drift_detected');
+    expect(stopped.traceFile?.length).toBeGreaterThan(1000);
+  });
+
   it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {
     let called = 0;
     const model: ChatModel = { bindTools: () => ({ invoke: async () => { called++; throw new Error('the model must not be called'); } }) };

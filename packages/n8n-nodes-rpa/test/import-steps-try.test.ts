@@ -2,6 +2,7 @@
 // lock, AI Repair off whatever the node says, Options → Allow Private Network as the person set it, nothing on Repaired Steps, every answer one
 // Data item, and Options → Sign-Ins Per Hour taken per account in the workflow's static data.
 import { afterEach, describe, expect, it } from 'vitest';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { IDataObject } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { AdoptInput, AdoptResult, TryInput, TryOutcome, TryResult } from 'n8n-rpa-engine';
@@ -87,6 +88,23 @@ describe('Import Steps with Try Only', () => {
     expect(tries[3].policy.allowPrivateNetwork).toBe(false);
     await run(params(DOC, { allowPrivateNetwork: undefined }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
     expect(tries[4].policy.allowPrivateNetwork).toBe(false);
+  });
+
+  it('Debug Trace as the person set it: passed to the try, and a trace comes back as binary trace, scrubbed of the Site Login', async () => {
+    const zip = (text: string) => Buffer.from(zipSync({ 'trace.trace': strToU8(text) }));
+    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile: zip(`typed ${SECRETS.password}`) }));
+    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), engine);
+    expect(tries[0].saveTrace).toBe('onFailure');
+    const item = out[0][0];
+    expect(item.json).toMatchObject({ traceRef: 'trace', try: { stopped: { code: 'drift_detected' } } });
+    expect(item.binary?.trace).toMatchObject({ fileName: 'orders-try-trace.zip', mimeType: 'application/zip' });
+    const kept = Buffer.from(item.binary?.trace?.data ?? '', 'base64');
+    expect(strFromU8(unzipSync(new Uint8Array(kept))['trace.trace'])).not.toContain(SECRETS.password);
+    // Never: none asked for, and none attached even when one comes back.
+    const { out: none } = await run(params(DOC, { saveTrace: 'never' }), engine);
+    expect(tries[1].saveTrace).toBe('never');
+    expect(none[0][0].binary).toBeUndefined();
+    expect(none[0][0].json).not.toHaveProperty('traceRef');
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {

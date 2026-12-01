@@ -237,9 +237,15 @@ self-approval, by accident or on purpose, harder and visible:
   **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed on **Try steps**. The agent cannot
   change either over the MCP. A start URL from the agent's request or from the step document is not enough on its
   own: without a Site Login, a try whose start site is on your own network is refused until that site is in **Also
-  Allow These Sites**, and the message says so. Its `approve` hands the steps to **RPA: 3
-  Approve steps** and never returns the approval link. The address of its trigger answers only a header whose random value the setup command
-  made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
+  Allow These Sites**, and the message says so. `--allow-private-network` turns the option on on **Try steps** and
+  **Import for approval**. A try also follows **Options → Debug Trace** as the person set it (Never in the template):
+  with a trace, the try's item carries it as binary `trace` (scrubbed as above; values typed into forms stay in it),
+  and an execution n8n saves keeps it. Each run of the setup command brings the entry up to this version's template
+  and keeps what the person set on **Try steps** and **Import for approval**: their credentials, options and
+  switches. Only the template's own wiring is put back: the operation, the source and the expressions that read the
+  agent's request, **Try Only** on **Try steps**, and **Version** on **Import for approval**. Its `approve`
+  hands the steps to **RPA: 3 Approve steps** and never returns the approval link. The address of its trigger answers
+  only a header whose random value the setup command made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
   beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
   a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the

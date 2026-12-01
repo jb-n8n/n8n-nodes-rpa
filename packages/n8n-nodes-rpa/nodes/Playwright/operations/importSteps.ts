@@ -522,14 +522,14 @@ function trySetup(ctx: NodeContext, p: ImportParams): IDataObject {
  * Options → Try Only (the agent entry's try): one browser step document, tried by engine.tryDraft behind the Site
  * Login's breaker and run lock, with Options → Sign-Ins Per Hour taken under the lock when the tried steps sign in.
  * AI Repair is off whatever the node says; Options → Allow Private Network is as the person set it, for the sites the person
- * named only (namedHosts). Nothing goes to Repaired Steps. Every answer is
+ * named only (namedHosts); Options → Debug Trace as the person set it (the trace as binary `trace`). Nothing goes to Repaired Steps. Every answer is
  * one Data item: `setup` (trySetup), and `try` (the engine's result) or `refused` (TryRefusal). With no step document
  * (empty Recording or Code) nothing runs and the item has `setup` only.
  */
 async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: ImportStepsDeps, p: ImportParams, siteLoginId: string | undefined): Promise<ItemOutcome> {
   const paired: IPairedItemData[] = [{ item: i }];
   const setup = trySetup(ctx, p);
-  const answer = (more: IDataObject): ItemOutcome => ({ kind: 'ok', data: { json: { setup, ...more }, pairedItem: paired }, repaired: [] });
+  const answer = (more: IDataObject, binary?: IBinaryKeyData): ItemOutcome => ({ kind: 'ok', data: { json: { setup, ...more }, pairedItem: paired, ...(binary ? { binary } : {}) }, repaired: [] });
   const refused = (code: string, message: string, fix: string, decidedBy: TryRefusal['decidedBy']) => answer({ refused: { code, message, fix, decidedBy } });
   if (p.inputFrom === 'text' && asString(ctx.getNodeParameter('sourceText', i, '')).trim() === '') return answer({});
   if (p.source !== 'steps' && p.source !== 'auto') return refused('DOCUMENT', TRY_ONLY_BROWSER_STEPS, FIX.document, 'agent');
@@ -584,7 +584,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const run = () => engine.tryDraft({
     draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
     endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
-    viewport: p.common.viewport, saveTrace: 'never', ...(signal ? { signal } : {}),
+    viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
   });
   type Ran = TryOutcome | { budget: string };
   let ran: GuardedResult<Ran>;
@@ -618,7 +618,10 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const r = ran.result;
   if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, SIGN_IN_BUDGET_FIX, 'person');
   if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
-  return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask) });
+  // Options → Debug Trace: the engine's trace (scrubbed there), scrubbed again here, as binary `trace`.
+  const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy })?.trace : undefined;
+  const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
+  return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
 }
 
 /**
