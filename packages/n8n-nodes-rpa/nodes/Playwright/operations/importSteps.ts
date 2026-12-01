@@ -297,10 +297,12 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
 
   const download = expectedDownload(engine, p.expectedFile);
   const secrets = siteLogin?.secrets;
-  const masker = engine.createMasker([secrets?.username, secrets?.password, secrets?.totpSecret]);
+  // As a run's masker (the engine's laneMasker): the username is masked as a whole word in its own case, so a site name
+  // that starts with it stays readable.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
   // The report, the reasons and the withheld-steps check follow the importers' rule: secrets of MIN_SECRET_LENGTH or
-  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The full masker above still
-  // scrubs failure traces, where over-masking costs nothing.
+  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The masker above scrubs failure
+  // traces.
   const slValues = [secrets?.username, secrets?.password, secrets?.totpSecret].filter((s): s is string => typeof s === 'string' && s.length > 0);
   const textMasker = engine.createMasker(slValues.filter((s) => s.length >= MIN_SECRET_LENGTH));
   const short = slValues.filter((s) => s.length < MIN_SECRET_LENGTH).map((s) => s.trim().toLowerCase());
@@ -570,7 +572,8 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
     return refused('SETTING', errorMessage(error), FIX.setting, 'person');
   }
   const secrets = siteLogin?.secrets;
-  const masker = engine.createMasker([secrets?.username, secrets?.password, secrets?.totpSecret]);
+  // As importItem's and a run's masker: the username as a whole word in its own case.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
   const mask = (text: string) => masker.mask(text);
   const imported = engine.importSource('steps', data, {
     name: p.name, ...(p.startUrl || siteLogin ? { startUrl: p.startUrl || siteLogin?.policy.startUrl } : {}), ...(Object.keys(p.vars).length ? { vars: p.vars } : {}),

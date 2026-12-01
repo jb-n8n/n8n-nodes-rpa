@@ -120,6 +120,29 @@ describe('Import Steps with Try Only', () => {
     expect(none[0][0].json).not.toHaveProperty('traceRef');
   });
 
+  it('masks the username as a whole word in its own case, as a run does: a site name that starts with it stays readable', async () => {
+    const zeta = { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), username: 'zeta' } };
+    const note = 'opened zetacorp.example, signed in as zeta';
+    const { engine } = tryEngine(() => tried({ trace: [{ step: 1, intent: 'Sign in', status: 'ok', note }] }));
+    const { out } = await run(params(DOC), engine, { credentials: zeta });
+    const shown = String(((out[0][0].json.try as IDataObject).trace as IDataObject[])[0].note);
+    expect(shown).toContain('zetacorp.example');
+    expect(shown).not.toMatch(/\bzeta\b(?!corp)/);
+  });
+
+  it("an import's failure trace keeps a site name that starts with the username, and masks the username", async () => {
+    const zeta = { ...CREDS, playwrightSiteLoginApi: { ...siteLoginData(SITE), username: 'zeta' } };
+    const trace = Buffer.from(zipSync({ 'trace.trace': strToU8('opened zetacorp.example, signed in as zeta') }));
+    const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+      adoptDraft: async (): Promise<AdoptResult> => ({ ok: false, code: 'drift_detected', message: 'Open orders: no element', violations: [], log: [], blockedRequests: [], durationMs: 1, lane: 'script', trace }),
+    });
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const out = await executeImportSteps(nodeContext({ params: { ...params(doc, { tryOnly: false, saveTrace: 'onFailure' }), aiRepair: false }, credentials: zeta, continueOnFail: true }), engine);
+    const kept = strFromU8(unzipSync(new Uint8Array(Buffer.from(out[0][0].binary?.trace?.data ?? '', 'base64')))['trace.trace']);
+    expect(kept).toContain('zetacorp.example');
+    expect(kept).not.toMatch(/\bzeta\b(?!corp)/);
+  });
+
   it('with no step document it runs nothing and says what the node has', async () => {
     const { engine, tries } = tryEngine();
     const { out } = await run(params(undefined), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
