@@ -30,8 +30,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
   With a remote browser, a name whose answer changes can still lead the browser to such an address: see
   [Names a remote browser looks up](#names-a-remote-browser-looks-up).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
-- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every HTTP request
-  goes through the checks above.
+- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so the engine sees
+  every HTTP request a page makes. In Browser Server and CDP modes the address check after a response applies only to
+  requests that get one.
 - It masks every secret of the run (the Site Login's password and TOTP Secret, one-time codes, secret variables, the
   endpoint token, the signing key) in text outputs, errors, logs and traces, in its raw form and in the usual
   encodings. With one of these on the page, a `screenshot` or `pdf` step fails `policy_violation` (`the page shows a
@@ -111,10 +112,11 @@ Entra's `GetCredentialType` is one): declare that path as a login page too (or i
 
 ## Settings you must type
 
-Ten settings must be set directly on the node. Set with an expression, they are a configuration error, so item data
+Twelve settings must be set directly on the node. Set with an expression, they are a configuration error, so item data
 cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow Unsigned Writes**, **Deliver
-Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key**, **AI Repair Reset Key** and **Show the Model
-Screenshots**, **One-Time Code Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
+Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
+Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only** and **Sign-Ins Per Hour**, and Sign Steps'
+**Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults: off, except **Show the Model Screenshots**, which is on. To keep screenshots off, set
 Options field by field. The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
 and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
@@ -124,7 +126,8 @@ contacted, so item data cannot choose where the token goes.
 
 **Signing.** A signature is an HMAC with the **RPA Step Signing** key over the steps, their name, version and start
 site, the RPA Site Login's credential ID, and the approver. Run Steps with **Require Signed Steps** on (the default)
-runs a step list only when its signature verifies and its version equals **Expected Version**. An edited row in the
+runs a step list only when its signature verifies and, when **Expected Version** is set, its version equals it. Left
+empty, any signed version runs. An edited row in the
 `playwright_steps` Data Table fails `script_untrusted` and nothing runs. Desktop signatures bind the app, not a Site
 Login.
 
@@ -157,7 +160,10 @@ such as the Windows machine's recorder, can open the import form. n8n's sign-in 
 reaches that address, and over `http://` the n8n password crosses the network unencrypted
 ([desktop bot guide](../guides/desktop-bot.md#open-the-import-form-from-the-windows-machine)).
 
-**Approval.** Nothing an import or an AI repair makes runs until a person approves it and Sign Steps signs it.
+**Approval.** Nothing an import, a try or an AI repair makes is signed, or runs as an approved version, until a person
+approves it and Sign Steps signs it. Before that its steps run only in an import's test run, a try or a repair's proof,
+with every browser write blocked, and on the desktop only in the runner's repair and probe modes
+([Desktop runs](#desktop-runs)).
 - **On the form (the default).** In **RPA: 5 Import a bot**, the person who imports reviews every step list on the next
   page of the form and chooses **Approve and sign** or **Reject**. Who can approve depends on how the form signs
   people in:
@@ -341,7 +347,8 @@ self-approval, by accident or on purpose, harder and visible:
   (**Version taken**), though the agent was already told it was sent. When the two truly overlap, both reach the
   approver as the same version, and the later approval supersedes the earlier one.
 - **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
-  never to bind RPA Step Signing to a Sign Steps node, and never to read the approver's mail.
+  never to add, edit or run a Sign Steps node or bind RPA Step Signing to one outside **RPA: 7 Agent entry** and its
+  copies, whose Sign Steps node keeps **Check Only** on, and never to read the approver's mail.
 
 **A stricter layout (an option).** For approval that the agent cannot get around, its n8n user must not be able to use
 the RPA Step Signing credential. Connect the MCP as a separate n8n member instead of the owner, and keep RPA Step

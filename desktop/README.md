@@ -190,7 +190,8 @@ service starts again. Until both hold, no sign-in is tried and the connection wa
 the port after that check.
 
 The machine needs Remote Desktop turned on with Network Level Authentication, and the bot user in the Remote Desktop
-Users group. The service refuses a connection rather than act on a session it did not create: when someone is signed in
+Users group. The installer turns Remote Desktop on (the registry value only) and adds the bot user to that group. It
+does not check Network Level Authentication: check that it is on. The service refuses a connection rather than act on a session it did not create: when someone is signed in
 as the bot user (at the console or over Remote Desktop), connections are closed until that session is signed out. When
 Windows refuses the password, or the account (unknown, disabled, locked, restricted or expired), or the password has
 expired or must change, the service tries no further sign-in until it is restarted, because retrying could lock the

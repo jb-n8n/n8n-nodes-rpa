@@ -409,10 +409,17 @@ screenshot of the app's windows too, and fixes the steps from there:
 - It may point a failed step at another control, open menus and expand items to look, and add up to 2 steps (a click
   through a new dialog). It never changes a declared write step, never moves a step that types a secret variable, and
   gives up with its reason when a fix would need either.
-- It does not write before approval. Exploring runs in the runner's repair mode (menus, tabs and list items only,
-  nothing that reads like a write or like delete, cancel, reject or sign out, no combo box item, Escape only to close
-  a menu). A changed click runs once in probe mode: a button, menu item, link, tab, list or tree item whose name, id,
-  window title and window text have no write word. Anything else is added for the approver without being run.
+- Before approval it acts only in two runner modes. Exploring runs in the runner's repair mode (menus, tabs and list
+  items only, nothing that reads like a write or like delete, cancel, reject or sign out, no combo box item, Escape
+  only to close a menu). A changed click runs once in probe mode (at most 12 a run): a button, menu item, link, tab,
+  list or tree item (no combo box item) whose name and id have no write word and do not read like delete, cancel,
+  reject or sign out, in a window whose title and text have no write word. The words are English, so probe mode also
+  reads the structure, in any language. A command (a link, a split button, or a button or menu item that does not
+  open a submenu and whose label does not end in `...`) is never clicked in a dialog, and nowhere at all while the
+  runner's policy lists no write control of the app. A command outside a dialog that the policy does not list and
+  whose name has no English write word is clicked once before approval: list all of the app's write controls in the
+  policy before you turn on AI repair ([Security](security.md#desktop-runs)). Anything else is added for the approver
+  without being run.
 - The steps go on after a fix up to the first step that is a declared write or looks like one (what the review page
   flags as a candidate write): that step's control is found and not run. Only the failed step waits its full timeout
   before the chat model is asked. While the repair runs the steps on, each waits at most 5 seconds for its control to

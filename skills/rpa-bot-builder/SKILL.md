@@ -5,8 +5,9 @@ description: Build RPA bots for n8n (a browser or a Windows desktop app) with th
 
 # Build RPA bots for n8n
 
-You build the bot; a person approves it. Nothing you write runs until a person reviewed and approved it, on n8n's
-import form or by email, and n8n signed it then.
+You build the bot; a person approves it. No bot runs steps you wrote, and nothing you wrote sends a write, until a
+person reviewed and approved it, on n8n's import form or by email, and n8n signed it then. A try and an import's test
+run open the site with every write blocked.
 
 Before you start, read the full guide: run `npx n8n-nodes-rpa@<version> guide`, where `<version>` is the version of
 the RPA node in the person's n8n (ask them). It is the package's AGENTS.md. Use the command at that version only, never
@@ -57,8 +58,8 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
    desktop write out: the approver chooses them.
 3. `try` it through RPA: 7 Agent entry: it runs the steps up to the first one a try may not run, once, with every
    write blocked. Fix what its trace and mismatch show and try again; one account signs in at most 10 times an hour,
-   so never repeat a failing sign-in. A private site is refused unless the person turned on Allow Private Network on
-   Try steps: ask them. When it returns siteLoginNeeds, give the person `n8n-nodes-rpa site-login sheet --from <file>`.
+   so never repeat a failing sign-in. A site on the person's own network is refused unless they turned on Allow
+   Private Network on Try steps and, without a Site Login, named the site in Also Allow These Sites: ask them. When it returns siteLoginNeeds, give the person `n8n-nodes-rpa site-login sheet --from <file>`.
 4. `approve` it through the entry: the next version goes to the approver by email, and you never see the approval
    link. When it answers needsForm, hand the person the file, its name, the variable values the import's replay needs
    and what to tick on the review page and why; with an RPA Site Login, which forms its Forms It May Submit must list.

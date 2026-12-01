@@ -4,10 +4,6 @@ This guide installs RPA on a Windows machine, sets n8n up for it with one comman
 approves it, and runs it from n8n with nobody signed in to Windows. It uses **ERP Demo**, a small sample app that comes
 with the package. Plan for about 30 minutes.
 
-> **Not released yet.** The Windows package and the n8n node version it needs (0.2.0) have not been published as a
-> release. Until they are, build the package as [`desktop/README.md`](../../desktop/README.md#building-and-testing)
-> says and run n8n from this repository's compose stack (step 1 of the [browser bot guide](browser-bot.md)).
-
 ## What you need
 
 - **n8n** with the RPA node, version 0.2.0 or later. The quickest way is the compose stack in this repository (skip
@@ -96,6 +92,7 @@ The import form is ready.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
 The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
+  Agent entry: "RPA: 7 Agent entry" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
 ```
@@ -136,10 +133,8 @@ Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-node
 (Node.js 22.12 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
 of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
 API key. `--api-key` takes this way also
-where the other would work, and `--no-api-key` refuses it.
-Until 0.2.0 is on npm, run it from a checkout of this repository instead: `pnpm install`, `pnpm --filter n8n-nodes-rpa build`, then
-`node packages/n8n-nodes-rpa/dist/setup.mjs setup --windows --url <n8n address>`. Away from n8n's machine, such as on
-a Mac, it always takes this way.
+where the other would work, and `--no-api-key` refuses it. Away from n8n's machine, such as on a Mac, it always takes
+this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and

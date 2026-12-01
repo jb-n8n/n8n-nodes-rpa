@@ -24,10 +24,6 @@ The package was tested on Windows Server 2022, and CI installs it on Windows Ser
 Windows Server 2019 meet its requirements but were not tested. It is open source under the [MIT licence](../../LICENSE),
 provided as is: try it on a machine you can rebuild first.
 
-> **Not released yet.** No release of the Windows package has been published, so the download below has nothing to
-> fetch yet. Until the first release, build the package as [`desktop/README.md`](../../desktop/README.md#building-and-testing)
-> says. The build writes a `Get-Rpa.ps1` beside the zip: run that one with `-Zip <path to the zip>`.
-
 ## 1. Before you start
 
 - **Windows**: 64-bit Windows Server 2019 or later (Windows 10 1809 or later and Windows 11 work with `-AutoSignIn` or
@@ -67,8 +63,9 @@ nothing about a copy you did not check first with `gh attestation verify`. It th
 its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one the script names, and checks
 the build attestation with the GitHub CLI when `gh` is installed and signed in (without it, one line says so and gives
 the command to check it elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only
-administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed check stops
-it before anything is unpacked. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
+administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed hash or
+attestation check stops it before anything is unpacked; the check of the folder's access rules comes after the unpack,
+before the installer starts. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
 zip you downloaded already (with its `.sha256` beside it).
 
 The install has no browser unless you add `-WithBrowser`. With it, `Get-Rpa.ps1` also downloads

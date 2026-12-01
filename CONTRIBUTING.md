@@ -7,7 +7,9 @@ first so we can agree on the approach.
 
 You need Node.js 22.12 or later, pnpm 10.32.1 (`corepack enable` picks up the pinned version on Node 22 and 24; Node 25
 and later ship without corepack, so use `npm install -g pnpm@10.32.1`), Docker with Compose for the stack, and a local
-Chromium for the engine tests (`npx playwright@1.63.0 install chromium`).
+Chromium for the engine tests (`npx playwright@1.63.0 install chromium`). Building the templates and the workflow
+patterns (`pnpm --filter n8n-nodes-rpa templates`) needs Node.js 22.18 or later: it reads the node's TypeScript
+directly.
 
 ```bash
 pnpm install

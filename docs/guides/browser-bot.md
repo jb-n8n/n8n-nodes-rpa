@@ -89,6 +89,7 @@ The import form is ready.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.
   Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
+  Agent entry: "RPA: 7 Agent entry" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
 ```

@@ -54,8 +54,9 @@ node's (1.63).
 | Chrome DevTools Protocol | Vendors that only speak CDP. Lower fidelity, and downloads are refused | `wss://...` or `https://...` |
 
 **Which addresses are accepted.** `ws://` only for loopback (`127.0.0.1`, `localhost`, `[::1]`), or for a host on a
-private network when **Private Network Endpoint** is on and a token is set. Every other endpoint must be `wss://` with
-a token. Put the token in the Token field, not in the URL. With an `https://` (or `http://`) address in CDP mode, n8n
+private network when **Private Network Endpoint** is on and a token is set. Every other endpoint must be `wss://` (or
+`https://` in CDP mode). The node does not require a token there, but a server reachable from other machines needs
+one: put it in the Token field, not in the URL. With an `https://` (or `http://`) address in CDP mode, n8n
 asks it for the browser's address (`/json/version`) itself: it follows no redirect, and connects only to the host and
 port of the Endpoint URL, over `wss://` when the Endpoint URL is `https://`, whatever host or scheme the answer names. An
 answer that names another host is refused: put that host's `wss://` address in Endpoint URL if it is meant. Local
@@ -122,7 +123,8 @@ module's health check ask `/healthz` over plain HTTP, so neither fits TLS mode a
 
 **A server with its own certificate.** Use mode **Browser Server**, a `wss://` Endpoint URL, the token, and the
 server certificate's SHA-256 fingerprint in **Certificate Fingerprint (SHA-256)**. The node then connects only to a
-server that presents that certificate, and checks it before it sends the token. The fingerprint takes the place of the
+server that presents that certificate, and checks it before it sends the token. If that server answers with a
+redirect to another host, the browser connection follows it without the token and without the fingerprint check. The fingerprint takes the place of the
 issuer, host name and date checks. Without a fingerprint, the certificate must be one that n8n's Node.js process trusts:
 one from an authority built into Node.js or listed in the file `NODE_EXTRA_CA_CERTS` names, not one from the operating
 system's certificate store, which Node.js does not read by default. A self-signed certificate, one from an unknown
