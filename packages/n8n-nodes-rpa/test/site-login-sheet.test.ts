@@ -46,14 +46,17 @@ describe('npx n8n-nodes-rpa site-login sheet', () => {
     const fields = fieldsOf(r);
     const credential = new PlaywrightSiteLoginApi().properties.filter((p) => p.type !== 'notice');
     expect(fields.map((f) => [f.key, f.field])).toEqual(credential.map((p) => [p.name, p.displayName]));
-    expect(fields.filter((f) => f.secret).map((f) => f.key)).toEqual(['username', 'password', 'totpSecret']);
+    expect(fields.filter((f) => f.secret).map((f) => f.key)).toEqual(['password', 'totpSecret']);
+    expect(fields.filter((f) => f.typedByPerson).map((f) => f.key)).toEqual(['username', 'password', 'totpSecret']);
     for (const f of fields) {
       expect(f.how.length, f.key).toBeGreaterThan(20);
-      if (f.secret) expect(f, f.key).not.toHaveProperty('value');
+      if (f.secret) expect(f.typedByPerson, f.key).toBe(true);
+      if (f.typedByPerson) expect(f, f.key).not.toHaveProperty('value');
       expect(f).not.toHaveProperty('add');
     }
     expect(field(fields, 'approversMayAllowRequests').value).toBe(false);
     expect(r.text).toMatch(/^Password \(secret: the person types it, never shares it\)$/m);
+    expect(r.text).toMatch(/^Username \(typed by the person\)$/m);
     expect(sheet()).toEqual(fields);
   });
 
@@ -106,6 +109,9 @@ describe('npx n8n-nodes-rpa site-login sheet', () => {
     }
     expect(siteLoginSheet(['--from', join(dir, 'missing.json')]).env).toMatchObject({ ok: false, error: { code: 'FILE_NOT_READ' } });
     expect(siteLoginSheet(['--from', dir]).env).toMatchObject({ ok: false, error: { code: 'FILE_NOT_READ' } });
+    const big = siteLoginSheet(['--from', file(`{"siteLoginNeeds":{"pages":[]},"pad":"${'x'.repeat(1024 * 1024)}"}`)]);
+    expect(big.env).toMatchObject({ ok: false, error: { code: 'FILE_TOO_LARGE', decidedBy: 'agent' } });
+    expect((big.env as { error: { message: string } }).error.message).toMatch(/too large/);
   });
 
   it('usage: --help, an unknown option or an argument (never echoed)', () => {

@@ -8,8 +8,8 @@ import type { INodeTypeDescription } from 'n8n-workflow';
 import { describe, expect, it } from 'vitest';
 import { IMPORT_NOTICE } from '../nodes/Playwright/description/importSteps.js';
 import { PASSWORD_WARNING, SUBMIT_SCOPE } from '../nodes/Playwright/description/fillForm.js';
-import { UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
-import { SIGN_INPUT_NOTICE } from '../nodes/Playwright/description/signSteps.js';
+import { SIGNED_STEPS_BUILDER_HINT } from '../nodes/Playwright/description/runSteps.js';
+import { SIGN_INPUT_NOTICE, SIGN_STEPS_BUILDER_HINT } from '../nodes/Playwright/description/signSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 
 /** n8n's synthesizeNodeTypeDef: the shape checks it makes first, hidden properties out, then the SDK's generator. */
@@ -38,10 +38,18 @@ describe('the RPA node as the n8n MCP shows it (generateNodeTypeFile)', () => {
   it('every notice is a notice still for people, and its guidance reaches the MCP as a builder hint', () => {
     const notices = description.properties.filter((p) => p.type === 'notice');
     expect(notices.map((p) => p.name).sort()).toEqual(['importNotice', 'passwordWarning', 'signInputNotice', 'submitScope', 'unsignedNotice']);
-    for (const text of [UNSIGNED_NOTICE, SIGN_INPUT_NOTICE, SUBMIT_SCOPE, PASSWORD_WARNING, IMPORT_NOTICE]) {
+    // The unsigned-steps notice tells people when turning signing off is theirs to choose; builders get a hint of their own.
+    for (const text of [SIGNED_STEPS_BUILDER_HINT, SIGN_INPUT_NOTICE, SIGN_STEPS_BUILDER_HINT, SUBMIT_SCOPE, PASSWORD_WARNING, IMPORT_NOTICE]) {
       expect(file, text).toContain(asJsDoc(text));
       expect(file).toMatch(new RegExp(`@builderHint .*${asJsDoc(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     }
+  });
+
+  it('tells a coding agent to keep signing on and leave Sign Steps alone (AGENTS.md rules)', () => {
+    expect(file).not.toContain('Only turn this off');
+    expect(file).toMatch(/@builderHint Keep it on: a person approves every version\. A coding agent never turns it off, never turns on Allow Unsigned Writes, and never types steps here\./);
+    expect(file).toMatch(/@builderHint .*A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it\./);
+    expect(file).toMatch(/@builderHint Keep it off\. A coding agent never turns it on/);
   });
 
   it('is the file in the snapshot', async () => {

@@ -23,11 +23,11 @@ const COMMAND = 'workflow new';
 /** The bot's name in a pattern's files, until `workflow new` writes the one it is given. */
 export const BOT_TOKEN = '__BOT_NAME__';
 /**
- * A bot's name: the Name its steps were imported under. Letters, digits, spaces and `_ . -`, starting and ending with a
- * letter or a digit, at most 95 characters: it goes into a JavaScript string, an n8n parameter and JSON as it is, so no character
- * of it can end a string or start an expression.
+ * A bot's name: the Name its steps were imported under. Letters and digits of any script, spaces and `_ . -`, starting and
+ * ending with a letter or a digit, at most 95 characters. It goes into the code and the JSON written with JSON.stringify,
+ * and into an n8n parameter as it is, where no character it allows can start an expression.
  */
-export const BOT_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 _.-]{0,93}[A-Za-z0-9])?$/;
+export const BOT_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} _.-]{0,93}[\p{L}\p{N}])?$/u;
 
 /** One thing left to fill in a pattern: the node, the field (a path in its parameters, or credentials.<type>), and why. */
 export interface Fill {
@@ -143,7 +143,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Approve steps',
         field: 'workflowId',
-        why: 'RPA: 3 Approve steps, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Never change, copy or run that workflow.',
+        why: 'RPA: 3 Approve steps, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Never run it yourself.',
         decidedBy: 'agent',
       },
     ],
@@ -151,9 +151,9 @@ export const PATTERNS: readonly Pattern[] = [
 ];
 
 /** A pattern's code with the bot's name: only the one line `const BOT = '__BOT_NAME__';` holds it. */
-export const codeFor = (p: Pattern, bot: string): string => p.code.replace(`const BOT = '${BOT_TOKEN}';`, `const BOT = '${bot}';`);
-/** A pattern's workflow with the bot's name, as n8n imports it. */
-export const workflowFor = (p: Pattern, bot: string): unknown => JSON.parse(p.json.split(BOT_TOKEN).join(bot)) as unknown;
+export const codeFor = (p: Pattern, bot: string): string => p.code.replace(`const BOT = '${BOT_TOKEN}';`, () => `const BOT = ${JSON.stringify(bot)};`);
+/** A pattern's workflow with the bot's name, as n8n imports it: the token sits inside JSON strings, so the name goes in as JSON string text. */
+export const workflowFor = (p: Pattern, bot: string): unknown => JSON.parse(p.json.split(BOT_TOKEN).join(JSON.stringify(bot).slice(1, -1))) as unknown;
 
 const NEXT = {
   code: [
@@ -187,7 +187,7 @@ export function workflowNew(argv: string[]): Outcome {
   if (!pattern) return usageError(COMMAND, `Give --pattern, one of: ${PATTERNS.map((p) => p.name).join(', ')}.`, WORKFLOW_NEW_USAGE);
   const bot = values.bot;
   if (bot === undefined || !BOT_NAME.test(bot)) {
-    return usageError(COMMAND, 'Give --bot, the name the bot\'s steps were imported under: letters, digits, spaces and _ . -, starting and ending with a letter or a digit, at most 95 characters.', WORKFLOW_NEW_USAGE);
+    return usageError(COMMAND, 'Give --bot, the name the bot\'s steps were imported under: letters and digits of any script, spaces and _ . -, starting and ending with a letter or a digit, at most 95 characters.', WORKFLOW_NEW_USAGE);
   }
   const format = values.format ?? 'code';
   if (format !== 'code' && format !== 'json') return usageError(COMMAND, '--format must be code (Workflow SDK code, the default) or json.', WORKFLOW_NEW_USAGE);

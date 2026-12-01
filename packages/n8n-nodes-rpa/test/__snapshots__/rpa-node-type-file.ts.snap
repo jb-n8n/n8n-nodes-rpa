@@ -385,7 +385,7 @@ export interface PlaywrightV2Params {
     startUrl?: string | Expression<string>;
 /**
  * Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.
- * @builderHint Keep it on. Unsigned steps run as written. Only turn this off for steps you typed here.
+ * @builderHint Keep it on: a person approves every version. A coding agent never turns it off, never turns on Allow Unsigned Writes, and never types steps here.
  * @displayOptions.show { operation: ["runSteps"] }
  * @default true
  */
@@ -444,7 +444,7 @@ export interface PlaywrightV2Params {
 /**
  * Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.
  * @hint Off records a rejection
- * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed.
+ * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed. A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it.
  * @displayOptions.show { operation: ["signSteps"] }
  * @default false
  */
@@ -765,6 +765,7 @@ export interface PlaywrightV2Params {
      */
     expectedVersion?: string | Expression<string>;
     /** Whether unsigned steps may sign in, submit a form or download through a form. With this on, whoever can set the steps drives the Site Login and, on a login page that copies typed values into the page, can read its password out through step outcomes. Turn it on only when everyone who can set the steps is trusted with that credential. Must be set directly, not with an expression.
+     * @builderHint Keep it off. A coding agent never turns it on: a person approves every version of the steps instead.
      * @displayOptions.show { /operation: ["runSteps"] }
      * @default false
      */

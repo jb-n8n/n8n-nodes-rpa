@@ -277,7 +277,7 @@ describe('npx n8n-nodes-rpa workflow new', () => {
       expect(r.env).toMatchObject({ ok: true, command: 'workflow new', data: { pattern: p.name, bot: BOT, format: 'code' } });
       const data = (r.env as { data: { code: string; fill: { node: string; field: string; why: string; decidedBy: string }[] } }).data;
       expect(data.code).toBe(codeFor(p, BOT));
-      expect(data.code).toContain(`const BOT = '${BOT}';`);
+      expect(data.code).toContain(`const BOT = ${JSON.stringify(BOT)};`);
       expect(data.code).not.toContain(BOT_TOKEN);
       expect(r.text).toBe(data.code.replace(/\n$/, ''));
       const w = flowOf(p.name);
@@ -334,7 +334,11 @@ describe('npx n8n-nodes-rpa workflow new', () => {
       expect(r.env).toMatchObject({ ok: false, command: 'workflow new', error: { code: 'USAGE' } });
       if (bot) expect(JSON.stringify(r)).not.toContain(bot);
     }
-    for (const bot of ['a', 'line-item-export', 'Sales report 2', 'x.y_z', 'x'.repeat(95)]) expect(BOT_NAME.test(bot), bot).toBe(true);
+    for (const bot of ['a', 'line-item-export', 'Sales report 2', 'x.y_z', 'x'.repeat(95), 'Müller-Bericht', '견적 내보내기', 'Отчёт 2']) expect(BOT_NAME.test(bot), bot).toBe(true);
+    for (const p of PATTERNS) {
+      expect(codeFor(p, '견적 내보내기')).toContain('const BOT = "견적 내보내기";');
+      expect((workflowFor(p, 'Müller-Bericht') as { name: string }).name).toBe('RPA bot: Müller-Bericht');
+    }
     for (const argv of [['--bot', BOT], ['--pattern', 'sk-typed-secret-0123', '--bot', BOT], ['--pattern', 'desktop-bot', '--bot', BOT, '--format', 'yaml'], ['--pattern', 'desktop-bot'], ['extra', '--pattern', 'desktop-bot', '--bot', BOT], ['--token', 'x']]) {
       const r = workflowNew(argv);
       expect(r.env).toMatchObject({ ok: false, error: { code: 'USAGE', decidedBy: 'agent' } });

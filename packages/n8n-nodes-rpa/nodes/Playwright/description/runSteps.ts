@@ -7,6 +7,9 @@ export const VERSION_1 = { '@version': [1] };
 export const VERSION_2_ON = { '@version': [{ _cnd: { gte: 2 } }] };
 
 export const UNSIGNED_NOTICE = 'Unsigned steps run as written. Only turn this off for steps you typed here.';
+/** What n8n's workflow builders read instead of the notice for people: an agent never turns signing off (AGENTS.md). */
+export const SIGNED_STEPS_BUILDER_HINT =
+  'Keep it on: a person approves every version. A coding agent never turns it off, never turns on Allow Unsigned Writes, and never types steps here.';
 export const STEPS_PLACEHOLDER = JSON.stringify(
   [
     { intent: 'Open the price list', goto: 'https://example.com/pricing' },
@@ -184,7 +187,7 @@ export const runStepsProperties: INodeProperties[] = [
     noDataExpression: true,
     description: 'Whether the steps must carry a valid Signature and Approved By from Sign Steps. Must be set directly, not with an expression.',
     // The notice below reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
-    builderHint: { propertyHint: `Keep it on. ${UNSIGNED_NOTICE}` },
+    builderHint: { propertyHint: SIGNED_STEPS_BUILDER_HINT },
     displayOptions: runSteps,
   },
   {

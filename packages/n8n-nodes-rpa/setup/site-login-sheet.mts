@@ -24,14 +24,15 @@ const FORMAT: Record<Need, RegExp> = {
 };
 
 /** What the sheet says of each field, by its name on the credential. */
-const FIELDS: Record<string, { secret?: true; need?: Need; how: string }> = {
+const FIELDS: Record<string, { typed?: true; secret?: true; need?: Need; how: string }> = {
   loginUrl: { how: 'The page where the sign-in starts, such as https://example.com/login. A run starts there when the steps do not say where.' },
   username: {
-    secret: true,
+    typed: true,
     how: "The account's user name, typed by the person. For one bot with many logins, an expression that reads each login's item with a test account after ??: {{ $json.username ?? '<a test account>' }}.",
   },
-  password: { secret: true, how: "Typed by the person in n8n, never sent to anyone. For many logins: {{ $json.password ?? '<a test password>' }}." },
+  password: { typed: true, secret: true, how: "Typed by the person in n8n, never sent to anyone. For many logins: {{ $json.password ?? '<a test password>' }}." },
   totpSecret: {
+    typed: true,
     secret: true,
     how: 'Only when the site asks for an authenticator code: the key behind its QR code (letters A to Z and digits 2 to 7), or the otpauth://totp/ link. Typed by the person. For many logins: {{ $json.totpSecret ?? \'\' }}.',
   },
@@ -52,9 +53,11 @@ export interface SheetField {
   field: string;
   /** The field's name on the credential. */
   key: string;
-  /** A secret: the person types it, and the sheet never holds a value for it. */
+  /** The person types it (the user name and the secrets), and the sheet never holds a value for it. */
+  typedByPerson: boolean;
+  /** A secret: typed by the person, never shared with anyone. */
   secret: boolean;
-  /** What to fill in: empty when there is nothing to say yet (never a secret). */
+  /** What to fill in: empty when there is nothing to say yet (never for a field the person types). */
   value?: string | boolean;
   /** Lines the try found the field needs: add them to what it holds. */
   add?: string[];
@@ -91,7 +94,7 @@ function readTry(path: string): { needs: Partial<Record<Need, string[]>>; skippe
   let text: string;
   try {
     if (!statSync(path).isFile()) return failed('FILE_NOT_READ', 'The --from file is not a file.', "Give the path of a file that holds the try's answer.");
-    if (statSync(path).size > MAX_BYTES) return NOT_A_TRY;
+    if (statSync(path).size > MAX_BYTES) return failed('FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it.");
     text = readFileSync(path, 'utf8');
   } catch {
     return failed('FILE_NOT_READ', 'The --from file could not be read: there is no such file, or this user may not read it.', "Give the path of a file that holds the try's answer.");
@@ -124,8 +127,9 @@ export function sheet(needs: Partial<Record<Need, string[]>> = {}): SheetField[]
     return {
       field: p.displayName,
       key: p.name,
+      typedByPerson: what.typed === true,
       secret: what.secret === true,
-      ...(what.secret ? {} : { value: p.type === 'boolean' ? p.default === true : '' }),
+      ...(what.typed ? {} : { value: p.type === 'boolean' ? p.default === true : '' }),
       ...(add ? { add } : {}),
       how: what.how,
     };
@@ -135,7 +139,7 @@ export function sheet(needs: Partial<Record<Need, string[]>> = {}): SheetField[]
 function textOf(fields: SheetField[], found: boolean, skipped: number): string {
   const lines = ['RPA Site Login: what to fill in, field by field (in n8n: Credentials → Create credential → RPA Site Login).', ''];
   for (const f of fields) {
-    lines.push(f.secret ? `${f.field} (secret: the person types it, never shares it)` : f.add ? `${f.field}: add these lines` : f.field);
+    lines.push(f.secret ? `${f.field} (secret: the person types it, never shares it)` : f.typedByPerson ? `${f.field} (typed by the person)` : f.add ? `${f.field}: add these lines` : f.field);
     for (const l of f.add ?? []) lines.push(`    ${l}`);
     lines.push(`  ${f.how}`);
   }

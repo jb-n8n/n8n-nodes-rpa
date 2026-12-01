@@ -155,7 +155,7 @@ export const WORKFLOW_NEW_USAGE = [
   '                                                    Workflow, optional exports and each file written to disk',
   '                           desktop-bot              one Windows desktop bot on a schedule',
   '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
-  "  --bot <name>           the name the bot's steps were imported under (letters, digits, spaces and _ . -).",
+  "  --bot <name>           the name the bot's steps were imported under (letters and digits of any script, spaces and _ . -).",
   '  --format code|json     Workflow SDK code (the default) or workflow JSON.',
   '  --out <file>           write it to this new file (never over one) instead of printing it.',
   '  --json                 print one JSON object: data.code or data.workflow, and data.fill (see npx n8n-nodes-rpa help).',
