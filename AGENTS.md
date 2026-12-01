@@ -256,7 +256,8 @@ says beforehand how far a try goes.
 ## Sending steps for approval (coming)
 
 The same workflow's `approve` action sends a step document to the approver by email (through **RPA: 3 Approve
-steps**, when the person set it up; otherwise it answers `needsForm` and the person approves on the import form), and
+steps**, when the person set it up; otherwise, or when the import's test run stopped at or blocked a request the steps
+send, it answers `needsForm` and the person approves on the import form, where requests can be allowed), and
 never returns the approval link. It sends one approval of a bot at a time; two `approve` calls close together can
 both pass that check, because RPA: 3 Approve steps writes the pending row a moment later. Both then take the same
 version: RPA: 3 Approve steps usually refuses the second, though you were told it was sent, and when the two truly

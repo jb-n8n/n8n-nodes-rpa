@@ -211,8 +211,8 @@ so such a post is blocked. The import's test run finds them for you:
   **Approvers May Allow Requests** is on. That switch is off by default, and off for every Site Login saved before it
   existed: turn it on to let the approver decide ([Security](security.md#signing-and-approval)). Unsigned steps with `allow` need **Allow Unsigned Writes**.
 - An import removes `allow` from a step document and the page ticks only what the approved version allowed, when its
-  signature fits and the step is unchanged. Approval by email signs no allowed requests, and steps that came partly
-  replayed are approved on the import form only.
+  signature fits and the step is unchanged. Approval by email signs no allowed requests, so steps that came partly
+  replayed, or whose test run blocked a request they send, are approved on the import form only.
 
 ## Sign-in
 

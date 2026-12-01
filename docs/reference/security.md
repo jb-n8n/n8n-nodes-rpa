@@ -126,7 +126,10 @@ a file only its user can read, which is removed right after, never in a command'
   approval emails, each `<`, `>` and `&` from the steps or the page is shown as `‹`, `›` and `＆`, so that no text from
   them is read as markup by the email. An address in that text has an invisible space inside `://` and after each dot,
   so most mail programs do not make a link of it. A copied address carries those spaces: read the address on the
-  review page, or in the steps in n8n.
+  review page, or in the steps in n8n. When Sign Steps refuses to sign after the approver clicks Approve (the approver
+  not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the row is marked
+  `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed does not
+  repair that bot again while that row is newer than the version in use.
 - **What each step says.** The review page builds each step's sentence from the step itself: what it does, where, and
   the value it types or chooses. A secret's or a variable's value is never shown. A variable is marked from what the step
   types or chooses, never from its description. A step's description comes from
@@ -159,7 +162,10 @@ a file only its user can read, which is removed right after, never in a command'
   - Steps the test run stopped in, at a form post that would load a new page, come to approval partly replayed: the
     steps from that one on were never run. Any other stop fails the import. Only POST, PUT, PATCH and DELETE are
     learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: 3 Approve steps** refuses them, and an
-    approval by email signs no group and no allowed request.
+    approval by email signs no group and no allowed request. Steps whose test run blocked a request they send (a
+    background save, for example) are approved on the import form only too: approved by email they would stop at that
+    request on every run. RPA: 3 Approve steps refuses both kinds and mails its approver why; with approval by email the
+    import form does not send them, and its last page says why and to approve them on the form.
 - **Desktop writes.** The review page asks "Which of these steps save, send or submit?". The ticked steps are signed as
   writes. A write mark only matters where the runner's policy lists the control or key (see [Desktop runs](#desktop-runs)).
 - **A desktop AI repair** comes to approval as a whole new version, as an import does: every step is listed, none is
@@ -309,7 +315,10 @@ To sign the step lists again with the new key:
    shows the steps of its `active` row. Choose **Sign the approved steps again, unchanged**, leave the box empty and
    click **Review**: the row's steps go to the import as a **Step document**.
 3. Read every step on the review page. Browser steps are replayed, desktop steps go to approval as written. Steps
-   that were signed as writes come back as candidates: tick them again.
+   that were signed as writes come back as candidates, unticked, with a sentence naming them: tick them again. The
+   form cannot check those marks against the new key, so it does not tick them for you. A browser bot's optional
+   groups and allowed requests are named above their boxes, not filled in: type the ones that still apply again, or
+   the new version runs without them.
 4. Approve. The new row supersedes the old ones under that name, and the bot runs again.
 
 The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved (see

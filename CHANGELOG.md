@@ -66,6 +66,7 @@ Coming from 0.1.0, read [Upgrading from 0.1.0](#upgrading-from-010) first.
 
 - **The template `RPA: 1 Create tables` is gone.** Templates 2, 3 and 5 and the generated workflows make the Data Tables when they are missing.
 - **RPA: 3 Approve steps** asks for approval of desktop steps too, says `version N`, and lists the steps as sentences built from the steps; Sign Steps refuses when those sentences differ from the steps it signs.
+- **An approval by email that Sign Steps refuses is not a rejection**: RPA: 3 Approve steps marks the row `failed` (0.1.0: `rejected`) and mails the approver why, and RPA: 2 Data feed does not repair that bot again while that row is newer than the version in use. It also mails the approver when it does not send steps for approval, and does not move the active row back to pending when the same steps are sent again.
 - **A generated workflow's browser Run steps has AI Repair off**, also for UiPath projects (0.1.0 had it on); its note says how to turn self-repair on.
 - **After `login_failed`**, a corrected username, password or TOTP Secret gets one try without a new **Login Breaker Reset Key**.
 - **Max Seconds** may be up to 600 (was 300), and a browser step's `timeoutMs` up to 300000 (was 120000).
