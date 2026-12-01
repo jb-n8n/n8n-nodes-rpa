@@ -253,6 +253,10 @@ with no model call.
 ## RPA: 3 Approve steps
 
 Called by the data feed, by template 5 with `approval` set to `by email`, or by **RPA: 7 Agent entry**'s `approve`.
+With several in a project (one per site), the setup command puts on the entry's **Send for approval** the one the
+import form's **Approve steps** picks, else the one **Send for approval** names already, else the one whose **Sign
+steps** signs for the entry's Site Login, else the only one; when several still fit, it picks none and names them,
+and you pick one there and run the setup command again.
 It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
 steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again as the same version
 reuse their row (every write finds its row by hash, name and version, so the same steps as another version get a row

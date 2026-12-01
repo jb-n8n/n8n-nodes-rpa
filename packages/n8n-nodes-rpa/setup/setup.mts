@@ -1114,6 +1114,8 @@ async function run(inputs: Inputs): Promise<number> {
       entry = e;
       // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
       for (const line of e.kept) say(line);
+      // Several approval workflows fit and none was picked: which, and that the person picks one.
+      if (e.note) say(e.note);
       // Said in the closing's first line. Made beside a form made now, it has a closing line of its own (Agent entry).
       if (e.changed) record.changed.push(`the agent entry "${e.name}" (${e.changes.join(', ')})`);
       else if (e.made && reused) record.made.push(`the agent entry "${e.name}"`);

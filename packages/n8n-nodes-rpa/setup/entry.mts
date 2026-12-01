@@ -3,9 +3,9 @@
 // on both ways in (n8n's public API and its command line, which share the client), with Available in MCP on. What it
 // writes on the entry: the header its trigger's own address asks for (a credential with a random value, made once,
 // never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the signing
-// key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when this project has
-// it, what it found about approval by email in Set by setup, and there the Site Login Import for approval imports with
-// (approve compares the two before it imports). What a person set on the entry is kept: its
+// key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when it finds the one
+// that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site Login Import for
+// approval imports with (approve compares the two before it imports). What a person set on the entry is kept: its
 // credentials, the trigger's address, and every setting on Try steps and Import for approval but the template's wiring
 // (ENTRY_WIRING); each kept option looser than the template's is named (keptLooser). With --allow-private-network,
 // Allow Private Network is turned on on both.
@@ -59,7 +59,7 @@ const isEntry = (w: any) => w?.name === ENTRY_NAME && /\.webhook$/.test(String(n
  */
 export interface EntryFacts { emailApproval: boolean; approver: string; notifyApprovers: boolean; approvalSiteLoginId: string; approvalSiteLogin: string }
 
-/** The approval workflow the form names on Approve steps, else the project's only one named as template 3; with its facts. */
+/** The approval workflow setupEntry picked (pickApproval), with its facts: none without one. */
 export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: EntryFacts } {
   const notify = nodeIn(form, 'Notify approvers');
   const notifyApprovers = !!notify && notify.disabled !== true && !!notify.credentials && Object.keys(notify.credentials).length > 0;
@@ -101,7 +101,7 @@ export function entryNodes(old: any | undefined, w: {
     return w.siteLogin ?? (o?.type === n.type ? refOf(o?.credentials?.[CREDENTIALS.siteLogin]) : undefined) ?? w.formSiteLogin;
   };
   // Named in Set by setup: approve compares it with approvalSiteLoginId before Import for approval signs in.
-  const imports = siteOf(nodeIn(template, ENTRY_NODE.importNode));
+  const imports = entrySiteLogin(old, w.siteLogin, w.formSiteLogin);
   const own: Record<string, string> = { importSiteLoginId: imports?.id ?? '', importSiteLogin: imports?.name ?? '' };
   return template.nodes.map((node: Record<string, any>) => {
     const n: Record<string, any> = structuredClone(node);
@@ -235,6 +235,48 @@ export function keptLooser(nodes: any[], o: { allowPrivateNetwork?: boolean } = 
   return [...found].map(([line, on]) => `  Kept on the agent entry (${on.join(', ')}), as set there: ${line}.`);
 }
 
+/** The Site Login the entry's Import for approval gets (entryNodes): --site-login's, else the entry's own there, else the form's. */
+function entrySiteLogin(old: any, site: Ref | undefined, formSite: Ref | undefined): Ref | undefined {
+  const o = nodeIn(old, ENTRY_NODE.importNode);
+  const own = o?.type === nodeIn(loadEntryTemplate(), ENTRY_NODE.importNode)?.type ? refOf(o?.credentials?.[CREDENTIALS.siteLogin]) : undefined;
+  return site ?? own ?? formSite;
+}
+
+/**
+ * The approval workflow for the entry's Send for approval, the first of: the one the form's Approve steps picks; the one
+ * Send for approval names already (the person's choice); of the project's workflows named as template 3, the one whose
+ * Sign steps signs for `site` (the Site Login Import for approval imports with, none for none); the project's only one.
+ * Each must be in n8n and not archived. When several fit and none is picked, `tie` names them and approval stays off.
+ */
+async function pickApproval(c: { client: Client; form: any; workflows: any[] }, old: any, mine: (w: any) => boolean, site: Ref | undefined): Promise<{ approval?: any; tie?: Ref[] }> {
+  const live = async (id: unknown) => {
+    if (typeof id !== 'string' || id === '') return undefined;
+    const r = await c.client.api('GET', `/workflows/${encodeURIComponent(id)}`);
+    return r.status === 200 && r.json?.isArchived !== true && Array.isArray(r.json?.nodes) ? r.json : undefined;
+  };
+  for (const id of [nodeIn(c.form, 'Approve steps')?.parameters?.workflowId?.value, nodeIn(old, ENTRY_NODE.send)?.parameters?.workflowId?.value]) {
+    const w = await live(id);
+    if (w) return { approval: w };
+  }
+  const fits: any[] = [];
+  for (const w of c.workflows.filter((x) => mine(x) && APPROVAL_NAMES.test(String(x?.name ?? '')))) {
+    const full = await live(String(w.id));
+    if (full) fits.push(full);
+  }
+  if (fits.length <= 1) return { approval: fits[0] };
+  const signsFor = (w: any) => refOf(nodeIn(w, NODE.signSteps)?.credentials?.[CREDENTIALS.siteLogin])?.id ?? '';
+  const forSite = fits.filter((w) => signsFor(w) === (site?.id ?? ''));
+  if (forSite.length === 1) return { approval: forSite[0] };
+  return { tie: (forSite.length ? forSite : fits).map((w) => ({ id: String(w.id), name: String(w.name) })) };
+}
+
+/** What a run says when several approval workflows fit the entry and it picked none: which, and that the person picks. */
+export function approvalTie(tie: Ref[]): string {
+  const names = tie.map((w) => `"${clean(w.name, w.id)}" (id ${clean(w.id)})`);
+  const list = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `  Approval by email: ${tie.length} workflows fit the agent entry, ${list}, so this run picked none. Pick one in the agent entry's "Send for approval" in n8n, then run this again.`;
+}
+
 /**
  * Makes or updates the entry in the project `home` and publishes it. `form` is the import form this run ended with (its
  * Site Login, browser, One-Time Code Workflow, Approve steps and Notify approvers say what the entry gets), `site` the
@@ -247,7 +289,11 @@ export async function setupEntry(c: {
   allowPrivateNetwork?: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
   codeWorkflow?: Ref;
-}): Promise<{ id: string; name: string; made: boolean; changed: boolean; changes: string[]; /** keptLooser: what a person set there that is looser than the template. */ kept: string[] }> {
+}): Promise<{
+  id: string; name: string; made: boolean; changed: boolean; changes: string[];
+  /** keptLooser: what a person set there that is looser than the template. */ kept: string[];
+  /** approvalTie: several approval workflows fit and this run picked none; the person picks one. */ note?: string;
+}> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
   const listed = c.workflows.filter((w) => mine(w) && w?.name === ENTRY_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
@@ -273,23 +319,16 @@ export async function setupEntry(c: {
     header = { id: String(r.json.id), name: ENTRY_HEADER.name };
     detail(`created  credential "${ENTRY_HEADER.name}" (id ${clean(header.id)}): the header the agent entry's own address asks for, a random value nobody keeps`);
   }
-  // RPA: 3 Approve steps: the one the form's Approve steps picks, else the project's only one of its name.
-  const formApproval = nodeIn(c.form, 'Approve steps')?.parameters?.workflowId?.value;
-  const named = c.workflows.filter((w) => mine(w) && APPROVAL_NAMES.test(String(w?.name ?? '')));
-  const approvalId = typeof formApproval === 'string' && formApproval ? formApproval : named.length === 1 ? String(named[0].id) : undefined;
-  let approval: any;
-  if (approvalId) {
-    const r = await client.api('GET', `/workflows/${encodeURIComponent(approvalId)}`);
-    if (r.status === 200 && r.json?.isArchived !== true && Array.isArray(r.json?.nodes)) approval = r.json;
-  }
-  const { ref: approvalRef, facts } = approvalFacts(c.form, approval);
   const formImport = nodeIn(c.form, NODE.importSteps);
+  const formSiteLogin = refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]);
+  const { approval, tie } = await pickApproval(c, old, mine, entrySiteLogin(old, c.site, formSiteLogin));
+  const { ref: approvalRef, facts } = approvalFacts(c.form, approval);
   const formRedis = refOf(formImport?.credentials?.[CREDENTIALS.redis]);
   // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
   const formSharesRedis = formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2;
   const nodes = entryNodes(old, {
     header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
-    ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
+    ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin,
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
@@ -299,9 +338,10 @@ export async function setupEntry(c: {
   const settings = entrySettings(old?.settings ?? template.settings);
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
+  const note = tie ? approvalTie(tie) : undefined;
   if (old && holds(old, nodes, template.connections, settings)) {
     detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
-    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [], kept };
+    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
   }
   let w: any;
   if (old) {
@@ -317,8 +357,8 @@ export async function setupEntry(c: {
   }
   const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
   if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${ENTRY_NAME}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
-  if (!approvalRef) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
-  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [], kept };
+  if (!approvalRef && !tie) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
+  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [], kept, ...(note ? { note } : {}) };
 }
 
 /** The closing line about the entry: its id, for the person to give the agent. */

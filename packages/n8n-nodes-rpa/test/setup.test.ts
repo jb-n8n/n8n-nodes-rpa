@@ -2929,6 +2929,90 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     }
   });
 
+  describe('two approval workflows, one per site: which one the entry sends to', () => {
+    /** An approval workflow whose Sign steps signs for `site` (none when undefined). */
+    const approvalFor = (id: string, name: string, site?: { id: string; name: string }): Wf => {
+      const w = approvalWorkflow({ id, name, versionId: `v-${id}`, projectId: HOME });
+      if (site) w.nodes.find((n: any) => n.name === 'Sign steps').credentials = { playwrightSiteLoginApi: site };
+      return w;
+    };
+    const SITE_B = { id: 'c-b', name: 'Site B' };
+    const sendsTo = (w: any) => nodeIn(w, 'Send for approval');
+    const facts = (w: any) => Object.fromEntries(nodeIn(w, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value]));
+    const TURNED_OFF = /approval by email off|signs for no Site Login|approve sends nothing/;
+
+    it('a second one made for another site: the rerun keeps the entry\'s approval and turns nothing off', async () => {
+      const fake = await n8n({ workflows: [approvalWorkflow()] });
+      expect((await run(setup(fake.url), ENV)).code).toBe(0);
+      expect(sendsTo(entryOf(fake.state.workflows)).parameters.workflowId.value).toBe('w-3');
+      fake.state.workflows.push(approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)', SITE_B));
+      const writes = fake.posts().length;
+      const r = await run(setup(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).not.toMatch(TURNED_OFF);
+      expect(fake.posts().length, 'the entry is as it was').toBe(writes);
+      const entry = entryOf(fake.state.workflows);
+      expect(sendsTo(entry).disabled).toBeUndefined();
+      expect(sendsTo(entry).parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' });
+      expect(facts(entry)).toMatchObject({ emailApproval: true, approver: 'boss@example.com', approvalSiteLoginId: '' });
+      // The person picks the other one in Send for approval: the next run keeps their choice.
+      sendsTo(entry).parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3b', cachedResultName: 'RPA: 3 Approve steps (Site B)' };
+      const again = await run(setup(fake.url), ENV);
+      expect(again.code, again.out).toBe(0);
+      const after = entryOf(fake.state.workflows);
+      expect(sendsTo(after).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(after)).toMatchObject({ emailApproval: true, approvalSiteLoginId: 'c-b', approvalSiteLogin: 'Site B' });
+      expect(again.out).not.toMatch(/approval by email off/);
+      // One that is archived since is not kept: the one left fits.
+      (fake.state.workflows.find((w) => w.id === 'w-3b') as any).isArchived = true;
+      const archived = await run(setup(fake.url), ENV);
+      expect(archived.code, archived.out).toBe(0);
+      expect(sendsTo(entryOf(fake.state.workflows)).parameters.workflowId.value).toBe('w-3');
+    });
+
+    it("none picked yet: the one whose Sign steps signs for the entry's own Site Login", async () => {
+      const workflows = () => [approvalFor('w-3', 'RPA: 3 Approve steps'), approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)', SITE_B)];
+      const withB = await n8n({ credentials: [{ ...SITE_B, type: 'playwrightSiteLoginApi', data: { password: 'p'.repeat(12) } }], workflows: workflows() });
+      const r = await run(setup(withB.url, '--site-login', 'Site B'), ENV);
+      expect(r.code, r.out).toBe(0);
+      const entry = entryOf(withB.state.workflows);
+      expect(sendsTo(entry).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(entry)).toMatchObject({ emailApproval: true, approvalSiteLoginId: 'c-b', importSiteLoginId: 'c-b' });
+      // An entry with no Site Login: the one that signs for none.
+      const plain = await n8n({ workflows: workflows() });
+      expect((await run(setup(plain.url), ENV)).code).toBe(0);
+      expect(sendsTo(entryOf(plain.state.workflows)).parameters.workflowId.value).toBe('w-3');
+    });
+
+    it('several still fit: approval stays as it was, and the run names them and says to pick one in Send for approval', async () => {
+      const fake = await n8n({ workflows: [approvalFor('w-3', 'RPA: 3 Approve steps'), approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)')] });
+      const r = await run(setup(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      const entry = entryOf(fake.state.workflows);
+      expect(sendsTo(entry).disabled).toBe(true);
+      expect(sendsTo(entry).parameters.workflowId.value).toBe('');
+      expect(facts(entry)).toMatchObject({ emailApproval: false, approvalSiteLoginId: '' });
+      expect(lines(r.stdout)).toContain('  Approval by email: 2 workflows fit the agent entry, "RPA: 3 Approve steps" (id w-3) and "RPA: 3 Approve steps (Site B)" (id w-3b), so this run picked none. Pick one in the agent entry\'s "Send for approval" in n8n, then run this again.');
+      expect(r.out).not.toMatch(/this project has no RPA: 3 Approve steps/);
+      // A rerun: nothing changed, nothing turned off, and the same words.
+      const writes = fake.posts().length;
+      const again = await run(setup(fake.url), ENV);
+      expect(again.code, again.out).toBe(0);
+      expect(fake.posts().length).toBe(writes);
+      expect(again.out).not.toMatch(TURNED_OFF);
+      expect(again.stdout).toContain('2 workflows fit the agent entry');
+      // The person picks one: the next run turns approval by email on with it.
+      sendsTo(entry).parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3b', cachedResultName: 'RPA: 3 Approve steps (Site B)' };
+      const picked = await run(setup(fake.url), ENV);
+      expect(picked.code, picked.out).toBe(0);
+      const after = entryOf(fake.state.workflows);
+      expect(sendsTo(after).disabled).toBeUndefined();
+      expect(sendsTo(after).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(after).emailApproval).toBe(true);
+      expect(picked.stdout).not.toContain('workflows fit the agent entry');
+    });
+  });
+
   it('the closing line names what a run changed on the entry, and "Nothing new was made" only when nothing was', async () => {
     const fake = await n8n({ credentials: [SITE] });
     expect((await run(setup(fake.url), ENV)).code).toBe(0);
