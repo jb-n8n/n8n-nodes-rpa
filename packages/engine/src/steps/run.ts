@@ -4,7 +4,7 @@ import { maskClipped, type Masker } from '../secrets/mask.js';
 import type { CodeProvider, Locator, PortalPolicy, PortalSecrets, RunState, Script, Step, StepLogEntry, StepsResult, StepWhen, Violation } from '../types.js';
 import type { InterruptHandle } from './interrupts.js';
 import { HANDLERS, type AnyVerb } from './handlers/index.js';
-import { desktopVerbOf, verbOf } from './parse.js';
+import { desktopVerbOf, groupValue, verbOf } from './parse.js';
 import { renderLocators } from './render-locators.js';
 import { registerSecretFills } from '../secrets/secret-fills.js';
 import { renderVars } from '../secrets/render.js';
@@ -190,8 +190,8 @@ export async function runSteps(
       if (hookLabel !== undefined) await hooks?.end(ctx.page, ok, hookLabel).catch(() => undefined);
     };
     // A top-level step's signed allowed requests pass only once the step really runs (its group and conditions held),
-    // from right before its handler until the network is quiet after it, so a request its click starts late still
-    // belongs to it. A skipped step admits nothing. The import's test run watches the network from the step's start
+    // from right before its handler until the network is quiet after it (at most 2 s, long-lived requests not waited
+    // for: watchNetwork), so a request its click starts late still belongs to it. A skipped step admits nothing. The import's test run watches the network from the step's start
     // (no window: it allows nothing) and waits for quiet after the step, so a late request is recorded against it.
     const allowed = !opts.nested && surface.kind === 'browser' ? allowedRequestsOf(step, ctx.script.startUrl) : [];
     const learning = !opts.nested && surface.kind === 'browser' && ctx.policy.learnWrites === true;
@@ -212,10 +212,11 @@ export async function runSteps(
     const quietAfter = async () => { await net?.quiet(timeout).catch(() => undefined); };
     try {
     try {
-      // An optional group whose variable is false: skipped before anything else (the lane checked the value before the
-      // browser opened: true or false). Any other value runs the step.
-      if (!opts.nested && step.runIf !== undefined && ctx.vars[step.runIf] === 'false') {
-        log('skipped', 0, { note: groupSkipped(step.runIf) });
+      // An optional group runs only when its variable is true (any case, spaces trimmed): false or no value skips it
+      // before anything else. The lane refused any other value before the browser opened.
+      const group = !opts.nested && step.runIf !== undefined ? groupValue(ctx.vars[step.runIf]) : undefined;
+      if (step.runIf !== undefined && group !== undefined && group !== 'true') {
+        log('skipped', 0, { note: groupSkipped(step.runIf, group === 'unset' ? 'unset' : 'false') });
         await opts.afterStep?.(i);
         continue;
       }

@@ -22,12 +22,16 @@ an accounts list, and these three fields added:
 
 Read them as `{{ $json.details.code }}` and `{{ $json.details.guidance }}`. Because the input item's values are there
 too, send on only the fields you need, never the whole item: it may carry a password. The workflow the import form hands over
-shows the code, the message and the guidance in its **Stop and Error** message and writes them to its run log row.
+shows the code, the message and the guidance in its **Stop and Error** message (with many accounts, of the first
+failure, then how many more failed and their codes; the run log names each account) and writes them to its run log row. On a run log table made by
+an earlier version whose columns n8n does not report, it writes only the first version's columns.
 The error output is output 1 on every operation, and output 2 on Run Steps with AI Repair on and on Import Steps.
 
 A configuration error (a missing credential, a bad option, a setting that must be typed given as an expression) is
 not a run failure. On the error output it has `details` `{ configError: true, code: null, ..., guidance }`, the
-guidance reading `Check the node parameters and the RPA credentials.` A Sign Steps refusal reads
+guidance reading `Check the node parameters and the RPA credentials.` An optional group's variable that is neither
+true nor false is a configuration error too, with its own guidance: set it in **Run Steps → Options → Variables**
+([Optional groups](steps.md#optional-groups)). A Sign Steps refusal reads
 `Sign Steps refused: <reasons>`.
 
 ## Codes
@@ -40,7 +44,7 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 |---|---|---|
 | `login_failed` | The site rejected the username or password. No further login is tried with them (the login breaker opens). | Correct the username or password in the RPA Site Login or, when its Username and Password are expressions, in the data they read: the next run tries once. If they were right, type a new value (any text, such as today's date) in **Options → Login Breaker Reset Key**. |
 | `account_locked` | The site says the account is locked. | Unlock it with the site owner, then change **Options → Login Breaker Reset Key**. |
-| `auth_blocked` | The site asked for a second factor this run could not answer. The message says which: no TOTP Secret; the One-Time Code Workflow gave no code (for example because it is not published, or timed out); several code mails fitted the sign-in (template 6 took none); or the site refused the workflow's code twice, or the workflow gave the refused code back. After a refused code the login breaker opens for that account, as for `login_failed`; when no code was typed it does not. | Add the TOTP Secret to the Site Login, or fix and publish the One-Time Code Workflow. For a code by email, check `sender`, `subjectHas`, `mailFor` and `codePattern` in template 6's Settings, and let logins that share a mailbox sign in one after another. After a refused code, type a new **Options → Login Breaker Reset Key** once the workflow is fixed. A push message or a hardware key needs a person to sign in. |
+| `auth_blocked` | The site asked for a second factor this run could not answer. The message says which: no TOTP Secret; the site refused the code made from the TOTP Secret (a wrong key, or the n8n host's clock off: the login breaker opens for that account as for a wrong password, and a corrected TOTP Secret gets one try); the One-Time Code Workflow gave no code (for example because it is not published, or timed out); several code mails fitted the sign-in (template 6 took none); or the site refused the workflow's code twice, or the workflow gave the refused code back. After a refused code the login breaker opens for that account, as for `login_failed`; when no code was typed it does not. | Add the TOTP Secret to the Site Login, or fix and publish the One-Time Code Workflow. For a code by email, check `sender`, `subjectHas`, `mailFor` and `codePattern` in template 6's Settings, and let logins that share a mailbox sign in one after another. After a refused code, type a new **Options → Login Breaker Reset Key** once the workflow is fixed. A push message or a hardware key needs a person to sign in. |
 | `site_down` | The site did not answer, returned a server error, or the first page did not load in time. | Try again later. |
 | `browser_unavailable` | The browser could not be reached, refused the token or the certificate. | Check the RPA Browser credential ([Where the browser runs](../../README.md#where-the-browser-runs)). On a Windows machine, run `rpa.cmd status` there ([the rpa command](../install/windows.md#5-the-rpa-command)). |
 | `drift_detected` | A step did not find what it expected: no element, more than one, or one that could not take the action. For a browser control that is not there, the message also says what the page shows instead. | Correct the step, or record it again and approve the new version. Browser and desktop steps can repair themselves with AI Repair. |
@@ -64,7 +68,7 @@ The messages you meet most, word for word:
 
 | Situation | Message |
 |---|---|
-| No server reachable | `browser_unavailable`: `Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).` |
+| No server reachable | `browser_unavailable`: `Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\Program Files\RPA Runner\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).` |
 | Wrong token | `browser_unavailable`: `The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.` |
 | Version mismatch | `browser_unavailable`: `The browser server is version X but this node needs Y. Use image mcr.microsoft.com/playwright:vY.` |
 | Every browser session busy for 60 s | `browser_unavailable`: `The browser service at ws://browser:3000/ had no free browser session for 60 s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.` |

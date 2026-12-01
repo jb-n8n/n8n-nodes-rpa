@@ -32,9 +32,17 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
 - Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every HTTP request
   goes through the checks above.
-- It masks every secret of the run (Site Login secrets, secret variables, the endpoint token, the signing key) in text
-  outputs, errors, logs and traces, in its raw form and in the usual encodings. With a secret on the page, a
-  `screenshot` or `pdf` step fails `policy_violation` (`the page shows a credential`).
+- It masks every secret of the run (the Site Login's password and TOTP Secret, one-time codes, secret variables, the
+  endpoint token, the signing key) in text outputs, errors, logs and traces, in its raw form and in the usual
+  encodings. With one of these on the page, a `screenshot` or `pdf` step fails `policy_violation` (`the page shows a
+  credential`).
+- The Site Login's **user name** is not treated as a secret in the same way. In a run's errors, logs and traces it is masked
+  only as a whole word with its own case (`ops` is masked in `Signed in as ops`, not in `Workshops` or `OPS`). In data
+  a run returns (rows, `read` values, file names) it is masked the same way only when it is longer than 3 characters,
+  so a short user name such as `ops` or `001` does not cut rows apart. A page that shows the user name (a "Signed in as"
+  header) does not stop a `screenshot` or `pdf` step: a screenshot still paints over form fields and the user name's
+  text, and a PDF shows the page as it is.
+  Changed in 0.2.0: before, the user name was masked like the password, in any case and inside other words.
 - It saves traces on failure with these removed: cookies, stored browser state and binaries; the Authorization header
   and every header or form field whose name holds token, apikey, api-key, api_key, secret, session, csrf, auth,
   password, passwd, pwd or otp; the bodies of login pages and of every write, sent and received (an OAuth token answer
@@ -213,8 +221,10 @@ reaches that address, and over `http://` the n8n password crosses the network un
     it is also in **Forms It May Submit**, and Sign Steps refuses it otherwise. Turned on by whoever may edit the Site
     Login (the setup command turns it on for the sample site's Site Login it makes), whoever may approve on the import
     form (the Approver Allowlist) decides which exact requests a step may send on the Site Login's sites.
-  - A run variable can only skip an approved group (`true` or `false`, checked before the browser opens). A group
-    never holds the sign-in, and a group that holds a check may not come before a write.
+  - A run variable can only skip an approved group: `true` runs it, `false` or no value skips it, and anything else
+    stops the run before the browser opens. A group never holds the sign-in, and a group that holds a check may not
+    come before a write. No run variable decides whether a step with an allowed request (`allow`) runs: a variable
+    condition (`when`) on such a step is refused.
   - Steps the test run stopped in, at a form post that would load a new page, come to approval partly replayed: the
     steps from that one on were never run. Any other stop fails the import. Only POST, PUT, PATCH and DELETE are
     learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: 3 Approve steps** refuses them, and an
@@ -505,7 +515,7 @@ the gated keys and the export folder. n8n cannot switch it off.
 - **Data Table write access** lets someone switch a bot back to an earlier approved version. They cannot create a new
   one. Limit who can edit Data Tables in the project.
 - **Secrets drawn inside images or canvas** are not detected. Closed shadow roots, canvas and images cannot be checked
-  before a capture. Only text the page shows is checked.
+  before a capture. Only text the page shows is checked, and the Site Login's user name does not count.
 - **Evidence, change lists and step intents are as the run reported them.** Sign Steps recomputes the hosts, forms,
   downloads and pop-up handlers of browser steps, but a Repaired steps item from another workflow can claim evidence
   no proof produced. Approve only items from your own import and data-feed workflows, and read the steps against the

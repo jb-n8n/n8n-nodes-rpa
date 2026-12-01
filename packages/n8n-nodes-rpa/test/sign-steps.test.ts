@@ -1112,7 +1112,7 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(item.requestsFound).toEqual([{ ...FOUND[0], label: 'Step 6 sends POST example.com/report/export', allowable: true }]);
     const rec = only(await sign(item, choose('3-4 exportSales', 'Step 6 sends POST example.com/report/export'))).json;
     expect(rec.status, String(rec.message)).toBe('active');
-    expect(rec.groupLine).toBe('Optional groups: steps 3 to 4 run only when exportSales is true');
+    expect(rec.groupLine).toBe('Optional groups: steps 3 to 4 run only when exportSales is true. Set it in Run steps → Options → Variables: false or no value skips the group');
     expect(rec.allowLine).toBe('Allowed requests: step 6 POST example.com/report/export');
     const signedSteps = JSON.parse(rec.steps as string) as Script;
     expect(signedSteps.steps.map((s) => s.runIf ?? null)).toEqual([null, null, 'exportSales', 'exportSales', null, null]);

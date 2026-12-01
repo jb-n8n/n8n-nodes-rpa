@@ -10,6 +10,8 @@ import { DETECTED_PREFIX } from '../../classify/classify.js';
 import { assertRowTextRoom, regexMatches, regexSubject } from '../limits.js';
 
 const DEFAULT_NEXT_WAIT_MS = 1500;
+/** Rows and their evidence are data: the user name is masked there only when it is not short (Masker.mask). */
+const DATA = { data: true } as const;
 /** Nested failures whose prefix drives classification keep their message unchanged. */
 const VERBATIM = [DETECTED_PREFIX, 'download ', 'paginate:', 'limit: ', 'capture: '];
 
@@ -52,10 +54,10 @@ async function readField(item: PwLocator, f: FieldSpec, mode: 'text' | 'textCont
   if (n === 0) return '';
   if (n > 1) throw new Error(locatorNotUnique(describeForUser(loc), n));
   const attribute = f.attribute ?? 'text';
-  if (attribute === 'text') return masker.mask(await readText(fl, mode));
+  if (attribute === 'text') return masker.mask(await readText(fl, mode), DATA);
   const value = squash((await fl.getAttribute(attribute)) ?? '');
-  if ((attribute === 'href' || attribute === 'src') && value && URL.canParse(value, pageUrl)) return masker.mask(new URL(value, pageUrl).href);
-  return masker.mask(value);
+  if ((attribute === 'href' || attribute === 'src') && value && URL.canParse(value, pageUrl)) return masker.mask(new URL(value, pageUrl).href, DATA);
+  return masker.mask(value, DATA);
 }
 
 const emptyRegex = (pattern: string | undefined): RegExp | undefined => {
@@ -85,7 +87,7 @@ const extract: Handler = async (ctx, step, state, timeout) => {
   let lastErr: unknown;
   await poll(async () => {
     try {
-      text = ctx.masker.mask(await readText(scope, mode, Math.max(1, end - Date.now())));
+      text = ctx.masker.mask(await readText(scope, mode, Math.max(1, end - Date.now())), DATA);
       readOk = true;
       lastErr = undefined;
       // Page-controlled subjects are capped for every regex (ReDoS bound, steps/limits.ts).
@@ -127,7 +129,7 @@ const extract: Handler = async (ctx, step, state, timeout) => {
   }
   const pageUrl = ctx.page.url();
   for (let k = 0; k < texts.length; k++) {
-    const itemText = ctx.masker.mask(texts[k]);
+    const itemText = ctx.masker.mask(texts[k], DATA);
     const row: Row = {};
     if (idRe) {
       const idMatch = idRe.exec(regexSubject(itemText));

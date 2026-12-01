@@ -442,6 +442,9 @@ If it is not, hand the steps to the person for this site's import form, which
 6. `n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` gives the workflow that runs it. Fill in what it
    lists, binding the same RPA Site Login the bot was approved with, `create_workflow_from_code`,
    `validate_workflow`, test the wiring with the RPA node pinned, and `publish_workflow` when the person agrees.
+   When the approver made optional groups (the review's last page names them), add each group's variable to the RPA
+   node's **Options → Variables**: `true` runs the group, `false` or no value skips it (the result's `skippedGroups`
+   says so), anything else stops the run.
 7. Run it with `execute_workflow` and read the RPA node's result. A failure: [Reading a failure](#reading-a-failure).
 
 ## Handing over to the person

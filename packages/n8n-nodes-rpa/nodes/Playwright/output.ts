@@ -3,7 +3,7 @@ import type { DesktopProposal, DownloadedFile, ErrorCode, FoundRequest, Proposal
 import type { NodeContext } from './context.js';
 import type { Compiled, LaneSuccess } from './operations/quick/shared.js';
 import type { Engine } from './engine.js';
-import { CONFIG_GUIDANCE, errorJson, guidanceFor, shownMessage, type FailureDetails } from './errors.js';
+import { configGuidanceFor, errorJson, guidanceFor, shownMessage, type FailureDetails } from './errors.js';
 import { changeList, requestLabel, DESKTOP_EVIDENCE_LINE, desktopRepairEvidenceLine, desktopRepairProof, evidenceLine, fullSafetyFlags, leftOutList, modelSteps, NOT_REPLAYED_EVIDENCE_LINE, reviewChanges, reviewSteps, safetyLine } from './format.js';
 
 /** A file-name-safe form of a name (lowercase, dashes), 'rpa' when nothing is left. */
@@ -42,6 +42,8 @@ interface RunFacts {
   submitted: boolean;
   /** The sign-in set a new password (signIn.changePassword). */
   passwordChanged?: true;
+  /** The optional groups the run skipped, and why (script lane). */
+  skippedGroups?: { name: string; from: number; to: number; why: string }[];
 }
 
 /** Run Steps Data item: page facts, identity, lane, the step log, and rows/files/blocked writes when present. */
@@ -84,6 +86,7 @@ export async function dataItem(
     ...(blocked.length ? { blockedRequests: blocked.map((b) => ({ ...b })) } : {}),
     ...(f.submitted ? { submitted: true } : {}),
     ...(f.passwordChanged ? { passwordChanged: true } : {}),
+    ...(f.skippedGroups?.length ? { skippedGroups: f.skippedGroups.map((g) => ({ ...g })) } : {}),
   };
   return { json, ...(Object.keys(binary).length ? { binary } : {}) };
 }
@@ -269,7 +272,7 @@ export async function failureItem(
 /** Error item for a configuration problem: the message as is, `configError: true`, no code. */
 export function configErrorItem(message: string, name: string | null, paired: IPairedItemData[]): INodeExecutionData {
   return {
-    json: errorJson(message, message, { configError: true, code: null, name, version: null, hash: '', lane: null, log: [], submitted: false, guidance: CONFIG_GUIDANCE }),
+    json: errorJson(message, message, { configError: true, code: null, name, version: null, hash: '', lane: null, log: [], submitted: false, guidance: configGuidanceFor(message) }),
     pairedItem: paired,
   };
 }

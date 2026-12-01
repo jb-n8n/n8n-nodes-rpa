@@ -152,11 +152,11 @@ const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WHEN_FORMS = ['visible', 'hidden', 'var'] as const;
 
 /**
- * Whether running the step may sign in or write: its own verb does, or it is a paginate whose body holds a write
- * (skipping the paginate skips that write too).
+ * Whether running the step may sign in or write: its own verb does, it carries requests the approver allowed, or it
+ * is a paginate whose body holds a write (skipping the paginate skips that write too). `allow` is top-level only.
  */
 function writesWhenRun(s: Obj, verb: StepVerb): boolean {
-  if (BROWSER_WRITE_VERBS.includes(verb)) return true;
+  if (BROWSER_WRITE_VERBS.includes(verb) || (Array.isArray(s.allow) && s.allow.length > 0)) return true;
   const each = verb === 'paginate' && isObj(s.paginate) ? s.paginate.each : undefined;
   return Array.isArray(each) && each.some((e) => isObj(e) && BROWSER_WRITE_VERBS.some((w) => Object.hasOwn(e, w)));
 }
@@ -282,6 +282,16 @@ function checkGroups(steps: Step[], secret: Set<string>, issues: string[]) {
 }
 
 /** The optional groups of parsed steps: each variable name with its first and last step (from 1), in step order. */
+/**
+ * An optional group's run variable as a run reads it: `true` or `false` in any case with spaces around it; no value (or
+ * only spaces) is `unset`, and skips the group like false; anything else is `invalid`, which the lane refuses before the
+ * browser opens.
+ */
+export function groupValue(value: string | undefined): 'true' | 'false' | 'unset' | 'invalid' {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === '' ? 'unset' : v === 'true' || v === 'false' ? v : 'invalid';
+}
+
 export function optionalGroups(steps: readonly Step[]): { name: string; from: number; to: number }[] {
   const out: { name: string; from: number; to: number }[] = [];
   steps.forEach((s, i) => {

@@ -146,7 +146,8 @@ once, without waiting: put a `waitFor` before it while the page loads. A variabl
 ```
 
 A variable condition is refused on `signIn`, `submit` and `download` steps, on a `paginate` that holds a `submit` or a
-`download`, and on the click that opens a write window. To skip a download or an export by a value, use an
+`download`, on a step with allowed requests (`allow`), and on the click that opens a write window. Sign Steps refuses
+to allow a request on a step with a variable condition. To skip a download or an export by a value, use an
 [optional group](#optional-groups). No condition may test a variable that a secret `fill` types or that
 `signIn.changePassword` sets. Desktop steps take `when: { "visible": <locator> }` only.
 
@@ -155,14 +156,18 @@ A variable condition is refused on `signIn`, `submit` and `download` steps, on a
 One sign-in can serve several exports, and a run can skip the ones an account does not need. On the review page, the
 approver writes each group as `first-last variable` in **Steps that run only when a variable is true**, for example
 `9-14 exportSales`. Steps 9 to 14 then run only when the run variable `exportSales` is `true`. The page that confirms
-the approval says it in words: `Optional groups: steps 9 to 14 run only when exportSales is true`. Each step of the
+the approval says it in words: `Optional groups: steps 9 to 14 run only when exportSales is true. Set it in Run steps → Options → Variables: false or no value skips the group`. Each step of the
 group is signed with `"runIf": "exportSales"`.
 
-- Set the variable in **Run Steps → Options → Variables**, to `true` or `false`, for example
-  `exportSales` = `{{ $json.exportSales }}` for each account. Anything else, or no value, stops the run before the
-  browser opens: `steps 9 to 14 run only when exportSales is true: set the variable exportSales to true or false in Options → Variables`.
-- `false` skips the steps of the group. The log notes each one `skipped` with `exportSales is false`, and a skipped
-  download returns no file. Skipping never adds, moves or changes a step, and a write in the group is still a write.
+- Set the variable in **Run Steps → Options → Variables**, to `true` or `false` (any case, spaces around it are
+  ignored), for example `exportSales` = `{{ $json.exportSales ?? 'false' }}` for each account. The workflow the import
+  form hands over is made before the approver chooses groups: add the variable there yourself.
+- `false`, or no value, skips the steps of the group: a group runs only when asked. The log notes each one `skipped`
+  with `exportSales is false` (or `exportSales is not set`), the Data output's `skippedGroups` lists each skipped group
+  with its steps and why, and a skipped download returns no file. Skipping never adds, moves or changes a step, and a
+  write in the group is still a write.
+- Any other value is a configuration error before the browser opens, whose guidance points at Options → Variables:
+  `steps 9 to 14 run only when exportSales is true, and its value is neither true nor false: set exportSales to true or false in Run Steps → Options → Variables, or leave it empty to skip them`.
 - A group is top-level steps that follow one another, one group per variable, never step 1 (the start page opens
   before the steps run). It never holds the sign-in, and it may
   not use a variable that a secret `fill` types or that a password change sets.
@@ -196,12 +201,15 @@ so such a post is blocked. The import's test run finds them for you:
 - **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
   "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
   checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
-  start until the network is quiet after it), at most 3 times each time the step runs, from the page or a frame on its
-  sites. Any other write fails `policy_violation`.
+  start until the network is quiet after it: no request the step started still open, for half a second, waiting at
+  most 2 seconds and never for an event stream or a request open longer than 2 seconds), at most 3 times each time
+  the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
+  fails `policy_violation`.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
   When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
   form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to
-  allow** on the review page.
+  allow** on the review page. A POST to a site the run may only load files from cannot be allowed on a step: its error
+  says so and, if it only reads, to list it under the Site Login's **Requests That Only Read**.
 - **Paths that change.** A path with an id in it (`/orders/48213/export`) is allowed exactly as the test run saw it.
   The next run sends another id, is blocked, and its error names the new path. Such a request cannot be allowed here.
   When it only reads, list it under the Site Login's **Requests That Only Read** with a `*`, taken on trust.
@@ -248,7 +256,15 @@ code" or "Send me the code". `totp.check` lists 1 to 5 checkboxes to tick before
     "via": [{ "role": "button", "name": "Use a verification code" }, { "role": "button", "name": "Send me the code" }], "check": [{ "label": "Trust this browser" }] } } }
 ```
 
-**Code from a workflow.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`). When
+**Code from the TOTP Secret.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`).
+When the steps make a code from the key, the run checks it before the browser opens: one with a character outside A to
+Z and 2 to 7, or shorter than 16 characters, stops the run as a configuration error that names the problem, not the
+key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site keeps
+its code page after the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
+refused the code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a
+wrong password: a corrected TOTP Secret gets one try. A code may take up to 15 seconds to leave the code page.
+
+**Code from a workflow.** When
 the code comes from somewhere else, such as an email or a desktop authenticator app, set `"source": "workflow"` in
 `totp` and pick that workflow in **Options → One-Time Code Workflow**. Publish that workflow first: the node starts it
 by its ID, and n8n 2.x refuses one that is not published ("Workflow is not active and cannot be executed"). The run
@@ -422,14 +438,16 @@ screenshot of the app's windows too, and fixes the steps from there:
 
 ## Output
 
-Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, account? }`,
+Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, account? }`,
 plus binaries named `<verb>_<step index>` (for example `screenshot_3`, `file_5`). Desktop runs add `values` (what
 `read` steps returned). `account` is the user name of the RPA Site Login on the node, when one is set: with many
 accounts, it says which account the item is (never the password or a code), also for steps that do not sign in. `lane` is `script` for signed steps and
 `agent` for a repair. `confirmed` is `true` only when
-**Stated Total Pattern** matched the row count. Take a file in the next node through `files[0].binaryProperty`, not a
-fixed name, because the index changes when a step is added. A run never reports success when a required step failed
-or was skipped.
+**Stated Total Pattern** matched the row count. `skippedGroups` lists the [optional groups](#optional-groups) the run
+skipped, each `{ name, from, to, why }`. Take a file in the next node through `files[].binaryProperty`: the index in
+its name changes when a step is added before the download, and with optional groups a skipped download leaves no file,
+so `files[0]` may be another export's. The workflow the import form hands over uploads a file by its step's name and
+fails when it is not there. A run never reports success when a required step failed or was skipped.
 
 ## Desktop steps
 
@@ -456,7 +474,7 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 | `select` | `{ field, option }` |
 | `check` | `{ field, checked? }` |
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
-| `read` | `{ target, as }` returns the element's text in Data `values`, or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below) |
+| `read` | `{ target, as }` returns the element's text in Data `values`, or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
 | `expectFile` | `{ pattern, check? }` the file the app saved into the run's export folder, returned like a download |
 

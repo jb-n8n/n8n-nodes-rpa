@@ -1365,13 +1365,17 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const shown = reviewFields({ $: nodesRan(ran) });
     expect(String(shown[0].html)).toContain('Partly replayed: steps 1 to 2 ran in the import&#39;s test run, which stopped at step 3.');
     expect(shown.find((f) => f.fieldName === 'allow_0')).toMatchObject({ fieldType: 'checkbox', fieldOptions: { values: [{ option: `Step 3 sends POST ${host}/export` }] }, defaultValue: '' });
+    // The approver reads that a group runs only when its variable is set: with no value, a run skips it.
+    expect(shown.map((f) => String(f.html ?? '')).join('')).toContain(
+      'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables; with no value they are skipped).',
+    );
     const approved = await signAfterReview(ran, {
       allow_0: [`Step 3 sends POST ${host}/export`], moreAllow_0: `3 POST ${host}/export/done\n`, groups_0: '2 exportSales', decision_0: 'Approve and sign',
     });
     expect(approved.errors).toEqual([]);
     const rec = approved.signed[0];
     expect(rec).toMatchObject({
-      status: 'active', groupLine: 'Optional groups: step 2 runs only when exportSales is true',
+      status: 'active', groupLine: 'Optional groups: step 2 runs only when exportSales is true. Set it in Run steps → Options → Variables: false or no value skips the group',
       allowLine: `Allowed requests: step 3 POST ${host}/export, step 3 POST ${host}/export/done`,
     });
     const signedSteps = JSON.parse(String(rec.steps)) as Script;

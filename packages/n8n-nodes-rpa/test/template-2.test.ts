@@ -5,7 +5,7 @@ import { type TaskResult } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } from '../nodes/Playwright/rows.js';
-import { STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
+import { FAILURE_SENTENCE } from '../nodes/Playwright/import/workflow.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
 import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, loadInN8n, render, sticky, table, targets } from './template-harness.js';
@@ -241,8 +241,7 @@ describe('2-data-feed.json', () => {
     const alert = String((byName(t, 'Alert on failure').parameters as { text: string }).text);
 
     it('Stop and Error words a failure as the workflow the import form hands over does', () => {
-      const sentence = STOP_MESSAGE.slice('={{ ('.length, STOP_MESSAGE.lastIndexOf(")($('"));
-      expect(stop).toContain(`(${sentence})(`);
+      expect(stop).toContain(`(${FAILURE_SENTENCE})(`);
       expect(evaluate(stop, scope(drift, []))).toBe('The run failed: drift_detected on example-feed. Detect afterLogin: none of logged_in, login_failed appeared. What to do: The site changed. Turn on AI Repair, or fix the steps.');
       const config = { error: 'Steps is not valid JSON', message: 'Steps is not valid JSON', details: { configError: true, code: null, guidance: '' } };
       expect(evaluate(stop, scope(config, []))).toBe('The run failed: config_error on example-feed. Steps is not valid JSON.');

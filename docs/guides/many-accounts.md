@@ -26,12 +26,15 @@ Expression** switch at the right of its name, and type the expression. The same 
 
 - Username `{{ $json.username ?? 'summit-ops' }}`
 - Password `{{ $json.password ?? 'demo-password' }}`
-- TOTP Secret `{{ $json.totpSecret ?? 'JBSWY3DPEHPK3PXP' }}`
+- TOTP Secret `{{ $json.username ? ($json.totpSecret ?? '') : 'JBSWY3DPEHPK3PXP' }}`
 
 The value after `??` is the **fallback**: the account used when the item has no such field. The import form needs it,
-because it signs in once to try the steps and its item has no account. Each field shows `[ERROR: No path back to
-node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the sites and pages fixed: they
-decide what the approved steps may open and post to.
+because it signs in once to try the steps and its item has no account. The TOTP Secret has no `??` fallback: the
+fallback account's key is used only when the item names no account at all (the import's test run), so an account whose
+row has no key gets none and stops, and never types another account's code. A key that is not a base32 authenticator
+key stops that account's run before its password is typed, when its steps make a code from the key. Each field shows
+`[ERROR: No path back to node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the
+sites and pages fixed: they decide what the approved steps may open and post to.
 
 The fallback has two costs. n8n masks a password field only when it holds a plain value, so anyone who can edit this
 Site Login can read the fallback password: use an account made for testing. And an item without a `username` field
@@ -218,9 +221,11 @@ secrets** below).
 
 A bot that exports more than one file signs in once and runs each export in one step list. When an account does not
 need every export, make the exports it may skip optional groups: on the review page, write
-`9-14 exportSales` in **Steps that run only when a variable is true**. Then set `exportSales` in **Options →
-Variables** for each account, from the item: `{{ $json.exportSales }}`, which must give `true` or `false`. An account
-with `false` skips steps 9 to 14 and gets no sales file ([Optional groups](../reference/steps.md#optional-groups)).
+`9-14 exportSales` in **Steps that run only when a variable is true**. Then add `exportSales` to **Options →
+Variables** on the RPA node of the workflow, from the item: `{{ $json.exportSales ?? 'false' }}`, which gives `true`
+or `false`. An account with `false`, or without the field, skips steps 9 to 14 and gets no sales file, and its output's
+`skippedGroups` says so. Any other value stops that account's run as a configuration error
+([Optional groups](../reference/steps.md#optional-groups)).
 
 ## When one account fails
 

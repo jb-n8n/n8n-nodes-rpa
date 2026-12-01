@@ -8,7 +8,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import type { ErrorCode } from 'n8n-rpa-engine';
-import { AGENT_NOTES, CAUSES, CONFIG_GUIDANCE, decisionFor, ERRORS_DOCS, GUIDANCE, MESSAGE_SAYS, type DecidedBy } from '../nodes/Playwright/guidance.js';
+import { AGENT_NOTES, CAUSES, CONFIG_GUIDANCE, decisionFor, GROUP_VAR_GUIDANCE, ERRORS_DOCS, GUIDANCE, MESSAGE_SAYS, type DecidedBy } from '../nodes/Playwright/guidance.js';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { EXPLAIN_USAGE } from './options.mjs';
 
@@ -246,7 +246,7 @@ function explanationOf(f: Found, meta: { executionId?: string; workflowId?: stri
   const executionId = f.executionId ?? meta.executionId;
   const agentNote = f.code === 'config_error' ? undefined : AGENT_NOTES[f.code];
   // A fix of the catalogue's own is printed as it is; one the item gave that this version does not know, like its message.
-  const known = [GUIDANCE[f.code as ErrorCode], CONFIG_GUIDANCE, MESSAGE_SAYS, ...CAUSES.map((c) => c.guidance(f.message))].includes(decision.fix);
+  const known = [GUIDANCE[f.code as ErrorCode], CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, MESSAGE_SAYS, ...CAUSES.map((c) => c.guidance(f.message))].includes(decision.fix);
   return {
     node: f.node === null ? null : clean(f.node),
     ...(f.bot !== undefined ? { bot: clean(f.bot) } : {}),

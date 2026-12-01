@@ -422,7 +422,8 @@ In the workflow the import form hands over, a value that was not counted is left
 when the steps read no rows (for example a run that returns a file), and `lane`, `durationMs` and `llmTokens` for a run
 refused before it started (`locked_out`, `busy`).
 
-The workflow the import form hands over writes the columns the table has. A `playwright_runs` made by an earlier
+The workflow the import form hands over writes the columns the table has, as **Create run log table** reports them;
+when it reports none, it writes only the ten columns every table has (below). A `playwright_runs` made by an earlier
 version keeps its columns, and a run never fails on it: the newer columns are left out of its rows. To have them, add
 them to the table in n8n (**Data tables** → `playwright_runs` → add a column, with the name and type above), or delete
 the table and its rows: the next run makes it again. Rows are written by column name, so a table made in the earlier

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { msUntilNextWindow, totp } from '../src/secrets/totp.js';
+import { msUntilNextWindow, totp, totpSecretProblem } from '../src/secrets/totp.js';
 import { createMasker, maskWithOneAlternation } from '../src/secrets/mask.js';
 import { MAX_RENDERED, renderVars } from '../src/secrets/render.js';
-import { inputTooLong, renderedTooLong } from '../src/messages.js';
+import { inputTooLong, renderedTooLong, TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT } from '../src/messages.js';
 import { runScriptLane } from '../src/lane/script-lane.js';
 import type { PortalPolicy } from '../src/types.js';
 import { bound } from './timing.js';
@@ -23,6 +23,18 @@ describe('totp', () => {
   });
   it('rejects invalid base32', () => {
     expect(() => totp('not base32!', 0)).toThrow(/base32/);
+  });
+});
+
+describe('totpSecretProblem: a TOTP Secret is checked before anything is typed', () => {
+  it('takes a base32 key of 16 characters or more, any case, with spaces and padding; says what is wrong without quoting it', () => {
+    for (const ok of ['JBSWY3DPEHPK3PXP', 'jbsw y3dp ehpk 3pxp', 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', 'GEZDGNBVGY3TQOJQGEZDGNBVGY======']) expect(totpSecretProblem(ok), ok).toBeUndefined();
+    expect(totpSecretProblem('JBSWY3DPEHPK3PX0')).toBe(TOTP_SECRET_NOT_BASE32);
+    expect(totpSecretProblem('JBSW-Y3DP-EHPK-3PXP')).toBe(TOTP_SECRET_NOT_BASE32);
+    expect(totpSecretProblem('JBSWY3DP')).toBe(TOTP_SECRET_TOO_SHORT);
+    expect(totpSecretProblem('JBSWY3DPEHPK3PXPA')).toBe(TOTP_SECRET_NOT_BASE32);
+    expect(TOTP_SECRET_NOT_BASE32).toBe("the Site Login's TOTP Secret is not an authenticator key: it may hold only the letters A to Z and the digits 2 to 7 (spaces are ignored), and none may be missing or extra");
+    expect(TOTP_SECRET_TOO_SHORT).toBe("the Site Login's TOTP Secret is too short for an authenticator key (16 characters or more): check that it was copied whole");
   });
 });
 
@@ -323,6 +335,51 @@ describe('masker encoding gaps', () => {
     const m = createMasker([secret]);
     expect(m.maxLength).toBeGreaterThanOrEqual(new URLSearchParams({ x: new URLSearchParams({ x: secret }).toString().slice(2) }).toString().slice(2).length);
     expect(m.maxLength).toBeGreaterThanOrEqual(b64(secret).length);
+  });
+});
+
+describe('the Site Login user name: masked as a whole word, case-sensitively, never in data when short, never a capture refusal', () => {
+  const PW = 'Pw-9f2c!x';
+  it('masks the user name only as a whole word with its own case, in every encoding, in messages and traces', () => {
+    const m = createMasker([PW], { username: 'ops' });
+    expect(m.mask('Workshops OPS-2024 Stops')).toBe('Workshops OPS-2024 Stops');
+    expect(m.mask('Signed in as ops (ops@corp)')).toBe('Signed in as [secret] ([secret]@corp)');
+    expect(m.mask('user=ops&x=1 user=%6Fps user=\\u006fps')).toBe('user=[secret]&x=1 user=[secret] user=[secret]');
+    expect(m.mask('ｏｐｓ said')).toBe('[secret] said');
+    // After a JSON or JS escape (\n, \t, \r, \b, \f) in trace text, as in "Signed in as\nops".
+    expect(m.mask(String.raw`as\nops as\tops as\rops`)).toBe(String.raw`as\n[secret] as\t[secret] as\r[secret]`);
+    expect(m.mask(String.raw`as\nopsy`)).toBe(String.raw`as\nopsy`);
+    const n = createMasker([PW], { username: '1001' });
+    expect(n.mask('INV-10012 total 1001.50 by 1001')).toBe('INV-10012 total [secret].50 by [secret]');
+    // The password is still a secret everywhere, in any case.
+    expect(m.mask(`x${PW.toUpperCase()}y`)).toBe('x[secret]y');
+  });
+  it('the password wins where it holds the user name, and a user name that reads "secret" leaves [secret] alone', () => {
+    expect(createMasker(['alice-2024'], { username: 'alice' }).mask('alice-2024 and alice')).toBe('[secret] and [secret]');
+    expect(createMasker(['hunter22'], { username: 'secret' }).mask('hunter22 secret')).toBe('[secret] [secret]');
+  });
+  it('in data (rows, read values) a user name of 3 characters or fewer is left as it is; a longer one is masked as a whole word', () => {
+    const short = createMasker([PW], { username: 'ops' });
+    expect(short.mask('Signed in as ops', { data: true })).toBe('Signed in as ops');
+    expect(short.mask(`ops ${PW}`, { data: true })).toBe('ops [secret]');
+    const long = createMasker([PW], { username: 'summit-ops' });
+    expect(long.mask('summit-ops / Summit-Ops / summit-opsX', { data: true })).toBe('[secret] / Summit-Ops / summit-opsX');
+  });
+  it('containsSecret: the user name counts as a whole word with its case, and not at all for a capture', () => {
+    const m = createMasker([PW], { username: 'ops' });
+    expect(m.containsSecret('Workshops')).toBe(false);
+    expect(m.containsSecret('OPS')).toBe(false);
+    expect(m.containsSecret('Signed in as ops')).toBe(true);
+    expect(m.containsSecret('Signed in as ops', { capture: true })).toBe(false);
+    expect(m.containsSecret(`shows ${PW}`, { capture: true })).toBe(true);
+    // The same value given as a secret stays a secret: the user name option never weakens it.
+    const both = createMasker(['ops-key'], { username: 'ops-key' });
+    expect(both.mask('OPS-KEY')).toBe('[secret]');
+    expect(both.containsSecret('ops-key', { capture: true })).toBe(true);
+  });
+  it('mask() still equals the one-alternation reference with a user name', () => {
+    const m = createMasker(['abcdef', 'P&ss'], { username: 'abc' });
+    for (const text of ['abc abcdef ABC xabc abc_', 'P&amp;ss abc%20', 'abc']) expect(m.mask(text), text).toBe(maskWithOneAlternation(m, text));
   });
 });
 

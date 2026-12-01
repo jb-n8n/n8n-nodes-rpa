@@ -79,7 +79,7 @@ export const startSiteMismatch = (signed: string, expected: string) => `the sign
 
 // Network guard. Golden: tests assert them verbatim.
 export const browserUnreachable = (url: string) =>
-  `Could not connect to the browser server at ${url}. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).`;
+  `Could not connect to the browser server at ${url}. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\\Program Files\\RPA Runner\\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).`;
 export const browserVersionMismatch = (server: string, client: string) =>
   `The browser server is version ${server} but this node needs ${client}. Use image mcr.microsoft.com/playwright:v${client}.`;
 export const CHROMIUM_MISSING = 'Chromium not found. Run: npx playwright install chromium';
@@ -310,11 +310,13 @@ export const groupVarSecret = (name: string): string => `an optional group may n
 /** R4: skipping a group must never remove a check that guards a later write. */
 export const groupGuardsWrite = (from: number, to: number, write: number): string =>
   `${stepRange(from, to)} ${from === to ? 'includes' : 'include'} a check that guards the write at step ${write}: it cannot be skipped`;
-/** The run variable of an optional group is not `true` or `false` (checked before the browser opens). */
+/** The words of groupVarInvalid that the node's guidance looks for (its configuration error points at Options → Variables). */
+export const GROUP_VAR_INVALID_WORDS = ', and its value is neither true nor false: set ';
+/** The run variable of an optional group has a value other than true or false (checked before the browser opens). */
 export const groupVarInvalid = (name: string, from: number, to: number): string =>
-  `${stepRange(from, to)} run only when ${name} is true: set the variable ${name} to true or false in Options → Variables`;
-/** The log note of a step an optional group skipped. */
-export const groupSkipped = (name: string): string => `${name} is false`;
+  `${stepRange(from, to)} run only when ${name} is true${GROUP_VAR_INVALID_WORDS}${name} to true or false in Run Steps → Options → Variables, or leave it empty to skip them`;
+/** Why an optional group was skipped: its variable is false, or has no value (the default: a group runs only when asked). */
+export const groupSkipped = (name: string, why: 'false' | 'unset'): string => (why === 'unset' ? `${name} is not set` : `${name} is false`);
 /** AI repair and optional groups or allowed requests. */
 export const REPAIR_REFUSED_CHOICES =
   'AI repair does not work yet on steps with optional groups (runIf) or allowed requests (allow): turn AI Repair off for these steps';
@@ -421,3 +423,12 @@ export const desktopStepFailure = (number: number, intent: string, runnerSays: s
 /** The credential test's success message, with the Windows session's state as the runner reports it. */
 export const runnerConnected = (session: { interactive?: boolean; locked?: boolean }) =>
   `Connected to the desktop runner (${session?.locked ? 'its Windows session is locked: a run fails until it is unlocked' : session?.interactive ? 'its Windows session is ready for a run' : 'it has no Windows session to work in yet'})`;
+
+/** The site kept its code page after the code made from the TOTP Secret (`detected:mfa_totp: …`, auth_blocked; the node opens the login breaker). */
+export const TOTP_CODE_REFUSED =
+  "the site refused the code made from the Site Login's TOTP Secret: check that it is this account's key, and that the n8n host's clock is right";
+/** A TOTP Secret with a character outside base32, or a length no key has (checked before the browser opens; never quoted). */
+export const TOTP_SECRET_NOT_BASE32 =
+  "the Site Login's TOTP Secret is not an authenticator key: it may hold only the letters A to Z and the digits 2 to 7 (spaces are ignored), and none may be missing or extra";
+/** A TOTP Secret shorter than any authenticator key (checked before the browser opens; never quoted). */
+export const TOTP_SECRET_TOO_SHORT = "the Site Login's TOTP Secret is too short for an authenticator key (16 characters or more): check that it was copied whole";

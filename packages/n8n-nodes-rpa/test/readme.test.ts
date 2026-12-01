@@ -49,7 +49,7 @@ const prose = (text: string) => text.replace(/^```[\s\S]*?^```/gm, '');
 
 // Hard-coded (not imported): the docs must say exactly what the node says.
 const GOLDEN_MESSAGES = [
-  'Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).',
+  'Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\\Program Files\\RPA Runner\\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).',
   'The browser server is version X but this node needs Y. Use image mcr.microsoft.com/playwright:vY.',
   'Chromium not found. Run: npx playwright install chromium',
   'URL must start with http:// or https:// (got "file:").',
@@ -346,7 +346,7 @@ describe('the steps reference', () => {
   });
 
   it('lists the Data fields, and states the AI Repair rules and messages word for word', () => {
-    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, account? }');
+    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, account? }');
     const s = section(doc.steps, '## AI Repair');
     const flat = s.replace(/\s+/g, ' ');
     for (const text of ['screenshot, PDF, read and table steps', '`submit`', '`download.via`', 'after a write', 'one repair per workflow execution', 'every Run Steps node',

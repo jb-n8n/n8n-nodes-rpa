@@ -188,7 +188,7 @@ const download: Handler = async (ctx, step, state, timeout) => {
     chunks.push(buf);
   }
   const data = Buffer.concat(chunks);
-  const fileName = sanitizeFileName(ctx.masker.mask(dl.suggestedFilename()));
+  const fileName = sanitizeFileName(ctx.masker.mask(dl.suggestedFilename(), { data: true }));
   const mimeType = sniffMime(data, fileName);
   const allowed = d.mime ?? DEFAULT_MIME;
   if (!allowed.includes(mimeType)) throw new Error(`download type ${mimeType} is not allowed`);
@@ -200,7 +200,7 @@ const download: Handler = async (ctx, step, state, timeout) => {
   const checked = checkFile({ fileName, mimeType, data }, d.check);
   if (!checked.ok) throw new Error(`${FILE_CHECK_FAILED_PREFIX}${ctx.masker.mask(checked.reason)}`);
   // Header text comes from the page's file: it is masked like the file name.
-  const facts = { columns: checked.facts.columns && checked.facts.columns.map((c) => ctx.masker.mask(c)), rows: checked.facts.rows };
+  const facts = { columns: checked.facts.columns && checked.facts.columns.map((c) => ctx.masker.mask(c, { data: true })), rows: checked.facts.rows };
   state.downloads.push({ fileName, mimeType, data, binaryName: name, facts });
   return trig.candidate;
 };
