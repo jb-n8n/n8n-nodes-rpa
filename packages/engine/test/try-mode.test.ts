@@ -84,7 +84,7 @@ describe('try mode', () => {
 
   // A try admits a private address only for a host the person named (policy.privateHosts): the Site Login's sites, or
   // the node's Also Allow These Sites. Never for a start host that came only from the agent's request or the document.
-  const notNamed = (host: string) => `Blocked: ${host} resolves to a private network address, and a try opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
+  const notNamed = (host: string) => `Blocked: ${host} resolves to a private network address, and this run opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
   const publicDoc = (): Script => ({ startUrl: `${portal.url}/public/table`, steps: [{ intent: 'Wait for the table', waitFor: { target: { css: 'table' } } }] });
 
   it('Allow Private Network on, no Site Login: a private start host the person did not name is refused, and says where to name it', async () => {

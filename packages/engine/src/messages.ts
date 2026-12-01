@@ -123,9 +123,9 @@ export const BROWSER_CERT_NOT_TRUSTED_CDP =
 export const notHttp = (protocol: string) => `URL must start with http:// or https:// (got "${protocol}").`;
 export const privateAddress = (host: string) =>
   `Blocked: ${host} resolves to a private network address. Turn on Options → Allow Private Network if this site is on your own network.`;
-/** A private address with Allow Private Network on, on a host the person did not name (policy.privateHosts: a try). */
+/** A private address with Allow Private Network on, on a host the person did not name (policy.privateHosts: a try, or an import in a workflow the MCP can run). */
 export const privateNotNamed = (host: string) =>
-  `Blocked: ${host} resolves to a private network address, and a try opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
+  `Blocked: ${host} resolves to a private network address, and this run opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
 export const offListSite = (host: string, navHosts: string[]) =>
   `Blocked: the page tried to open ${host}, which is not allowed. This run only visits ${navHosts.join(', ')}. Add it under Options → Also Allow These Sites if this is expected.`;
 /** A fatal violation with no more specific message (writes, sockets, sign-in refusals): the v1 text. */

@@ -851,6 +851,36 @@ describe('Import Steps: execution', () => {
     expect(typed.adoptions[0].policy).toMatchObject({ startUrl: 'https://other.example.com/start', navHosts: ['other.example.com'] });
   });
 
+  it('in a workflow the MCP can run (the agent entry\'s approve), Allow Private Network admits a private address only on a site the person named', async () => {
+    const browserOnly = { playwrightBrowserApi: BROWSER };
+    const mcp = { workflowSettings: { availableInMCP: true } };
+    const policyOf = async (o: RunOptions & { workflowSettings?: { availableInMCP?: boolean } }) => {
+      const engine = importEngine((input) => proved(input));
+      await run(engine, {}, nodeContext({
+        params: o.params ?? params(), items: [fileItem(CHROME)], credentials: (o.credentials ?? CREDS) as never, continueOnFail: true,
+        ...(o.workflowSettings ? { workflowSettings: o.workflowSettings } : {}),
+      }) as Harness);
+      expect(engine.adoptions).toHaveLength(1);
+      return engine.adoptions[0].policy;
+    };
+    // No Site Login, a start site only from the request (Start URL) or from the steps: no private address.
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({}, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
+    // The same site in Also Allow These Sites, as typed on the node.
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true, allowedHosts: SITE.host }) }))
+      .toMatchObject({ allowPrivateNetwork: true, privateHosts: [SITE.host] });
+    // With a Site Login, its sites.
+    expect(await policyOf({ ...mcp, params: params({}, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [SITE.host] });
+    // A workflow the MCP cannot see (the import form): the file a person uploads decides, as before.
+    for (const settings of [undefined, { availableInMCP: false }]) {
+      expect(await policyOf({ credentials: browserOnly, params: params({}, { allowPrivateNetwork: true }), ...(settings ? { workflowSettings: settings } : {}) }))
+        .not.toHaveProperty('privateHosts');
+    }
+  });
+
   it('no Site Login secret, transcript or page snapshot reaches any output item', async () => {
     const leakyReport = { items: [{ at: 'step 1', kind: 'untranslated' as const, what: 'Field', reason: `typed ${SECRETS.password} here` }] };
     const engine = importEngine((input, call) => {
