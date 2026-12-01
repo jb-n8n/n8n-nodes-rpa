@@ -193,7 +193,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -221,7 +222,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [1100, -280],
-      "notes": "Update-in-place by hash: the same repaired steps proposed again reuse their row."
+      "notes": "Update-in-place by hash, name and version: the same repaired steps proposed again as the same version reuse their row. The same steps as another version (signed again by email) get a row of their own: the row in use stays as it is."
     },
     {
       "parameters": {
@@ -403,7 +404,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -478,7 +480,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -568,7 +571,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -644,7 +648,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -771,7 +776,8 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {

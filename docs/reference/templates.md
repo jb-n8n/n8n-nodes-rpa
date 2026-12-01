@@ -253,7 +253,9 @@ with no model call.
 
 Called by the data feed, by template 5 with `approval` set to `by email`, or by **RPA: 7 Agent entry**'s `approve`.
 It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
-steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again reuse their row;
+steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again as the same version
+reuse their row (every write finds its row by hash, name and version, so the same steps as another version get a row
+of their own and leave the row of the version in use as it is);
 when they are already the `active` row of that version, **Version taken** answers `Not sent for approval: these steps
 of <name> are already approved as version N, and they are the ones in use. Nothing changed.` and the row stays
 `active`. A rejected, expired or failed version may be proposed again. Then it writes a `pending` row that expires after
@@ -307,8 +309,10 @@ of <name> are already approved as version N, and they are the ones in use. Nothi
   **Record failure** marks the row `failed`, and **Email not signed** tells the approver `could not be signed:` and
   Sign steps' reason; when the approver is not on the allowlist, it says to type **Settings → approver** in **Sign
   steps → Approver Allowlist**. While a `failed` row is newer than the version in use, the data feed does not repair
-  that name again. Once the cause is fixed, delete the row (or send the same steps again: they reuse it).
-- Rejected Repaired steps can come back unchanged if the next repair produces the same steps. They reuse their row.
+  that name again. Once the cause is fixed, delete the row (or send the same steps again as that version: they reuse
+  it).
+- Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They
+  reuse their row.
 - Approval links need a real desktop browser: n8n ignores clicks from link scanners. The compose stack's Mailpit keeps
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.

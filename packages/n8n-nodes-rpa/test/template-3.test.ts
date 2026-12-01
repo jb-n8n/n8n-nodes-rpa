@@ -104,15 +104,33 @@ describe('3-approve-steps.json', () => {
       status: 'pending', expiresAt: EXPIRES_AT,
     });
   });
-  it('the upsert and every update are keyed by hash (and the Settings name)', () => {
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record failure']) {
+  const ROW_NODES = ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record refusal', 'Record failure'];
+  it('the upsert and every update are keyed by hash, the Settings name and the version', () => {
+    for (const name of ROW_NODES) {
       expect(table(byName(t, name)).operation).toBe(name === 'Mark pending' ? 'upsert' : 'update');
-      expect(conditions(name).map((c) => [c.keyName, c.condition])).toEqual([['hash', 'eq'], ['name', 'eq']]);
+      expect(conditions(name).map((c) => [c.keyName, c.condition])).toEqual([['hash', 'eq'], ['name', 'eq'], ['version', 'eq']]);
       expect(conditions(name)[1].keyValue).toBe(`={{ ${SETTINGS_NAME} }}`);
+      expect(conditions(name)[2].keyValue).toBe("={{ $('Repaired steps received').item.json.version }}");
     }
     // Save signed steps updates the pending row of the reviewed hash and writes the signed hash: they differ only for
     // desktop steps with Write steps (the declared write flags are part of what is signed).
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record failure']) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
+    for (const name of ROW_NODES) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
+  });
+  it('the same steps sent as the next version (signed again unchanged, by email) leave the active row of the version in use as it is', () => {
+    // The table as n8n's Data Table filters it (All Conditions), with the active version 3 of these very steps.
+    const rows: IDataObject[] = [{ id: 1, name: 'orders', version: 3, hash: 'h', status: 'active', signature: 's3' }];
+    const json = { name: 'orders', version: 4, baseVersion: null, hash: 'h' };
+    const $ = (name: string) => ({ item: { json: name === 'Settings' ? { name: 'orders', approver: APPROVER, approvalTimeoutHours: 72 } : json } });
+    const scope = { $, $now: { plus: () => ({ toISO: () => '2026-12-03T12:00:00.000Z' }), toISO: () => '2026-11-30T12:00:00.000Z' } };
+    const hits = (name: string) => rows.filter((r) => conditions(name).every((c) => {
+      const want = evaluate(String(c.keyValue), scope);
+      return typeof r[c.keyName] === 'number' ? r[c.keyName] === Number(want) : r[c.keyName] === want;
+    }));
+    // Mark pending finds no row of version 4, so it inserts one; no update touches version 3.
+    expect(hits('Mark pending')).toEqual([]);
+    for (const name of ROW_NODES) expect(hits(name), name).toEqual([]);
+    rows.push({ id: 2, name: 'orders', version: 4, hash: 'h', status: 'pending' });
+    for (const name of ROW_NODES) expect(hits(name).map((r) => r.id), name).toEqual([2]);
     expect(table(byName(t, 'Record expiry')).columns?.value).toEqual({ status: 'expired' });
     expect(table(byName(t, 'Save signed steps')).columns?.value).toEqual({
       status: 'active', steps: '={{ $json.steps }}', hash: '={{ $json.hash }}', signature: '={{ $json.signature }}', approvedBy: '={{ $json.approvedBy }}', approvedAt: '={{ $json.approvedAt }}',
@@ -921,6 +939,7 @@ describe('3-approve-steps.json: what cannot be approved by email, a signature Si
     expect(record).toMatchObject({ resource: 'row', operation: 'update', dataTableId: { value: STEPS_TABLE }, matchType: 'allConditions' });
     expect(record.filters?.conditions.map((c) => [c.keyName, c.condition, c.keyValue])).toEqual([
       ['hash', 'eq', "={{ $('Repaired steps received').item.json.hash }}"], ['name', 'eq', `={{ ${SETTINGS_NAME} }}`],
+      ['version', 'eq', "={{ $('Repaired steps received').item.json.version }}"],
     ]);
     expect(record.columns?.value).toEqual({ status: 'failed', approvedBy: SETTINGS_APPROVER, approvedAt: '={{ $now.toISO() }}' });
     expect(byName(t3, 'Record failure').alwaysOutputData).toBe(true);
