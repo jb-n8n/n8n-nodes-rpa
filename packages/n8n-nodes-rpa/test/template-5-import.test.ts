@@ -508,6 +508,11 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // No candidate to tick: the box for numbers, and the same rule in its own words.
     const noTicks = reviewFields({ $: nodesRan({ ...ran, 'Import steps': [[{ json: data[0].json }], [{ json: { ...item, writeCandidates: [] } }]] }) });
     expect(noTicks.find((x) => String(x.html ?? '').startsWith('<p><em>'))?.html).toBe('<p><em>The steps you list here are allowed to save or send. Any other step is stopped when it uses a button or key your administrator protected on the bot machine. While none is protected, nothing is stopped.</em></p>');
+    // A step the steps given marked as a write (the stored row's, when a bot is signed again after a new key) that the
+    // rule does not flag: listed, unticked, and the note says to tick it again; this page cannot check the mark.
+    const marked = reviewFields({ $: nodesRan({ ...ran, 'Import steps': [[{ json: data[0].json }], [{ json: { ...item, writeCandidates: [...(item.writeCandidates as IDataObject[]), { step: 9, intent: 'Click Search', marked: true }] } }]] }) });
+    expect(marked[1]).toMatchObject({ fieldOptions: { values: [{ option: 'Step 4: Press Enter in Password' }, { option: 'Step 16: Click Save' }, { option: 'Step 9: Click Search' }] }, defaultValue: 'Step 16: Click Save' });
+    expect(marked[2].html).toBe('<p><em>Step 9 is marked as a write in the steps given, which this page cannot check: it starts unticked, so tick it again if it saves, sends or submits. ' + String(fields[2].html).slice('<p><em>'.length));
     expect(fields[4]).toEqual({ fieldLabel: 'Decision', fieldName: 'decision_0', fieldType: 'radio', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true });
     // The page ends at the decision. Settings → showDetails puts the full detail (the item's own texts, escaped, small and
     // grey) back, above the question, in place of the pointer.

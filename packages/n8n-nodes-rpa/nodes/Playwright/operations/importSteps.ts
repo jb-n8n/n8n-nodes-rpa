@@ -389,7 +389,9 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
             desktop: true, secretVariables: d.secretVariables, ...(hasStart ? { startValues } : {}),
             ...(source === 'recording' ? { added: importAddedSteps(d.script.steps) } : {}),
           }) as unknown as IDataObject[],
-          writeCandidates: reviewWrites(d.script.steps, engine.desktopWriteCandidates(d.script), d.secretVariables) as unknown as IDataObject[],
+          // The rule's candidates and the steps the source marked as writes (a stored row's, when a bot is signed again):
+          // a mark the rule does not make is `marked`, and the review page lists it unticked.
+          writeCandidates: ((ruled: number[]) => reviewWrites(d.script.steps, d.writeCandidates, d.secretVariables).map((c) => (ruled.includes(c.step) ? c : { ...c, marked: true })))(engine.desktopWriteCandidates(d.script)) as unknown as IDataObject[],
         };
       } catch (error) {
         problem = mask(errorMessage(error));

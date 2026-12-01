@@ -225,6 +225,7 @@ describe('3-approve-steps.json', () => {
     expect(await run(false)).toMatchObject({ status: 'rejected', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
     expect(await run(true)).toMatchObject({ status: 'active', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
   });
+  const answer0 = () => String(byName(t, 'Desktop answer').parameters.jsonOutput);
   it('desktop steps get one email whose form has Decision and the candidate writes as tick boxes, none ticked; Desktop answer gives Sign steps approved and the ticked and typed numbers', () => {
     const branch = byName(t, 'Desktop steps?').parameters as { conditions: { conditions: { leftValue: string }[] } };
     const isDesktop = (steps: unknown) => evaluate(branch.conditions.conditions[0].leftValue, { $: () => ({ item: { json: { steps } } }) });
@@ -301,8 +302,20 @@ describe('3-approve-steps.json', () => {
     ]);
     // No candidate: no tick boxes.
     expect(jsonFormFields(String(ask.jsonOutput), { $: () => ({ item: { json: { ...received, safetyFlags: [] } } }) }).map((f) => f.fieldLabel)).toEqual(['Decision', 'Any other step that saves, sends or submits (its number)']);
+    // Steps the steps given marked as writes that the rule does not flag (Import steps' writeCandidates, `marked`: a
+    // stored row's marks when a bot is signed again after a new key) are tick boxes too, after the rule's, never ticked:
+    // this form cannot check such a mark. The text above the form says to tick them again (launch review I5).
+    const marked = { ...received, writeCandidates: [{ step: 2, intent: 'Click Save' }, { step: 4, intent: 'Type into Date <to>', marked: true }, { step: 5, intent: 'Read the count', marked: true }] };
+    const markedFields = jsonFormFields(String(ask.jsonOutput), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) });
+    expect(markedFields[1]).toEqual({ fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: [
+      { option: 'Step 2: Click Save; then $& close' }, { option: 'Step 7: Press Enter' }, { option: 'Step 4: Type into Date \u2039to\u203a' }, { option: 'Step 5: Read the count' },
+    ] } });
+    expect(markedFields[2]).toEqual(fields[2]);
+    expect(render(String((ask.options as IDataObject).responseFormDescription), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) }))
+      .toBe(description.replace('; none is ticked for you.', '; none is ticked for you. Steps 4 and 5 are marked as a write in the steps given, which this form cannot check: tick them again if they save, send or submit.'));
+    expect(evaluate(answer0(), { $json: { data: { Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 5: Read the count'], respondedAt: 'x' } } })).toEqual({ data: { approved: true, writeSteps: '5' } });
     // send-and-wait answers are keyed by label (emailSend 2.1); a checkbox answers with the labels ticked.
-    const answer = String(byName(t, 'Desktop answer').parameters.jsonOutput);
+    const answer = answer0();
     const data = (d: IDataObject) => ({ $json: { data: { ...d, respondedAt: 'x' } } });
     expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 7: Press Enter'], 'Any other step that saves, sends or submits (its number)': '9' }))).toEqual({ data: { approved: true, writeSteps: '7 9' } });
     expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': [], 'Any other step that saves, sends or submits (its number)': '' }))).toEqual({ data: { approved: true, writeSteps: '' } });

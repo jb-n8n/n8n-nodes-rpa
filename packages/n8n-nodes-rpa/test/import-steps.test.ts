@@ -1137,6 +1137,9 @@ describe('Import Steps: a step document', () => {
     expect(String(item.safetyLine)).toContain('candidate write: step 4 (Click Save) may save, post or submit');
     expect(String(item.safetyLine)).not.toContain('step 3');
     expect((item.steps as { steps: object[] }).steps.some((s) => Object.hasOwn(s, 'write'))).toBe(false);
+    // The review page's boxes hold the document's own write marks too (the stored row's, when a bot is signed again after
+    // a new key), marked as such: the page lists them unticked, so the approver ticks them again (security.md).
+    expect(item.writeCandidates).toEqual([{ step: 3, intent: 'Run the batch', marked: true }, { step: 4, intent: 'Click Save' }]);
 
     // The approver declares the writes; Sign Steps signs the item with the evidence line it carries.
     const record = await sign(engine, item, '3');

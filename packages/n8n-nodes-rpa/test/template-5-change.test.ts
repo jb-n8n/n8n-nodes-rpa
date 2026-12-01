@@ -1042,6 +1042,16 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const changed = await fieldsOf(row(KEY, SHOP.id), steps.map((st, i) => (i === 2 ? { ...st, intent: 'Get the sales file' } : st)));
     expect(changed.find((f) => f.fieldName === 'groups_0')).not.toHaveProperty('defaultValue');
     expect(changed.find((f) => f.fieldName === 'allow_0')?.defaultValue).toBe(`Step 4 sends POST ${host}/export`);
+    // What the boxes leave out is named above them, as the boxes take it, so nothing the approved version allowed or held
+    // back is dropped without a word (launch review I4). Taken from a row whose signature fits, it starts filled in.
+    const note = (fields: typeof fits) => /<p><em>Optional groups: [\s\S]*?<\/em><\/p>/.exec(String(fields[1].html))?.[0] ?? '';
+    expect(note(fits)).toContain('A group may not hold a check (a wait, a detect or an expected page) when a later step sends a form or an allowed request. The boxes start as the approved version had them, for the steps that did not change. </em></p>');
+    expect(note(fits)).not.toContain('Not filled in');
+    expect(note(other)).toContain(`Not filled in: the stored version had these, but its signature does not fit this form, so they are not taken from it: optional group 2-3 exportSales; allowed request 4 POST ${host}/export; allowed request 4 POST ${host}/later. Type them again below if they still apply, or the new version runs without them. </em></p>`);
+    expect(note(other)).not.toContain('The boxes start as the approved version had them');
+    expect(note(changed)).toContain('The boxes start as the approved version had them, for the steps that did not change. Not filled in from the approved version, because their steps changed: optional group 2-3 exportSales. Type them again below if they still apply, or the new version runs without them. </em></p>');
+    // The sentence about ticks that start as the approved version had them is for desktop steps only.
+    for (const f of [fits, other, changed]) expect(String(f[1].html)).not.toContain('The ticks start');
   });
 
   it('the review page names the Site Login Sign steps signs for; on a change or sign again, a warning when the approved version does not fit its key and Site Login', async () => {
@@ -1343,10 +1353,13 @@ describe('5-import-a-bot.json (the first-day import)', () => {
       return { ticks: fields.find((f) => f.fieldName === 'writes_0'), more: fields.find((f) => f.fieldName === 'moreWrites_0'), note, after };
     };
     const RULE = 'Step 16: Click Save';
-    // Fits: the marks a person approved. Save stays unticked, step 7 stays a write, and the page says so.
+    const SEVEN = 'Step 7: Type into Date from';
+    // Fits: the marks a person approved. Save stays unticked, step 7 (marked in the stored version, which the rule does
+    // not flag) is listed with the rule's candidates and starts ticked, and the page says so.
     const fits = await page(oldRow, '');
-    expect(fits.ticks?.defaultValue).toBe('');
-    expect(fits.more?.defaultValue).toBe('7');
+    expect(fits.ticks?.fieldOptions).toEqual({ values: [{ option: 'Step 4: Press Enter in Password' }, { option: SEVEN }, { option: RULE }] });
+    expect(fits.ticks?.defaultValue).toBe(SEVEN);
+    expect(fits.more).not.toHaveProperty('defaultValue');
     expect(fits.note).toMatch(/^<p><em>The ticks start as the approved version had them\. Ticked steps are/);
     // W6-8: signed again with other ticks. The review page says the steps are unchanged and the marks are what is ticked
     // below; the last page (Sign steps' first run is the check, its last the signing) names each mark added or removed
@@ -1369,8 +1382,8 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const doc = JSON.parse(String(old.steps)) as { steps: IDataObject[] };
     doc.steps[15] = { ...doc.steps[15], intent: 'Click Save now' };
     const changed = await page(oldRow, JSON.stringify(doc));
-    expect(changed.ticks?.defaultValue).toBe('Step 16: Click Save now');
-    expect(changed.more?.defaultValue).toBe('7');
+    expect(changed.ticks?.defaultValue).toBe(`${SEVEN},Step 16: Click Save now`);
+    expect(changed.more).not.toHaveProperty('defaultValue');
     // Its tick moved (approved unticked, ticked by the rule): the page says so. Unchanged steps are not named.
     expect(changed.note).toMatch(/^<p><em>The ticks start as the approved version had them\. Step 16 changed since the approved version, so whether it may save or send starts from the rule: check it\. Ticked steps are/);
     expect(fits.note).not.toContain('changed since');
@@ -1378,7 +1391,10 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const misfit = await page(oldRow, '', 'n'.repeat(32));
     expect(misfit.ticks?.defaultValue).toBe(RULE);
     expect(misfit.more).not.toHaveProperty('defaultValue');
-    expect(misfit.note).toMatch(/^<p><em>The ticks start from the rule: the marks of the stored version are not shown, because its signature does not fit this form\. Ticked steps are/);
+    // Step 7, marked in the stored version, is listed but starts unticked: a mark from a row whose signature does not fit
+    // is not trusted, and the page says to tick it again (security.md, signing again after a new key).
+    expect(misfit.ticks?.fieldOptions).toEqual(fits.ticks?.fieldOptions);
+    expect(misfit.note).toMatch(/^<p><em>The ticks start from the rule: the marks of the stored version are not ticked, because its signature does not fit this form\. Step 7 is marked as a write in the steps given, which this page cannot check: it starts unticked, so tick it again if it saves, sends or submits\. Ticked steps are/);
     // A row edited in the table after approval to mark steps as writes, one the rule never proposes (step 2): not shown.
     const editedDoc = JSON.parse(String(old.steps)) as { steps: IDataObject[] };
     editedDoc.steps[1] = { ...editedDoc.steps[1], write: true };
