@@ -9,16 +9,19 @@
 //
 // The blocks every pattern shares are written once, in template-src/patterns/shared.js, and copied into each pattern
 // before its JSON is built: from a `// [shared: <block>]` line to its `// [end shared: <block>]` line, the pattern
-// holds the block of shared.js. test/patterns-shared.test.ts checks every pattern holds the blocks as this script
-// writes them.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+// holds the block of shared.js. The run log's expressions in them are nodes/Playwright/import/workflow.ts's own
+// (RUN_LOG_EXPRESSIONS), which this script reads from its TypeScript as Node strips the types (Node 22.18 or later).
+// test/patterns-shared.test.ts checks every pattern holds the blocks as this script writes them.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseWorkflowCodeToBuilder } from '@n8n/workflow-sdk';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PATTERNS = join(ROOT, 'template-src', 'patterns');
 export const SHARED = join(PATTERNS, 'shared.js');
+/** The run log's expressions of nodes/Playwright/import/workflow.ts that shared.js writes as ${NAME}. */
+export const RUN_LOG_EXPRESSIONS = ['LOG_RUN_ROW', 'LOG_FAILED_ROW', 'STOP_MESSAGE'];
 
 /** Each `// [shared: <block>]` … `// [end shared: <block>]` of a file's text: its name, and where it starts and ends. */
 function blocksIn(text, file) {
@@ -40,9 +43,22 @@ function blocksIn(text, file) {
   return found;
 }
 
-/** The blocks of shared.js by name, markers included. */
-export function readShared(text = readFileSync(SHARED, 'utf8')) {
-  return new Map(blocksIn(text, 'template-src/patterns/shared.js').map((b) => [b.name, text.slice(b.start, b.end)]));
+/** A string as the text of a JavaScript template literal: \\, ` and ${ escaped. */
+const inTemplateLiteral = (s) => s.replace(/\\|`|\$\{/g, (c) => `\\${c}`);
+
+/**
+ * The blocks of shared.js by name, markers included, each ${NAME} of RUN_LOG_EXPRESSIONS replaced by that expression
+ * (`expressions`, as import/workflow.ts exports them) without its leading =.
+ */
+export function readShared(expressions, text = readFileSync(SHARED, 'utf8')) {
+  let filled = text;
+  for (const name of RUN_LOG_EXPRESSIONS) {
+    const value = expressions[name];
+    if (typeof value !== 'string' || !value.startsWith('={{')) throw new Error(`${name} is not an expression: ${String(value).slice(0, 40)}`);
+    if (!filled.includes(`\${${name}}`)) throw new Error(`template-src/patterns/shared.js uses no \${${name}}`);
+    filled = filled.replaceAll(`\${${name}}`, () => inTemplateLiteral(value.slice(1)));
+  }
+  return new Map(blocksIn(filled, 'template-src/patterns/shared.js').map((b) => [b.name, filled.slice(b.start, b.end)]));
 }
 
 /** A pattern's code with each of its shared blocks as `blocks` has it. */
@@ -54,6 +70,23 @@ export function withShared(code, blocks, file = 'a pattern') {
     out = out.slice(0, b.start) + block + out.slice(b.end);
   }
   return out;
+}
+
+/**
+ * The run log's expressions of nodes/Playwright/import/workflow.ts (RUN_LOG_EXPRESSIONS), read from its TypeScript:
+ * its imports name the .js files tsc writes, each read from the .ts file beside it.
+ */
+async function runLogExpressions() {
+  const { registerHooks } = await import('node:module');
+  registerHooks({
+    resolve(specifier, context, next) {
+      const ts = /^\.\.?\/.*\.js$/.test(specifier) && context.parentURL?.endsWith('.ts') ? new URL(specifier.replace(/\.js$/, '.ts'), context.parentURL) : undefined;
+      const resolved = ts && existsSync(ts) ? next(ts.href, context) : next(specifier, context);
+      return resolved.url.endsWith('.ts') ? { ...resolved, format: 'module-typescript' } : resolved;
+    },
+  });
+  const workflow = await import(pathToFileURL(join(ROOT, 'nodes', 'Playwright', 'import', 'workflow.ts')).href);
+  return Object.fromEntries(RUN_LOG_EXPRESSIONS.map((name) => [name, workflow[name]]));
 }
 
 /** The import lines removed, as the MCP does (n8n's stripImportStatements): the SDK's functions are globals there. */
@@ -91,7 +124,7 @@ export function readPatterns() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const blocks = readShared();
+  const blocks = readShared(await runLogExpressions());
   for (const name of patternNames()) {
     const file = join(PATTERNS, name, 'workflow.js');
     const code = readFileSync(file, 'utf8');

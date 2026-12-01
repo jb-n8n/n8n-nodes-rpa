@@ -3,7 +3,8 @@ import type { WorkflowBuilder } from '@n8n/workflow-sdk';
 
 export declare const PATTERNS: string;
 export declare const SHARED: string;
-export declare function readShared(text?: string): Map<string, string>;
+export declare const RUN_LOG_EXPRESSIONS: string[];
+export declare function readShared(expressions: Record<string, unknown>, text?: string): Map<string, string>;
 export declare function withShared(code: string, blocks: Map<string, string>, file?: string): string;
 export declare function stripImports(code: string): string;
 export declare function builderOf(code: string): WorkflowBuilder;
