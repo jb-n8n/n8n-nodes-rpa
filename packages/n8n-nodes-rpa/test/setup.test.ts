@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { runnerNoTcpAnswer } from '../../engine/src/messages.js';
 import { TEMPLATE_010 } from '../setup/template-010.mjs';
+import { updatedNodes } from '../setup/template.mjs';
 import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
 
 const ENV = { N8N_API_KEY: API_KEY };
@@ -2614,6 +2615,10 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
     delete notify.disabled;
     notify.parameters.fromEmail = 'rpa@example.com';
     notify.credentials = { smtp: { id: 'c-smtp', name: 'Mail' } };
+    // Approval by email set up by hand: Approve steps turned on, with RPA: 3 Approve steps picked.
+    const approve = wf.nodes.find((n: any) => n.name === 'Approve steps');
+    delete approve.disabled;
+    approve.parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' };
     wf.nodes = wf.nodes.filter((n: any) => n.name !== 'Choice fits the box?');
   };
   const expectUpdated = (after: any) => {
@@ -2623,6 +2628,10 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
     expect(notify.parameters.fromEmail).toBe('rpa@example.com');
     expect(notify.credentials).toEqual({ smtp: { id: 'c-smtp', name: 'Mail' } });
     expect(notify.parameters.toEmail).toBe(template().nodes.find((n: any) => n.name === 'Notify approvers').parameters.toEmail);
+    // The person's choice of approval by email stays: an update does not turn Approve steps off again.
+    const approve = after.nodes.find((n: any) => n.name === 'Approve steps');
+    expect(approve.disabled ?? false).toBe(false);
+    expect(approve.parameters.workflowId.value).toBe('w-3');
   };
 
   it('the API key way: made with availableInMCP false, its mail to the approvers off; an update writes false again and keeps the mail as set', async () => {
@@ -2651,6 +2660,20 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
     const yes = await runAtTerminal(guide, f.env, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
     expectUpdated(cliForms(f)[0]);
+  });
+
+  it('Approve steps stays as the person set it: on with a workflow picked stays on; off, or on with no workflow, is off after an update', () => {
+    const approveAfter = (disabled: boolean | undefined, value: string) => {
+      const wf = structuredClone(template());
+      const approve = wf.nodes.find((x: any) => x.name === 'Approve steps');
+      if (disabled === undefined) delete approve.disabled;
+      else approve.disabled = disabled;
+      approve.parameters.workflowId = { ...approve.parameters.workflowId, value };
+      return updatedNodes(wf).find((x: any) => x.name === 'Approve steps');
+    };
+    expect(approveAfter(undefined, 'w-3')?.disabled ?? false).toBe(false);
+    expect(approveAfter(true, 'w-3')).toMatchObject({ disabled: true });
+    expect(approveAfter(undefined, '')).toMatchObject({ disabled: true });
   });
 
   it('a form it reuses as it is, which the MCP may see: left as it is, and the run says what to turn off', async () => {

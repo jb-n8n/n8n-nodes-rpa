@@ -69,7 +69,7 @@ function byName(t: Template, name: string): TemplateNode {
 // ---- expressions: the ones templates 2 and 3 use in the nodes the emulator runs, each implemented in code ----
 interface Scope { now: number; settings: IDataObject; pending: IDataObject[]; active: IDataObject; repaired: IDataObject; approval: IDataObject; json: IDataObject; inUse?: IDataObject[] }
 const emptyScope = (now = Date.now()): Scope => ({ now, settings: {}, pending: [], active: {}, repaired: {}, approval: {}, json: {} });
-const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}";
+const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
 const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Settings').item.json.name }}": (s) => s.settings.name,
   "={{ $('Settings').item.json.approvalTimeoutHours }}": (s) => s.settings.approvalTimeoutHours,
@@ -79,7 +79,10 @@ const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Get active steps').item.json.signature }}": (s) => s.active.signature,
   "={{ $('Get active steps').item.json.approvedBy }}": (s) => s.active.approvedBy,
   "={{ $('Get active steps').item.json.version }}": (s) => s.active.version,
-  [AI_REPAIR]: (s) => s.pending.filter((i) => i.hash && Date.parse(String(i.expiresAt)) > s.now).length === 0,
+  // Off while an unexpired pending row waits, or while a failed row (approved, not signed) is newer than the version in use.
+  [AI_REPAIR]: (s) => s.pending.filter((i) => i.hash && (i.status === 'failed'
+    ? !(Number(i.version) <= Number(s.active.version ?? 0))
+    : Date.parse(String(i.expiresAt)) > s.now)).length === 0,
   "={{ $('Repaired steps received').item.json }}": (s) => s.repaired,
   "={{ $('Repaired steps received').item.json.name }}": (s) => s.repaired.name,
   "={{ $('Repaired steps received').item.json.version }}": (s) => s.repaired.version,
@@ -89,6 +92,12 @@ const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   // Timed out? passes the approval's answer through: Ask for approval's (browser steps) or Desktop answer's (desktop steps).
   "={{ $('Timed out?').item.json.data.approved }}": (s) => (s.approval.data as IDataObject | undefined)?.approved,
   "={{ $('Timed out?').item.json.data.writeSteps ?? '' }}": (s) => (s.approval.data as IDataObject | undefined)?.writeSteps ?? '',
+  // Approved, not signed?: a Sign steps error after Approve is a failure, not a rejection.
+  "={{ $('Timed out?').item.json.data.approved === true }}": (s) => (s.approval.data as IDataObject | undefined)?.approved === true,
+  // Still higher than the version in use?: an approved repair is signed only above every active version (Versions in use now).
+  "={{ $('Timed out?').item.json.data.approved !== true || typeof $('Repaired steps received').item.json.baseVersion !== 'number' || !$('Versions in use now').all().some((r) => Number(r.json.version) >= Number($('Repaired steps received').item.json.version)) }}": (s) =>
+    (s.approval.data as IDataObject | undefined)?.approved !== true || typeof s.repaired.baseVersion !== 'number'
+      || !(s.inUse ?? []).some((r) => Number(r.version) >= Number(s.repaired.version)),
   "={{ $json.data === undefined }}": (s) => s.json.data === undefined,
   '={{ $json.status }}': (s) => s.json.status,
   '={{ $json.hash }}': (s) => s.json.hash,
@@ -293,8 +302,9 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
 type Decision = 'approve' | 'reject' | 'timeout' | 'pending';
 /**
  * Template 3 for one Repaired steps item (browser steps: Desktop steps? is false): Settings → Mark pending → Ask for
- * approval (the decision; 'pending' stops there unanswered) → Timed out? → Record expiry, or Repaired steps to sign →
- * Sign steps → Signed? → Save signed steps / Record rejection.
+ * approval (the decision; 'pending' stops there unanswered) → Timed out? → Record expiry, or Versions in use now → Still
+ * higher than the version in use? → Record failure, or Repaired steps to sign → Sign steps → Signed? → Save signed steps
+ * / Record rejection; Sign steps' error → Approved, not signed? → Record failure / Record rejection.
  */
 async function approvalRun(
   table: MemoryTable, repaired: INodeExecutionData, decision: Decision, feed: Feed,
@@ -302,6 +312,7 @@ async function approvalRun(
     now?: number;
     /** Desktop steps: the boxes the approver ticks on the form ("Step 16: Click Save"). */ ticked?: string[];
     /** Desktop steps: the numbers typed in the form's field for any other step. */ writeSteps?: string;
+    /** Settings → approver, as when it was changed and Sign steps → Approver Allowlist was not. */ approver?: string;
   } = {},
 ) {
   const t = APPROVE;
@@ -309,6 +320,7 @@ async function approvalRun(
   s.repaired = repaired.json;
   s.json = repaired.json;
   s.settings = setNode(t, 'Settings', s);
+  if (o.approver !== undefined) s.settings = { ...s.settings, approver: o.approver };
   const [pendingRow] = tableNode(t, 'Mark pending', table, s);
   if (decision === 'pending') return { outcome: 'pending' as const };
   // Send-and-wait resumes with its input item when the time limit passes, and with { data: { approved } } on an answer.
@@ -336,6 +348,11 @@ async function approvalRun(
     tableNode(t, 'Record expiry', table, s);
     return { outcome: 'expired' as const };
   }
+  s.inUse = tableNode(t, 'Versions in use now', table, s);
+  if (!ifNode(t, 'Still higher than the version in use?', s)) {
+    tableNode(t, 'Record failure', table, s);
+    return { outcome: 'not higher' as const };
+  }
   const toSign = setNode(t, 'Repaired steps to sign', s);
   const node = byName(t, 'Sign steps');
   const params = resolve(node.parameters, s) as Record<string, unknown>;
@@ -346,7 +363,7 @@ async function approvalRun(
   const record = records[0];
   s.json = record.json;
   if (record.json.error !== undefined) {
-    tableNode(t, 'Record rejection', table, s);
+    tableNode(t, ifNode(t, 'Approved, not signed?', s) ? 'Record failure' : 'Record rejection', table, s);
     return { outcome: 'refused' as const, refusal: String(record.json.error) };
   }
   if (ifNode(t, 'Signed?', s)) {
@@ -635,6 +652,25 @@ describe('pending lifecycle', () => {
     expect(again.aiRepair).toBe(true);
     expect(again.repaired).toHaveLength(1);
     expect(healer.calls).toBeGreaterThan(0);
+  });
+  it('an approval Sign steps refuses is failed, not rejected: the next run does not repair again until the row is deleted', async () => {
+    const { table, feed, repaired } = await drifted();
+    // Settings → approver changed, Sign steps → Approver Allowlist not: the approver clicks Approve and nothing is signed.
+    const refused = await approvalRun(table, repaired, 'approve', feed, { approver: 'someone-else@example.com' });
+    expect(refused).toMatchObject({ outcome: 'refused', refusal: expect.stringContaining('Approver Allowlist') });
+    expect(table.rows.find((r) => r.hash === repaired.json.hash)).toMatchObject({ status: 'failed', approvedBy: 'someone-else@example.com' });
+    // The feed does not pay for a repair that would meet the same refusal: AI Repair stays off, no model call.
+    const idle = recording(fakeModel([]));
+    const held = await feedRun(table, feed, { model: idle, now: Date.now() + 73 * 3_600_000 });
+    expect(held.aiRepair).toBe(false);
+    expect(held.repaired).toEqual([]);
+    expect(codeOf(held.data[0])).toBe('drift_detected');
+    expect(idle.calls).toBe(0);
+    // Once the cause is fixed and the row deleted, it repairs again.
+    table.rows.splice(table.rows.findIndex((r) => r.hash === repaired.json.hash), 1);
+    const again = await feedRun(table, feed, { model: recording(fakeModel(HEAL())) });
+    expect(again.aiRepair).toBe(true);
+    expect(again.repaired).toHaveLength(1);
   });
   it('no answer within approvalTimeoutHours → expired → the next run repairs again', async () => {
     const { table, feed, repaired } = await drifted();

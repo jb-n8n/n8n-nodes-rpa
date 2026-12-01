@@ -146,7 +146,9 @@ login the site rejected (the [login breaker](#codes) holds that) and a configura
 
 A repair tries again when:
 - a **new version of the steps** is approved (the record is kept per steps name, version and content);
-- the **Goal** changes;
+- the **Goal** changes. A Goal that is an expression counts by the expression as written, not by the text it gives
+  each run: a Goal built from the date or the item's data does not let each run try again. Change the expression, or
+  the reset key below;
 - **Options → AI Repair Reset Key** changes: type a new value (any text, such as today's date). Type it, not an
   expression.
 

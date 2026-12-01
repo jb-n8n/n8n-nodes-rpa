@@ -78,6 +78,7 @@ Coming from 0.1.0, read [Upgrading from 0.1.0](#upgrading-from-010) first.
 - **The template `RPA: 1 Create tables` is gone.** Templates 2, 3 and 5 and the generated workflows make the Data Tables when they are missing.
 - **RPA: 2 Data feed** ends a failed run at **Stop and Error**, so it shows as failed in n8n, after it writes the run's row to `playwright_runs` and sends an alert that says what to do and names a version still waiting for approval.
 - **RPA: 3 Approve steps** asks for approval of desktop steps too, says `version N`, and lists the steps as sentences built from the steps; Sign Steps refuses when those sentences differ from the steps it signs.
+- **An approval by email that Sign Steps refuses is not a rejection**: RPA: 3 Approve steps marks the row `failed` (0.1.0: `rejected`) and mails the approver why, and RPA: 2 Data feed does not repair that bot again while that row is newer than the version in use. It also mails the approver when it does not send steps for approval, and does not move the active row back to pending when the same steps are sent again.
 - **A generated workflow's browser Run steps has AI Repair off**, also for UiPath projects (0.1.0 had it on); its note says how to turn self-repair on.
 - **After `login_failed`**, a corrected username, password or TOTP Secret gets one try without a new **Login Breaker Reset Key**.
 - **Max Seconds** may be up to 600 (was 300), and a browser step's `timeoutMs` up to 300000 (was 120000).
@@ -134,7 +135,9 @@ Nothing stored is renamed: the node type `playwright`, the four 0.1.0 credential
    a sentence. The 0.1.0 template 3 keeps working, so nothing reminds you. In the new template 3, pick what its
    **Set once** note names: the SMTP credential on its email nodes, and on its RPA nodes the same RPA Step Signing and
    RPA Site Login your data feed uses. Point **Approve steps** in your data feed at the new template 3, then unpublish
-   the 0.1.0 templates 3 and 2.
+   the 0.1.0 templates 3 and 2. Import the two together: the new template 3 marks an approval it could not sign
+   `failed`, and only the new template 2 reads that row. A 0.1.0 template 2 never sees it, and repairs (and pays for)
+   the same steps again on every run.
    Template 1 is gone: the templates create the Data Tables themselves, and use your 0.1.0 tables as they are.
 7. **Set up the import form with the setup command**, or import template 5 again. The command uses your project's
    **RPA Step Signing** credential whatever its name (0.1.0 had n8n name it `RPA Step Signing account`), so your

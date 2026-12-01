@@ -360,9 +360,10 @@ const IMPORTED_COUNTS =
   )($('Import steps').first(0).json.report);
 
 // The outcome, a line each: after Review and approve, what was signed, signed again, changed, rejected or refused and
-// why; without it, how many step lists passed the replay and wait for approval in RPA: 3 Approve steps, or that Approve
-// steps names no workflow. /not on the Approver Allowlist/ matches the refusal of Sign steps. Template 5, the two last
-// pages.
+// why; without it, how many step lists passed the replay and wait for approval in RPA: 3 Approve steps (only those
+// Approve steps started an approval for), the step lists not sent because they need a request allowed (approved on
+// this form only), or that Approve steps names no workflow or is turned off. /not on the Approver Allowlist/ matches
+// the refusal of Sign steps. Template 5, the two last pages.
 const IMPORTED_RESULT =
   $('Review and approve').isExecuted
     ? (
@@ -466,6 +467,8 @@ const IMPORTED_RESULT =
             + (
               /not on the Approver Allowlist/.test(String(f.error))
                 ? ' Ask the person who set up this form to approve it, or to put you on its Approver Allowlist.'
+                : /Approver Allowlist holds more than one address/.test(String(f.error))
+                ? ' This form signs in with Basic Auth, so it cannot tell who approved: in this workflow, keep one address on Sign steps → Approver Allowlist (with Basic Auth that address is recorded as the approver).'
                 : ''
             )
             + (
@@ -541,43 +544,85 @@ const IMPORTED_RESULT =
     : $('Settings').first().json.approval === 'by email' && !$('Approve steps').params.workflowId?.value
     ? 'Nothing was sent for approval: Settings say approval by email, but Approve steps names no workflow. Follow the sticky Approval by email, or set approval to on this form.'
     : (
-      (r, a, d, n, why) => [
-        r
-          ? a
-            + ' of '
-            + r
-            + (r === 1 ? ' step list' : ' step lists')
-            + ' passed the replay'
-            + (
-              a === 0
-                ? '.'
-                : (a === 1 ? ' and is' : ' and are') + ' waiting for approval in RPA: 3 Approve steps.'
+      (drafts, lists, sent, why) => (
+        (held, isSent) => (
+          (r, a, aSent, d, n, off) => [
+            r
+              ? a
+                + ' of '
+                + r
+                + (r === 1 ? ' step list' : ' step lists')
+                + ' passed the replay'
+                + (
+                  aSent === 0 || off
+                    ? '.'
+                    : aSent === a
+                    ? (a === 1 ? ' and is' : ' and are') + ' waiting for approval in RPA: 3 Approve steps.'
+                    : '; ' + aSent + ' of them ' + (aSent === 1 ? 'is' : 'are') + ' waiting for approval in RPA: 3 Approve steps.'
+                )
+              : ''
+          ].concat(
+            why,
+            held.map(
+              (l) => (
+                (b) => (ESCAPE_HTML)(l.name)
+                  + ' was not sent for approval by email: the import\'s test run '
+                  + (
+                    l.evidence.stoppedAt !== undefined
+                      ? 'stopped at step ' + (ESCAPE_HTML)(l.evidence.stoppedAt) + ', at a request the steps send'
+                      : 'blocked ' + (b === 1 ? 'a request' : b + ' requests') + ' the steps send'
+                  )
+                  + ', and approval by email cannot allow a request. Approve it on this form, where the requests it needs can be ticked: set approval to on this form in this workflow\'s Settings (or use an import form that approves on the form), then import the file again.'
+              )([].concat(l.evidence.blocked ?? []).length + Number(l.evidence.blockedMore ?? 0))
+            ),
+            off
+              ? ['Nothing was sent for approval: Approve steps is turned off. Turn it on (sticky Approval by email), or set approval to on this form.']
+              : [
+                d
+                  ? d
+                    + (d === 1 ? ' desktop step list is' : ' desktop step lists are')
+                    + ' waiting '
+                    + (aSent ? 'there too' : 'for approval in RPA: 3 Approve steps')
+                    + ', not replayed: review every step and tick the steps that save, send or submit.'
+                  : '',
+                n
+                  ? n
+                    + (n === 1 ? ' browser step list is' : ' browser step lists are')
+                    + ' waiting '
+                    + (aSent || d ? 'there too' : 'for approval in RPA: 3 Approve steps')
+                    + ', not replayed because the steps submit a form, download through a form, type a secret or change a password: check every step, the target of each form and each download.'
+                  : ''
+              ]
+          ).filter(part => part).join(' ')
+        )(
+          drafts.filter(d => d.surface !== 'desktop' && !d.forApproval).length,
+          drafts.filter(d => d.adopted).length,
+          drafts.filter(d => d.adopted && isSent(d)).length,
+          drafts.filter(d => d.forApproval && d.surface === 'desktop' && isSent(d)).length,
+          drafts.filter(d => d.forApproval && d.surface !== 'desktop' && isSent(d)).length,
+          $('Settings').first().json.approval === 'by email'
+            && lists.some((l) => !held.includes(l))
+            && sent.length === 0
+        )
+      )(
+        lists.filter(
+          (l) => l.evidence
+            && (
+              l.evidence.stoppedAt !== undefined
+                || [].concat(l.evidence.blocked ?? []).length > 0
+                || Number(l.evidence.blockedMore ?? 0) > 0
             )
-          : ''
-      ].concat(
-        why,
-        [
-          d
-            ? d
-              + (d === 1 ? ' desktop step list is' : ' desktop step lists are')
-              + ' waiting '
-              + (a ? 'there too' : 'for approval in RPA: 3 Approve steps')
-              + ', not replayed: review every step and tick the steps that save, send or submit.'
-            : '',
-          n
-            ? n
-              + (n === 1 ? ' browser step list is' : ' browser step lists are')
-              + ' waiting '
-              + (a || d ? 'there too' : 'for approval in RPA: 3 Approve steps')
-              + ', not replayed because the steps submit a form, download through a form, type a secret or change a password: check every step, the target of each form and each download.'
-            : ''
-        ]
-      ).filter(part => part).join(' ')
+        ),
+        (d) => sent.includes(d.name)
+      )
     )(
-      $('Import steps').first(0).json.drafts.filter(d => d.surface !== 'desktop' && !d.forApproval).length,
-      $('Import steps').first(0).json.drafts.filter(d => d.adopted).length,
-      $('Import steps').first(0).json.drafts.filter(d => d.forApproval && d.surface === 'desktop').length,
-      $('Import steps').first(0).json.drafts.filter(d => d.forApproval && d.surface !== 'desktop').length,
+      $('Import steps').first(0).json.drafts,
+      $('Import steps').all(1).map((i) => i.json),
+      // The step lists Approve steps started an approval for: n8n marks each such item with its subExecution. Turned off,
+      // n8n passes the items on without one.
+      $('Approve steps').isExecuted
+        ? $('Approve steps').all().filter((i) => i.metadata && i.metadata.subExecution).map((i) => i.json.name)
+        : [],
       $('Import steps').first(0).json.drafts.filter(
         d => d.surface !== 'desktop' && !d.forApproval && !d.adopted && d.reason
       ).map((d) => [d.name, d.reason].map(ESCAPE_HTML).join(': '))
@@ -624,6 +669,26 @@ const IMPORTED_SECRETS =
       ESCAPE_HTML_QUOTED
     )
     : '';
+
+// Why steps are not sent for approval by email, after "Not sent for approval: ", from the Repaired steps item j and the
+// name n (already shown as its place needs it): browser steps the import's test run stopped in (partly replayed) or
+// whose test run blocked a request they send, which only the import form can allow; or repaired desktop steps that are
+// not higher than the version in use. Template 3, Not a higher version and Email refusal.
+const REFUSAL_REASON =
+  (j, n) => (
+    (blocked) => (
+      j.evidence?.stoppedAt !== undefined
+        ? 'steps version ' + j.version + ' for ' + n
+          + ' stopped in the import\'s test run at a request they send. Approve it on the import form, where the requests it needs can be ticked'
+        : blocked > 0
+        ? 'the import\'s test run of steps version ' + j.version + ' for ' + n + ' blocked '
+          + (blocked === 1 ? 'a request they send' : blocked + ' requests they send')
+          + ', and approval by email cannot allow '
+          + (blocked === 1 ? 'one: approved by email, the steps would stop at it' : 'them: approved by email, the steps would stop at the first')
+          + ' on every run. Approve it on the import form, where the requests it needs can be ticked'
+        : 'repaired desktop steps version ' + j.version + ' for ' + n + ' are not higher than the version in use'
+    )
+  )([].concat(j.evidence?.blocked ?? []).length + Number(j.evidence?.blockedMore ?? 0));
 
 // Text from a run, for an email: &, < and > become look-alike characters, a backslash before n a full-width one, a line
 // break a space (unless lines), and each address gets a zero-width space after :// and each dot, so mail programs do
@@ -699,25 +764,38 @@ const CHANGE_BY_AI =
 const STOP_SENTENCE =
   (r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.');
 
-// The steps of this feed's name that wait for approval (an unexpired pending row, the rows Get pending found, as Run
-// steps' AI Repair reads them), as one sentence: the newest version, why AI Repair is off and how to approve it; ''
-// when none waits. Template 2, Alert on failure and Stop and Error.
+// The steps of this feed's name that hold AI Repair, as sentences: the newest version that waits for approval (an
+// unexpired pending row, as Run steps' AI Repair reads Get pending), why AI Repair is off and how to approve it; and the
+// newest version that was approved but could not be signed (a failed row newer than the version in use), why AI Repair
+// is off and how to let it repair again. '' when neither holds. Template 2, Alert on failure and Stop and Error.
 const REPAIR_WAITING =
   (
-    (rows) => (
-      rows.length
-        ? 'Steps version '
-          + Math.max(...rows.map((r) => Number(r.version) || 0))
-          + ' for '
-          + $('Settings').first().json.name
-          + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.'
-          + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.'
-        : ''
+    (rows, inUse) => (
+      (waiting, failed) => [
+        waiting.length
+          ? 'Steps version '
+            + Math.max(...waiting.map((r) => Number(r.version) || 0))
+            + ' for '
+            + $('Settings').first().json.name
+            + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.'
+            + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.'
+          : '',
+        failed.length
+          ? 'Steps version '
+            + Math.max(...failed.map((r) => Number(r.version) || 0))
+            + ' for '
+            + $('Settings').first().json.name
+            + ' were approved but could not be signed (RPA: 3 Approve steps mailed the approver why), so AI Repair is off: a new repair would fail the same way.'
+            + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.'
+          : ''
+      ].filter((x) => x).join(' ')
+    )(
+      rows.filter((r) => r.status !== 'failed' && DateTime.fromISO(r.expiresAt) > $now),
+      rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))
     )
   )(
-    $('Get pending').isExecuted
-      ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash && DateTime.fromISO(r.expiresAt) > $now)
-      : []
+    $('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash) : [],
+    Number(($('Get active steps').isExecuted ? $('Get active steps').first().json.version : 0) ?? 0)
   );
 
 // The approved version a desktop AI repair started from, lined up with the repaired steps, or null: only the ACTIVE row of

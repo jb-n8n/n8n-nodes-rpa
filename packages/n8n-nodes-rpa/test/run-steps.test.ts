@@ -923,6 +923,29 @@ describe('a repair that failed does not try again until a person acts', () => {
     expect(held(engine)).toEqual([undefined, undefined, undefined, undefined]);
   });
 
+  it('a Goal that is an expression holds by its text as saved, not by the value it gives each run or item (launch review M8)', async () => {
+    // The Goal built from the time, an account or item data gives another text each run: keyed on that, every run would
+    // pay for a repair that already failed. The record is keyed on the expression as written; changing it tries again.
+    const staticData: IDataObject = {};
+    const engine = failing();
+    const saved = '={{ "Read the items of " + $json.account + " on " + $now.toISODate() }}';
+    const asRun = (goal: string, raw = saved) => {
+      const resolved = repairParams({ goal });
+      return run(engine, { staticData, params: resolved, rawParameters: { ...resolved, goal: raw } });
+    };
+    await asRun('Read the items of north on 2026-11-30');
+    await asRun('Read the items of south on 2026-12-01');
+    expect(held(engine)).toEqual([undefined, HELD_V3]);
+    await asRun('Read the items of south on 2026-12-01 under Reports', '={{ "Read the items of " + $json.account + " under Reports" }}');
+    expect(held(engine)[2]).toBeUndefined();
+    // A typed Goal keeps its own text as the key, as before: the same as giving it as the value.
+    const typed: IDataObject = {};
+    const typedEngine = failing();
+    await run(typedEngine, { staticData: typed });
+    await run(typedEngine, { staticData: typed, params: repairParams(), rawParameters: repairParams() });
+    expect(held(typedEngine)).toEqual([undefined, HELD_V3]);
+  });
+
   it('a new AI Repair Reset Key lets it try again and clears the record; a repair that fails again is held under the new key', async () => {
     const staticData: IDataObject = {};
     const engine = failing();

@@ -314,7 +314,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     noDataExpression: true,
     description:
-      "A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself. Type it, not an expression.",
+      "A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself (a Goal that is an expression counts by the expression as written, not by its value each run). Type it, not an expression.",
     displayOptions: withAiRepair,
   },
   {

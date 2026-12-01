@@ -25,8 +25,9 @@ export interface StepsKey { name: string | null; version: number | null; hash: s
 
 /**
  * The record's key: the workflow, the steps' name, version and hash, and the Goal (the guidance asks a person to say in
- * the Goal where the data is now: a new Goal tries again). A short SHA-256, so none of them is kept in static data or
- * Redis keys as text. Empty steps (a first build) have no version and no hash.
+ * the Goal where the data is now: a new Goal tries again), as typed or, for an expression, as saved (runStepsParams
+ * goalKey), so a Goal built from the time or item data does not let each run try again. A short SHA-256, so none of them
+ * is kept in static data or Redis keys as text. Empty steps (a first build) have no version and no hash.
  */
 export function repairStopKey(workflowId: string, steps: StepsKey, goal: string): string {
   const id = createHash('sha256').update([workflowId, steps.name ?? '', steps.version ?? '', steps.hash, goal.trim()].join('\0')).digest('hex').slice(0, 24);

@@ -361,13 +361,14 @@ the next version: one more than the highest version of that name. Then it hands 
 which mails the approver and waits for their answer; the entry does not wait. It never returns the approval link: that
 is in the approver's mail only. It sends one approval of a bot at a time. Two `approve` calls close together can both
 pass that check, because RPA: 3 Approve steps writes the waiting row a moment later; then both take the same version,
-and the second is usually refused there although you were told it was sent. So wait for the answer of one before you
+and the second is usually refused there although you were told it was sent; when the two truly overlap, both reach
+the approver and the later approval supersedes the earlier. So wait for the answer of one before you
 send another.
 
 Returns as `data`: `sent` (whether it went to the approver), `version`, `approver`, and `message`, built from n8n's
 own facts: pass it to the person as it is. When it was not sent, `needsForm` is true and `reason` says why: approval
-by email is not set up, **Send for approval** is turned off, or the test run stopped at a request the steps send,
-which only the import form lets the approver allow (by email no allowed request and no optional group is signed).
+by email is not set up, **Send for approval** is turned off, or the test run stopped at or blocked a request the
+steps send, which only the import form lets the approver allow (by email no allowed request and no optional group is signed).
 Then hand the steps to the person for the import form ([Handing over](#handing-over-to-the-person)).
 
 Errors: `APPROVAL_OPEN` (person: a version of this bot waits for the approver), `NO_NAME` and `NO_DOCUMENT` (agent),
