@@ -145,9 +145,30 @@ Nothing stored is renamed: the node type `playwright`, the four 0.1.0 credential
    Mailpit to 1.32. Your workflows, credentials, Data Tables and login breakers are kept. Sign in to n8n again
    afterwards. Elsewhere, use the image `rpa-browser:0.2.0`: the gate's TLS, token file and listen address need it.
 3. **Your 0.1.0 workflows keep running.** Their RPA nodes stay at version 1 with their credentials, signed bots keep
-   running on their schedule, and `playwright_runs` keeps its columns. A new RPA node is version 2. One exception: a
-   Site Login whose **Forms It May Submit** or **Requests That Only Read** is set with an expression stops runs with a
-   configuration error that names the field. Type the lists in again.
+   running on their schedule, and `playwright_runs` keeps its columns. A new RPA node is version 2. These changes
+   refuse what 0.1.0 allowed; check each one that applies to you:
+   - **RPA Site Login fields take no expression**: a Site Login whose **Forms It May Submit** or **Requests That Only
+     Read** is set with an expression stops runs with a configuration error that names the field. Type the lists in.
+   - **RPA Browser fields take no expression**: Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
+     and Private Network Endpoint set with an expression stop runs with a configuration error that names the field.
+     Type each value in the credential.
+   - **A CDP browser must answer on the host in Endpoint URL**: the engine follows no redirect and sends the token to
+     no other host, so a CDP service whose address answer names another host, or redirects, now fails
+     `browser_unavailable` and says which. Put the address it names (its `wss://` address) in **Endpoint URL**.
+   - **A TOTP Secret is checked**: one with a character outside base32, or shorter than 16 characters, stops a run
+     whose steps make a code from it, before the browser opens, as a configuration error. Put the authenticator's key
+     (or its `otpauth://totp/` link) in the Site Login's **TOTP Secret**. A code made from it that the site refuses
+     now opens the login breaker, as a wrong password does.
+   - **Sign Steps signs only in the approval paths**: in the import form's executions at its production address and
+     in **RPA: 3 Approve steps** called as a sub-workflow, and never in a workflow with **Available in MCP** on. A
+     Sign Steps node that signed in a test run, on a schedule or in another workflow now answers with a configuration
+     error and signs nothing. Approve on the import form or by email through template 3, and keep Available in MCP off
+     on the workflows that sign.
+   - **Private addresses in a workflow the MCP can run**: there (the agent entry's `try` and `approve`, and any
+     workflow with Available in MCP on), Import Steps opens a private address only on a site the person named: the
+     Site Login's sites, or without one **Also Allow These Sites**. A start URL on your own network that came only with
+     the request is refused. Put the site on the Site Login, or in Also Allow These Sites on that node, and leave
+     **Allow Private Network** on there.
 4. **A login breaker that opened in 0.1.0** still stops every account of that Site Login after the upgrade, even with
    the credential corrected: 0.1.0 kept it under the Site Login alone. Its message says so (`before the upgrade`).
    Type a new value in **Options → Login Breaker Reset Key** on the node to let the next run log in.

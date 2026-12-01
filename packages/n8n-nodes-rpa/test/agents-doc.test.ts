@@ -215,6 +215,15 @@ function subsection(text: string, heading: string): string {
   return end === -1 ? rest : rest.slice(0, end);
 }
 
+describe('AGENTS.md: reading the failures of a bot with many logins', () => {
+  it('reads them from the run log rows, never get_workflow_execution, whose error items carry each password', () => {
+    const text = oneLine(section(AGENTS, 'Reading a failure'));
+    expect(text).toMatch(/many accounts .*read its failures from the run log rows instead, `playwright_runs` with `get_data_table_rows`, and never call `get_workflow_execution` on it: n8n's error items carry every field of the item that came in, each account's password included/);
+    expect(oneLine(AGENTS)).toMatch(/A bot that signs in with many accounts: the run log only, never `get_workflow_execution`/);
+    expect(oneLine(SKILL)).toMatch(/for a bot with many logins only its run log rows \(never get_workflow_execution/);
+  });
+});
+
 describe('AGENTS.md: the agent entry', () => {
   const entry = () => section(AGENTS, 'The agent entry: RPA: 7 Agent entry');
 

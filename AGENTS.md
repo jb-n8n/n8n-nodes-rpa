@@ -273,7 +273,8 @@ The calls, in the order a bot needs them:
    `--project-id`). Data Tables are per project: elsewhere the bot finds no approved row.
 6. `validate_workflow`, then read it back with `get_workflow_details`.
 7. `publish_workflow` when the person agrees. Run the bot with `execute_workflow` and read the run with
-   `get_workflow_execution` narrowed to the RPA node.
+   `get_workflow_execution` narrowed to the RPA node; a bot that signs in with many accounts, only from its run log
+   ([Reading a failure](#reading-a-failure)).
 
 Use `try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose (an
 output shaped as in [Output](docs/reference/steps.md#output)). An RPA node that is not pinned runs the bot for real,
@@ -288,7 +289,7 @@ rows: the RPA workflows make them. Reading them is fine.
 | Change a workflow | `update_workflow`, never on the approval workflows or RPA: 7 Agent entry |
 | Test the wiring | `test_workflow`, with the RPA node pinned on purpose |
 | Run a bot | `execute_workflow` on its workflow |
-| Read a run | `get_workflow_execution` narrowed to the RPA node: `{ workflowId, executionId, includeData: true, nodeNames: ["<RPA node>"], truncateData: 1 }`. Never fetch a whole execution of a bot that signs in with many accounts: their passwords are in its items. Or read the run log, `playwright_runs`, with `get_data_table_rows`. Then give it to `n8n-nodes-rpa explain` |
+| Read a run | `get_workflow_execution` narrowed to the RPA node: `{ workflowId, executionId, includeData: true, nodeNames: ["<RPA node>"], truncateData: 1 }`, or the run log, `playwright_runs`, with `get_data_table_rows`. A bot that signs in with many accounts: the run log only, never `get_workflow_execution`, because n8n's error items carry the input item's fields, its password included, even narrowed to the RPA node. Then give it to `n8n-nodes-rpa explain` |
 | See what is approved | the entry's `status`, `list` and `steps`: they check the signature. `get_data_table_rows` on `playwright_steps` shows the rows, but says nothing about whether a signature fits |
 
 ## The agent entry: RPA: 7 Agent entry
@@ -516,8 +517,11 @@ you need and why:
 
 ## Reading a failure
 
-Read a failed run with `get_workflow_execution` narrowed to the RPA node, never the whole execution: a bot that signs
-in with many accounts has their passwords in its items. Save what it returns to a file, then run
+Read a failed run with `get_workflow_execution` narrowed to the RPA node, never the whole execution. For a bot that
+signs in with many accounts (the `many-logins-code-export` pattern, a Site Login whose username and password are
+expressions), read its failures from the run log rows instead, `playwright_runs` with `get_data_table_rows`, and never
+call `get_workflow_execution` on it: n8n's error items carry every field of the item that came in, each account's
+password included, also on the RPA node's own output. Save what you read to a file, then run
 `n8n-nodes-rpa explain <file> --json` (or pipe it in with `-` as the file). It reads only the RPA node's error fields
 and exits 4 with the failure as data: `{"ok": false, "command": "explain", "error": {"code": "RUN_FAILED", ...},
 "data": {...}}`. In `data`: the node, the code and the message, the step (`step`, `stepIntent`), what the step looked
