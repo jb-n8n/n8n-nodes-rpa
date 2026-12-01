@@ -362,9 +362,14 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
 
 - A data feed needs an **ID Pattern** and an `extract` step, or empty steps (a first run, which also needs
   **Options → Name**). A file download needs exactly one `download` step outside `paginate`, no `extract`, and a check
-  that names the file or its columns. The refusals are configuration errors:
+  that names the file or its columns.
+- Steps with more than one `download` step, a `download` inside `paginate`, or a `download` and an `extract` run
+  without repair when AI Repair is on: AI repair cannot repair them, so the run is not refused. Data and the error
+  item's details carry `repairOff` with the reason, and a changed page fails `drift_detected` with it after the
+  message: `AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step`.
+  `steps check` warns about such steps. Split them into one bot per file for a bot that repairs itself.
+- The other refusals are configuration errors:
   - `AI repair needs an ID Pattern and an extract step.`
-  - `AI repair of a download needs exactly one download step, outside paginate, and no extract step.`
   - `AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).`
   - `AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off`
   - `A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.`
@@ -438,13 +443,13 @@ screenshot of the app's windows too, and fixes the steps from there:
 
 ## Output
 
-Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, account? }`,
+Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, repairOff?, account? }`,
 plus binaries named `<verb>_<step index>` (for example `screenshot_3`, `file_5`). Desktop runs add `values` (what
 `read` steps returned). `account` is the user name of the RPA Site Login on the node, when one is set: with many
 accounts, it says which account the item is (never the password or a code), also for steps that do not sign in. `lane` is `script` for signed steps and
 `agent` for a repair. `confirmed` is `true` only when
 **Stated Total Pattern** matched the row count. `skippedGroups` lists the [optional groups](#optional-groups) the run
-skipped, each `{ name, from, to, why }`. Take a file in the next node through `files[].binaryProperty`: the index in
+skipped, each `{ name, from, to, why }`. `repairOff` says why AI Repair, though on, did not run (see [AI Repair](#ai-repair)). Take a file in the next node through `files[].binaryProperty`: the index in
 its name changes when a step is added before the download, and with optional groups a skipped download leaves no file,
 so `files[0]` may be another export's. The workflow the import form hands over uploads a file by its step's name and
 fails when it is not there. A run never reports success when a required step failed or was skipped.

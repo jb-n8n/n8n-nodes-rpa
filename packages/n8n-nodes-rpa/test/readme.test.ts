@@ -346,12 +346,12 @@ describe('the steps reference', () => {
   });
 
   it('lists the Data fields, and states the AI Repair rules and messages word for word', () => {
-    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, account? }');
+    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, repairOff?, account? }');
     const s = section(doc.steps, '## AI Repair');
     const flat = s.replace(/\s+/g, ' ');
     for (const text of ['screenshot, PDF, read and table steps', '`submit`', '`download.via`', 'after a write', 'one repair per workflow execution', 'every Run Steps node',
       'AI repair already ran in this execution', 'A sub-workflow call is its own execution, with its own repair.',
-      'AI repair of a download needs exactly one download step, outside paginate, and no extract step.',
+      'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step',
       'AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).',
       'AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off',
       'A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.',

@@ -234,7 +234,9 @@ it prints (exit 0):
 - An `error` stops the import: fix it and check again. With an error the answer is `ok: false`, `error.code`
   `STEP_PROBLEMS`, exit 2, with the same `data`.
 - A `warning` is something the import changes: it removes `allow`, `runIf` and desktop `write` (the approver chooses
-  them), drops a signature, and replaces a `name` or `version` it cannot use.
+  them), drops a signature, and replaces a `name` or `version` it cannot use. One warning is about AI repair instead
+  (field `steps`, `AI repair does not run on these steps …`): steps with more than one download step, a download in
+  `paginate`, or a download and an `extract` run, but AI repair cannot repair them (see [Repairs](#repairs)).
 - `tryable` says how far a `try` and the import's test run go: up to the first step that submits a form, downloads
   through a form, types a secret or may set a new password. `notTried` lists the rest, with why. Desktop steps are not
   run before approval.
@@ -515,6 +517,10 @@ A bot can also repair itself: the `bot-with-repair` pattern turns on the RPA nod
 and a **Goal**, and sends its **Repaired Steps** to **RPA: 3 Approve steps**, so a person approves each repaired
 version too. You wire it and bind the model's credential; you never answer its approvals. A repair that failed is not
 tried again until a new version is approved, the Goal changes, or the person changes **Options → AI Repair Reset Key**.
+AI repair repairs a download only in steps with exactly one download step, outside `paginate`, and no `extract`
+(`steps check` warns otherwise). Steps with several downloads still run with AI Repair on, but without repair: each
+result says why in `repairOff`, and a drift fails `drift_detected` with that reason. For such a bot, use
+`one-bot-schedule`, or split it into one bot per file before you choose `bot-with-repair`; tell the person either way.
 Desktop bots repair the same way ([When the app changes](docs/guides/desktop-bot.md#when-the-app-changes)).
 
 ## Desktop bots

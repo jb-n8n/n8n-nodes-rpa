@@ -124,7 +124,9 @@ export const PATTERNS: readonly Pattern[] = [
   },
   {
     name: 'bot-with-repair',
-    summary: 'one browser bot on a schedule that repairs itself with AI; repaired steps go to RPA: 3 Approve steps for a person, with a run log.',
+    summary:
+      'one browser bot on a schedule that repairs itself with AI; repaired steps go to RPA: 3 Approve steps for a person, with a run log. '
+      + 'AI repair repairs a download only in steps with one download step (steps check warns otherwise): steps with several run, but without repair.',
     code: repairCode,
     json: repairJson,
     fill: [
