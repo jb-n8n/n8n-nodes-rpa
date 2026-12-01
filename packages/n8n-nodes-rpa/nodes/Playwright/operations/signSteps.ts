@@ -44,6 +44,11 @@ export const noSigningIn = (mode: unknown) => {
  */
 export const NO_SIGNING_IN_MCP =
   'Sign Steps does not sign in a workflow the n8n MCP can see (Available in MCP is on in its settings): approve on the import form or by email';
+/** Steps imported with another Site Login than the one this node signs for (Import Steps names it on the item). The command names no Site Login: the item's name is not put in a command line. */
+export const otherSiteLogin = (imported: unknown, own: string | null) => {
+  const name = (v: unknown) => `"${String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029"]/g, ' ').trim().slice(0, 80)}"`;
+  return `these steps were imported with the RPA Site Login ${name(imported)}, and this node signs for ${own === null ? 'no RPA Site Login' : name(own)}: a bot that runs them with ${name(imported)} would fail script_untrusted. Approve them on the import form of ${name(imported)} (npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" makes one)`;
+};
 export const SHOWN_TEXT_CHANGED = 'the evidence, change list or safety line changed after it was reviewed';
 export const RECORD_HOLDS_SECRET = 'the Repaired steps contain a credential secret';
 export const SAFETY_FLAGS_INCOMPLETE = 'the safety flags do not list every host, form submission, download and pop-up handler the steps have';
@@ -537,6 +542,9 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
 
   // An empty id would be bound as "no Site Login" (Run Steps refuses the same credential).
   if (siteLoginId === '') return refuse([SITE_LOGIN_NO_ID]);
+  // Steps Import Steps imported with another Site Login: signed here, they would fail script_untrusted with that one.
+  const importedWith = isObject(json.siteLogin) && typeof json.siteLogin.id === 'string' ? json.siteLogin : undefined;
+  if (importedWith && importedWith.id !== (siteLoginId ?? '')) return refuse([otherSiteLogin(importedWith.name, credentialName(ctx, CREDENTIALS.siteLogin))]);
   if (!p.digest) return refuse([NOT_REPAIRED_STEPS]);
   if (p.name === null || p.version === null) return refuse([MISSING_NAME_OR_VERSION]);
   if (signInPage !== undefined) {

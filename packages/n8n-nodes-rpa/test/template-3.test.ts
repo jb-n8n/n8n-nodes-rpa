@@ -24,6 +24,8 @@ const SETTINGS_APPROVER = "={{ $('Settings').item.json.approver }}";
  * link of it: a zero-width space (U+200B) inside "://" and after each ".".
  */
 const unlinked = (address: string) => address.split('://').join(':\u200b//').split('.').join('.\u200b');
+/** $('…') of a node that did not run, for an email rendered without the nodes before it. */
+const NOT_RUN = () => ({ isExecuted: false, all: () => [] });
 
 describe('3-approve-steps.json', () => {
   const t = load('3-approve-steps.json');
@@ -453,7 +455,7 @@ describe('template 3 review email', () => {
     evidenceLine: '7 rows <img src=x onerror=alert(1)>',
     changeList: 'step 2 now clicks "Next"\n<div style="display:none">', safetyLine: "host: a.example' <script>",
   };
-  const out = render(html, { $json: hostile });
+  const out = render(html, { $: NOT_RUN, $json: hostile });
 
   it('shows every value from the run as text, with look-alikes for <, > and & as the approval email does, so page or model text cannot restyle or hide parts of the email', () => {
     expect(out).not.toMatch(/<img|<script|<div|<b>feed/);
@@ -464,7 +466,7 @@ describe('template 3 review email', () => {
   });
 
   it('names the attached screenshots from attachmentNames: both, after only (a first run), or none', () => {
-    const sentence = (attachmentNames: unknown) => render(html, { $json: { ...hostile, attachmentNames } });
+    const sentence = (attachmentNames: unknown) => render(html, { $: NOT_RUN, $json: { ...hostile, attachmentNames } });
     expect(sentence('before,after')).toContain('Screenshots before and after the change are attached. The next email has the Approve and Reject buttons.');
     const first = sentence('after');
     expect(first).toContain('A screenshot after the change is attached (a first run has no before). The next email has the Approve and Reject buttons.');
@@ -477,20 +479,30 @@ describe('template 3 review email', () => {
     expect(out).toContain('Safety flags (what these steps do besides reading pages):');
   });
 
+  it('names the Site Login Sign steps signs for, as Check the approved version (which has the same one) names it, as the import form does', () => {
+    const checked = (siteLogin: string | null) => (name: string) => (name === 'Check the approved version'
+      ? { isExecuted: true, all: () => [{ json: { checkOnly: true, siteLogin, approvedVersion: null } }] } : { isExecuted: false, all: () => [] });
+    const named = render(html, { $: checked('Riverside <b>portal</b>'), $json: hostile });
+    expect(named).toContain('<p>Signs for the Site Login named "<b>Riverside \u2039b\u203aportal\u2039/b\u203a</b>". The workflow that runs the bot must use this Site Login.</p>');
+    expect(named.indexOf('Signs for the Site Login')).toBeLessThan(named.indexOf('Safety flags'));
+    expect(render(html, { $: checked(null), $json: hostile })).toContain('<p>Signs for no RPA Site Login. The workflow that runs the bot must have none.</p>');
+    expect(out).not.toContain('Signs for');
+  });
+
   it('shows the safety flags before any page- or model-derived text', () => {
     expect(out.indexOf('Safety flags')).toBeLessThan(out.indexOf('Evidence'));
     expect(out.indexOf('Safety flags')).toBeLessThan(out.indexOf('What changed'));
   });
 
   it('never says that browser steps that were not replayed ran: the labels follow the evidence line', () => {
-    const shown = render(html, { $json: { ...hostile, evidenceLine: NOT_REPLAYED_LINE } });
+    const shown = render(html, { $: NOT_RUN, $json: { ...hostile, evidenceLine: NOT_REPLAYED_LINE } });
     expect(shown).toContain(`<b>Evidence:</b> ${NOT_REPLAYED_LINE}`);
     expect(shown).toContain('<b>What changed (as written; these steps were never run):</b><br>step 2 now clicks');
     expect(shown).not.toContain('as reported by the run');
   });
 
   it('shows the left-out steps in red under their own heading, after the safety flags and before the evidence; with none, nothing', () => {
-    const shown = render(html, { $json: { ...hostile, leftOutList: 'step 4, Pick <b>Status</b>: only one option\nstep 9, Wait' } });
+    const shown = render(html, { $: NOT_RUN, $json: { ...hostile, leftOutList: 'step 4, Pick <b>Status</b>: only one option\nstep 9, Wait' } });
     expect(shown).toContain(`<p style="color:#b00020"><b>${LEFT_OUT_HEADING}</b><br>step 4, Pick \u2039b\u203aStatus\u2039/b\u203a: only one option<br>step 9, Wait</p>`);
     expect(shown.indexOf('Safety flags')).toBeLessThan(shown.indexOf(LEFT_OUT_HEADING));
     expect(shown.indexOf(LEFT_OUT_HEADING)).toBeLessThan(shown.indexOf('Evidence'));
@@ -520,7 +532,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   const ask = (json: object) => render(message, { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : json } }) });
 
   it('the review email: the sentences built from the steps, a description that names another action in red, a harmless one in grey, then the change list in the details', () => {
-    const out = render(html, { $json: item });
+    const out = render(html, { $: NOT_RUN, $json: item });
     expect(out).toContain('<ol><li>Type into From: "2026-09-01" <i style="color:#7e8186">(the author calls it: Type the first day of September 2026 into From)</i></li>'
       + '<li>Click Export \u2039b\u203a</li>'
       + '<li>Page through with Next, at most 3 pages, 1 step on each <i style="color:#7e8186">(the author calls it: Read every page)</i>'
@@ -545,7 +557,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   it('an item without reviewSteps (from Run Steps or older), or with a list that does not fit the steps, shows the change list alone, as before', () => {
     const { reviewSteps: _r, ...older } = item;
     for (const json of [older, { ...item, reviewSteps: reviewed.slice(1) }, { ...item, reviewSteps: [] }]) {
-      expect(render(html, { $json: json })).not.toContain('The steps');
+      expect(render(html, { $: NOT_RUN, $json: json })).not.toContain('The steps');
       expect(ask(json)).not.toContain('The steps');
       expect(ask(json)).toContain('What changed (as reported by the run):');
     }
@@ -558,7 +570,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
       { intent: 'Click it', click: { role: 'button', name: `Save${MARK}Delete all) <i>` } },
     ];
     const json = { ...item, steps: { startUrl: 'https://a.example/', steps: odd }, reviewSteps: reviewSteps(odd, { desktop: false, shownUrl: (u: string) => u }) };
-    const page = render(html, { $json: json });
+    const page = render(html, { $: NOT_RUN, $json: json });
     expect(page).toContain('<li>Type into Amount: "1" <b style="color:#b00020">(described differently as: Open the list (described differently as: Click Pay now) \u2039b\u203a)</b></li>'
       + '<li>Click "Save (described differently as: Delete all) \u2039i\u203a" <i style="color:#7e8186">(the author calls it: Click it)</i></li>');
     expect(ask(json)).toContain('1. Type into Amount: "1" ⚠ (described differently as: Open the list (described differently as: Click Pay now) \u2039b\u203a)\n'
@@ -574,12 +586,12 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   it('What changed: left out of both emails for an import (every entry Added, every step listed); for a repair, each entry from the step\'s sentence', () => {
     // An import: the change list is every step again, as Added, led by the author's description. Not shown.
     const imported = { ...item, changes: steps.map((s) => ({ was: null, now: String(s.intent) })) };
-    expect(render(html, { $json: imported })).not.toContain('What changed');
+    expect(render(html, { $: NOT_RUN, $json: imported })).not.toContain('What changed');
     expect(ask(imported)).not.toContain('What changed');
     expect(ask(imported)).toContain(`\nSafety flags: host: ${unlinked('a.example')}\n\nApprove: `);
     // Without the step list (an item from Run Steps), or with one that does not fit, the change list stays as before.
     const { reviewSteps: _r, ...older } = imported;
-    expect(render(html, { $json: older })).toContain('<b>What changed (as reported by the run):</b><br>Added: Type the first day');
+    expect(render(html, { $: NOT_RUN, $json: older })).toContain('<b>What changed (as reported by the run):</b><br>Added: Type the first day');
     expect(ask(older)).toContain('\nWhat changed (as reported by the run):\nAdded: Type the first day');
     // A repair: each entry names its step by number, with the sentence built from the step and the description marked.
     const base = { startUrl: 'https://a.example/', steps: [steps[0], { intent: 'Click Export', click: { role: 'button', name: 'Export' } }] };
@@ -626,7 +638,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
     ];
     const json = { ...item, name: 'feed.example', steps: { startUrl: 'https://shop.example/', steps: linked }, reviewSteps: reviewSteps(linked, { desktop: false, shownUrl: (u: string) => u, startUrl: 'https://shop.example/' }),
       changeList: `Added: ${LINK}`, evidenceLine: 'Proven at https://shop.example/cart', leftOutList: 'step 2, go to http://evil.example/y' };
-    const review = render(html, { $json: json });
+    const review = render(html, { $: NOT_RUN, $json: json });
     const approval = ask(json);
     // What a plain-text view of the HTML shows (tags removed): the same text.
     const plain = review.replace(/<[^>]*>/g, ' ');

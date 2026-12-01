@@ -24,7 +24,7 @@ function entry(): { id: string; name: string; nodes: Node[]; connections: Connec
   const nodes = entryNodes(undefined, {
     header: { id: 'Hdr0000000000000', name: 'RPA agent entry header' }, signing: { id: 'Sig0000000000000', name: 'RPA Step Signing' },
     browser: { id: 'Brw0000000000000', name: 'RPA Browser' }, siteLogin: SITE, approval: { id: 'Apr0000000000000', name: 'RPA: 3 Approve steps' },
-    facts: { emailApproval: true, approver: 'ops-lead@example.com', notifyApprovers: false },
+    facts: { emailApproval: true, approver: 'ops-lead@example.com', notifyApprovers: false, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name },
   }) as Node[];
   return { id: 'Ent0000000000000', name: TEMPLATE.name, nodes, connections: TEMPLATE.connections, settings: { executionOrder: 'v1', availableInMCP: true }, active: true };
 }
@@ -77,7 +77,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(r.env.data.nodes).toBe(TEMPLATE.nodes.length);
     expect(r.env.data.nodeNames).toEqual(TEMPLATE.nodes.map((x) => x.name));
     expect(normal(copy.connections)).toBe(normal(TEMPLATE.connections));
-    for (const branch of ['Partly replayed?', 'Needs the form', 'Send for approval', 'Approval sent']) expect(copy.nodes.some((x) => x.name === branch), branch).toBe(true);
+    for (const branch of ['Partly replayed?', 'Needs the form', 'Signs for this Site Login?', 'Other Site Login', 'Send for approval', 'Approval sent']) expect(copy.nodes.some((x) => x.name === branch), branch).toBe(true);
     expect(copy.connections['Import for approval'].main[1]?.[0]?.node).toBe('Partly replayed?');
     expect(copy.name).toBe(NAME);
     expect(copy.settings).toMatchObject({ availableInMCP: true, executionOrder: 'v1' });

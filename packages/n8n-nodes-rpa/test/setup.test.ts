@@ -2707,7 +2707,9 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(nodeIn(entry, 'Check the active version').parameters.checkOnly).toBe(true);
     // No RPA: 3 Approve steps in the project: Send for approval stays off, approve answers needsForm.
     expect(nodeIn(entry, 'Send for approval').disabled).toBe(true);
-    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([['emailApproval', false], ['approver', ''], ['notifyApprovers', false]]);
+    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
+      ['emailApproval', false], ['approver', ''], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+    ]);
     expect(r.stdout).toContain(`  Agent entry: "RPA: 7 Agent entry" (id ${entry.id}), for a coding agent through the n8n MCP (the only RPA workflow it sees).\n`);
     // The form is still the last line, and every other RPA workflow stays hidden from the MCP.
     expect(r.stdout.trimEnd().split('\n').at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
@@ -2802,7 +2804,16 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     const entry = entryOf(fake.state.workflows);
     expect(nodeIn(entry, 'Send for approval').disabled).toBeUndefined();
     expect(nodeIn(entry, 'Send for approval').parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' });
-    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([['emailApproval', true], ['approver', 'boss@example.com'], ['notifyApprovers', false]]);
+    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
+      ['emailApproval', true], ['approver', 'boss@example.com'], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+    ]);
+    // The Site Login its Sign steps signs for, by id and name: approve sends only steps imported with that one.
+    const signsFor = approvalWorkflow();
+    signsFor.nodes.find((n: any) => n.name === 'Sign steps').credentials = { playwrightSiteLoginApi: { id: 'c-site', name: 'Orders' } };
+    const withSite = await n8n({ workflows: [signsFor] });
+    expect((await run(setup(withSite.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(withSite.state.workflows), 'Set by setup').parameters.assignments.assignments.slice(3).map((a: any) => [a.name, a.value]))
+      .toEqual([['approvalSiteLoginId', 'c-site'], ['approvalSiteLogin', 'Orders']]);
     // Unpublished, or with an email node without a mail account: not set up.
     for (const w of [approvalWorkflow({ active: false }), { ...approvalWorkflow(), nodes: approvalWorkflow().nodes.map((n: any) => (n.name === 'Ask for approval' ? { ...n, credentials: undefined } : n)) }]) {
       const other = await n8n({ workflows: [w] });

@@ -53,22 +53,29 @@ const refOf = (c: any): Ref | undefined => (c && c.id !== undefined && c.id !== 
 /** A workflow this command made as the entry: its name and its trigger. */
 const isEntry = (w: any) => w?.name === ENTRY_NAME && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
 
-/** What the setup command found about approval by email, as Set by setup holds it. */
-export interface EntryFacts { emailApproval: boolean; approver: string; notifyApprovers: boolean }
+/**
+ * What the setup command found about approval by email, as Set by setup holds it: with the Site Login template 3's Sign
+ * steps signs for, by id and name (empty for none), so approve sends it only steps imported with that one.
+ */
+export interface EntryFacts { emailApproval: boolean; approver: string; notifyApprovers: boolean; approvalSiteLoginId: string; approvalSiteLogin: string }
 
 /** The approval workflow the form names on Approve steps, else the project's only one named as template 3; with its facts. */
 export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: EntryFacts } {
   const notify = nodeIn(form, 'Notify approvers');
   const notifyApprovers = !!notify && notify.disabled !== true && !!notify.credentials && Object.keys(notify.credentials).length > 0;
-  if (!approval) return { facts: { emailApproval: false, approver: '', notifyApprovers } };
+  if (!approval) return { facts: { emailApproval: false, approver: '', notifyApprovers, approvalSiteLoginId: '', approvalSiteLogin: '' } };
   const settings = nodeIn(approval, 'Settings')?.parameters?.assignments?.assignments;
   const raw = Array.isArray(settings) ? settings.find((a: any) => a?.name === 'approver')?.value : undefined;
   const approver = typeof raw === 'string' && raw.trim() !== '' && !raw.startsWith('=') && raw.trim() !== EXAMPLE_APPROVER ? raw.trim() : '';
   const mails = (Array.isArray(approval.nodes) ? approval.nodes : []).filter((n: any) => /\.emailSend$/.test(String(n?.type)) && n?.disabled !== true);
   const mailReady = mails.length > 0 && mails.every((n: any) => n.credentials && Object.keys(n.credentials).length > 0);
+  const signsFor = refOf(nodeIn(approval, NODE.signSteps)?.credentials?.[CREDENTIALS.siteLogin]);
   return {
     ref: { id: String(approval.id), name: String(approval.name) },
-    facts: { emailApproval: approval.active === true && mailReady && approver !== '', approver, notifyApprovers },
+    facts: {
+      emailApproval: approval.active === true && mailReady && approver !== '', approver, notifyApprovers,
+      approvalSiteLoginId: signsFor?.id ?? '', approvalSiteLogin: signsFor?.name ?? '',
+    },
   };
 }
 

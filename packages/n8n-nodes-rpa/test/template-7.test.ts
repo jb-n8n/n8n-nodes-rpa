@@ -13,8 +13,8 @@ const t: Template = load('7-agent-entry.json');
 const NOW = new Date('2026-11-30T12:00:00.000Z');
 const $now = { toMillis: () => NOW.getTime(), toISO: () => NOW.toISOString() };
 const RESULT_NODES = [
-  'Try result', 'Try failed', 'Doctor result', 'Not sent', 'Not imported', 'Needs the form', 'Approval sent', 'Import failed', 'Steps result', 'Status result', 'List result',
-  'Unknown action',
+  'Try result', 'Try failed', 'Doctor result', 'Not sent', 'Not imported', 'Needs the form', 'Other Site Login', 'Approval sent', 'Import failed', 'Steps result', 'Status result',
+  'List result', 'Unknown action',
 ];
 const SITE = { url: 'https://orders.example.com', host: 'orders.example.com' };
 
@@ -140,7 +140,8 @@ describe('approve', () => {
     expect(imp.parameters).toMatchObject({ operation: 'importSteps', options: { version: "={{ $('Approval facts').first().json.version }}", signInsPerHour: 10 } });
     expect(imp.parameters.options).not.toHaveProperty('tryOnly');
     expect(targets(t, 'Import for approval')).toEqual([['Nothing to send?'], ['Partly replayed?'], ['Import failed']]);
-    expect(targets(t, 'Partly replayed?')).toEqual([['Needs the form'], ['Send for approval']]);
+    expect(targets(t, 'Partly replayed?')).toEqual([['Needs the form'], ['Signs for this Site Login?']]);
+    expect(targets(t, 'Signs for this Site Login?')).toEqual([['Send for approval'], ['Other Site Login']]);
     expect(targets(t, 'Send?')).toEqual([['Import for approval'], ['Not sent']]);
   });
 
@@ -188,6 +189,28 @@ describe('approve', () => {
     expect(off).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3, reason: 'Send for approval is turned off in this workflow.' } });
     const partly = envelope('Needs the form', { ...item, evidence: { stoppedAt: 4 } }, { 'Approval facts': [{ approver: 'approver@example.com' }] });
     expect(partly).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3 } });
+  });
+
+  it('sends only steps imported with the Site Login RPA: 3 Approve steps signs for; another one answers needsForm, the person\'s, and sends nothing', () => {
+    const same = byName(t, 'Signs for this Site Login?');
+    const cond = (json: IDataObject, setUp: IDataObject) => evaluate(String((same.parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue), scope(json, { 'Set by setup': [setUp] }));
+    const facts3 = { ...SET_UP, approvalSiteLoginId: 'site-a', approvalSiteLogin: 'Riverside portal' };
+    const item = { name: 'orders', version: 3, hash: 'h', digest: 'd', siteLogin: { id: 'site-b', name: 'Lakeside "code" <b>' } };
+    expect(cond({ ...item, siteLogin: { id: 'site-a', name: 'Riverside portal' } }, facts3)).toBe(true);
+    expect(cond(item, facts3)).toBe(false);
+    // Template 3 signs for no Site Login: only steps imported without one go there.
+    expect(cond({ name: 'orders', version: 3 }, { ...SET_UP, approvalSiteLoginId: '', approvalSiteLogin: '' })).toBe(true);
+    expect(cond(item, { ...SET_UP, approvalSiteLoginId: '', approvalSiteLogin: '' })).toBe(false);
+    expect(cond({ name: 'orders', version: 3 }, facts3)).toBe(false);
+
+    const other = envelope('Other Site Login', item, { 'Set by setup': [facts3], 'Approval facts': [{ approver: 'approver@example.com' }] });
+    expect(other).toMatchObject({ ok: true, command: 'approve', data: { sent: false, version: 3, approver: 'approver@example.com', needsForm: true, decidedBy: 'person' } });
+    const data = other.data as IDataObject;
+    expect(data.reason).toBe('RPA: 3 Approve steps signs for the Site Login "Riverside portal", and these steps were imported with "Lakeside \'code\' ‹b›": a bot it approved would fail script_untrusted.');
+    expect(data.fix).toBe('Ask the person to approve the bots of "Lakeside \'code\' ‹b›" on that Site Login\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" once, then upload the step document there.');
+    expect(String(data.message)).toMatch(/^Version 3 of "orders" was not sent: RPA: 3 Approve steps signs for the Site Login "Riverside portal"/);
+    const none = envelope('Other Site Login', item, { 'Set by setup': [{ ...SET_UP, approvalSiteLoginId: '', approvalSiteLogin: '' }], 'Approval facts': [{ approver: '' }] });
+    expect(String((none.data as IDataObject).reason)).toMatch(/^RPA: 3 Approve steps signs for no RPA Site Login, and these steps were imported with "Lakeside/);
   });
 
   it('an import that gives nothing to send, or fails, says why', () => {
