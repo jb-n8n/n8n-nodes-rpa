@@ -41,6 +41,7 @@
 // published. Only a flag made for it changes one: --new-form-password (the form's login) and --replace-signing-key,
 // which also asks for the word REPLACE at a terminal, because every bot signed with the old key stops until it is
 // approved again. n8n's API never returns a secret, so a second run cannot show a password made earlier.
+import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,7 +68,8 @@ import {
 } from './template.mjs';
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const DOCS = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs';
+// The docs at this version's tag (guidance.ts PACKAGE_VERSION, pinned to package.json by test/error-catalogue.test.ts).
+const DOCS = `https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${PACKAGE_VERSION}/docs`;
 const INSTALL_DOC = `${DOCS}/reference/operator.md#install-the-node`;
 const LOST_KEY_DOC = `${DOCS}/reference/security.md#if-the-signing-key-is-lost-or-changed`;
 

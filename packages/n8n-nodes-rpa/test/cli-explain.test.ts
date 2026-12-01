@@ -245,15 +245,37 @@ describe('npx n8n-nodes-rpa explain', () => {
     }
   });
 
-  it('the [secret] backstop: a numeric PIN is hidden; addresses, hosts and dates stay; request and expected are never touched', async () => {
-    const input = { pin: 482913, host: 'portal.example.com', site: 'https://portal.example.com/orders', day: '2026-11-30', code: 'ORD-77812' };
-    const message = 'Confirm: a blocked request was attempted during the run: POST portal.example.com/orders/ORD-77812. Typed 482913 on 2026-11-30 at https://portal.example.com/orders.';
+  it('the [secret] backstop: in the message, the request and what the step looked for; only a plain address field stays', async () => {
+    const input = {
+      pin: 482913, password: 'abc.example.io', token: 'https://portal.example.com/api?token=tk-7a9f3e', code: 'ORD-77812',
+      url: 'https://portal.example.com/orders', host: 'https://ops:hunter22@portal.example.com/',
+    };
+    const message = 'Confirm: a blocked request was attempted during the run: POST abc.example.io/orders/ORD-77812. Typed 482913 at https://portal.example.com/orders, then https://portal.example.com/api?token=tk-7a9f3e and https://ops:hunter22@portal.example.com/.';
     const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('policy_violation', message, {}, input)]])] }));
     expect(r.code).toBe(4);
-    expect(r.env.data.request).toBe('POST portal.example.com/orders/ORD-77812');
-    expect(r.env.data.message).toBe('Confirm: a blocked request was attempted during the run: POST portal.example.com/orders/[secret]. Typed [secret] on 2026-11-30 at https://portal.example.com/orders.');
-    const drift = errorItem('drift_detected', 'Sign in: x', { missingControls: [{ step: 2, intent: 'Sign in', lookedFor: 'Role and Name button "ORD-77812"', kind: 'buttons', offered: [], more: 0 }] }, input);
-    expect((await explained(mcp({ [RPA]: [task(1, [[], [drift]])] }))).env.data.expected).toBe('Role and Name button "ORD-77812"');
+    expect(r.env.data.request).toBe('POST [secret]/orders/[secret]');
+    expect(r.env.data.message).toBe('Confirm: a blocked request was attempted during the run: POST [secret]/orders/[secret]. Typed [secret] at https://portal.example.com/orders, then [secret] and [secret].');
+    const lookedFor = 'Role and Name button "abc.example.io https://portal.example.com/api?token=tk-7a9f3e"';
+    const drift = errorItem('drift_detected', 'Sign in: x', { missingControls: [{ step: 2, intent: 'Sign in', lookedFor, kind: 'buttons', offered: [], more: 0 }] }, input);
+    expect((await explained(mcp({ [RPA]: [task(1, [[], [drift]])] }))).env.data.expected).toBe('Role and Name button "[secret] [secret]"');
+    // A plain start address from the item's url field stays readable in the request.
+    const start = { url: 'https://portal.example.com/orders/confirm', password: 'Pw-1a2b3c' };
+    const plain = errorItem('policy_violation', 'Confirm: a blocked request was attempted during the run: POST https://portal.example.com/orders/confirm. If it only reads data, list it.', {}, start);
+    expect((await explained(mcp({ [RPA]: [task(1, [[], [plain]])] }))).env.data.request).toBe('POST https://portal.example.com/orders/confirm');
+  });
+
+  it('the [secret] backstop hides dotted passphrases and user names, URLs with a password or a token', async () => {
+    const input = { passphrase: 'blue.sky.rain', username: 'john.doe', site: 'https://user:pw@host/x', link: 'https://portal.example.com/a?token=tk-55aa77' };
+    const values = Object.values(input);
+    const message = `Send: a blocked request was attempted during the run: POST blue.sky.rain/john.doe. Seen ${values.join(' and ')}.`;
+    const lookedFor = `Visible Text "${values.join(' ')}"`;
+    const item = errorItem('policy_violation', message, { missingControls: [{ step: 4, intent: 'Send', lookedFor, kind: 'buttons', offered: [], more: 0 }] }, input);
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [item]])] }));
+    expect(r.code).toBe(4);
+    expect(r.env.data.request).toBe('POST [secret]/[secret]');
+    expect(r.env.data.expected).toBe('Visible Text "[secret] [secret] [secret] [secret]"');
+    const text = await explain(file(mcp({ [RPA]: [task(1, [[], [item]])] })));
+    for (const out of [r.out, text.out]) for (const v of values) expect(out).not.toContain(v);
   });
 
   it('the text form says how many failed items it was given, and that a narrowed read may give fewer', async () => {

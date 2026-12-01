@@ -2,13 +2,13 @@
 // the node's own guidance as the fix and who acts on it (decidedBy). It is made from the node's guidance
 // (nodes/Playwright/guidance.ts), so it never drifts from what n8n shows; these tests keep it and the errors reference
 // in step, and keep the agent entry's answer on the same decision.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { blockedActionAddress } from 'n8n-rpa-engine';
 import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
   LOGIN_PAGE_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance,
 } from '../nodes/Playwright/errors.js';
-import { blockedActionAddress } from '../../engine/src/messages.js';
 import { ACTION_ADDRESS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { evaluate } from './template-harness.js';
@@ -59,6 +59,16 @@ describe('the error catalogue', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(ERRORS_DOCS).toBe(`https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${pkg.version}/docs/reference/errors.md`);
+    // Every link to the repository's files from the package (its README, the setup command, the credentials) is at the tag.
+    const files = ['README.md', 'setup/setup.mts', ...readdirSync(new URL('../credentials/', import.meta.url)).filter((f) => f.endsWith('.ts')).map((f) => `credentials/${f}`)];
+    let links = 0;
+    for (const f of files) {
+      for (const m of readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').matchAll(/github\.com\/jb-n8n\/n8n-nodes-rpa\/(?:blob|tree)\/([^/\s)'`]+)/g)) {
+        links++;
+        expect([`v${pkg.version}`, 'v${PACKAGE_VERSION}'], `${f}: ${m[0]}`).toContain(m[1]);
+      }
+    }
+    expect(links).toBeGreaterThan(15);
   });
 
   it('links each entry to a part of the errors reference that exists', () => {

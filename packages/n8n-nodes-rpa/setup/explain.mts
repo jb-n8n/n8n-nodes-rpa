@@ -84,19 +84,30 @@ interface Found {
   failures: number;
 }
 
-/** Values that say where or when, not who: an address, a host name, a date. A message names them for a reason. */
-const PLACE_OR_TIME = /^(?:[a-z][a-z0-9+.-]*:\/\/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:\/\S*)?|\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+Z?)?)$/i;
+/**
+ * The item fields that hold an address the run opens (a quick operation's `url`, an import's `startUrl`, a feed's `site`
+ * or `host`): their values are not hidden, so that a message that names the page stays readable. Not one with a user
+ * name or password in it, or a query string, which may carry a token.
+ */
+const ADDRESS_FIELDS = new Set(['url', 'site', 'startUrl', 'host']);
+const plainAddress = (v: string) => !/[?@]/.test(v) && !/\s/.test(v);
 /**
  * The values in a value, at most a few levels down: the fields of the item that came in, to keep out of the output.
- * Strings of 6 characters or more, and numbers of 4 digits or more (a PIN); not an address, a host or a date. Shorter
- * ones are left alone, so that a word such as a status does not hide the same word in a message.
+ * Strings of 6 characters or more and numbers of 4 digits or more (a PIN), whatever they look like; only the plain
+ * address of a top-level address field (ADDRESS_FIELDS) is left. Shorter strings are left alone, so that a word such as
+ * a status does not hide the same word in a message.
  */
 function valuesIn(v: unknown, depth = 0, out: string[] = []): string[] {
   if (typeof v === 'string') {
-    if (v.length >= 6 && !PLACE_OR_TIME.test(v)) out.push(v);
+    if (v.length >= 6) out.push(v);
   } else if (typeof v === 'number') {
     if (Number.isFinite(v) && /\d{4}/.test(String(v))) out.push(String(v));
-  } else if (depth < 5 && (Array.isArray(v) || isObj(v))) for (const x of Object.values(v)) valuesIn(x, depth + 1, out);
+  } else if (depth < 5 && (Array.isArray(v) || isObj(v))) {
+    for (const [key, x] of Object.entries(v)) {
+      if (depth === 0 && !Array.isArray(v) && ADDRESS_FIELDS.has(key) && typeof x === 'string' && plainAddress(x)) continue;
+      valuesIn(x, depth + 1, out);
+    }
+  }
   return out;
 }
 
@@ -240,10 +251,9 @@ function explanationOf(f: Found, meta: { executionId?: string; workflowId?: stri
     message: clean(f.message),
     ...(step !== undefined ? { step } : {}),
     ...(f.stepIntent !== undefined ? { stepIntent: clean(f.stepIntent) } : {}),
-    // What the step looked for and the request are the steps' own words, never an item's value: printed as they are.
-    ...(expected !== undefined ? { expected } : {}),
+    ...(expected !== undefined ? { expected: clean(expected) } : {}),
     ...(pageShows ? { pageShows: pageShows.map(clean) } : {}),
-    ...(said.request ? { request: said.request } : {}),
+    ...(said.request ? { request: clean(said.request) } : {}),
     fix: known ? decision.fix : clean(decision.fix),
     decidedBy: f.decidedBy ?? decision.decidedBy,
     docs,
