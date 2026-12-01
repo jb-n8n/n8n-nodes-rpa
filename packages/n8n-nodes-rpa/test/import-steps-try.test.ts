@@ -99,44 +99,25 @@ describe('Import Steps with Try Only', () => {
     expect(tries[4].policy.allowPrivateNetwork).toBe(false);
   });
 
-  it('Debug Trace as the person set it: passed to the try, and a trace comes back as binary trace, scrubbed of the Site Login', async () => {
-    const zip = (text: string) => Buffer.from(zipSync({ 'trace.trace': strToU8(text) }));
-    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile: zip(`typed ${SECRETS.password}`) }));
-    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), engine);
+  it("Debug Trace as the person set it: passed to the try, and the engine's trace comes back as binary trace, not scrubbed again", async () => {
+    // tryDraft scrubs its trace as a try's itself, with the run's masker (engine test/try-trace.test.ts): the node attaches
+    // it as it came, so a try's trace is scrubbed once as a try's, not three times.
+    const traceFile = Buffer.from(zipSync({ 'trace.trace': strToU8('scrubbed by the engine') }));
+    const { engine, tries } = tryEngine(() => ({ ...tried({ stopped: { code: 'drift_detected', message: 'gone' } }), traceFile }));
+    let scrubs = 0;
+    const counting = Object.assign(engine, { scrubTrace: (...args: Parameters<typeof real.scrubTrace>) => { scrubs++; return real.scrubTrace(...args); } });
+    const { out } = await run(params(DOC, { saveTrace: 'onFailure' }), counting);
     expect(tries[0].saveTrace).toBe('onFailure');
+    expect(scrubs).toBe(0);
     const item = out[0][0];
     expect(item.json).toMatchObject({ traceRef: 'trace', try: { stopped: { code: 'drift_detected' } } });
     expect(item.binary?.trace).toMatchObject({ fileName: 'orders-try-trace.zip', mimeType: 'application/zip' });
-    const kept = Buffer.from(item.binary?.trace?.data ?? '', 'base64');
-    expect(strFromU8(unzipSync(new Uint8Array(kept))['trace.trace'])).not.toContain(SECRETS.password);
+    expect(Buffer.from(item.binary?.trace?.data ?? '', 'base64').equals(traceFile)).toBe(true);
     // Never: none asked for, and none attached even when one comes back.
     const { out: none } = await run(params(DOC, { saveTrace: 'never' }), engine);
     expect(tries[1].saveTrace).toBe('never');
     expect(none[0][0].binary).toBeUndefined();
     expect(none[0][0].json).not.toHaveProperty('traceRef');
-  });
-
-  it("a try's trace on the item holds no downloaded file and no write's response, whatever the engine returned", async () => {
-    const snap = (method: string, path: string, headers: { name: string; value: string }[], sha1: string) => JSON.stringify({ type: 'resource-snapshot', snapshot: {
-      request: { url: `${SITE.url}${path}`, method, headers: [] }, response: { status: 200, headers, content: { mimeType: 'text/plain', _sha1: sha1 } } } });
-    const traceFile = Buffer.from(zipSync({
-      'trace.network': strToU8([
-        snap('GET', '/acme/orders', [{ name: 'Content-Type', value: 'text/html' }], 'page.html'),
-        snap('GET', '/acme/export', [{ name: 'Content-Disposition', value: 'attachment; filename="orders.csv"' }], 'orders.csv'),
-        snap('POST', '/acme/session', [{ name: 'Content-Type', value: 'text/html' }], 'signed-in.html'),
-      ].join('\n')),
-      'resources/page.html': strToU8('page-body'),
-      'resources/orders.csv': strToU8('downloaded-orders'),
-      'resources/signed-in.html': strToU8('sign-in-answer'),
-    }));
-    const { engine } = tryEngine(() => ({ ...tried(), traceFile }));
-    const { out } = await run(params(DOC, { saveTrace: 'always' }), engine);
-    const zip = unzipSync(new Uint8Array(Buffer.from(out[0][0].binary?.trace?.data ?? '', 'base64')));
-    const all = Object.values(zip).map((b) => strFromU8(b)).join('\n');
-    expect(all).toContain('orders.csv');
-    expect(all).toContain('page-body');
-    expect(all).not.toContain('downloaded-orders');
-    expect(all).not.toContain('sign-in-answer');
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {

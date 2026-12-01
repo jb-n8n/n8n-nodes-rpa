@@ -635,9 +635,9 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const r = ran.result;
   if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, r.fix, 'person');
   if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
-  // Options → Debug Trace: the engine's trace (scrubbed there as a try's), scrubbed again here as a try's (no download
-  // body, no write's response body), as binary `trace`.
-  const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy, asTry: true })?.trace : undefined;
+  // Options → Debug Trace: the engine's trace as binary `trace`. tryDraft scrubbed it with the run's masker and policy
+  // as a try's (no download body, no write's response body), and gives none it could not scrub: it is not scrubbed again.
+  const traced = p.common.saveTrace !== 'never' ? r.traceFile : undefined;
   const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
   return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
 }
@@ -682,11 +682,11 @@ function forApproval(
  * does not match random bytes) only drops bytes that carry a value as plain text, never a real PNG: a harmless last
  * check, not a scrub.
  */
-function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy; asTry?: boolean }): Captures | undefined {
+function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy }): Captures | undefined {
   let trace: Buffer | undefined;
   if (r.trace) {
     try {
-      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy, ...(o.asTry ? { asTry: true } : {}) });
+      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy });
     } catch {
       trace = undefined;
     }
