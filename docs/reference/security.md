@@ -27,9 +27,11 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 - It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
   168.63.129.16) as a literal address, as a name that resolves to one, and on every redirect hop, unless **Allow
   Private Network** is on. The checks run in n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+  With a remote browser, a name whose answer changes can still lead the browser to such an address: see
+  [Names a remote browser looks up](#names-a-remote-browser-looks-up).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
-- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every request goes
-  through the checks above.
+- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every HTTP request
+  goes through the checks above.
 - It masks every secret of the run (Site Login secrets, secret variables, the endpoint token, the signing key) in text
   outputs, errors, logs and traces, in its raw form and in the usual encodings. With a secret on the page, a
   `screenshot` or `pdf` step fails `policy_violation` (`the page shows a credential`).
@@ -42,6 +44,34 @@ A run can do only what this table says. A POST you list in **Requests That Only 
   values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms.
 - Limits: 10,000 rows, screenshots 16,384 px tall and 50 MB, downloads 50 MB by default and 200 MB at most, 250 MB of
   files per item, 100 input items, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit.
+
+### Names a remote browser looks up
+
+In Local Browser mode n8n looks up every listed name before the browser starts and hands the browser those addresses;
+any other name does not resolve in the browser. In Browser Server and CDP modes the browser looks names up itself, and
+n8n cannot hand it addresses: a Playwright server takes no browser arguments from its clients, and a CDP browser is
+already running. There the engine checks n8n's own answer before each request and the address the browser reports
+after each response. A name whose answer changes in between (DNS rebinding), or that the browser's DNS answers
+differently, can lead the browser to an address on its own network:
+- **Files and frames.** A request for a file or a frame from a page on a public address to a private address is
+  refused by Chromium itself before it is sent (its Local Network Access checks). This holds in the Chromium that
+  Playwright 1.63 installs, which the rpa-browser image runs. A CDP vendor's browser may run with these checks off.
+- **Navigations.** A main-frame navigation or a pop-up to a listed site whose name now answers with a private address
+  is not covered by those checks. The browser sends the GET to that address, on the listed site's port, and the run
+  ends `policy_violation` when the response shows the address. A page of the same site may be able to read that
+  response before the run ends.
+- **Private pages.** When the page itself comes from a private address (a site **Allow Private Network** admits),
+  Chromium does not check its requests to other private addresses; only the check after the response applies.
+- **No response.** A request that gets no response (a closed port, a timeout) is never seen with an address, and does
+  not end the run.
+
+Pointing a listed site's name at a private address takes control of that site's DNS or of the browser's resolver; a
+name that only the any-site file rule allows reaches the browser's network through files and frames, which the
+browser refuses. To close what remains, limit the browser's network: let it reach only the sites runs visit, and never
+cloud metadata (169.254.169.254, 168.63.129.16), n8n or other internal services. The Helm chart's network policy and
+the ECS module's security groups limit the browser to the address ranges you list, and the chart always cuts the
+metadata ranges out ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)). The compose stack has
+no such limit: add one yourself, as with a vendor's browser.
 
 ### Sites that post to read
 
@@ -409,8 +439,9 @@ the gated keys and the export folder. n8n cannot switch it off.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.
-- **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. No
-  connection is made to it.
+- **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. With
+  a remote browser a name whose answer changes can lead a navigation to an address on the browser's own network
+  ([Names a remote browser looks up](#names-a-remote-browser-looks-up)).
 - **Data Table write access** lets someone switch a bot back to an earlier approved version. They cannot create a new
   one. Limit who can edit Data Tables in the project.
 - **Secrets drawn inside images or canvas** are not detected. Closed shadow roots, canvas and images cannot be checked

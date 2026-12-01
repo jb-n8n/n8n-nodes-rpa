@@ -156,9 +156,10 @@ for a demo or a live view (over CDP or a Browser Server, a live view attached to
 ### Address checks run in n8n
 
 The private-network block resolves host names with n8n's own resolver and checks the server address the browser
-reports for each response. A remote browser behind an explicit proxy, or with its own DNS view, can reach another
-address than the one n8n resolved. Give the browser the same DNS view as n8n and no forward proxy, or let the browser's
-network reach only what runs may visit. Hosts you listed are resolved like any program on the n8n machine,
+reports for each response. A remote browser behind an explicit proxy, or with its own DNS view, or a name whose answer
+changes between the two lookups, can reach another address than the one n8n resolved
+([Security reference](security.md#names-a-remote-browser-looks-up)). Give the browser the same DNS view as n8n and no
+forward proxy, and let the browser's network reach only what runs may visit. Hosts you listed are resolved like any program on the n8n machine,
 `/etc/hosts` included. Hosts allowed only because any site may load files are resolved with c-ares straight from the
 DNS servers, so `/etc/hosts` is skipped and a VPN split-DNS name does not resolve: such names fail closed. List the
 host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to resolve it like a listed site.
