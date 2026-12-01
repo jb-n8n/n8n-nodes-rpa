@@ -126,12 +126,43 @@ export const GUIDE_USAGE = [
   '  --json                 print one JSON object: data.file names the file, data.text holds it.',
 ].join('\n');
 export const HELP_USAGE = ['Usage: npx n8n-nodes-rpa help [<command>] [--json]', '', 'Lists the commands, or prints the usage of one.'].join('\n');
+export const WORKFLOW_NEW_USAGE = [
+  'Usage: npx n8n-nodes-rpa workflow new --pattern <name> --bot <name> [--format code|json] [--out <file>] [--json]',
+  '',
+  "Writes a ready-to-fill workflow that runs an approved bot: Workflow SDK code for the n8n MCP's create_workflow_from_code",
+  "(the default), or JSON for n8n's Import from File. It runs only approved steps, signs nothing, and holds no secret: each",
+  'credential is a placeholder to bind by its id. What is left to fill is listed (data.fill with --json). Nothing is sent.',
+  '',
+  '  --pattern <name>       one of:',
+  '                           one-bot-schedule         one browser bot on a schedule, with a run log',
+  '                           many-logins-code-export  one browser bot for many logins in turn, with the One-Time Code',
+  '                                                    Workflow, optional exports and each file written to disk',
+  '                           desktop-bot              one Windows desktop bot on a schedule',
+  '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
+  "  --bot <name>           the name the bot's steps were imported under (letters, digits, spaces and _ . -).",
+  '  --format code|json     Workflow SDK code (the default) or workflow JSON.',
+  '  --out <file>           write it to this new file (never over one) instead of printing it.',
+  '  --json                 print one JSON object: data.code or data.workflow, and data.fill (see npx n8n-nodes-rpa help).',
+].join('\n');
+export const SITE_LOGIN_SHEET_USAGE = [
+  'Usage: npx n8n-nodes-rpa site-login sheet [--from <try-result.json>] [--json]',
+  '',
+  'Prints every field of an RPA Site Login, by the name n8n shows, with what to fill in, for the person who makes it in',
+  'n8n. Secrets are only named: the person types them. The file is only read: nothing is sent anywhere.',
+  '',
+  "  --from <file>          a try's answer from RPA: 7 Agent entry (its envelope, or the envelope's data): the lines the",
+  '                         try found the Site Login needs are added to Pages Where the Password May Be Typed, Sites the',
+  '                         Browser May Open and Forms It May Submit. Nothing else in the file is read.',
+  '  --json                 print one JSON object: data.fields, each with field, key, secret, value or add, and how.',
+].join('\n');
 
 /** The commands, in the order help lists them: the name, what it does in one line, and its usage text. */
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
   { name: 'steps check', summary: 'checks a step document offline: every problem with its step, and how far a try runs it.', help: STEPS_CHECK_USAGE },
   { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots.', help: GUIDE_USAGE },
+  { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
+  { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

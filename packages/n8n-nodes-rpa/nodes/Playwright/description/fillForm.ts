@@ -17,6 +17,8 @@ export const fillFormProperties: INodeProperties[] = [
     placeholder: 'Add Field',
     default: {},
     description: 'Text fields to fill in, in order (use Run Steps for selects and checkboxes). Each locator must match exactly one field.',
+    // The notices above reach people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
+    builderHint: { propertyHint: `${SUBMIT_SCOPE} ${PASSWORD_WARNING}` },
     displayOptions: { show: fillForm },
     options: [
       {

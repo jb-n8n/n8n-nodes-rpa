@@ -5,6 +5,9 @@
 import { parseArgs } from 'node:util';
 import { stepsCheck } from './check.mjs';
 import { guide } from './guide.mjs';
+// Also `workflow new` (patterns.mts) and `site-login sheet` (site-login-sheet.mts), offline as well.
+import { workflowNew } from './patterns.mjs';
+import { siteLoginSheet } from './site-login-sheet.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
 import { CLI_USAGE, COMMANDS, HELP_USAGE } from './options.mjs';
 
@@ -35,6 +38,8 @@ function help(argv: string[]): Outcome {
 const HELP_FLAGS = new Set(['help', '--help', '-h']);
 /** The words that start the other commands: a `setup` after one of them is that command's argument, not setup. */
 const COMMAND_WORDS = new Set(['steps', 'guide', ...HELP_FLAGS]);
+COMMAND_WORDS.add('workflow');
+COMMAND_WORDS.add('site-login');
 
 /**
  * Runs one command line (without node and the script) and returns its exit code. `commands.setup` is setup's own run
@@ -55,6 +60,8 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
   else if (HELP_FLAGS.has(first)) outcome = help(argv.slice(1));
   else if (first === 'steps') outcome = second === 'check' ? stepsCheck(argv.slice(2)) : usageError('steps', 'Unknown command: the steps command is steps check.');
   else if (first === 'guide') outcome = guide(argv.slice(1));
+  else if (first === 'workflow') outcome = second === 'new' ? workflowNew(argv.slice(2)) : usageError('workflow', 'Unknown command: the workflow command is workflow new.');
+  else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
   else outcome = usageError('unknown', 'Unknown command.');
   return respond(outcome.env, json, outcome.text);
 }
