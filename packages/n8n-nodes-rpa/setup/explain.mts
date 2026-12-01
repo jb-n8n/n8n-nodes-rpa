@@ -47,7 +47,10 @@ export interface Explanation {
   agentNote?: string;
   executionId?: string;
   workflowId?: string;
-  /** How many failures the RPA node gave in this execution (or run log rows of the same execution). */
+  /**
+   * How many failed items of the RPA node this input holds (or run log rows of the same execution): a read narrowed
+   * with truncateData may hold fewer than failed.
+   */
   failures: number;
 }
 
@@ -81,14 +84,19 @@ interface Found {
   failures: number;
 }
 
+/** Values that say where or when, not who: an address, a host name, a date. A message names them for a reason. */
+const PLACE_OR_TIME = /^(?:[a-z][a-z0-9+.-]*:\/\/\S+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:\/\S*)?|\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+Z?)?)$/i;
 /**
- * The string values in a value, at most a few levels down: the fields of the item that came in, to keep out of the output.
- * Shorter ones are left alone, so that a word such as a status does not hide the same word in a message.
+ * The values in a value, at most a few levels down: the fields of the item that came in, to keep out of the output.
+ * Strings of 6 characters or more, and numbers of 4 digits or more (a PIN); not an address, a host or a date. Shorter
+ * ones are left alone, so that a word such as a status does not hide the same word in a message.
  */
-function stringsIn(v: unknown, depth = 0, out: string[] = []): string[] {
+function valuesIn(v: unknown, depth = 0, out: string[] = []): string[] {
   if (typeof v === 'string') {
-    if (v.length >= 6) out.push(v);
-  } else if (depth < 5 && (Array.isArray(v) || isObj(v))) for (const x of Object.values(v)) stringsIn(x, depth + 1, out);
+    if (v.length >= 6 && !PLACE_OR_TIME.test(v)) out.push(v);
+  } else if (typeof v === 'number') {
+    if (Number.isFinite(v) && /\d{4}/.test(String(v))) out.push(String(v));
+  } else if (depth < 5 && (Array.isArray(v) || isObj(v))) for (const x of Object.values(v)) valuesIn(x, depth + 1, out);
   return out;
 }
 
@@ -114,17 +122,20 @@ function fromItem(node: string, json: Obj): Omit<Found, 'failures'> | undefined 
   const error = str(json.error);
   if (!isObj(d) || error === undefined) return undefined;
   const config = d.configError === true && d.code === null;
-  if (!config && !(isCode(d.code) && error.startsWith(`${d.code}: `))) return undefined;
+  // Import Steps' error item says configError: false beside its code; when several step lists failed, its message
+  // (NONE_ADOPTED) does not start with the code.
+  const imported = isCode(d.code) && d.configError === false;
+  if (!config && !imported && !(isCode(d.code) && error.startsWith(`${d.code}: `))) return undefined;
   const code = config ? 'config_error' : (d.code as ErrorCode);
   const rest = Object.fromEntries(Object.entries(json).filter(([k]) => !['error', 'message', 'details'].includes(k)));
   return {
     node,
     code,
-    message: str(json.message) ?? (config ? error : error.slice(`${code}: `.length)),
+    message: str(json.message) ?? (config || !error.startsWith(`${code}: `) ? error : error.slice(`${code}: `.length)),
     ...(str(d.guidance) !== undefined ? { guidance: str(d.guidance) } : {}),
     ...(decided(d.decidedBy) ? { decidedBy: decided(d.decidedBy) } : {}),
     ...stepFields(d),
-    hide: stringsIn(rest),
+    hide: valuesIn(rest),
   };
 }
 
@@ -229,9 +240,10 @@ function explanationOf(f: Found, meta: { executionId?: string; workflowId?: stri
     message: clean(f.message),
     ...(step !== undefined ? { step } : {}),
     ...(f.stepIntent !== undefined ? { stepIntent: clean(f.stepIntent) } : {}),
-    ...(expected !== undefined ? { expected: clean(expected) } : {}),
+    // What the step looked for and the request are the steps' own words, never an item's value: printed as they are.
+    ...(expected !== undefined ? { expected } : {}),
     ...(pageShows ? { pageShows: pageShows.map(clean) } : {}),
-    ...(said.request ? { request: clean(said.request) } : {}),
+    ...(said.request ? { request: said.request } : {}),
     fix: known ? decision.fix : clean(decision.fix),
     decidedBy: f.decidedBy ?? decision.decidedBy,
     docs,
@@ -252,7 +264,7 @@ function textOf(x: Explanation, headline: string): string {
   if (x.request) lines.push(`Blocked request: ${p(x.request)}`);
   lines.push(`Fix (${x.decidedBy === 'agent' ? 'yours' : 'ask the person'}): ${p(x.fix)}`);
   if (x.agentNote) lines.push(`Note: ${x.agentNote}`);
-  if (x.failures > 1) lines.push(`The node gave ${x.failures} failures in this execution; this is the first.`);
+  lines.push(`Failed items given: ${x.failures} (a narrowed read with truncateData may give fewer than failed); this is the first.`);
   lines.push(`Docs: ${x.docs}`);
   return lines.join('\n');
 }
@@ -267,6 +279,17 @@ const NO_DATA = (executionId: unknown, workflowId: unknown) => problem(
   'This holds the execution\'s status only, not its data (includeData was false).',
   `Read it again with the RPA node's data only, and give explain what it returns: ${narrowedCall(executionId, workflowId)}. Never read the whole execution of a bot with many logins: its items hold their passwords.`,
 );
+const NOT_FOUND = (said: string | undefined) => problem(
+  'NOT_FOUND',
+  `n8n did not give this execution${said ? `: ${printable(said).slice(0, 200)}` : ''}.`,
+  'Check the workflow and execution ids. The execution was not found, or the MCP may not reach this workflow (is MCP access off for it?). If the ids are right, ask the person whether the workflow is available in the MCP, and whether it saves failed executions (its Settings → Save failed production executions); or read the run log rows of playwright_runs with get_data_table_rows instead.',
+  'person',
+);
+const REDACTED = (reason: string, executionId: string | undefined) => problem(
+  'REDACTED',
+  `n8n hid this execution's data from the MCP (${printable(reason).slice(0, 80)}), so no RPA error can be read in it.`,
+  `Read the run log rows of playwright_runs with get_data_table_rows${executionId ? ` (filter executionId = ${JSON.stringify(printable(executionId))})` : ''}, and give explain those rows.`,
+);
 const NOT_SAVED = () => problem(
   'NOT_SAVED',
   'n8n has no data for this execution: it was not saved (or was deleted since), or its id is wrong.',
@@ -275,7 +298,30 @@ const NOT_SAVED = () => problem(
 );
 
 /** What the input holds: an execution's run data with its ids, run log rows, or why it cannot be explained. */
-function understand(input: unknown, unwrapped = false): { runData: Obj; resultError?: unknown; lastNode?: string; meta: { executionId?: string; workflowId?: string } } | { rows: unknown[] } | Outcome {
+interface RunData { runData: Obj; resultError?: unknown; lastNode?: string; meta: { executionId?: string; workflowId?: string }; redacted?: string }
+/**
+ * Why n8n hid the data, if it did (its execution redaction: redactionInfo, items emptied with redaction.redacted, errors
+ * kept as redactedError, fields replaced with a __redacted marker).
+ */
+function redactionOf(data: Obj, result: Obj): string | undefined {
+  if (isObj(data.redactionInfo) && data.redactionInfo.isRedacted === true) return str(data.redactionInfo.reason) ?? 'redacted';
+  if (result.redactedError !== undefined) return 'redacted';
+  for (const tasks of Object.values(result.runData as Obj)) {
+    for (const task of Array.isArray(tasks) ? tasks : []) {
+      if (!isObj(task)) continue;
+      if (task.redactedError !== undefined) return 'redacted';
+      const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
+      for (const item of outputs.flatMap((items) => (Array.isArray(items) ? items : []))) {
+        if (!isObj(item)) continue;
+        if (isObj(item.redaction) && item.redaction.redacted === true) return str(item.redaction.reason) ?? 'redacted';
+        if (isObj(item.json) && Object.values(item.json).some((v) => isObj(v) && v.__redacted === true)) return 'node_defined_field';
+      }
+    }
+  }
+  return undefined;
+}
+
+function understand(input: unknown, unwrapped = false): RunData | { rows: unknown[] } | Outcome {
   // The MCP tool's whole answer: its structuredContent, or the JSON in its text content.
   if (!unwrapped && isObj(input) && (isObj(input.structuredContent) || Array.isArray(input.content))) {
     if (isObj(input.structuredContent)) return understand(input.structuredContent, true);
@@ -290,15 +336,19 @@ function understand(input: unknown, unwrapped = false): { runData: Obj; resultEr
   if (!isObj(input)) return NOT_AN_EXECUTION();
   if (Array.isArray(input.rows)) return { rows: input.rows };
   const idOf = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : undefined);
-  const ofData = (data: unknown, meta: Obj) => {
+  const ofData = (data: unknown, meta: Obj): RunData | Outcome => {
     const result = isObj(data) ? data.resultData : undefined;
-    if (!isObj(result) || !isObj(result.runData)) return NOT_AN_EXECUTION();
+    if (!isObj(data) || !isObj(result) || !isObj(result.runData)) return NOT_AN_EXECUTION();
     const ids = { executionId: idOf(meta.id), workflowId: idOf(meta.workflowId) };
-    return { runData: result.runData, resultError: result.error, lastNode: str(result.lastNodeExecuted), meta: Object.fromEntries(Object.entries(ids).filter(([, v]) => v !== undefined)) };
+    const redacted = redactionOf(data, result);
+    return {
+      runData: result.runData, resultError: result.error, lastNode: str(result.lastNodeExecuted), meta: Object.fromEntries(Object.entries(ids).filter(([, v]) => v !== undefined)),
+      ...(redacted ? { redacted } : {}),
+    };
   };
   // get_workflow_execution: { execution, data } (data only with includeData; execution null when n8n has none).
   if ('execution' in input) {
-    if (input.execution === null) return NOT_SAVED();
+    if (input.execution === null) return NOT_FOUND(str(input.error));
     const meta = isObj(input.execution) ? input.execution : {};
     if (!('data' in input)) return NO_DATA(meta.id, meta.workflowId);
     if (input.data === null) return NOT_SAVED();
@@ -356,6 +406,7 @@ export async function explain(argv: string[]): Promise<Outcome> {
   const read = understand(input);
   if ('env' in read) return read;
   const found = 'rows' in read ? fromRows(read.rows) : fromRunData(read.runData, read.resultError, read.lastNode);
+  if (!found && 'redacted' in read && read.redacted) return REDACTED(read.redacted, read.meta.executionId);
   if (!found) {
     return problem(
       'NO_RPA_FAILURE',

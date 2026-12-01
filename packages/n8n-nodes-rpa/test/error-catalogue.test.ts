@@ -8,6 +8,8 @@ import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
   LOGIN_PAGE_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance,
 } from '../nodes/Playwright/errors.js';
+import { blockedActionAddress } from '../../engine/src/messages.js';
+import { ACTION_ADDRESS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { evaluate } from './template-harness.js';
 
@@ -53,6 +55,12 @@ describe('the error catalogue', () => {
     expect(catalogue.codes.flatMap((c) => c.causes)).toHaveLength(CAUSES.length);
   });
 
+  it('links the errors reference at this version\'s tag', () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+    expect(PACKAGE_VERSION).toBe(pkg.version);
+    expect(ERRORS_DOCS).toBe(`https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${pkg.version}/docs/reference/errors.md`);
+  });
+
   it('links each entry to a part of the errors reference that exists', () => {
     for (const entry of catalogue.codes) {
       for (const docs of [entry.docs, ...entry.causes.map((c) => c.docs)]) {
@@ -63,10 +71,24 @@ describe('the error catalogue', () => {
   });
 
   it('a person acts on what an agent may not change: credentials, reset keys, login pages, the runner, private network', () => {
-    for (const code of ['login_failed', 'account_locked', 'auth_blocked', 'locked_out', 'browser_unavailable', 'site_down', 'policy_violation', 'password_change_failed', 'runner_unavailable'] as const) {
+    for (const code of ['login_failed', 'account_locked', 'auth_blocked', 'locked_out', 'browser_unavailable', 'policy_violation', 'password_change_failed', 'runner_unavailable'] as const) {
       expect(DECIDED_BY[code], code).toBe('person');
     }
-    for (const code of ['drift_detected', 'not_found', 'incomplete', 'script_untrusted', 'busy'] as const) expect(DECIDED_BY[code], code).toBe('agent');
+    for (const code of ['drift_detected', 'not_found', 'incomplete', 'script_untrusted', 'busy', 'site_down'] as const) expect(DECIDED_BY[code], code).toBe('agent');
+    // The site's address: a wrong one in the steps is the agent's; a certificate the browser does not trust, the person's.
+    const unreachable = 'The site sandbox:8080 could not be found (browser: page.goto: net::ERR_NAME_NOT_RESOLVED at http://sandbox:8080/)';
+    const certificate = 'The site could not be reached (browser: page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://portal.example.com/)';
+    expect(guidanceFor('site_down', unreachable)).toBe(guidanceFor('site_down', certificate));
+    expect(decidedByFor('site_down', unreachable)).toBe('agent');
+    expect(decidedByFor('site_down', certificate)).toBe('person');
+    expect(decisionFor('site_down', certificate, guidanceFor('site_down', certificate)).decidedBy).toBe('person');
+    // A step that opens an address that looks like an action: the agent changes the step.
+    const action = blockedActionAddress('GET portal.example.com/account/logout');
+    expect(guidanceFor('policy_violation', action)).toBe(ACTION_ADDRESS_GUIDANCE);
+    expect(decidedByFor('policy_violation', action)).toBe('agent');
+    // Code mails and their matching settings: the person's (the mailbox setup is security-relevant).
+    expect(decidedByFor('auth_blocked', 'detected:mfa_code: Several code mails arrived for this sign-in')).toBe('person');
+    expect(decidedByFor('auth_blocked', 'detected:mfa_code: the one-time code workflow returned no item')).toBe('person');
     expect(decidedByFor('auth_blocked', 'detected:mfa_code: the site rejected the one-time code from the workflow twice')).toBe('person');
     expect(decidedByFor('policy_violation', 'signIn: https://portal.example.com/sso is not one of the Pages Where the Password May Be Typed')).toBe('person');
     expect(decidedByFor('policy_violation', 'Step 2 (Type into From): the field "From" did not take the value "x"')).toBe('agent');

@@ -130,7 +130,8 @@ export const DECIDED_BY: Record<ErrorCode, DecidedBy> = {
   login_failed: 'person',
   account_locked: 'person',
   auth_blocked: 'person',
-  site_down: 'person',
+  // Try once more later (a site that does not answer); ask the person when it still fails.
+  site_down: 'agent',
   browser_unavailable: 'person',
   drift_detected: 'agent',
   not_found: 'agent',
@@ -144,8 +145,14 @@ export const DECIDED_BY: Record<ErrorCode, DecidedBy> = {
   runner_unavailable: 'person',
 };
 
-/** The errors reference, where each code and each message is explained. */
-export const ERRORS_DOCS = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/errors.md';
+/** This package's version: the errors reference is linked at its tag (test/error-catalogue.test.ts pins it to package.json). */
+export const PACKAGE_VERSION = '0.2.0';
+/** The errors reference at this version's tag, where each code and each message is explained. */
+export const ERRORS_DOCS = `https://github.com/jb-n8n/n8n-nodes-rpa/blob/v${PACKAGE_VERSION}/docs/reference/errors.md`;
+/** policy_violation because a step opened an address that looks like an action (the engine's blockedActionAddress). */
+export const ACTION_ADDRESS_WORDS = 'Its address looks like an action (such as delete, send or sign out)';
+export const ACTION_ADDRESS_GUIDANCE =
+  'A step opens an address that looks like an action (sign out, delete and the like), which a run does not open. Change the step to click the control that does it instead, or remove the step.';
 /** The fix when the message itself says what to do (the guidance is empty: SAYS_WHAT_TO_DO). */
 export const MESSAGE_SAYS = 'The message says what to do: it names the credential or the desktop runner policy to change.';
 
@@ -176,8 +183,11 @@ export const CAUSES: readonly Cause[] = [
     code: 'policy_violation', when: 'a desktop step pressed a button or key the runner protects, without its mark as a write', is: says('needs write: true'),
     guidance: (m) => writeMarkGuidance(/\bStep (\d+)\b/.exec(m)?.[1]), decidedBy: 'person',
   },
+  { code: 'policy_violation', when: 'a step opened an address that looks like an action (sign out, delete)', is: says(ACTION_ADDRESS_WORDS), guidance: fixed(ACTION_ADDRESS_GUIDANCE), decidedBy: 'agent' },
   { code: 'policy_violation', when: "a secret may not be typed there, or the desktop runner may not start the app", is: (m) => SAYS_WHAT_TO_DO.some((w) => m.includes(w)), guidance: fixed(''), decidedBy: 'person' },
-  { code: 'site_down', when: 'the browser could not reach the address: a name not found, a refused connection, a certificate', is: (m) => /net::ERR_(NAME_NOT_RESOLVED|CONNECTION_REFUSED|CERT_|SSL_)/.test(m), guidance: fixed(SITE_ADDRESS_GUIDANCE), decidedBy: 'agent' },
+  // The same guidance for both; the browser's certificate trust is the person's, a wrong address in the steps the agent's.
+  { code: 'site_down', when: "the browser did not accept the site's certificate", is: (m) => /net::ERR_(CERT_|SSL_)/.test(m), guidance: fixed(SITE_ADDRESS_GUIDANCE), decidedBy: 'person' },
+  { code: 'site_down', when: 'the browser could not reach the address: a name not found, a refused connection', is: (m) => /net::ERR_(NAME_NOT_RESOLVED|CONNECTION_REFUSED)/.test(m), guidance: fixed(SITE_ADDRESS_GUIDANCE), decidedBy: 'agent' },
   { code: 'locked_out', when: "a run changed this Site Login's password earlier in this execution", is: says('was changed earlier in this execution'), guidance: fixed(PASSWORD_CHANGED_GUIDANCE), decidedBy: 'person' },
   { code: 'locked_out', when: 'a login failure before the upgrade from 0.1.0 stopped every account of the Site Login', is: says('before the upgrade stopped every account'), guidance: fixed(LOCKED_BEFORE_UPGRADE_GUIDANCE), decidedBy: 'person' },
   { code: 'incomplete', when: 'self-repair went in circles or used its actions or tokens', is: (m) => repairStopped('incomplete', m), guidance: fixed(REPAIR_STOPPED_GUIDANCE), decidedBy: 'agent', docs: 'a-repair-that-stops' },
@@ -219,7 +229,9 @@ export function decisionFor(code: ErrorCode, message: string, guidance?: string)
     return cause ? ofCause(cause) : ofCode;
   }
   if (guidance === GUIDANCE[code]) return ofCode;
-  const named = CAUSES.find((c) => c.code === code && c.guidance(message) === guidance);
+  // Two causes may give the same guidance (site_down's address): the one the message names decides.
+  const gives = (c: Cause) => c.code === code && c.guidance(message) === guidance;
+  const named = CAUSES.find((c) => gives(c) && c.is?.(message)) ?? CAUSES.find(gives);
   if (named) return ofCause(named);
   // A guidance this version does not know (another version of the node): its text, decided by the message.
   const cause = causeOf(code, message);

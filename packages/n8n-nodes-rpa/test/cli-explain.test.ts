@@ -175,12 +175,14 @@ describe('npx n8n-nodes-rpa explain', () => {
     for (const part of ['get_workflow_execution', '"workflowId": "wf-orders"', '"executionId": "812"', '"includeData": true', '"nodeNames": [', '"truncateData": 1']) expect(fix).toContain(part);
   });
 
-  it('an execution n8n did not keep: exit 2, turn on saving failed executions', async () => {
-    const missing = await explained({ execution: null, error: "Execution '9' not found for workflow 'wf-orders'" });
+  it('an execution n8n did not give or keep: exit 2, with n8n\'s words, MCP access and saving failed executions', async () => {
+    const missing = await explained({ execution: null, error: "Execution '9' not found for workflow 'wf-orders'\u001b[2J" });
     expect(missing.code).toBe(2);
-    expect(missing.env.error).toMatchObject({ code: 'NOT_SAVED', decidedBy: 'person' });
-    expect(missing.env.error.message).toMatch(/not saved/);
-    expect(missing.env.error.fix).toMatch(/sav(e|ing) failed (production )?executions/i);
+    expect(missing.env.error).toMatchObject({ code: 'NOT_FOUND', decidedBy: 'person' });
+    // n8n's own words, printable; and both reasons: not found or not reachable through the MCP, and saving.
+    expect(missing.env.error.message).toBe("n8n did not give this execution: Execution '9' not found for workflow 'wf-orders'[2J.");
+    expect(missing.env.error.fix).toMatch(/MCP may not reach this workflow/);
+    expect(missing.env.error.fix).toMatch(/saves failed executions/i);
     const noData = await explained({ execution: META, data: null });
     expect(noData.code).toBe(2);
     expect(noData.env.error.code).toBe('NOT_SAVED');
@@ -219,5 +221,43 @@ describe('npx n8n-nodes-rpa explain', () => {
     const r = await explain(file(mcp({ [RPA]: [task(1, [[], [item]])] })));
     expect(r.code).toBe(4);
     expect(r.out).not.toMatch(/\u001b/);
+  });
+  it('Import Steps\' error item when several step lists failed (its message does not start with the code)', async () => {
+    const message = 'None of the 2 step lists was adopted. orders: drift_detected: No element found for Visible Text "Go"';
+    const item = { json: { error: message, message, details: { code: 'drift_detected', configError: false, name: 'orders', guidance: GUIDANCE.drift_detected, decidedBy: 'agent', drafts: [] } } };
+    const r = await explained(mcp({ 'Import for approval': [task(1, [[], [item]])] }));
+    expect(r.code, r.out).toBe(4);
+    expect(r.env.data).toMatchObject({ node: 'Import for approval', code: 'drift_detected', message, fix: GUIDANCE.drift_detected, decidedBy: 'agent' });
+  });
+
+  it('an execution n8n redacted: exit 2, read the run log rows instead', async () => {
+    const emptied = { json: {}, redaction: { redacted: true, reason: 'workflow_redaction_policy', error: { type: 'NodeOperationError' } } };
+    const byInfo = mcp({ [RPA]: [task(1, [[], [emptied]])] });
+    (byInfo.data as Record<string, unknown>).redactionInfo = { isRedacted: true, reason: 'workflow_redaction_policy', canReveal: false };
+    const items = mcp({ [RPA]: [task(1, [[], [emptied]])] });
+    const thrown = mcp({ [RPA]: [{ startTime: 1, executionIndex: 1, executionStatus: 'error', source: [], redactedError: { type: 'NodeOperationError' } }] });
+    for (const execution of [byInfo, items, thrown]) {
+      const r = await explained(execution);
+      expect(r.code, r.out).toBe(2);
+      expect(r.env.error).toMatchObject({ code: 'REDACTED', decidedBy: 'agent' });
+      expect(r.env.error.fix).toMatch(/get_data_table_rows/);
+      expect(r.env.error.fix).toContain('"812"');
+    }
+  });
+
+  it('the [secret] backstop: a numeric PIN is hidden; addresses, hosts and dates stay; request and expected are never touched', async () => {
+    const input = { pin: 482913, host: 'portal.example.com', site: 'https://portal.example.com/orders', day: '2026-11-30', code: 'ORD-77812' };
+    const message = 'Confirm: a blocked request was attempted during the run: POST portal.example.com/orders/ORD-77812. Typed 482913 on 2026-11-30 at https://portal.example.com/orders.';
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('policy_violation', message, {}, input)]])] }));
+    expect(r.code).toBe(4);
+    expect(r.env.data.request).toBe('POST portal.example.com/orders/ORD-77812');
+    expect(r.env.data.message).toBe('Confirm: a blocked request was attempted during the run: POST portal.example.com/orders/[secret]. Typed [secret] on 2026-11-30 at https://portal.example.com/orders.');
+    const drift = errorItem('drift_detected', 'Sign in: x', { missingControls: [{ step: 2, intent: 'Sign in', lookedFor: 'Role and Name button "ORD-77812"', kind: 'buttons', offered: [], more: 0 }] }, input);
+    expect((await explained(mcp({ [RPA]: [task(1, [[], [drift]])] }))).env.data.expected).toBe('Role and Name button "ORD-77812"');
+  });
+
+  it('the text form says how many failed items it was given, and that a narrowed read may give fewer', async () => {
+    const r = await explain(file(mcp({ [RPA]: [task(1, [[], [drift, drift]])] })));
+    expect(r.out).toMatch(/Failed items given: 2 \(a narrowed read with truncateData may give fewer than failed\); this is the first\./);
   });
 });
