@@ -697,3 +697,42 @@ describe('repaired steps keep no value of the run that wrote them', () => {
     expect(JSON.stringify(r.script)).not.toContain('e95847cde42b72e397');
   });
 });
+
+describe('exploration never becomes a step', () => {
+  const box = (name: string, checked: boolean, at: string, state: string): AgentAction => ({
+    tool: 'click', ok: true, url: U(at), pageState: state,
+    step: { intent: `${checked ? 'Tick' : 'Untick'} ${name}`, check: { field: { role: 'checkbox', name, exact: true, within: { role: 'main' } }, checked } },
+  });
+  const nav = (name: string, at: string, state: string): AgentAction => ({ ...click(name, at), pageState: state });
+  const ticked = (): Script => {
+    const base = baselineScript(portal.url);
+    const tick: Step = { intent: 'Tick Open only', check: { field: { role: 'checkbox', name: 'Open only', exact: true } } };
+    return { ...base, steps: [...base.steps.slice(0, 4), tick, ...base.steps.slice(4)] };
+  };
+  const at = '/acme/service/field-actions';
+
+  it('what the agent did after the last read is dropped', () => {
+    const r = compileProposal(repair([click('Field Actions', '/acme/service'), extract(at), click('Service', at), click('Parts', '/acme/service')]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', READ.intent]);
+  });
+
+  it('a box set and set back on the same page, with a click away and back, is cut like any exploration loop', () => {
+    const r = compileProposal(repair([
+      box('Open only', false, '/acme/service', 'S1'), box('Open only', true, '/acme/service', 'S2'),
+      box('Closed', true, '/acme/service', 'S1'), nav('Field Actions', '/acme/service', 'S3'), nav('Service', at, 'S4'),
+      nav('Field Actions', '/acme/service', 'S1'), extract(at),
+    ]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', READ.intent]);
+  });
+
+  it('repeated settings of one box collapse to the last one', () => {
+    const r = compileProposal(repair([box('Closed', true, '/acme/service', 'A'), box('Closed', false, '/acme/service', 'B'), click('Field Actions', '/acme/service'), extract(at)]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Untick Closed', 'Open Field Actions', READ.intent]);
+  });
+
+  it('a box set against the approved steps is refused; set as they set it, it stays', () => {
+    const run = (checked: boolean) => compileProposal(repair([box('Open only', checked, '/acme/service', 'A'), click('Field Actions', '/acme/service'), extract(at)], { base: ticked(), resumeFrom: 4 }));
+    expect(() => run(false)).toThrow(/step "Untick Open only" would untick a box the approved step "Tick Open only" ticks; a repair may not change what the approved steps choose/);
+    expect(run(true).script.steps.slice(5).map((s) => s.intent)).toEqual(['Tick Open only', 'Open Field Actions', READ.intent]);
+  });
+});

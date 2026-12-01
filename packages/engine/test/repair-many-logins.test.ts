@@ -120,3 +120,65 @@ describe("a repair by one login works for every login", () => {
     }
   });
 });
+
+describe('a repair keeps to the approved steps: boxes it can see, no exploration in the steps', () => {
+  it('the agent sees which boxes are ticked, so it leaves them; nothing after the download becomes a step', async () => {
+    portal.setState({ exportButton: 'Download report' });
+    const model = fakeModel([
+      clickNamed('Download report'), clickNamed('Click here to download', 'download'),
+      // After the file: back to Exports and a look at a box. Exploration, not part of the result.
+      clickNamed('Exports'), clickNamed('New'), done('found', 'the stock file'),
+    ]);
+    const healed = await runTask(task(NORTH, stockSteps(portal), model));
+    expect(model.texts[0]).toMatch(/checkbox "New" checked=true/);
+    expect(model.texts[4]).toMatch(/checkbox "New" checked=false/);
+    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(json(healed).slice(0, 1500));
+    const steps = healed.proposal.steps.steps;
+    expect(steps.map((s) => s.intent).slice(7)).toEqual(['Click Download report', 'Download with Click here to download']);
+    expect(steps.slice(0, 7)).toEqual(stockSteps(portal).steps.slice(0, 7));
+  });
+
+  it('a box clicked to check it and clicked back, or unticked before an empty export, leaves no step', async () => {
+    portal.setState({ exportButton: 'Download report' });
+    const model = fakeModel([
+      clickNamed('Demo'), clickNamed('Demo'),
+      clickNamed('New'), clickNamed('Demo'), clickNamed('Used'), clickNamed('Download report'), clickNamed('Click here to download', 'download'),
+      clickNamed('Exports'), clickNamed('Download report'), clickNamed('Click here to download', 'download'), done('found', 'the stock file'),
+    ]);
+    const healed = await runTask(task(NORTH, stockSteps(portal), model));
+    expect(model.texts[1]).toMatch(/checkbox "Demo" checked=false/);
+    expect(model.texts[2]).toMatch(/checkbox "Demo" checked=true/);
+    expect(model.texts[7]).toContain('no data rows');
+    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(json(healed).slice(0, 1500));
+    expect(healed.proposal.steps.steps.map((s) => s.intent).slice(7)).toEqual(['Click Download report', 'Download with Click here to download']);
+    expect(rowsOf(healed)).toBe(STOCK_ROWS);
+  });
+
+  it('a repair that unticks a box the approved steps tick is refused, even with rows in the file', async () => {
+    portal.setState({ exportButton: 'Download report' });
+    const model = fakeModel([clickNamed('Used'), clickNamed('Download report'), clickNamed('Click here to download', 'download'), done('found', 'the stock file')]);
+    const r = await runTask(task(NORTH, stockSteps(portal), model));
+    expect(r.ok).toBe(false);
+    expect(r).not.toHaveProperty('proposal');
+    expect(r.ok ? '' : r.message).toContain('step "Untick Used" would untick a box the approved step "Tick Used" ticks');
+  });
+
+  it('an export moved into a closed menu: the agent sees the menu closed, opens it, and the steps work for every login', async () => {
+    portal.setState({ exportButton: 'Download report', exportsNav: 'menu' });
+    const model = fakeModel([
+      clickNamed('Reports'), clickNamed('Stock exports'), clickNamed('Download report'), clickNamed('Click here to download', 'download'),
+      done('found', 'the stock file'),
+    ]);
+    const healed = await runTask(task(SOUTH, stockSteps(portal), model));
+    expect(model.texts[0]).toMatch(/summary "Reports" expanded=false/);
+    expect(model.texts[1]).toMatch(/summary "Reports" expanded=true/);
+    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(json(healed).slice(0, 1500));
+    expect(json(healed.proposal.steps)).not.toContain(SOUTH.code);
+    const v2 = approve(healed);
+    for (const login of STOCK_LOGINS) {
+      const r = await runAs(login, v2);
+      if (!r.ok) throw new Error(json(r).slice(0, 800));
+      expect(rowsOf(r)).toBe(STOCK_ROWS);
+    }
+  });
+});

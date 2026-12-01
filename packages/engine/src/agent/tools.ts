@@ -85,7 +85,7 @@ function tool(name: string, description: string, properties: Record<string, unkn
 
 export const AGENT_TOOLS: ToolDef[] = [
   tool('look', 'Take a fresh look at the current page.'),
-  tool('click', 'Click a link, button or tab.', { ref: REF }, ['ref']),
+  tool('click', 'Click a link, button, tab, checkbox or menu. Clicking a checkbox changes it: checked=true becomes false.', { ref: REF }, ['ref']),
   tool('fill', 'Type short, non-secret text (a search term or a date) into a field. Never credentials.', { ref: REF, value: str('Text to type, at most 64 characters') }, ['ref', 'value']),
   tool('select', 'Choose an option in a drop-down.', { ref: REF, value: str('Option label or value') }, ['ref', 'value']),
   tool('sign_in', 'Sign in with the login form. The engine types the username and password itself. One page: username_ref, password_ref and submit_ref. Username and password on separate pages: first username_ref and next_ref (the button that leads to the password page), then password_ref and submit_ref.', {
@@ -148,10 +148,33 @@ const wrap = (s: string) => `<page_content>\n${neutralize(s)}\n</page_content>`;
 const label = (el: SnapshotElement) => neutralize(el.name || el.tag).slice(0, 80);
 const clipRef = (ref: string) => ref.slice(0, MAX_REF_ECHO);
 
+/**
+ * An element's toggle states as the model reads them, e.g. ` checked=true` or ` expanded=false`: a native checkbox's or
+ * radio's state is its `checked` unless ARIA says otherwise. Empty when it has none.
+ */
+function shownStates(states: string | undefined): string {
+  const pairs = new Map<string, string>();
+  for (const part of (states ?? '').split(' ')) {
+    const [k, v] = part.split('=');
+    if (!k || v === undefined) continue;
+    if (k === 'native') { if (!pairs.has('checked')) pairs.set('checked', v); continue; }
+    pairs.set(k, v);
+  }
+  return [...pairs].map(([k, v]) => ` ${k}=${neutralize(v).slice(0, 10)}`).join('');
+}
+
+/** Whether a checkbox or switch is ticked now, from its snapshot states; undefined when unknown or mixed. */
+function checkedNow(el: SnapshotElement): boolean | undefined {
+  const m = /(?:^|\s)checked=(true|false)(?:\s|$)/.exec(el.states ?? '') ?? /(?:^|\s)native=(true|false)(?:\s|$)/.exec(el.states ?? '');
+  return m ? m[1] === 'true' : undefined;
+}
+/** Controls a click toggles (a radio button only ever turns on: its click stays a click). */
+const TOGGLES = new Set(['checkbox', 'switch']);
+
 /** The snapshot as plain lines, without the wrapper. */
 function snapshotBody(s: Snapshot, maxText: number): string {
   const lines = s.elements.map((e) => {
-    let line = `[${e.ref}] ${e.role || e.tag} ${JSON.stringify(e.name)}`;
+    let line = `[${e.ref}] ${e.role || e.tag} ${JSON.stringify(e.name)}${shownStates(e.states)}`;
     if (e.visibleText) line += ` text=${JSON.stringify(e.visibleText.slice(0, 80))}`;
     if (e.type) line += ` type=${e.type}`;
     if (e.value) line += ` value=${JSON.stringify(e.value)}`;
@@ -393,6 +416,17 @@ export class AgentTools {
     if (el.overlay) return this.refuse('click', url, `${el.ref} is inside an overlay; use dismiss to close overlays`);
     const click = await this.clickLocator(el);
     if (!click) return this.refuseDestructive('click', url, el);
+    // A click on a box the page shows ticked or not is recorded as what it did: a check step that sets the box (replayed,
+    // it sets the state the agent saw it reach, whatever the box shows when the run gets there; a toggle would not).
+    const now = TOGGLES.has(el.role) ? checkedNow(el) : undefined;
+    if (now !== undefined) {
+      const checked = !now;
+      const intent = `${checked ? 'Tick' : 'Untick'} ${label(el)}`;
+      const step: Step = { intent, check: { field: click, checked } };
+      const r = await this.exec(step);
+      if (!r.ok) return this.refuse('click', url, `clicking ${el.ref} failed`, r.message, step);
+      return this.success({ tool: 'click', ok: true, url, step }, `clicked ${el.ref}: it is ${checked ? 'checked' : 'not checked'} now`);
+    }
     const step: Step = { intent: `${el.role === 'link' ? 'Open' : 'Click'} ${label(el)}`, click };
     const r = await this.exec(step);
     if (!r.ok) return this.refuse('click', url, `clicking ${el.ref} failed`, r.message, step);

@@ -400,8 +400,14 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or
-  credential-looking fields, and nothing on a login page), and the run's variable names and values that are not
-  secret. That data goes to the chat model's provider.
+  credential-looking fields, and nothing on a login page), whether a checkbox or radio button is ticked
+  (`checked=true`) and whether a menu or section is open (`expanded=false`), and the run's variable names and values
+  that are not secret. That data goes to the chat model's provider.
+- Only what leads to the data becomes a step. A click on a checkbox is recorded as a `check` step that
+  sets the state the click reached, and repeated settings of one box keep the last. Exploration is cut: clicks (box
+  clicks included) that end on the page exactly as it was before them, and everything after the last step that reads
+  the rows or downloads the file. A repair that sets a box against an approved `check` step is refused
+  (`step "…" would untick a box the approved step "…" ticks; a repair may not change what the approved steps choose`).
 
 **Desktop steps.** AI repair works on signed desktop steps too, with the same switches: a chat model on the Model
 input, **AI Repair** on and a **Goal**. When a step no longer finds its control (a button renamed, a command moved to

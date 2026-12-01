@@ -6,6 +6,7 @@ import { COMPILE_CHANGES_FILE_CHECK, COMPILE_EMITS_SUBMIT, COMPILE_TOUCHES_SUBMI
 import { createMasker } from '../secrets/mask.js';
 import { canonicalize } from '../sign.js';
 import { generalPath, generaliseSteps, runValuesOf } from './run-values.js';
+import { candidatesOf } from '../steps/locator.js';
 import { parseScript, ScriptShapeError } from '../steps/parse.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { Interrupt, Locator, PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
@@ -103,6 +104,17 @@ function undoBack(kept: AgentAction[], back: AgentAction, landing: string | 'one
   throw new CompileError([BACK_ERROR]);
 }
 
+/** A locator candidate without what only narrows where it looks: the control it names (role and name, label, text…). */
+const controlOf = (c: Locator): string => {
+  const { fallbacks: _f, within: _w, frame: _fr, exact: _e, ...rest } = c as Locator & { exact?: boolean };
+  return canonicalize(Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, typeof v === 'string' ? v.trim().toLowerCase() : v])));
+};
+/** Whether two locators name the same control: any candidate of one names what a candidate of the other names. */
+function sameControl(a: Locator, b: Locator): boolean {
+  const names = new Set(candidatesOf(a).map(controlOf));
+  return candidatesOf(b).some((c) => names.has(controlOf(c)));
+}
+
 /** Intents for login steps compile changed: the second applies when the base already used the first. */
 const SIGN_IN_WITH_CODE = ['Sign in with an authentication code', 'Sign in with an updated authentication code'] as const;
 const DETECT_AFTER_CODE = ['Check sign-in worked (after the code)', 'Check sign-in worked (after the updated code)'] as const;
@@ -122,19 +134,23 @@ function openIntent(trigger: Locator): string {
   return shown ? `Open ${shown}` : 'Open the download options';
 }
 
-/** A plain navigation click: the only kind of action an exploration loop may contain. */
+/** A plain navigation click. */
 const isNavClick = (a: AgentAction) => a.tool === 'click' && !!a.step && 'click' in a.step && !a.step.when;
+/** What an exploration loop may contain: plain navigation clicks, and clicks that set a box (agent click on a checkbox). */
+const isLoopAction = (a: AgentAction) => isNavClick(a) || (a.tool === 'click' && !!a.step && 'check' in a.step && !a.step.when);
 
 /**
- * Cuts exploration loops: a run of 2 or more plain navigation clicks that starts and ends on an identical page
- * state (same full URL, title, page text, snapshot elements and their ARIA states, as the agent saw them) and passes
- * through at least one different state is dropped, so the next action runs on the page it was recorded on. Only clicks are ever cut: a sign-in, code, dismiss, fill, select, expand, extract or next_page ends the
- * run, and an action without a recorded page state never matches. The longest loop from each position is cut.
+ * Cuts exploration loops: a run of 2 or more plain navigation clicks or box clicks (a box ticked and unticked again,
+ * or unticked, exported and back on the export page as it was) that starts and ends on an identical page state (same
+ * full URL, title, page text, snapshot elements and their toggle states, as the agent saw them) and passes through at
+ * least one different state is dropped, so the next action runs on the page it was recorded on. Only clicks are ever
+ * cut: a sign-in, code, dismiss, fill, select, expand, extract or next_page ends the run, and an action without a
+ * recorded page state never matches. The longest loop from each position is cut.
  */
 function pruneLoops(kept: AgentAction[]): void {
   for (let i = 0; i < kept.length; i++) {
     const state = kept[i].pageState;
-    if (!state || !isNavClick(kept[i])) continue;
+    if (!state || !isLoopAction(kept[i])) continue;
     let end = -1;
     let leftState = false;
     for (let j = i + 1; j < kept.length; j++) {
@@ -142,21 +158,22 @@ function pruneLoops(kept: AgentAction[]): void {
       // that seemed to change nothing may still have changed something the fingerprint cannot see.
       if (kept[j].pageState === state && j - i >= 2 && leftState) end = j;
       if (kept[j].pageState !== state) leftState = true;
-      if (!isNavClick(kept[j])) break;
+      if (!isLoopAction(kept[j])) break;
     }
     if (end > i) kept.splice(i, end - i);
   }
 }
 
 /**
- * In a run of consecutive fill/select steps from `from` on, an earlier fill (or select) of a field (same verb, same
+ * In a run of consecutive fill/select/check steps from `from` on, an earlier fill (or select, or check) of a field (same verb, same
  * canonical locator) is dropped only when every field filled between it and the field's next fill is filled again after
  * that next fill (nothing typed in between could have depended on the earlier value); otherwise both stay. Steps never
  * move. Any other step, or a fill or select gated with `when`, ends the run; steps before `from` (the base's) are never
  * touched. Mutates `steps`.
  */
 function collapseRepeatedFills(steps: Step[], from: number): void {
-  const key = (s: Step) => (s.when ? undefined : 'fill' in s ? `fill:${canonicalize(s.fill.field)}` : 'select' in s ? `select:${canonicalize(s.select.field)}` : undefined);
+  const key = (s: Step) => (s.when ? undefined
+    : 'fill' in s ? `fill:${canonicalize(s.fill.field)}` : 'select' in s ? `select:${canonicalize(s.select.field)}` : 'check' in s ? `check:${canonicalize(s.check.field)}` : undefined);
   const out: Step[] = steps.slice(0, from);
   let run: Step[] = [];
   const flush = () => {
@@ -385,6 +402,22 @@ function compile(input: CompileInput): CompileResult {
   }
   if (steps.length === suffixFrom) throw new CompileError(['the agent recorded no steps']);
   collapseRepeatedFills(steps, suffixFrom);
+  // 3a. What the agent did after the last step that reads the rows or downloads the file brings nothing to the result:
+  // it was looking around (back to a menu, a box clicked after the download) and is not replayed.
+  const lastRead = steps.findLastIndex((s, i) => i >= suffixFrom && ('extract' in s || 'paginate' in s || 'download' in s));
+  if (lastRead >= suffixFrom) steps.splice(lastRead + 1);
+  // A box the approved steps tick (or untick) keeps that state: a repair that sets it the other way changes what the
+  // steps fetch (an unticked filter exports less, or nothing), so it is refused, not proposed.
+  if (base) {
+    const problems = flattenSteps(steps.slice(suffixFrom)).flatMap((s) => {
+      if (!('check' in s)) return [];
+      const approved = flattenSteps(base.steps).find((b): b is S<'check'> => 'check' in b && sameControl(b.check.field, s.check.field));
+      const want = approved ? approved.check.checked ?? true : undefined;
+      return want === undefined || (s.check.checked ?? true) === want ? []
+        : [`step "${s.intent}" would ${want ? 'untick' : 'tick'} a box the approved step "${approved!.intent}" ${want ? 'ticks' : 'unticks'}; a repair may not change what the approved steps choose`];
+    });
+    if (problems.length) throw new CompileError(problems);
+  }
 
   // 3b. Values the agent typed that equal exactly one run variable are recorded as that variable. Raw vars, base steps untouched.
   if (input.vars) substituteVars(steps, input.vars, suffixFrom);
