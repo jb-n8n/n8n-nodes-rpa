@@ -6,7 +6,9 @@
 // has, whatever its status, as the import form gives it: template 3 refuses a version another row holds), the versions
 // that wait for the approver, the approver, and why the steps are not sent ('' when they are): no name, no step
 // document, an approval of this bot still waits, or approval by email is not set up (Send for approval has no
-// workflow; one turned off by hand is caught in Approval sent).
+// workflow; one turned off by hand is caught in Approval sent). With the RPA Site Login this workflow imports with, when
+// Set by setup names it (the setup command writes the entry's, workflow copy-entry a copy's): Same Site Login as
+// approval? compares it with the one RPA: 3 Approve steps signs for before Import for approval signs in.
 
 ={{
   (
@@ -24,7 +26,10 @@
           ? 'APPROVAL_OPEN'
           : f.emailApproval !== true || wf === ''
           ? 'NEEDS_FORM'
-          : ''
+          : '',
+        ...(String(f.importSiteLoginId ?? '') !== ''
+          ? { siteLogin: { id: String(f.importSiteLoginId), name: String(f.importSiteLogin ?? '') } }
+          : {})
       })
     )(WAITING_VERSIONS(rows))
   )(

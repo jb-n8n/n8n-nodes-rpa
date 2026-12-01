@@ -105,7 +105,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(checked.errors, JSON.stringify(checked.errors)).toEqual([]);
   });
 
-  it('changes only the name, the trigger\'s path and webhook id, the Site Login on the three nodes, and fills the signing slots the entry left empty', async () => {
+  it('changes only the name, the trigger\'s path and webhook id, the Site Login on the three nodes and in Set by setup, and fills the signing slots the entry left empty', async () => {
     const source = entry();
     const r = await copied({ workflow: source });
     const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] };
@@ -123,6 +123,12 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
         expect(newPath).not.toBe(path);
         expect(now.webhookId).toMatch(/^[0-9a-f-]{36}$/);
         expect(now.webhookId).not.toBe(was.webhookId);
+      } else if (was.name === ENTRY_NODE.facts) {
+        // The Site Login the copy imports with, so approve answers needsForm before Import for approval signs in.
+        const own = { importSiteLoginId: OTHER.id, importSiteLogin: OTHER.name } as Record<string, string>;
+        const want = structuredClone(was.parameters);
+        for (const a of want.assignments.assignments) if (a.name in own) a.value = own[a.name];
+        expect(sortedKeys(now.parameters)).toEqual(sortedKeys(want));
       } else {
         expect(sortedKeys(now.parameters), was.name).toEqual(sortedKeys(was.parameters));
       }
@@ -138,9 +144,23 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     const r = await copied({ workflow: entry() });
     const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[]; connections: Connections };
     const node = (name: string) => copy.nodes.find((x) => x.name === name) as Node;
-    // Set by setup is the entry's: approval by email on, signing for the first site's Site Login.
+    // Set by setup is the entry's: approval by email on, signing for the first site's Site Login; and it names the
+    // copy's own Site Login.
     const facts = Object.fromEntries((node(ENTRY_NODE.facts).parameters.assignments.assignments as { name: string; value: unknown }[]).map((a) => [a.name, a.value]));
-    expect(facts).toMatchObject({ emailApproval: true, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name });
+    expect(facts).toMatchObject({ emailApproval: true, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name, importSiteLoginId: OTHER.id, importSiteLogin: OTHER.name });
+    // So the answer comes before Import for approval: Send? → Same Site Login as approval? → Other Site Login.
+    const request = { action: 'approve', name: 'portal-b', document: { name: 'portal-b', steps: [] }, startUrl: '' };
+    const ran: Record<string, Record<string, unknown>[]> = { Request: [request], 'Rows of the bot': [], [ENTRY_NODE.facts]: [facts] };
+    const $ = (name: string) => ({ first: () => ({ json: ran[name]?.[0] ?? {} }), all: () => (ran[name] ?? []).map((json) => ({ json })), params: node(name).parameters });
+    const $now = { toMillis: () => Date.parse('2026-12-01T12:00:00.000Z') };
+    const approval = evaluate(String(node('Approval facts').parameters.jsonOutput), { $json: {}, $, $now }) as Record<string, unknown>;
+    expect(approval).toMatchObject({ reason: '', version: 1, siteLogin: OTHER });
+    expect(copy.connections['Send?'].main[0]?.[0]?.node).toBe('Same Site Login as approval?');
+    const before = String(node('Same Site Login as approval?').parameters.conditions.conditions[0].leftValue);
+    expect(evaluate(before, { $json: approval, $ })).toBe(false);
+    expect(copy.connections['Same Site Login as approval?'].main[1]?.[0]?.node).toBe('Other Site Login');
+    expect(copy.connections['Same Site Login as approval?'].main[0]?.[0]?.node).toBe(ENTRY_NODE.importNode);
+    // After the import, the backstop for a copy whose Set by setup names no Site Login (or a stale one).
     // Import Steps names its own Site Login on each Repaired Steps item (importSteps.ts): the copy's is the other site's.
     expect(node(ENTRY_NODE.importNode).credentials?.[CREDENTIALS.siteLogin]).toEqual(OTHER);
     const item = { name: 'portal-b', version: 1, siteLogin: OTHER };
@@ -150,6 +170,25 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(copy.connections['Signs for this Site Login?'].main[1]?.[0]?.node).toBe('Other Site Login');
     // The entry's own steps still go to RPA: 3 Approve steps.
     expect(evaluate(same, { ...scope, $json: { ...item, siteLogin: SITE } })).toBe(true);
+    const entryFacts = Object.fromEntries((entry().nodes.find((x) => x.name === ENTRY_NODE.facts)!.parameters.assignments.assignments as { name: string; value: unknown }[]).map((a) => [a.name, a.value]));
+    expect(entryFacts).toMatchObject({ importSiteLoginId: SITE.id, importSiteLogin: SITE.name });
+    expect(evaluate(before, { $json: { ...approval, siteLogin: SITE }, $: (name: string) => ({ first: () => ({ json: name === ENTRY_NODE.facts ? entryFacts : {} }) }) })).toBe(true);
+  });
+
+  it('an entry made before Set by setup named its Site Login gets the copy\'s added there, as the template has it', async () => {
+    const source = entry();
+    const setBy = source.nodes.find((x) => x.name === ENTRY_NODE.facts)!;
+    setBy.parameters.assignments.assignments = setBy.parameters.assignments.assignments.filter((a: { name: string }) => !a.name.startsWith('import'));
+    const r = await copied({ workflow: source });
+    expect(r.code, out + err).toBe(EXIT.ok);
+    const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] };
+    const assigned = copy.nodes.find((x) => x.name === ENTRY_NODE.facts)!.parameters.assignments.assignments as { id: string; name: string; value: unknown; type: string }[];
+    const template = TEMPLATE.nodes.find((x) => x.name === ENTRY_NODE.facts)!.parameters.assignments.assignments as { id: string; name: string }[];
+    expect(assigned.filter((a) => a.name.startsWith('import'))).toEqual([
+      { ...template.find((a) => a.name === 'importSiteLoginId'), value: OTHER.id },
+      { ...template.find((a) => a.name === 'importSiteLogin'), value: OTHER.name },
+    ]);
+    expect(r.env.data.changed.join(' ')).toMatch(/Set by setup/);
   });
 
   it('binds every credential slot n8n shows on its RPA nodes, so create_workflow_from_code fills none; data.credentials says each node\'s', async () => {

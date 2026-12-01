@@ -3,7 +3,9 @@
 // a copy on another RPA Site Login, for create_workflow_from_code. Offline: the file is only read.
 //
 // The copy differs from the entry only in its name, the address of Agent request (a new random path and webhook id) and
-// the Site Login, bound by id, on Try steps, Import for approval and Check the active version. Every other node,
+// the Site Login, bound by id, on Try steps, Import for approval and Check the active version, and named in Set by setup
+// (importSiteLoginId and importSiteLogin, added as the template has them when the entry predates them), so the copy's
+// approve answers needsForm before Import for approval signs in when RPA: 3 Approve steps signs for another one. Every other node,
 // parameter, setting and credential is the entry's, and every credential slot n8n shows on an RPA node is bound by id:
 // create_workflow_from_code fills an empty one with the project's first credential of its type (n8n 2.45 gave Try steps
 // and Import for approval the project's RPA Step Signing), so the copy fills it with the entry's own credential of that
@@ -13,7 +15,7 @@
 // how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
 import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_OPERATIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
-import { ENTRY_NODE } from './entry.mjs';
+import { ENTRY_NODE, loadEntryTemplate } from './entry.mjs';
 import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_COPY_ENTRY_USAGE } from './options.mjs';
@@ -99,6 +101,29 @@ function shownSlots(x: WorkflowNode): string[] {
   return slots.filter((t) => !hidden.includes(t));
 }
 
+/** The Site Login a workflow imports with, as Set by setup names it: each name's assignment, from the template. */
+const IMPORT_FACTS = ['importSiteLoginId', 'importSiteLogin'] as const;
+
+/**
+ * Set by setup's parameters naming `siteLogin` as the one the copy imports with: the entry's assignments of it set, or
+ * the template's added (an entry the setup command made before Set by setup named it). Unchanged when they are not a
+ * list of assignments.
+ */
+function factsNaming(parameters: Obj | undefined, siteLogin: Ref): Obj | undefined {
+  const list = isObj(parameters) && isObj(parameters.assignments) ? parameters.assignments.assignments : undefined;
+  if (!Array.isArray(list)) return parameters;
+  const value = { importSiteLoginId: siteLogin.id, importSiteLogin: siteLogin.name };
+  const template = (loadEntryTemplate().nodes as WorkflowNode[]).find((x) => x.name === ENTRY_NODE.facts)?.parameters?.assignments;
+  const shipped = isObj(template) && Array.isArray(template.assignments) ? template.assignments.filter(isObj) : [];
+  const assignments = list.map((a) => (isObj(a) && (IMPORT_FACTS as readonly unknown[]).includes(a.name) ? { ...a, value: value[a.name as keyof typeof value] } : a));
+  for (const name of IMPORT_FACTS) {
+    if (assignments.some((a) => isObj(a) && a.name === name)) continue;
+    const t = shipped.find((a) => a.name === name);
+    if (t) assignments.push({ ...t, value: value[name] });
+  }
+  return { ...parameters, assignments: { ...(parameters!.assignments as Obj), assignments } };
+}
+
 /**
  * The copy as workflow JSON: the entry with its new name, address and Site Login, and every slot n8n shows on an RPA node
  * bound: an empty one takes the entry's own credential of its type (Check the active version's first, so the signing key
@@ -113,6 +138,7 @@ function copyOf(w: Workflow, name: string, siteLogin: Ref): { copy: Workflow; fi
       node.webhookId = randomUUID();
     }
     if ((SITE_NODES as readonly string[]).includes(node.name)) node.credentials = { ...node.credentials, [CREDENTIALS.siteLogin]: { ...siteLogin } };
+    if (node.name === ENTRY_NODE.facts) node.parameters = factsNaming(node.parameters, siteLogin);
     return node as WorkflowNode;
   });
   const own = new Map<string, Ref>([[CREDENTIALS.siteLogin, siteLogin]]);
@@ -264,6 +290,7 @@ export async function workflowCopyEntry(argv: string[]): Promise<Outcome> {
     name, siteLogin: { id, name: siteName }, nodes: nodeNames.length, nodeNames, credentials, filled, open,
     changed: [
       `the name`, `the path and webhook id of ${TRIGGER}`, `the RPA Site Login on ${SITE_NODES.join(', ')}`,
+      `the RPA Site Login ${ENTRY_NODE.facts} names as the one the copy imports with`,
       ...slotsSaid(filled),
     ],
     next: [

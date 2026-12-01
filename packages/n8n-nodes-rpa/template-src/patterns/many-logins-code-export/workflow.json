@@ -11,7 +11,7 @@
         -420
       ],
       "parameters": {
-        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.\n- **Run steps → Options → One-Time Code Workflow**: RPA: 6 One-time code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
+        "content": "### Fill in\n- **On a schedule**: the time the bot runs.\n- **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.\n- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.\n- **Run steps → Options → One-Time Code Workflow**: RPA: 6 One-time code, picked from the list.\n- **Run steps → Options → Variables**: one per optional export, true or false from the login's row.\n- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.\nExecutions are not saved: the passwords are in their items. Read failures from playwright_runs.",
         "color": 4,
         "width": 520,
         "height": 340
@@ -493,7 +493,179 @@
         "dataPropertyName": "={{ $json.files.binaryProperty }}",
         "options": {}
       },
-      "notes": "Writes each file to n8n's file folder (/home/node/.n8n-files in n8n's Docker image)."
+      "notes": "Writes each file to n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder in it that is there: it makes none. error: a file it could not write, logged to the run log.",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d7a698ba-18ae-4d11-948f-f49528a509c7",
+      "name": "Log failed export",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1792,
+        192
+      ],
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $('Get active steps').first().json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: \"Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.\", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $('Get active steps').first().json.version ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}",
+        "options": {}
+      },
+      "notes": "The row Write failed export row writes to playwright_runs for each file Write the export could not write."
+    },
+    {
+      "id": "aed42cac-a5c7-4494-9d3e-89a15beeaa90",
+      "name": "Write failed export row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        192
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_runs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": null,
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "code",
+              "displayName": "code",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "guidance",
+              "displayName": "guidance",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "file",
+              "displayName": "file",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "account",
+              "displayName": "account",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane",
+              "displayName": "lane",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "hash",
+              "displayName": "hash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confirmed",
+              "displayName": "confirmed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rowCount",
+              "displayName": "rowCount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "durationMs",
+              "displayName": "durationMs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "llmTokens",
+              "displayName": "llmTokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "executionId",
+              "displayName": "executionId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "The run goes on, to the logins that failed: their branch logs them and ends the run as failed.",
+      "onError": "continueRegularOutput"
     },
     {
       "id": "3f8cbc84-3043-4036-b77b-86577aee3487",
@@ -788,6 +960,29 @@
         [
           {
             "node": "Write the export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write the export": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Log failed export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log failed export": {
+      "main": [
+        [
+          {
+            "node": "Write failed export row",
             "type": "main",
             "index": 0
           }

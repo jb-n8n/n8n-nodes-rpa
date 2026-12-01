@@ -85,6 +85,18 @@
               "name": "approvalSiteLogin",
               "value": "",
               "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000053",
+              "name": "importSiteLoginId",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000054",
+              "name": "importSiteLogin",
+              "value": "",
+              "type": "string"
             }
           ]
         },
@@ -98,7 +110,7 @@
         440,
         0
       ],
-      "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: 3 Approve steps, published, with a mail account and an approver), its approver, whether Notify approvers of the import form mails the approvers, and the RPA Site Login the Sign steps of RPA: 3 Approve steps signs for (id and name; empty for none). doctor and approve read it."
+      "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: 3 Approve steps, published, with a mail account and an approver), its approver, whether Notify approvers of the import form mails the approvers, the RPA Site Login the Sign steps of RPA: 3 Approve steps signs for (id and name; empty for none), and the RPA Site Login on Import for approval (id and name; empty for none; npx n8n-nodes-rpa workflow copy-entry writes a copy's). doctor and approve read it."
     },
     {
       "parameters": {
@@ -466,7 +478,7 @@
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((r, rows, f, wf) => ((waiting) => ({ name: r.name, version: Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))) + 1, waiting, approver: String(f.approver ?? ''), reason: r.name === '' ? 'NO_NAME' : r.document === undefined || r.document === null ? 'NO_DOCUMENT' : waiting.length ? 'APPROVAL_OPEN' : f.emailApproval !== true || wf === '' ? 'NEEDS_FORM' : '' }))(rows.filter((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis())).map((x) => Number(x.version))))($('Request').first().json, $('Rows of the bot').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name), $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? '')) }}",
+        "jsonOutput": "={{ ((r, rows, f, wf) => ((waiting) => ({ name: r.name, version: Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))) + 1, waiting, approver: String(f.approver ?? ''), reason: r.name === '' ? 'NO_NAME' : r.document === undefined || r.document === null ? 'NO_DOCUMENT' : waiting.length ? 'APPROVAL_OPEN' : f.emailApproval !== true || wf === '' ? 'NEEDS_FORM' : '', ...(String(f.importSiteLoginId ?? '') !== '' ? { siteLogin: { id: String(f.importSiteLoginId), name: String(f.importSiteLogin ?? '') } } : {}) }))(rows.filter((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis())).map((x) => Number(x.version))))($('Request').first().json, $('Rows of the bot').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name), $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? '')) }}",
         "options": {}
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000023",
@@ -531,6 +543,41 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000056",
+              "leftValue": "={{ ((id) => id === '' || id === String($('Set by setup').first().json.approvalSiteLoginId ?? ''))(String($json.siteLogin?.id ?? '')) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000055",
+      "name": "Same Site Login as approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        -260
+      ],
+      "notes": "Before Import for approval, so the answer costs no sign-in and no replay: RPA: 3 Approve steps signs for one RPA Site Login, and Set by setup names the one this workflow imports with (the setup command writes the entry's, npx n8n-nodes-rpa workflow copy-entry a copy's). Another one answers needsForm (Other Site Login) and nothing is imported or sent. Not named: on to the import, where Signs for this Site Login? checks the one it used."
+    },
+    {
+      "parameters": {
         "operation": "importSteps",
         "source": "steps",
         "inputFrom": "text",
@@ -551,7 +598,7 @@
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
       "position": [
-        1780,
+        2000,
         -260
       ],
       "onError": "continueErrorOutput",
@@ -587,7 +634,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        2000,
+        2220,
         -440
       ]
     },
@@ -602,7 +649,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2220,
+        2440,
         -440
       ]
     },
@@ -636,7 +683,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        2000,
+        2220,
         -260
       ],
       "notes": "RPA: 3 Approve steps refuses steps whose test run stopped at a request they send, or blocked one: only the import form lets the approver allow it."
@@ -652,7 +699,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2220,
+        2440,
         -320
       ]
     },
@@ -686,10 +733,10 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        2220,
+        2440,
         -160
       ],
-      "notes": "RPA: 3 Approve steps signs for one RPA Site Login (Set by setup). Steps imported with another one (a copy of this workflow for another site) would fail script_untrusted once approved there: they are not sent, and the person approves them on that Site Login's import form."
+      "notes": "RPA: 3 Approve steps signs for one RPA Site Login (Set by setup). Steps imported with another one (a copy of this workflow for another site) would fail script_untrusted once approved there: they are not sent, and the person approves them on that Site Login's import form. Same Site Login as approval? answers so before the import when Set by setup names this workflow's Site Login; this is the check on the one the import used."
     },
     {
       "parameters": {
@@ -710,7 +757,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        2440,
+        2660,
         -200
       ],
       "disabled": true,
@@ -727,7 +774,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2660,
+        2880,
         -200
       ],
       "executeOnce": true
@@ -735,7 +782,7 @@
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((x, f, name, e) => ((signsFor, importedWith) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + ': a bot it approved would fail script_untrusted.', fix: x.siteLogin?.id ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login \"<its name>\" once, then upload the step document there.' : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: 5 Import a bot).', decidedBy: 'person', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.' } } }))(String(f.approvalSiteLoginId ?? '') !== '' ? 'the Site Login \"' + e(f.approvalSiteLogin) + '\"' : 'no RPA Site Login', x.siteLogin?.id ? '\"' + e(x.siteLogin.name) + '\"' : 'no RPA Site Login'))($json, $('Set by setup').first().json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))) }}",
+        "jsonOutput": "={{ ((x, f, name, e) => ((signsFor, importedWith) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'RPA: 3 Approve steps signs for ' + signsFor + ', and this workflow imports steps with ' + importedWith + ': a bot it approved would fail script_untrusted.', fix: x.siteLogin?.id ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login \"<its name>\" once, then upload the step document there.' : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: 5 Import a bot).', decidedBy: 'person', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: RPA: 3 Approve steps signs for ' + signsFor + ', and this workflow imports steps with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.' } } }))(String(f.approvalSiteLoginId ?? '') !== '' ? 'the Site Login \"' + e(f.approvalSiteLogin) + '\"' : 'no RPA Site Login', x.siteLogin?.id ? '\"' + e(x.siteLogin.name) + '\"' : 'no RPA Site Login'))($json, $('Set by setup').first().json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))) }}",
         "options": {}
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000052",
@@ -743,7 +790,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2440,
+        2660,
         -40
       ]
     },
@@ -758,7 +805,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2000,
+        2220,
         -100
       ]
     },
@@ -951,7 +998,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2920,
+        3140,
         0
       ],
       "executeOnce": true,
@@ -1152,7 +1199,7 @@
       "main": [
         [
           {
-            "node": "Import for approval",
+            "node": "Same Site Login as approval?",
             "type": "main",
             "index": 0
           }
@@ -1160,6 +1207,24 @@
         [
           {
             "node": "Not sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Same Site Login as approval?": {
+      "main": [
+        [
+          {
+            "node": "Import for approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Other Site Login",
             "type": "main",
             "index": 0
           }

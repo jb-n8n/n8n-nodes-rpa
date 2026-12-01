@@ -150,7 +150,26 @@ const writeTheExport = node({
       dataPropertyName: expr('{{ $json.files.binaryProperty }}'),
       options: {},
     },
-    notes: "Writes each file to n8n's file folder (/home/node/.n8n-files in n8n's Docker image).",
+    // A file it cannot write (a folder that is not there: it makes none) goes to its error output, and the other files
+    // and the failed logins' branch still run.
+    onError: 'continueErrorOutput',
+    notes: "Writes each file to n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder in it that is there: it makes none. error: a file it could not write, logged to the run log.",
+  },
+});
+
+// A file Write the export could not write, as a run log row (code config_error, as `explain` reads it): n8n gives the
+// input item (the login and its file) with the error. The run goes on: the failed logins' branch comes after and ends it.
+const logFailedExport = node({
+  type: 'n8n-nodes-base.set',
+  version: 3.4,
+  config: {
+    name: 'Log failed export',
+    parameters: {
+      mode: 'raw',
+      jsonOutput: expr(`{{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ name: $('Get active steps').first().json.name ?? '', code: 'config_error', message: ('Write the export did not write ' + ($json.files?.fileName || 'the file') + ' of ' + ($json.account || 'the login') + ': ' + (typeof $json.error === 'string' ? $json.error : String($json.error?.message ?? $json.message ?? 'n8n gave no reason'))).slice(0, 1000), guidance: "Check Write the export's File Path and Name: n8n's file folder (/home/node/.n8n-files in n8n's Docker image), or a folder that is there in it, where n8n may write. It makes no folder.", file: $json.files?.fileName ?? '', account: $json.account ?? '', lane: null, version: $('Get active steps').first().json.version ?? null, hash: $('Get active steps').first().json.hash ?? '', confirmed: null, rowCount: null, durationMs: null, llmTokens: null, executionId: $execution.id }, ((c) => (c.length ? c : ['name','lane','version','hash','confirmed','rowCount','durationMs','llmTokens','code','executionId']))([].concat($('Create run log table').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`),
+      options: {},
+    },
+    notes: 'The row Write failed export row writes to playwright_runs for each file Write the export could not write.',
   },
 });
 
@@ -203,13 +222,24 @@ const stopAndError = node({
 });
 // [end shared: run log]
 
+const writeFailedExportRow = node({
+  type: 'n8n-nodes-base.dataTable',
+  version: 1.1,
+  config: {
+    name: 'Write failed export row',
+    parameters: { resource: 'row', operation: 'insert', dataTableId: { __rl: true, mode: 'name', value: 'playwright_runs' }, columns: { mappingMode: 'autoMapInputData', value: null, matchingColumns: [], schema: RUN_LOG_SCHEMA }, options: {} },
+    onError: 'continueRegularOutput',
+    notes: 'The run goes on, to the logins that failed: their branch logs them and ends the run as failed.',
+  },
+});
+
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
 - **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.
 - **Run steps → Options → One-Time Code Workflow**: RPA: 6 One-time code, picked from the list.
 - **Run steps → Options → Variables**: one per optional export, true or false from the login's row.
-- **Write the export**: where the files go.
+- **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.
 Executions are not saved: the passwords are in their items. Read failures from playwright_runs.`, [], { name: 'Fill in', color: 4, width: 520, height: 340, position: [0, -420] });
 
 // No execution data is kept: the passwords are in the items (docs/guides/many-accounts.md, What it means for secrets).
@@ -229,4 +259,5 @@ export default workflow('rpa-pattern-many-logins-code-export', `RPA bot: ${BOT}`
   .add(onASchedule)
   .to(createStepsTable)
   .add(runSteps.output(0).to([logRun.to(writeRunRow), oneItemPerFile.to(writeTheExport)]))
+  .add(writeTheExport.output(1).to(logFailedExport.to(writeFailedExportRow)))
   .add(runSteps.output(1).to(logFailedRun.to(writeFailedRunRow).to(stopAndError)));

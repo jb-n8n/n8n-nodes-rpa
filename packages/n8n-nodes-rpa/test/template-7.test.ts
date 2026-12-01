@@ -142,7 +142,9 @@ describe('approve', () => {
     expect(targets(t, 'Import for approval')).toEqual([['Nothing to send?'], ['Partly replayed?'], ['Import failed']]);
     expect(targets(t, 'Partly replayed?')).toEqual([['Needs the form'], ['Signs for this Site Login?']]);
     expect(targets(t, 'Signs for this Site Login?')).toEqual([['Send for approval'], ['Other Site Login']]);
-    expect(targets(t, 'Send?')).toEqual([['Import for approval'], ['Not sent']]);
+    // Before the import (no sign-in, no replay): the Site Login Set by setup names for this workflow.
+    expect(targets(t, 'Send?')).toEqual([['Same Site Login as approval?'], ['Not sent']]);
+    expect(targets(t, 'Same Site Login as approval?')).toEqual([['Import for approval'], ['Other Site Login']]);
   });
 
   it('refuses a second open approval of the same bot, decided by the person; an expired one does not count', () => {
@@ -216,11 +218,44 @@ describe('approve', () => {
     const other = envelope('Other Site Login', item, { 'Set by setup': [facts3], 'Approval facts': [{ approver: 'approver@example.com' }] });
     expect(other).toMatchObject({ ok: true, command: 'approve', data: { sent: false, version: 3, approver: 'approver@example.com', needsForm: true, decidedBy: 'person' } });
     const data = other.data as IDataObject;
-    expect(data.reason).toBe('RPA: 3 Approve steps signs for the Site Login "Riverside portal", and these steps were imported with "Lakeside \'code\' ‹b›": a bot it approved would fail script_untrusted.');
+    expect(data.reason).toBe('RPA: 3 Approve steps signs for the Site Login "Riverside portal", and this workflow imports steps with "Lakeside \'code\' ‹b›": a bot it approved would fail script_untrusted.');
     expect(data.fix).toBe('Ask the person to approve the bots of "Lakeside \'code\' ‹b›" on that Site Login\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" once, then upload the step document there.');
     expect(String(data.message)).toMatch(/^Version 3 of "orders" was not sent: RPA: 3 Approve steps signs for the Site Login "Riverside portal"/);
     const none = envelope('Other Site Login', item, { 'Set by setup': [{ ...SET_UP, approvalSiteLoginId: '', approvalSiteLogin: '' }], 'Approval facts': [{ approver: '' }] });
-    expect(String((none.data as IDataObject).reason)).toMatch(/^RPA: 3 Approve steps signs for no RPA Site Login, and these steps were imported with "Lakeside/);
+    expect(String((none.data as IDataObject).reason)).toMatch(/^RPA: 3 Approve steps signs for no RPA Site Login, and this workflow imports steps with "Lakeside/);
+  });
+
+  it('a copy for another site answers needsForm before Import for approval (no sign-in, no replay): Set by setup names its Site Login', () => {
+    const setBySetup = byName(t, 'Set by setup');
+    const assigned = (setBySetup.parameters.assignments as { assignments: { name: string; value: unknown; type: string }[] }).assignments;
+    // Empty in the template: the setup command and workflow copy-entry write the Site Login on Import for approval.
+    expect(assigned.filter((a) => a.name.startsWith('import')).map((a) => [a.name, a.value, a.type])).toEqual([['importSiteLoginId', '', 'string'], ['importSiteLogin', '', 'string']]);
+    const pre = byName(t, 'Same Site Login as approval?');
+    const cond = (json: IDataObject, setUp: IDataObject) => evaluate(String((pre.parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue), scope(json, { 'Set by setup': [setUp] }));
+    const restore = withTemplate3();
+    try {
+      const copy = { ...SET_UP, approvalSiteLoginId: 'site-a', approvalSiteLogin: 'Riverside portal', importSiteLoginId: 'site-b', importSiteLogin: 'Lakeside "code" <b>' };
+      const x = facts(request(), [row(1, 'active')], copy);
+      expect(x).toMatchObject({ reason: '', version: 2, siteLogin: { id: 'site-b', name: 'Lakeside "code" <b>' } });
+      expect(cond(x, copy)).toBe(false);
+      // Other Site Login answers from Approval facts' item as it does from an imported one.
+      const other = envelope('Other Site Login', x, { 'Set by setup': [copy], 'Approval facts': [x] });
+      expect(other).toMatchObject({ ok: true, command: 'approve', data: { sent: false, version: 2, approver: 'approver@example.com', needsForm: true, decidedBy: 'person' } });
+      expect((other.data as IDataObject).reason).toBe('RPA: 3 Approve steps signs for the Site Login "Riverside portal", and this workflow imports steps with "Lakeside \'code\' ‹b›": a bot it approved would fail script_untrusted.');
+      expect(String((other.data as IDataObject).message)).toMatch(/^Version 2 of "orders" was not sent: /);
+      // The entry's own Site Login: on to the import.
+      const own = { ...copy, importSiteLoginId: 'site-a', importSiteLogin: 'Riverside portal' };
+      expect(cond(facts(request(), [], own), own)).toBe(true);
+      // Not named (an entry or copy made before this version, or a workflow without a Site Login): on to the import,
+      // where Signs for this Site Login? checks the Site Login Import for approval used.
+      for (const unknown of [SET_UP, { ...copy, importSiteLoginId: '', importSiteLogin: '' }]) {
+        const y = facts(request(), [], unknown);
+        expect(y).not.toHaveProperty('siteLogin');
+        expect(cond(y, { ...unknown, approvalSiteLoginId: 'site-a' })).toBe(true);
+      }
+    } finally {
+      restore();
+    }
   });
 
   it('an import that gives nothing to send, or fails, says why', () => {

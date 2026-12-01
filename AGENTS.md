@@ -441,8 +441,8 @@ Repaired Steps output, and `validate_workflow` does not notice.
 3. `n8n-nodes-rpa workflow copy-entry <file> --name "RPA: 7 Agent entry (<site>)" --site-login-id <its id>
    --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes`,
    `data.nodeNames` and `data.credentials` (each node's credentials, by type, id and name). The copy differs from the
-   entry only in its name, the path of **Agent request** (its own), and that Site Login on **Try steps**, **Import for
-   approval** and **Check the active version**. Every other credential keeps the id the entry has: the RPA Browser, the
+   entry only in its name, the path of **Agent request** (its own), that Site Login on **Try steps**, **Import for
+   approval** and **Check the active version**, and the Site Login it imports with in **Set by setup**. Every other credential keeps the id the entry has: the RPA Browser, the
    header credential on **Agent request**, RPA Step Signing on **Check the active version**, and RPA Redis where the
    entry has it. `create_workflow_from_code` fills every credential slot the code leaves empty with the project's first
    credential of that type, so the code leaves none: a slot the entry has empty gets the entry's own credential of that
@@ -460,7 +460,9 @@ Keep **Check Only** on in **Check the active version**, change no other setting,
 
 Its `approve` goes to the same **RPA: 3 Approve steps**, which signs for one RPA Site Login: the one on its own
 **Sign steps**. Steps imported with another one would fail `script_untrusted` once approved there, so the copy's
-`approve` answers `needsForm`, with a `fix` and `decidedBy: "person"`, and sends nothing; and Sign Steps refuses to
+`approve` answers `needsForm`, with a `fix` and `decidedBy: "person"`, and sends nothing. It answers so before
+**Import for approval** runs: no sign-in and no test run, so the variables the steps need do not matter yet. (A copy
+made before **Set by setup** named its Site Login answers the same after the import.) And Sign Steps refuses to
 sign steps whose item names another Site Login than its own (Import Steps names it on every browser item it imports). So this site's bots are approved on
 an import form of this site. Before the copy's first `approve`, ask the person to set that up once: they run
 `n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`, which makes an import form for this site's Site Login
@@ -568,7 +570,8 @@ Runner** credential bound by id.
 `n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` writes a ready-to-fill workflow that runs an approved
 bot, as Workflow SDK code for `create_workflow_from_code` (`--format json` gives the JSON for n8n's Import from File).
 The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-export` (many logins in turn, with a
-one-time code, optional exports, each file written to disk and a run log), `desktop-bot` (a Windows desktop bot) and
+one-time code, optional exports, each file written to disk and a run log; a file it cannot write, such as one in a
+folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot) and
 `bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: 3 Approve steps** for a person).
 `--bot` is the name the steps were approved under. Every pattern runs only the approved row, signs nothing and holds
 no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
