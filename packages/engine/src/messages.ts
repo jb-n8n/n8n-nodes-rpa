@@ -92,6 +92,15 @@ export const tokenRefused = (url: string) =>
  */
 export const noFreeBrowserSession = (url: string, seconds: number) =>
   `The browser service at ${url} had no free browser session for ${seconds} s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.`;
+/**
+ * CDP mode: the endpoint's discovery answer (/json/version) named a browser address on another host. The engine connects
+ * only to the configured host. `url`: origin + pathname only; `host`: the other host's name, as parsed.
+ */
+export const cdpOtherHost = (url: string, host: string) =>
+  `The Chrome DevTools Protocol endpoint at ${url} gave a browser address on another host (${host}). The token is sent only to the host in Endpoint URL: if that other host is meant, put its wss:// address in Endpoint URL.`;
+/** CDP mode: the discovery address answered with a redirect, which is not followed. `url`: origin + pathname only. */
+export const cdpDiscoveryRedirect = (url: string) =>
+  `The Chrome DevTools Protocol endpoint at ${url} answered with a redirect, which is not followed: the token is sent only to the address in Endpoint URL. Put the address it redirects to in Endpoint URL.`;
 export const ENDPOINT_NOT_SECURE =
   'Plain ws:// is allowed only on localhost, or on a private-network host with Private Network Endpoint on and a token. Use wss:// for remote endpoints.';
 // A wss:// browser server with a self-signed certificate, trusted by the Certificate Fingerprint in the credential.

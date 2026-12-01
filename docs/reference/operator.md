@@ -50,8 +50,11 @@ node's (1.63).
 
 **Which addresses are accepted.** `ws://` only for loopback (`127.0.0.1`, `localhost`, `[::1]`), or for a host on a
 private network when **Private Network Endpoint** is on and a token is set. Every other endpoint must be `wss://` with
-a token. Put the token in the Token field, not in the URL. Local Browser runs with n8n's network identity and files:
-use it for development only.
+a token. Put the token in the Token field, not in the URL. With an `https://` (or `http://`) address in CDP mode, n8n
+asks it for the browser's address (`/json/version`) itself: it follows no redirect, and connects only to the host and
+port of the Endpoint URL, over `wss://` when the Endpoint URL is `https://`, whatever host or scheme the answer names. An
+answer that names another host is refused: put that host's `wss://` address in Endpoint URL if it is meant. Local
+Browser runs with n8n's network identity and files: use it for development only.
 
 **The compose stack.** The `browser` service runs `playwright run-server` on the container's loopback (port 3001),
 behind a small gate on port 3000 that checks the token (`images/browser/gate`). No port is published on your machine:
