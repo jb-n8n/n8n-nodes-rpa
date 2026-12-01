@@ -240,7 +240,9 @@ what each tool does, and trust the tool list your MCP server gives you.
    person imports it in n8n. If `search_workflows` does not find it, ask the person to turn on MCP access in its
    settings.
 4. Wire what goes around it (the schedule, where the rows or files go, alerts) with `update_workflow`, run it with
-   `execute_workflow`, and read the RPA node's result.
+   `execute_workflow`, and read the RPA node's result. When the approver made optional groups (the last page names
+   them), add each group's variable to the RPA node's **Options → Variables**: `true` runs the group, `false` or no
+   value skips it (the result's `skippedGroups` says so), anything else stops the run.
 
 ## Trying steps on the site (coming)
 
