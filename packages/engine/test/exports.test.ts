@@ -29,7 +29,7 @@ const EXPORTS = [
   'RunnerTokenRefusedError', 'SECRET_FILL_VALUE', 'SESSION_WAIT_MS', 'SHOWN_PREFIXES', 'STEPS_HASH_MISMATCH', 'STEP_VERBS',
   'ScriptShapeError', 'SignInPolicyError', 'UNVERIFIED_COUNT_FLAG', 'USE_CASE_WORDS', 'VALUE_NOT_TAKEN', 'WENT_IN_CIRCLES',
   'WORKFLOW_CODE', 'WRITE_STEPS_INVALID', 'absoluteHttpUrl', 'adoptDraft', 'agentSystemPrompt', 'allowableFound', 'applyChoices',
-  'binaryName', 'build', 'buildProposal', 'candidatesFor', 'candidatesOf', 'canonicalize', 'changeListMatches',
+  'binaryName', 'blockedActionAddress', 'build', 'buildProposal', 'candidatesFor', 'candidatesOf', 'canonicalize', 'changeListMatches',
   'checkDesktopTrust', 'checkDocument', 'checkFile', 'checkRequest', 'checkTrust', 'clampBudget', 'classifyFailure', 'codeWorkflowFailed',
   'compileProposal', 'connectRunner', 'costSentence', 'countingModel', 'createAddressGuard', 'createMasker', 'currentIdentity',
   'declareWrites', 'defaultResolveHost', 'describeCheck', 'describeDesktopStep', 'describeInterrupt', 'describeLocator',
