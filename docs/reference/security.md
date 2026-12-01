@@ -33,8 +33,13 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 - It masks every secret of the run (Site Login secrets, secret variables, the endpoint token, the signing key) in text
   outputs, errors, logs and traces, in its raw form and in the usual encodings. With a secret on the page, a
   `screenshot` or `pdf` step fails `policy_violation` (`the page shows a credential`).
-- It saves traces on failure with cookies, authorization headers, storage, binaries and login bodies removed. Values
-  you type into forms stay in the trace: set **Debug Trace** to Never for sensitive forms.
+- It saves traces on failure with these removed: cookies, stored browser state and binaries; the Authorization header
+  and every header whose name holds token, apikey, api-key, api_key, secret, session, csrf or auth; the bodies of login
+  pages and of every write, sent and received (an OAuth token answer is a write's); text values under JSON keys that
+  hold token, secret, session, csrf, apikey, api-key, api_key or password; and the values of URL parameters such as
+  `token`, `code`, `sid` and `;jsessionid=`. What stays: the values you type into forms, the pages and the answers to
+  reads apart from the values above, and any secret under another name. Set **Debug Trace** to Never for sensitive
+  forms.
 - Limits: 10,000 rows, screenshots 16,384 px tall and 50 MB, downloads 50 MB by default and 200 MB at most, 250 MB of
   files per item, 100 input items, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit.
 

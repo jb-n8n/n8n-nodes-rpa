@@ -71,6 +71,49 @@ describe('scrubTrace', () => {
     for (const needle of ['Kept+out+of+traces', 'body-of-put', 'body-of-delete', 'postData']) expect(all).not.toContain(needle);
     expect(all).toContain('/public/table');
   });
+  it('removes custom auth headers, the response bodies of writes, token values in JSON and session ids in URLs', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const headers = [
+      { name: 'X-CSRF-Token', value: 'CSRF-1' }, { name: 'X-API-Key', value: 'APIKEY-1' }, { name: 'x-amz-security-token', value: 'AMZ-1' },
+      { name: 'X-Auth-Token', value: 'AUTH-1' }, { name: 'X-Session-Id', value: 'SESS-1' }, { name: 'Client-Secret', value: 'CS-1' },
+      { name: 'Accept', value: 'application/json' }, { name: 'X-Request-Id', value: 'REQ-1' },
+    ];
+    const network = [
+      // An OAuth token endpoint that is not a login page: its response body is dropped like that of every write.
+      { type: 'resource-snapshot', snapshot: {
+        request: { url: 'http://127.0.0.1:9999/oauth/token', method: 'POST', headers },
+        response: { headers: [{ name: 'Content-Type', value: 'application/json' }], content: { _sha1: 'token-response.json' } } } },
+      { type: 'resource-snapshot', snapshot: {
+        request: { url: 'http://127.0.0.1:9999/api/save', method: 'PUT', headers: [] },
+        response: { headers: [], content: { mimeType: 'application/json', text: '{"saved":"INLINE-WRITE-BODY"}' } } } },
+      // A read: its body stays, without the values under token, secret and session keys.
+      { type: 'resource-snapshot', snapshot: {
+        request: { url: 'http://127.0.0.1:9999/app;jsessionid=JSID-1?view=1&access_token=QAT-1/x+y#id_token=FIT-1', method: 'GET', headers },
+        response: { headers: [], content: { _sha1: 'session.json' } } } },
+    ].map((x) => JSON.stringify(x)).join('\n');
+    const trace = [
+      JSON.stringify({ type: 'before', method: 'setExtraHTTPHeaders', params: { headers: [{ name: 'X-API-Key', value: 'APIKEY-2' }] } }),
+      JSON.stringify({ type: 'before', method: 'goto', params: { url: 'http://127.0.0.1:9999/app;JSESSIONID=JSID-2' } }),
+    ].join('\n');
+    const raw = zipSync({
+      'trace.network': strToU8(network),
+      'trace.trace': strToU8(trace),
+      'resources/token-response.json': strToU8('{"access_token":"AT-1","refresh_token":"RT-1","token_type":"Bearer"}'),
+      'resources/session.json': strToU8('{"user":"Ada","csrfToken":"CSRF-2","id_token":"IDT-1","nested":{"sessionKey":"SK-1","clientSecret":"CS-2","api_key":"AK-3"},"count":3}'),
+      'resources/page.html': strToU8('<a href="/next;jsessionid=JSID-3">next</a><pre>GET http://h/ X-API-Key: RAWKEY-1\nAuthor: Ada Lovelace</pre>'),
+    });
+    const out = scrubTrace(Buffer.from(raw), { masker, policy });
+    expect(Object.keys(unzipSync(out)).sort()).toEqual(['resources/page.html', 'resources/session.json', 'trace.network', 'trace.trace']);
+    const all = textOf(out);
+    for (const needle of [
+      'CSRF-1', 'APIKEY-1', 'AMZ-1', 'AUTH-1', 'SESS-1', 'CS-1', 'APIKEY-2', 'AT-1', 'RT-1', 'INLINE-WRITE-BODY',
+      'CSRF-2', 'IDT-1', 'SK-1', 'CS-2', 'JSID-1', 'JSID-2', 'JSID-3', 'QAT-1', 'FIT-1', 'RAWKEY-1', 'AK-3',
+    ]) expect(all, needle).not.toContain(needle);
+    // What is not a secret stays: other headers, other JSON values, the path and query of the URL.
+    for (const kept of ['application/json', 'REQ-1', '"user":"Ada"', '"count":3', '/app;jsessionid=[removed]?view=1&access_token=[removed]#id_token=[removed]', '/next;jsessionid=[removed]', 'Author: Ada Lovelace']) {
+      expect(all, kept).toContain(kept);
+    }
+  });
   it('wantTrace follows the saveTrace mode', () => {
     expect([wantTrace(undefined, false), wantTrace(undefined, true)]).toEqual([true, false]);
     expect([wantTrace('always', true), wantTrace('never', false), wantTrace('onFailure', false)]).toEqual([true, false, true]);
