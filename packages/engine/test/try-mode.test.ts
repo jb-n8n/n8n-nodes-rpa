@@ -176,6 +176,30 @@ describe('try mode', () => {
     expect(downloads).toBeGreaterThan(0);
   });
 
+  it("a try's trace holds no file a download link saved, sent as plain text or JSON, with or without a download step", async () => {
+    // Links with the download attribute, answered without Content-Disposition as text/plain and application/json: the
+    // browser saves them, so the try keeps their requests and drops their bodies.
+    const doc: Script = {
+      startUrl: `${portal.url}/public/notes`,
+      steps: [
+        { intent: 'Save the notes', download: { trigger: { css: '#notes' } } },
+        { intent: 'Save the totals', click: { css: '#totals' } },
+        { intent: 'Wait for the list', waitFor: { target: { css: 'ul' } } },
+      ],
+    };
+    const o = await tryIt(doc, { policy: publicPolicy(portal, { startUrl: `${portal.url}/public/notes` }), secrets: undefined, siteLogin: false, saveTrace: 'always' });
+    if (!o.ok) throw new Error(o.message);
+    expect(o.result.stopped).toBeUndefined();
+    expect(o.result.files).toEqual([{ name: 'notes.txt', size: expect.any(Number) }]);
+    const text = Object.values(unzipSync(new Uint8Array(o.traceFile as Buffer))).map((b) => strFromU8(b)).join('\n');
+    expect(text).toContain('/public/notes/notes.txt');
+    expect(text).toContain('/public/notes/totals.json');
+    expect(text).not.toContain('notes-body-quartz');
+    expect(text).not.toContain('notes-body-garnet');
+    // The page itself keeps its body.
+    expect(text).toContain('<h1>Notes</h1>');
+  });
+
   it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {
     let called = 0;
     const model: ChatModel = { bindTools: () => ({ invoke: async () => { called++; throw new Error('the model must not be called'); } }) };
