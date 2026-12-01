@@ -14,30 +14,81 @@ export function wantTrace(mode: SaveTrace | undefined, ok: boolean): boolean {
 
 /**
  * Header (and name/value pair) names whose values are removed: cookies, Authorization, and any custom auth header
- * (X-CSRF-Token, X-API-Key, x-amz-security-token, X-Auth-Token, a session id header, a client secret).
+ * (X-CSRF-Token, X-API-Key, x-amz-security-token, X-Auth-Token, a session id header, a client secret, a password or
+ * one-time code).
  */
-const SECRET_NAME = /cookie|token|api[-_]?key|secret|session|csrf|xsrf|auth/i;
-/** JSON keys whose string values are removed from every kept text (bodies, events): access_token, csrfToken, clientSecret, sessionKey. */
+const SECRET_NAME = /cookie|token|api[-_]?key|secret|session|csrf|xsrf|auth|password|passwd|pwd|otp/i;
+/** JSON keys whose values (of any type) are removed from every kept text (bodies, events): access_token, csrfToken, clientSecret, sessionKey. */
 const SECRET_KEY = /token|secret|session|csrf|xsrf|api[-_]?key|password/i;
 const BINARY_NAME = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|zip|pdf)$/i;
 const REMOVED = '[removed]';
-const RAW_HEADER_NAMES = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization']);
-// Header text anywhere in a line (e.g. inside a snapshot's HTML), up to end of line, '<' or a quote: Cookie, Authorization,
-// and hyphenated header names with a secret word in them (X-API-Key, Set-Cookie, X-Auth-Token). A word such as "Author:"
-// or "Session:" in page text is not a header.
-const WORD = '(?:cookie|token|api[-_]?key|secret|session|csrf|xsrf|auth)';
-const RAW_HEADER_LINE = new RegExp(
-  `\\b((?:[a-z0-9]+-)+[a-z0-9]*${WORD}[a-z0-9]*(?:-[a-z0-9]+)*|[a-z0-9]*${WORD}[a-z0-9]*(?:-[a-z0-9]+)+|api-key|cookie|authorization)\\s*:[^\\r\\n<"']*`,
-  'gi',
-);
-const RAW_JSON_PAIR = /\{"name":"((?:[^"\\]|\\.)*)","value":"(?:[^"\\]|\\.)*"\}/gi;
-/** "key":"value" in any JSON text: a body the trace keeps, or an event line that did not parse. */
-const RAW_JSON_STRING = /"((?:[^"\\]|\\.)*)"(\s*:\s*)"(?:[^"\\]|\\.)*"/g;
+const RAW_HEADER_NAMES = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'api-key']);
 /**
- * A parameter in a URL: in the query, the fragment or the path (Java's ;jsessionid=…). The value of a sensitive one
- * (token, code, session, sid, key, secret and the like: steps/urls.ts) is removed.
+ * A header name and its colon, anywhere in a line (e.g. inside a snapshot's HTML): at most 10 parts of at most 40 letters
+ * or digits, joined by '-'. Each part ends at a character the next cannot start with, so the match is linear.
  */
-const URL_PARAM = /([?&#;])([^=&#?;/\s"'<>\\]+)=([^&#?;\s"'<>\\]*)/g;
+const HEADER_NAME = /\b([a-z0-9]{1,40}(?:-[a-z0-9]{1,40}){0,9})[ \t]*:/gi;
+/** Where a raw header value ends: end of line, '<' or a quote. */
+const HEADER_VALUE_END = /[\r\n<"']/g;
+/** Cookie, Authorization and hyphenated names with a secret word (X-API-Key, X-Auth-Token). "Author:" or "Session:" in page text is not a header. */
+const secretHeader = (name: string) => RAW_HEADER_NAMES.has(name.toLowerCase()) || (name.includes('-') && SECRET_NAME.test(name));
+/** A name/value pair whose value is removed: a secret header, a secret JSON key or a sensitive URL parameter name. */
+const secretPair = (name: string) => SECRET_NAME.test(name) || SECRET_KEY.test(name) || sensitiveParam(name);
+// JSON keys and pair names are matched up to 200 characters, so a quote-heavy text that holds none is passed over in
+// linear time.
+const RAW_JSON_PAIR = /\{"name":"((?:[^"\\]|\\.){0,200})","value":(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)\}/gi;
+/** "key": value in any JSON text that did not parse whole (a value that is a string, number, boolean or null). */
+const RAW_JSON_VALUE = /"((?:[^"\\]|\\.){0,200})"(\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)/g;
+/**
+ * The start of a parameter in a URL: in the query, the fragment or the path (Java's ;jsessionid=…), also after an encoded
+ * separator (&amp; &#38; %26, or \u0026 in JSON), up to its '='.
+ */
+const URL_PARAM = /(&amp;|&#0*38;|&#x0*26;|%26|\\u0026|[?&#;])([^=&#?;/\s"'<>\\]{1,100})=/gi;
+/**
+ * A sensitive parameter's value, read from its '=': it runs through JSON and JS escapes (\/ \u002f) and ends at the next
+ * separator (& # %26 \u0026), a space, a quote or '<'. Its first characters decide each step, so it is linear.
+ */
+const URL_VALUE = /(?:[^&#%\s"'<>\\]|%(?!26)|\\(?!u0026)[^\s"])*/y;
+
+/** Removes the value after every secret header name in raw text; other names are passed over, their text kept. */
+function scrubHeaderText(text: string): string {
+  let out = '';
+  let last = 0;
+  HEADER_NAME.lastIndex = 0;
+  for (let m = HEADER_NAME.exec(text); m; m = HEADER_NAME.exec(text)) {
+    if (!secretHeader(m[1])) continue;
+    HEADER_VALUE_END.lastIndex = HEADER_NAME.lastIndex;
+    const end = HEADER_VALUE_END.exec(text)?.index ?? text.length;
+    out += `${text.slice(last, m.index)}${m[1]}: ${REMOVED}`;
+    last = end;
+    HEADER_NAME.lastIndex = end;
+  }
+  return out + text.slice(last);
+}
+
+/**
+ * Removes the value of every sensitive URL parameter (token, code, session, sid, key, secret and the like:
+ * steps/urls.ts) to the end of the value. A path parameter (;jsessionid=…) ends at the next '/' or '?', which stays.
+ * After a parameter that is not sensitive, the search goes on inside its value, so a parameter it hides is still found.
+ */
+function scrubUrlParams(text: string): string {
+  let out = '';
+  let last = 0;
+  URL_PARAM.lastIndex = 0;
+  for (let m = URL_PARAM.exec(text); m; m = URL_PARAM.exec(text)) {
+    // Not sensitive: the search goes on after its '=', so a parameter inside its value is still found.
+    if (!sensitiveParam(m[2])) continue;
+    const valueAt = URL_PARAM.lastIndex;
+    URL_VALUE.lastIndex = valueAt;
+    const value = URL_VALUE.exec(text)?.[0] ?? '';
+    const cut = m[1] === ';' ? value.search(/[/?]/) : -1;
+    const end = valueAt + (cut >= 0 ? cut : value.length);
+    out += `${text.slice(last, valueAt)}${REMOVED}`;
+    last = end;
+    URL_PARAM.lastIndex = end;
+  }
+  return out + text.slice(last);
+}
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -56,34 +107,37 @@ function parse(line: string): unknown {
   try { return JSON.parse(line); } catch { return undefined; }
 }
 
-/** Blanks secret headers, name/value pairs and JSON values, empties cookie lists and drops stored browser state anywhere in a parsed trace event. */
+/** Blanks secret headers, name/value pairs and JSON values (of any type), empties cookie lists and drops stored browser state anywhere in a parsed value. */
 function scrubValue(v: unknown): unknown {
   if (typeof v === 'string') return scrubRaw(v);
   if (Array.isArray(v)) return v.map(scrubValue);
   if (!v || typeof v !== 'object') return v;
   const o = v as Record<string, unknown>;
-  if (typeof o.name === 'string' && 'value' in o && SECRET_NAME.test(o.name)) return { ...o, value: REMOVED };
+  if (typeof o.name === 'string' && 'value' in o && secretPair(o.name)) return { ...o, value: REMOVED };
   const out: Record<string, unknown> = {};
   for (const [k, val] of Object.entries(o)) {
     if (k === 'storageState') continue;
     if (k === 'cookies' && Array.isArray(val)) { out[k] = []; continue; }
-    if (typeof val === 'string' && (RAW_HEADER_NAMES.has(k.toLowerCase()) || SECRET_KEY.test(k))) { out[k] = REMOVED; continue; }
+    if (RAW_HEADER_NAMES.has(k.toLowerCase()) || SECRET_KEY.test(k)) { out[k] = REMOVED; continue; }
     out[k] = scrubValue(val);
   }
   return out;
 }
 
 function scrubRaw(text: string): string {
-  return text
-    .replace(RAW_HEADER_LINE, (_m, header: string) => `${header}: ${REMOVED}`)
-    .replace(RAW_JSON_PAIR, (m, name: string) => (SECRET_NAME.test(name) ? `{"name":"${name}","value":"${REMOVED}"}` : m))
-    .replace(RAW_JSON_STRING, (m, key: string, colon: string) => (RAW_HEADER_NAMES.has(key.toLowerCase()) || SECRET_KEY.test(key) ? `"${key}"${colon}"${REMOVED}"` : m))
-    .replace(URL_PARAM, (m, sep: string, name: string, value: string) => {
-      if (!sensitiveParam(name)) return m;
-      // A query value may hold "/" (base64); a path parameter ends at the next path segment, which stays.
-      const rest = sep === ';' && value.includes('/') ? value.slice(value.indexOf('/')) : '';
-      return `${sep}${name}=${REMOVED}${rest}`;
-    });
+  return scrubUrlParams(scrubHeaderText(text)
+    .replace(RAW_JSON_PAIR, (m, name: string) => (secretPair(name) ? `{"name":"${name}","value":"${REMOVED}"}` : m))
+    .replace(RAW_JSON_VALUE, (m, key: string, colon: string) => (RAW_HEADER_NAMES.has(key.toLowerCase()) || SECRET_KEY.test(key) ? `"${key}"${colon}"${REMOVED}"` : m)));
+}
+
+/** A kept file that is JSON as a whole (an API answer) is scrubbed as parsed JSON, so values of every type are reached. */
+function scrubFile(text: string): string {
+  const head = text.trimStart()[0];
+  if (head === '{' || head === '[') {
+    const parsed = parse(text);
+    if (parsed !== undefined) return JSON.stringify(scrubValue(parsed));
+  }
+  return scrubRaw(text);
 }
 
 function scrubEventLine(line: string, policy: PortalPolicy): string {
@@ -129,7 +183,7 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
     if (drop.has(name) || BINARY_NAME.test(name)) continue;
     let text: string;
     try { text = decoder.decode(bytes); } catch { continue; } // binary: dropped
-    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy)).join('\n') : scrubRaw(text);
+    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy)).join('\n') : scrubFile(text);
     out[name] = strToU8(opts.masker.mask(text));
   }
   return Buffer.from(zipSync(out));

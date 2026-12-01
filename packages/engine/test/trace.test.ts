@@ -9,6 +9,7 @@ import { scrubTrace, stopTrace, wantTrace } from '../src/trace/trace.js';
 import { totp } from '../src/secrets/totp.js';
 import type { PortalPolicy } from '../src/types.js';
 import { baselineScript, LOCAL, policyFor, SECRETS, SIGN_IN_STEPS } from './helpers.js';
+import { bound } from './timing.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -113,6 +114,66 @@ describe('scrubTrace', () => {
     for (const kept of ['application/json', 'REQ-1', '"user":"Ada"', '"count":3', '/app;jsessionid=[removed]?view=1&access_token=[removed]#id_token=[removed]', '/next;jsessionid=[removed]', 'Author: Ada Lovelace']) {
       expect(all, kept).toContain(kept);
     }
+  });
+  it('raw text is matched in linear time: long lines with no header, JSON key or URL parameter take no time', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const adversarial = [
+      'a-'.repeat(25_000), `${'a-'.repeat(25_000)}token`, `x-${'token-'.repeat(10_000)}x`, `${'a'.repeat(50_000)}-auth`,
+      `${'x-api-key'.repeat(5_000)} `,
+      // The JSON and URL matchers: quotes behind backslashes, and parameters that are not sensitive, back to back.
+      '"\\'.repeat(25_000), '?a='.repeat(15_000), ';a=/'.repeat(12_000), '{"name":"'.repeat(5_000), `"k":${'1'.repeat(50_000)}x`,
+    ];
+    for (const line of adversarial) {
+      const raw = zipSync({ 'resources/page.html': strToU8(`<pre>${line}</pre>`) });
+      const t0 = performance.now();
+      scrubTrace(Buffer.from(raw), { masker, policy });
+      expect(performance.now() - t0, line.slice(0, 20)).toBeLessThan(bound(100));
+    }
+    // Names of up to 10 parts of up to 40 characters are headers; the value after one is removed.
+    const long = `X-${'a'.repeat(40)}-b-c-d-e-f-g-h-Api-Key`;
+    const out = textOf(scrubTrace(Buffer.from(zipSync({ 'resources/page.html': strToU8(`<pre>${long}: LONGHDR-1\nContent-Type: text/html x-csrf-token: INLINE-2</pre>`) })), { masker, policy }));
+    expect(out).not.toContain('LONGHDR-1');
+    expect(out).not.toContain('INLINE-2');
+    expect(out).toContain('Content-Type: text/html');
+  });
+  it('URL parameters are found behind JSON and HTML escapes and encoded separators, and removed to the end of the value', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const html = [
+      '<a href="/cb?x=1&amp;access_token=AMP-1">a</a>', '<a href="/cb?x=1&#38;token=NUM-1">b</a>', '<a href="/cb?x=1%26code=PCT-1">c</a>',
+      '<a href="/cb?token=SEMI-1;tail?QMARK-1&keep=1">d</a>',
+    ].join('');
+    const json = '{"next":"https:\\/\\/idp.example\\/cb?state=s&access_token=ESC-1\\/ESC-2\\u002fESC-3&keep=2","alt":"https:\\/\\/h\\/p?a=1\\u0026id_token=UNI-1"}';
+    // In an inline script the escapes stay as written; a JSON file is parsed, which undoes them.
+    const raw = zipSync({ 'resources/page.html': strToU8(`${html}<script>var next = ${json};</script>`), 'resources/next.json': strToU8(json) });
+    const all = textOf(scrubTrace(Buffer.from(raw), { masker, policy }));
+    for (const needle of ['AMP-1', 'NUM-1', 'PCT-1', 'SEMI-1', 'QMARK-1', 'ESC-1', 'ESC-2', 'ESC-3', 'UNI-1']) expect(all, needle).not.toContain(needle);
+    expect(all).toContain('keep=1');
+    expect(all).toContain('keep=2');
+    expect(all).toContain('state=s');
+  });
+  it('a secret-named key or name/value pair loses its value whatever its type', () => {
+    const policy = policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' });
+    const network = JSON.stringify({ type: 'resource-snapshot', snapshot: {
+      request: {
+        url: 'http://127.0.0.1:9999/search', method: 'GET', headers: [{ name: 'X-Otp', value: 'OTPH-1' }, { name: 'X-Pwd', value: 'PWDH-1' }],
+        queryString: [{ name: 'code', value: 'CODEQ-1' }, { name: 'q', value: 'shoes' }],
+        postData: { params: [{ name: 'password', value: 'PASSP-1' }, { name: 'passwd', value: 'PASSWD-1' }] },
+      },
+      response: { headers: [], content: { _sha1: 'body.json' } } } });
+    const trace = [
+      JSON.stringify({ type: 'before', method: 'evaluate', params: { arg: { password: 12345671, tokens: ['TOKA-1'], session: { id: 'SESSO-1' }, keep: 'KEEP-1' } } }),
+      // A line that is not JSON: the raw matcher covers numbers, booleans and pairs.
+      '{"broken": true, "pin_token": 987654321, "name_value": {"name":"password","value":"RAWPAIR-1"}',
+    ].join('\n');
+    const raw = zipSync({
+      'trace.network': strToU8(network), 'trace.trace': strToU8(trace),
+      'resources/body.json': strToU8('{"user":"Ada","password":24681357,"tokens":["TOKB-1"],"session":{"id":"SESSB-1"},"count":3}'),
+    });
+    const all = textOf(scrubTrace(Buffer.from(raw), { masker, policy }));
+    for (const needle of [
+      'OTPH-1', 'PWDH-1', 'CODEQ-1', 'PASSP-1', 'PASSWD-1', '12345671', 'TOKA-1', 'SESSO-1', '987654321', 'RAWPAIR-1', '24681357', 'TOKB-1', 'SESSB-1',
+    ]) expect(all, needle).not.toContain(needle);
+    for (const kept of ['shoes', 'KEEP-1', '"user":"Ada"', '"count":3']) expect(all, kept).toContain(kept);
   });
   it('wantTrace follows the saveTrace mode', () => {
     expect([wantTrace(undefined, false), wantTrace(undefined, true)]).toEqual([true, false]);
