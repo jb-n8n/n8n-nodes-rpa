@@ -272,9 +272,9 @@ describe('buildWorkflow', () => {
     // S3: the literal bucket and key, the file Run steps downloaded (the draft's download is top-level step 7).
     expect(byName(w, 'Upload line items to S3').parameters).toEqual({
       resource: 'file', operation: 'upload', bucketName: 'acme-finance-reports', fileName: 'sap/line-items.xlsx',
-      binaryData: true, binaryPropertyName: "={{ $json.files?.at(-1)?.binaryProperty ?? 'file_7' }}", additionalFields: {},
+      binaryData: true, binaryPropertyName: 'file_7', additionalFields: {},
     });
-    expect(byName(w, 'Upload line items to S3').notes).toMatch(/Run steps/);
+    expect(byName(w, 'Upload line items to S3').notes).toContain("Uploads the file step 8 of the imported steps downloads (Input Binary Field file_7, as Run steps' files name it). When that step did not run (an optional group skipped it), the file is not there and this node fails: it never uploads another file.");
     expect(drafts[0].script.steps[7]).toHaveProperty('download');
     expect(byName(w, 'Send SMTP Mail Message').parameters).toMatchObject({
       resource: 'email', operation: 'send', toEmail: 'finance@acme.example', subject: 'Large SAP line item report', emailFormat: 'text',
@@ -644,7 +644,7 @@ describe('buildWorkflow', () => {
     const drafts = [dl('f-1'), draft('f-2'), dl('f-3')];
     const s3 = (displayName: string): FlowNode => ({ kind: 's3Upload', bucket: 'b', key: 'k', displayName });
     const fileOf = (w: WorkflowJson, name: string) => byName(w, name).parameters.binaryPropertyName;
-    const FROM_RUN = "={{ $json.files?.at(-1)?.binaryProperty ?? 'file_1' }}";
+    const FROM_RUN = 'file_1';
     const w = buildWorkflow(flowOf([
       { kind: 'browser', sequence: 1, displayName: 'Download' },
       s3('Right after'),
@@ -1011,7 +1011,8 @@ describe('buildWorkflow', () => {
     const shape = (expression: string, $json: object, nodes: Record<string, object>) =>
       new Function('$json', '$execution', '$', `return (${expression.slice(4, -3)});`)($json, { id: '22' }, (name: string) => {
         if (!(name in nodes)) throw new Error(`no node named ${name}`);
-        return { first: () => ({ json: nodes[name] }) };
+        const items = ([] as object[]).concat(nodes[name] as object | object[]);
+        return { first: () => ({ json: items[0] }), all: () => items.map((json) => ({ json })) };
       }) as Record<string, unknown>;
     const lockedOut = {
       error: 'locked_out: A previous login of this account on sandbox:8080 failed, so no login was tried.', message: 'A previous login of this account on sandbox:8080 failed, so no login was tried.',
@@ -1039,8 +1040,12 @@ describe('buildWorkflow', () => {
     expect(byName_(Object.keys(shape(LOG_FAILED_ROW, lockedOut, first)))).toEqual(byName_(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)));
     expect(byName_(Object.keys(shape(LOG_RUN_ROW, { name: 'bot', lane: 'script', version: 1, hash: 'h', durationMs: 900 }, first)))).toEqual(byName_(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)));
     expect(shape(LOG_FAILED_ROW, lockedOut, first)).toMatchObject({ name: 'bot', code: 'locked_out', executionId: '22', version: 1 });
-    // Create run log table gives no columns (never seen in n8n): every column is written, as for a table made now.
-    expect(Object.keys(shape(LOG_RUN_ROW, { name: 'bot' }, { 'Create run log table': {} }))).toEqual(RUN_TABLE_COLUMNS.map((c) => c.name));
+    // Create run log table gives no columns (an existing table, as n8n may answer "create if not exists"): only the first
+    // version's ten columns are written, which every playwright_runs has, so Write run row never fails on an older table.
+    for (const row of [LOG_RUN_ROW, LOG_FAILED_ROW]) {
+      expect(byName_(Object.keys(shape(row, { name: 'bot', details: { name: 'bot' } }, { 'Create run log table': {} })))).toEqual(byName_(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)));
+      expect(byName_(Object.keys(shape(row, { name: 'bot', details: { name: 'bot' } }, { 'Create run log table': { columns: [] } })))).toEqual(byName_(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)));
+    }
 
     // A refusal before the run (locked_out: no lane) leaves lane, duration and tokens empty, and nothing was counted.
     expect(failedRow).toMatchObject({ lane: null, durationMs: null, llmTokens: null, confirmed: null, rowCount: null, version: 1, file: '', account: '' });
@@ -1076,6 +1081,17 @@ describe('buildWorkflow', () => {
     // A message cut at 300 characters ends in an ellipsis, and one that ends a sentence gets no second full stop.
     expect(message({ code: 'drift_detected', name: 'bot', message: 'Open the list: no match…', guidance: '' })).toBe('The run failed: drift_detected on bot. Open the list: no match…');
     expect(message({ code: 'drift_detected', name: 'bot', message: 'Is it running?', guidance: 'Check.' })).toBe('The run failed: drift_detected on bot. Is it running? What to do: Check.');
+    // Many accounts: the first failure in full, then how many more failed and their codes; the run log names the accounts
+    // (no user name in the message: an Error Workflow may send it on).
+    const many = [
+      { code: 'login_failed', name: 'bot', account: 'harbor-ops', message: 'the site rejected the sign-in', guidance: 'Check.' },
+      { code: 'auth_blocked', name: 'bot', account: 'lakeside-ops', message: 'x', guidance: '' },
+      { code: 'locked_out', name: 'bot', account: '', message: 'y', guidance: '' },
+    ];
+    expect(message(many)).toBe('The run failed: login_failed on bot. The site rejected the sign-in. What to do: Check. 2 more failed (auth_blocked, locked_out): the run log has each one, with its account.');
+    expect(message(many)).not.toMatch(/harbor-ops|lakeside-ops/);
+    const eight = Array.from({ length: 8 }, (_, k) => ({ code: 'login_failed', name: 'bot', account: `a${k}`, message: '', guidance: '' }));
+    expect(message(eight)).toBe('The run failed: login_failed on bot. Run steps in this execution has the message. 7 more failed (login_failed, login_failed, login_failed, login_failed, login_failed, …): the run log has each one, with its account.');
     // Layout: a lone Run steps has Log run right of it and the failure row below.
     const [rx, ry] = byName(w, 'bot').position;
     expect(log.position).toEqual([rx + 240, ry]);

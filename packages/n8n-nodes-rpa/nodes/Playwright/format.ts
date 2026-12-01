@@ -95,10 +95,14 @@ export const blockedNote = (n: number): string =>
 /** A write the import's test run blocked, as the review page offers it: `Step 7 sends POST portal.example.com/export`. */
 export const requestLabel = (f: Pick<FoundRequest, 'step' | 'method' | 'host' | 'path'>): string => `Step ${f.step} sends ${f.method} ${f.host}${f.path}`;
 
-/** The optional groups signed with the steps, in plain words: `Steps 9 to 14 run only when exportSales is true.` */
+/**
+ * The optional groups signed with the steps, in plain words, and where the run takes the variable from:
+ * `Optional groups: steps 9 to 14 run only when exportSales is true. Set it in Run steps → …: false or no value skips the group`.
+ */
 export function groupLine(groups: readonly { name: string; from: number; to: number }[]): string {
   if (!groups.length) return 'Optional groups: none';
-  return `Optional groups: ${groups.map((g) => `${g.from === g.to ? `step ${g.from} runs` : `steps ${g.from} to ${g.to} run`} only when ${g.name} is true`).join('; ')}`;
+  const where = groups.length === 1 ? 'Set it' : 'Set each';
+  return `Optional groups: ${groups.map((g) => `${g.from === g.to ? `step ${g.from} runs` : `steps ${g.from} to ${g.to} run`} only when ${g.name} is true`).join('; ')}. ${where} in Run steps → Options → Variables: false or no value skips the group`;
 }
 
 /** The requests signed with the steps: `Allowed requests: step 7 POST portal.example.com/export`. */

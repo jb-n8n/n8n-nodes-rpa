@@ -13,7 +13,7 @@
 import type { DesktopDraft, Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../rows.js';
+import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../rows.js';
 
 /**
  * The Run steps note's how-to for self-repair (repair stays off as generated: a chat model must be connected and a Goal
@@ -349,11 +349,13 @@ const autoRow = () => ({
 /**
  * A run log row as one expression: the fields, then only those the table has. n8n's Data Table refuses a row with a
  * column the table lacks, and a playwright_runs made by an earlier version lacks the newer columns: Create run log table
- * gives the table it found or made, with its columns, and a column it does not list is left out. Every value comes from
- * the item the node gets, the execution's id, and that one node of the generator's own.
+ * gives the table it found or made, with its columns, and a column it does not list is left out. When it lists none (an
+ * existing table, as "create if not exists" may answer), only the first version's columns are written, which every
+ * playwright_runs has: Write run row never fails on an older table. Every value comes from the item the node gets, the
+ * execution's id, and that one node of the generator's own.
  */
 const rowExpression = (fields: string): string =>
-  `={{ ((row, have) => (have.length ? Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))) : row))({ ${fields} }, [].concat($('${LOG.create}').first().json.columns ?? []).map((c) => c?.name)) }}`;
+  `={{ ((row, have) => Object.fromEntries(Object.entries(row).filter(([k]) => have.includes(k))))({ ${fields} }, ((c) => (c.length ? c : ${JSON.stringify(RUN_TABLE_FIRST_COLUMNS.map((c) => c.name)).replace(/"/g, "'")}))([].concat($('${LOG.create}').first().json.columns ?? []).map((c) => c?.name).filter((n) => n))) }}`;
 /**
  * A successful run: Run steps' Data item. What was not counted is left empty (null), never false or 0: rows and their
  * check only when the steps read rows, and the file's name when the run returned one.
@@ -384,14 +386,18 @@ export const LOG_FAILED_ROW = rowExpression([
   'confirmed: null', 'rowCount: null', 'durationMs: $json.details?.lane ? ($json.details?.durationMs ?? null) : null',
   'llmTokens: $json.details?.lane ? ($json.details?.llmTokens ?? null) : null', 'executionId: $execution.id',
 ].join(', '));
+/** One failure as a sentence, from a row Log failed run shaped (template 2's Stop and Error words a failure with it too). */
+export const FAILURE_SENTENCE =
+  `(r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.')`;
 /**
- * Stop and Error's message, from the row Log failed run shaped (also when writing it failed): the code and the step
- * list's name, the message as a sentence of its own (its first letter upper case, a full stop at its end), then
- * "What to do:" and the guidance. A table made by an earlier version has no message or guidance column: then it points
- * to Run steps.
+ * Stop and Error's message, from the rows Log failed run shaped (also when writing them failed): for the first, the code
+ * and the step list's name, the message as a sentence of its own (its first letter upper case, a full stop at its end),
+ * then "What to do:" and the guidance; then, with many accounts, how many more failed and their codes (the first five),
+ * and that the run log names each account. No user name is in the message: an Error Workflow may send it on. A table
+ * made by an earlier version has no message or guidance column: then it points to Run steps.
  */
 export const STOP_MESSAGE =
-  `={{ ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))($('${LOG.failed}').first().json) }}`;
+  `={{ ((rows) => (${FAILURE_SENTENCE})(rows[0]) + (rows.length > 1 ? ' ' + (rows.length - 1) + ' more failed (' + rows.slice(1, 6).map((x) => x.code || 'config_error').join(', ') + (rows.length > 6 ? ', …' : '') + '): the run log has each one, with its account.' : ''))($('${LOG.failed}').all().map((i) => i.json)) }}`;
 const RUNS_ONCE = 'Run steps runs once for all items here, not once per item, because Get active steps has Execute Once on.';
 /** The binary property Run steps gives the draft's last top-level download or expected file (file_<index>, see the engine's binaryName). */
 function downloadProperty(draft: Draft | DesktopDraft): string | undefined {
@@ -903,7 +909,7 @@ class Builder {
           bucket ? '' : missing('Bucket', n.bucket),
           key ? '' : missing('Key (File Name)', n.key),
           file
-            ? `Uploads the file Run steps downloaded: Input Binary Field reads its name from Run steps' files (${file} in the imported steps).`
+            ? `Uploads the file step ${Number(file.slice('file_'.length)) + 1} of the imported steps downloads (Input Binary Field ${file}, as Run steps' files name it). When that step did not run (an optional group skipped it), the file is not there and this node fails: it never uploads another file.`
             : 'No Run steps download reaches this node: set Input Binary Field to the file to upload.',
           'Pick an AWS credential.',
         ];
@@ -915,8 +921,9 @@ class Builder {
           bucketName: bucket ?? '',
           fileName: key ?? '',
           binaryData: true,
-          // Run steps names the file itself (files[].binaryProperty); a repair that moves the download changes the name.
-          binaryPropertyName: file ? `={{ $json.files?.at(-1)?.binaryProperty ?? '${file}' }}` : 'data',
+          // The file of the step that downloads it, by its name (files[].binaryProperty, file_<step index>): never the last
+          // file Run steps returned, which is another export's when an optional group skipped this one.
+          binaryPropertyName: file ?? 'data',
           additionalFields: {},
         }, { notes: notes.filter(Boolean).join(' ') });
       }

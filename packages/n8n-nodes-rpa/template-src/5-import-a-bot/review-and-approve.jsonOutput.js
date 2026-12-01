@@ -271,7 +271,7 @@
                               : ''
                           )
                             + '<p><em>Optional groups: write each group as first-last variable, one per line, for example 9-14 exportSales. '
-                            + 'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables). '
+                            + 'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables; with no value they are skipped). '
                             + 'The import ran every step: a run that skips a group was not tried, and the step after a skipped group goes on from the page the step before the group left. '
                             + 'A group may not hold a check (a wait, a detect or an expected page) when a later step sends a form or an allowed request. '
                             + (was ? markNote(l) : '')

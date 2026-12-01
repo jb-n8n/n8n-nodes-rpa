@@ -6,12 +6,12 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import {
   NodeHelpers, Workflow, type INodeCredentialDescription, type INodeParameters, type INodeProperties, type INodePropertyOptions, type INodeType, type INodeTypes,
 } from 'n8n-workflow';
-import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
+import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, GROUP_VAR_INVALID_WORDS, groupVarInvalid, TOTP_CODE_REFUSED, CODE_WORKFLOW_SAME_CODE, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
 import { OPERATIONS, properties, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
 import { ALL_OPERATIONS, ID_PATTERN_OPTION, QUICK_OPERATIONS } from '../nodes/Playwright/description/options.js';
 import { STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
-import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance } from '../nodes/Playwright/errors.js';
+import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance, GROUP_VAR_WORDS, configGuidanceFor, GROUP_VAR_GUIDANCE, CONFIG_GUIDANCE, TOTP_REFUSED_WORDS, TOTP_REFUSED_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { runnerAppNotAllowed, secretAppNotListed, secretHostNotListed } from '../../engine/src/messages.js';
 import { SITE_LOGIN_PASSWORD_CHANGED, siteLoginLockedOut, siteLoginLockedOutAfterCode, siteLoginLockedOutBeforeUpgrade } from '../nodes/Playwright/execute.js';
 import { COMPILERS, quickFieldNames, type QuickOp } from '../nodes/Playwright/operations/quick.js';
@@ -441,6 +441,13 @@ describe('wording and guidance', () => {
     expect(guidanceFor('login_failed', secretHostNotListed('a'))).toBe(GUIDANCE.login_failed);
     // errors.ts matches the engine's text by its words (the node never loads the engine to read a constant).
     expect(VALUE_NOT_TAKEN).toBe(' did not take the value ');
+    // An optional group's variable that is neither true nor false: a configuration error that points at Options → Variables.
+    expect(GROUP_VAR_WORDS).toBe(GROUP_VAR_INVALID_WORDS);
+    expect(configGuidanceFor(groupVarInvalid('exportSales', 9, 14))).toBe(GROUP_VAR_GUIDANCE);
+    expect(configGuidanceFor('Steps is empty')).toBe(CONFIG_GUIDANCE);
+    // A code made from the TOTP Secret that the site refused has guidance of its own, not "no TOTP Secret".
+    expect(TOTP_CODE_REFUSED.startsWith(TOTP_REFUSED_WORDS)).toBe(true);
+    expect(guidanceFor('auth_blocked', `Sign in: detected:mfa_totp: ${TOTP_CODE_REFUSED}`)).toBe(TOTP_REFUSED_GUIDANCE);
     expect(guidanceFor('locked_out', siteLoginLockedOut('example.com'))).toBe(GUIDANCE.locked_out);
     // B3c: a breaker 0.1.0 opened stops every account of the Site Login, and only a new reset key clears it.
     expect(siteLoginLockedOutBeforeUpgrade('example.com')).toBe('A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.');

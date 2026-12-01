@@ -35,6 +35,17 @@ export const CODE_REFUSED_WORDS = ['the site rejected the one-time code from the
 /** True for an auth_blocked failure after the site refused a code from the One-Time Code Workflow (CODE_REFUSED_WORDS). */
 export const codeRefused = (code: ErrorCode | undefined, message: string): boolean =>
   code === 'auth_blocked' && message.includes('detected:mfa_code: ') && CODE_REFUSED_WORDS.some((w) => message.includes(w));
+/**
+ * The engine's words for a code made from the Site Login's TOTP Secret that the site refused (a copy of TOTP_CODE_REFUSED's
+ * start; description.test.ts pins it). Like a wrong password, it opens the login breaker (execute.ts breakerFor).
+ */
+export const TOTP_REFUSED_WORDS = "the site refused the code made from the Site Login's TOTP Secret";
+/** True for an auth_blocked failure after the site refused the code made from the TOTP Secret. */
+export const totpRefused = (code: ErrorCode | undefined, message: string): boolean =>
+  code === 'auth_blocked' && message.includes('detected:mfa_totp: ') && message.includes(TOTP_REFUSED_WORDS);
+/** auth_blocked after the site refused the code made from the TOTP Secret: the breaker is open for this account now. */
+export const TOTP_REFUSED_GUIDANCE =
+  "The site refused the code made from the Site Login's TOTP Secret, so later runs skip this account (locked_out). Check that the TOTP Secret is this account's own authenticator key (in a many-accounts workflow, the column its expression reads) and that the clock of the machine n8n runs on is right. A corrected TOTP Secret gets one try; otherwise type a new value (any text) in Options → Login Breaker Reset Key.";
 /** auth_blocked after the site refused a code from the One-Time Code Workflow: the breaker is open for this account now. */
 export const CODE_REFUSED_GUIDANCE =
   'The site refused the one-time code from the One-Time Code Workflow, so later runs skip this account (locked_out) until you type a new value (any text) in Options → Login Breaker Reset Key. First make the workflow return this login\'s newest code: for a code by email, check sender, subjectHas, mailFor and codePattern in its Settings, and let logins that share a mailbox sign in one after another.';
@@ -115,6 +126,13 @@ export function failedOnCode(code: ErrorCode, message: string): boolean {
 
 /** What to do about a configuration problem: the description of configNodeError, and `guidance` on its error item. */
 export const CONFIG_GUIDANCE = 'Check the node parameters and the RPA credentials.';
+/** The engine's words for an optional group's variable that is neither true nor false (GROUP_VAR_INVALID_WORDS; description.test.ts pins them). */
+export const GROUP_VAR_WORDS = ', and its value is neither true nor false: set ';
+/** The guidance of that configuration error: the variable is set on Run Steps, never in the Site Login. */
+export const GROUP_VAR_GUIDANCE =
+  "An optional group's run variable is neither true nor false. Set it to true or false in Run Steps → Options → Variables (an expression may read the item), or leave it empty to skip the group's steps.";
+/** The guidance of a configuration error: an optional group's variable has its own, the rest the general one. */
+export const configGuidanceFor = (message: string): string => (message.includes(GROUP_VAR_WORDS) ? GROUP_VAR_GUIDANCE : CONFIG_GUIDANCE);
 /** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make: nothing ran. */
 export const CHECKED_NOT_RUN =
   "The steps were checked against the rules that Sign Steps and Run Steps apply, and were not run: the message says which rule they break. Correct the step document, or the Site Login's settings, and import it again.";
@@ -176,6 +194,7 @@ export const CAUSES: readonly Cause[] = [
   { code: 'auth_blocked', when: 'several code mails fitted the sign-in, so template 6 took none', is: says(SEVERAL_MAILS_WORDS), guidance: fixed(SEVERAL_MAILS_GUIDANCE), decidedBy: 'person' },
   { code: 'auth_blocked', when: 'the One-Time Code Workflow gave no code', is: says('one-time code workflow'), guidance: fixed(CODE_WORKFLOW_GUIDANCE), decidedBy: 'person' },
   { code: 'locked_out', when: 'an earlier run of this account typed a one-time code the site refused', is: says(LOCKED_AFTER_CODE_WORDS), guidance: fixed(LOCKED_AFTER_CODE_GUIDANCE), decidedBy: 'person' },
+  { code: 'auth_blocked', when: 'the site refused the code made from the TOTP Secret', is: (m) => totpRefused('auth_blocked', m), guidance: fixed(TOTP_REFUSED_GUIDANCE), decidedBy: 'person' },
   { code: 'auth_blocked', when: 'the site asked for a one-time code and the RPA Site Login has no TOTP Secret', is: says('detected:mfa_totp:'), guidance: fixed(NO_TOTP_SECRET_GUIDANCE), decidedBy: 'person' },
   { code: 'policy_violation', when: 'a sign-in met an address that is not listed as a login page', is: says('Pages Where the Password May Be Typed'), guidance: fixed(LOGIN_PAGE_GUIDANCE), decidedBy: 'person' },
   { code: 'policy_violation', when: "a field did not take a step's value", is: says(' did not take the value '), guidance: fixed(VALUE_NOT_TAKEN_GUIDANCE), decidedBy: 'agent' },

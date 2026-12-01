@@ -1,6 +1,6 @@
 import { NodeOperationError, type IDataObject, type INode } from 'n8n-workflow';
 import type { ErrorCode } from 'n8n-rpa-engine';
-import { CONFIG_GUIDANCE } from './guidance.js';
+import { configGuidanceFor } from './guidance.js';
 
 // The guidance texts and their choice live in guidance.ts (no n8n-workflow, so the setup command can bundle them).
 export * from './guidance.js';
@@ -69,7 +69,7 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
 
 /** A configuration problem (parameters or credentials) as a NodeOperationError whose message is the problem itself. */
 export function configNodeError(node: INode, message: string, itemIndex: number): NodeOperationError {
-  const error = new NodeOperationError(node, message, { itemIndex, description: CONFIG_GUIDANCE });
+  const error = new NodeOperationError(node, message, { itemIndex, description: configGuidanceFor(message) });
   error.message = message;
   Object.assign(error.context, { configError: true, code: null });
   return error;

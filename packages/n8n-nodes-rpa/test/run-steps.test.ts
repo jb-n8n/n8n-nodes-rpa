@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { describeStep, isEmptySteps, MAX_BUDGET_MS, proposalDigest, scriptHash, type Proposal, type Script } from 'n8n-rpa-engine';
@@ -509,6 +509,28 @@ describe('a one-time code the site refused opens the login breaker for that logi
     });
   }
 
+  it('a code made from the TOTP Secret that the site refused opens the breaker like a wrong password: a corrected key gets one try', async () => {
+    const TOTP_REFUSED = "Sign in: detected:mfa_totp: the site refused the code made from the Site Login's TOTP Secret: check that it is this account's key, and that the n8n host's clock is right";
+    const withKey = (totpSecret: string) => ({ ...ALL, playwrightSiteLoginApi: { ...SITE_LOGIN, totpSecret } });
+    const engine = fakeEngine(() => taskFail('auth_blocked', TOTP_REFUSED));
+    const h = ctx({ items: many(2), continueOnFail: true, credentials: withKey('KRSXG5CTMVRXEZLU') });
+    const [data] = await executeRunSteps(h, engine);
+    expect(engine.calls).toHaveLength(1);
+    expect(data.map(errorOf)).toEqual([`auth_blocked: ${TOTP_REFUSED.replace('detected:mfa_totp: ', '')}`, 'locked_out: A previous login of this account on example.com failed, so no login was tried.']);
+    expect(details(data[0]).guidance).toBe(TOTP_REFUSED_GUIDANCE);
+    expect(TOTP_REFUSED_GUIDANCE).toContain('TOTP Secret');
+    const record = (h.staticData[BREAKER_KEY] as IDataObject)[siteLoginKey('site-a', USER)] as IDataObject;
+    expect(record).toMatchObject({ code: 'login_failed' });
+    expect(record.login).toBeDefined();
+    // The same key stays out; the corrected key gets its one try, without a reset key.
+    const next = fakeEngine(() => scriptOk());
+    const [still] = await executeRunSteps(ctx({ staticData: h.staticData, continueOnFail: true, credentials: withKey('KRSXG5CTMVRXEZLU') }), next);
+    expect(next.calls).toHaveLength(0);
+    expect(still.map((d) => details(d).code)).toEqual(['locked_out']);
+    const [fixed] = await executeRunSteps(ctx({ staticData: h.staticData, continueOnFail: true, credentials: withKey('JBSWY3DPEHPK3PXP') }), next);
+    expect(fixed.map(errorOf)).toEqual([undefined]);
+    expect(next.calls).toHaveLength(1);
+  });
   it('no code at all (a timeout, several mails, no TOTP Secret) opens nothing: the next item tries again', async () => {
     for (const message of NO_CODE) {
       resetGuardsForTests();
@@ -871,6 +893,29 @@ describe('AI repair', () => {
       error: 'AI repair needs an ID Pattern and an extract step.', message: 'AI repair needs an ID Pattern and an extract step.',
       details: { configError: true, code: null, name: 'items', version: null, hash: '', lane: null, log: [], submitted: false, guidance: CONFIG_GUIDANCE },
     });
+  });
+});
+
+describe('optional groups: a skipped group in the output, and a wrong value as a configuration error', () => {
+  it('the Data item says which groups were skipped and why', async () => {
+    const skippedGroups = [{ name: 'exportSales', from: 9, to: 14, why: 'exportSales is not set' }];
+    const [data] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk({ skippedGroups })));
+    expect(data[0].json.skippedGroups).toEqual(skippedGroups);
+    const [none] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk()));
+    expect(none[0].json).not.toHaveProperty('skippedGroups');
+  });
+  it('a value other than true or false is a configuration error whose guidance points at Options → Variables, not the Site Login', async () => {
+    const wrong = 'steps 9 to 14 run only when exportSales is true, and its value is neither true nor false: set exportSales to true or false in Run Steps → Options → Variables, or leave it empty to skip them';
+    const engine = fakeEngine(() => taskFail('policy_violation', wrong, { configError: true }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(data[0].json).toMatchObject({ error: wrong, details: { configError: true, code: null, guidance: GROUP_VAR_GUIDANCE } });
+    expect(GROUP_VAR_GUIDANCE).toBe('An optional group\'s run variable is neither true nor false. Set it to true or false in Run Steps → Options → Variables (an expression may read the item), or leave it empty to skip the group\'s steps.');
+    expect(GROUP_VAR_GUIDANCE).not.toContain('Site Login');
+    const err = await executeRunSteps(ctx(), engine).catch((e: unknown) => e);
+    expect((err as NodeOperationError).description).toBe(GROUP_VAR_GUIDANCE);
+    // Other configuration errors keep the general guidance.
+    const [other] = await executeRunSteps(ctx({ continueOnFail: true }), fakeEngine(() => taskFail('policy_violation', 'Steps is empty', { configError: true })));
+    expect(details(other[0]).guidance).toBe(CONFIG_GUIDANCE);
   });
 });
 
