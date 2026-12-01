@@ -607,8 +607,10 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
         // Given back when the try did not reach the sign-in (nothing typed): no step ran, or a step before it or the
         // Site Login's own policy stopped it (an unlisted sign-in page). Taken first, under the run lock, either way.
         call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0 || !r.signInTried),
+        // Only a try that typed the Site Login's credentials opens the breaker: a login page's words ("too many failed
+        // attempts") on a try that stopped before the sign-in say nothing about this account's login.
         loginFailure: (r) => {
-          const stopped = 'ok' in r && r.ok ? r.result.stopped : undefined;
+          const stopped = 'ok' in r && r.ok && r.signInTried ? r.result.stopped : undefined;
           const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;
           return b && stopped ? { code: b, message: stopped.message } : undefined;
         },
@@ -810,7 +812,7 @@ async function adoptAll(
         ...(guard ? { guard } : {}),
         // As in a try, and given back when the import refused the steps before any browser.
         call: () => (guard ? withSignIns(guard, signIns, p.signInsPerHour, () => engine.adoptDraft(input), (r) => !r.ok && r.configError === true) : engine.adoptDraft(input)),
-        loginFailure: (r) => { if ('budget' in r) return undefined; const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },
+        loginFailure: (r) => { if ('budget' in r || r.ok || !typedLogin(engine, r, signIns > 0)) return undefined; const b = breakerFor(r.code, r.message); return b ? { code: b, message: r.message } : undefined; },
       });
     } catch (error) {
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });
@@ -840,6 +842,17 @@ async function adoptAll(
     }
   }
   return outcomes;
+}
+
+/**
+ * Whether a failed adoption typed the Site Login's credentials, so that its login failure may open the breaker: the
+ * draft run says so itself (credentialsSubmitted); the agent lane names a login failure only after its own sign-in; a
+ * proof runs after a draft run that passed, so it signed in when the draft has a sign-in (`signsIn`). A login page's
+ * words on a run that stopped before the sign-in never do.
+ */
+function typedLogin(engine: Engine, r: Extract<AdoptResult, { ok: false }>, signsIn: boolean): boolean {
+  if (r.credentialsSubmitted === true || r.lane === 'agent') return true;
+  return signsIn && r.credentialsSubmitted === undefined && r.message.startsWith(engine.IMPORT_PROOF_FAILED);
 }
 
 /**

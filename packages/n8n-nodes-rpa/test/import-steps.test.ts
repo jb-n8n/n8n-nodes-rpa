@@ -609,7 +609,7 @@ describe('Import Steps: execution', () => {
   });
 
   it('a rejected login trips the Site Login breaker: later drafts are not tried (locked_out)', async () => {
-    const engine = importEngine(() => adoptFailure('login_failed', 'The site rejected the username or password.'), uipathResult(2));
+    const engine = importEngine(() => adoptFailure('login_failed', 'The site rejected the username or password.', { credentialsSubmitted: true }), uipathResult(2));
     const [data] = await run(engine, { params: params({ source: 'uipath', stepsName: 'sap-report' }) });
     expect(engine.adoptions).toHaveLength(1);
     expect((details(data[0]).drafts as IDataObject[]).map((x) => x.code)).toEqual(['login_failed', 'locked_out']);

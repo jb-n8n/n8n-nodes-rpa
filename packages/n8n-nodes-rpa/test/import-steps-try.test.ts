@@ -243,6 +243,55 @@ describe('Import Steps with Try Only', () => {
     expect(out[0][0].json.refused).toMatchObject({ code: 'LOCKED_OUT', decidedBy: 'person' });
   });
 
+  it('a try that stopped on a login page before typing anything opens no breaker, whatever the page said', async () => {
+    const outcomes = [
+      tried({ ran: 1, stopped: { code: 'account_locked', message: 'Open orders: too many failed attempts' } }, false),
+      tried({ ran: 1, stopped: { code: 'login_failed', message: 'Open orders: the site rejected the login' } }, false),
+    ];
+    for (const outcome of outcomes) {
+      resetGuardsForTests();
+      const { engine, tries } = tryEngine(() => outcome);
+      const staticData: IDataObject = {};
+      await run(params(DOC), engine, { staticData });
+      const { out } = await run(params(DOC), engine, { staticData });
+      expect(tries, outcome.ok ? outcome.result.stopped?.code : '').toHaveLength(2);
+      expect(out[0][0].json.refused).toBeUndefined();
+      expect(staticData).toEqual({});
+    }
+  });
+
+  it('an import whose replay never typed the login opens no breaker; one that typed it does', async () => {
+    const failure = (over: Partial<Extract<AdoptResult, { ok: false }>>): AdoptResult => ({
+      ok: false, code: 'account_locked', message: 'Open orders: too many failed attempts', violations: [], log: [], blockedRequests: [], durationMs: 1, lane: 'script', ...over,
+    });
+    const adopting = (result: AdoptResult) => {
+      const adoptions: AdoptInput[] = [];
+      const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+        adoptDraft: async (input: AdoptInput): Promise<AdoptResult> => { adoptions.push(input); return result; },
+      });
+      return { engine, adoptions };
+    };
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const p = { ...params(doc, { tryOnly: false }), aiRepair: false };
+    const cases: [boolean, AdoptResult][] = [
+      [false, failure({ credentialsSubmitted: false })],
+      [false, failure({})],
+      [true, failure({ credentialsSubmitted: true })],
+      // The proof's replay, after a draft run that signed in and passed.
+      [true, failure({ message: `${real.IMPORT_PROOF_FAILED}. Reason: Sign in: too many failed attempts` })],
+    ];
+    for (const [typed, result] of cases) {
+      resetGuardsForTests();
+      const { engine, adoptions } = adopting(result);
+      const staticData: IDataObject = {};
+      await executeImportSteps(nodeContext({ params: p, credentials: CREDS, staticData, continueOnFail: true }), engine);
+      const out = await executeImportSteps(nodeContext({ params: p, credentials: CREDS, staticData, continueOnFail: true }), engine);
+      const code = ((out[0][0].json.details as IDataObject).drafts as IDataObject[])[0].code;
+      expect(adoptions, `typed: ${typed}`).toHaveLength(typed ? 1 : 2);
+      expect(code, `typed: ${typed}`).toBe(typed ? 'locked_out' : 'account_locked');
+    }
+  });
+
   it('an import counts two sign-ins (its run and its replay) when Sign-Ins Per Hour is set', async () => {
     const adoptions: AdoptInput[] = [];
     const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
