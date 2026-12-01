@@ -1,6 +1,6 @@
 import type {
   AINodeConnectionType, ContextType, ExecuteWorkflowData, IBinaryData, IContextObject, ICredentialDataDecryptedObject, IDataObject, IExecuteWorkflowInfo, INode,
-  INodeExecutionData, NodeConnectionType, NodeTypeAndVersion, WorkflowExecuteMode,
+  INodeExecutionData, IWorkflowSettings, NodeConnectionType, NodeTypeAndVersion, WorkflowExecuteMode,
 } from 'n8n-workflow';
 
 /**
@@ -21,6 +21,8 @@ export interface NodeContext {
   continueOnFail(): boolean;
   /** How this execution started: 'manual' is a test run (the editor, a form's test URL, the MCP's test_workflow). */
   getMode(): WorkflowExecuteMode;
+  /** The workflow's settings: Sign Steps reads availableInMCP (optional so small test stubs may leave it out; n8n has it). */
+  getWorkflowSettings?(): IWorkflowSettings;
   getExecutionId(): string;
   /** The workflow's id (n8n always has it; optional so small test stubs may leave it out). Keys a failed repair's record. */
   getWorkflow?(): { id?: string };

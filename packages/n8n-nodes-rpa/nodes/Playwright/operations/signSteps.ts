@@ -37,6 +37,13 @@ export const noSigningIn = (mode: unknown) => {
   const shown = String(mode ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'unknown';
   return `Sign Steps does not sign in ${shown === 'manual' ? 'a test run' : 'this execution'} (execution mode ${shown}): approve on the import form or by email`;
 };
+/**
+ * A workflow with Available in MCP on (n8n's workflow setting availableInMCP) can be changed and run by an agent
+ * connected through the n8n MCP, so Sign Steps signs nothing there, in any mode. The approval workflows are hidden from
+ * the MCP; a sub-workflow reads its own settings. Check Only still answers.
+ */
+export const NO_SIGNING_IN_MCP =
+  'Sign Steps does not sign in a workflow the n8n MCP can see (Available in MCP is on in its settings): approve on the import form or by email';
 export const SHOWN_TEXT_CHANGED = 'the evidence, change list or safety line changed after it was reviewed';
 export const RECORD_HOLDS_SECRET = 'the Repaired steps contain a credential secret';
 export const SAFETY_FLAGS_INCOMPLETE = 'the safety flags do not list every host, form submission, download and pop-up handler the steps have';
@@ -476,6 +483,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   try {
     const mode = ctx.getMode();
     if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
+    if (ctx.getWorkflowSettings?.().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
     // Who may approve is part of the security configuration: never taken from the incoming data.

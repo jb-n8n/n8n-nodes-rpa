@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { NodeOperationError, type IDataObject, type WorkflowExecuteMode } from 'n8n-workflow';
 import { verifyScript, type Script } from 'n8n-rpa-engine';
-import { executeSignSteps, noSigningIn } from '../nodes/Playwright/operations/signSteps.js';
+import { executeSignSteps, NO_SIGNING_IN_MCP, noSigningIn } from '../nodes/Playwright/operations/signSteps.js';
 import { fakeEngine } from './fake-engine.js';
 import { repairedItem } from './feed-fixtures.js';
 import { APPROVER } from './fixtures.js';
@@ -24,8 +24,9 @@ const engine = fakeEngine(() => {
 });
 const item = (): IDataObject => repairedItem(STEPS, 1);
 const params = (over: Record<string, unknown> = {}) => ({ operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, ...over });
-const sign = (mode: string, over: Record<string, unknown> = {}, continueOnFail = true) => executeSignSteps(harness({
+const sign = (mode: string, over: Record<string, unknown> = {}, continueOnFail = true, availableInMCP?: boolean) => executeSignSteps(harness({
   params: params(over), items: [{ json: item() }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail, mode: mode as WorkflowExecuteMode,
+  ...(availableInMCP === undefined ? {} : { workflowSettings: { availableInMCP } }),
 }), engine, () => NOW);
 
 const REFUSED = ['manual', 'retry', 'evaluation', 'trigger', 'cli', 'error', 'internal', 'chat', 'agent', 'a-future-mode'];
@@ -67,5 +68,32 @@ describe('Sign Steps signs only in the approval paths\' execution modes', () => 
 
   it.each(['manual', 'retry', 'evaluation', 'webhook', 'a-future-mode'])('Check Only still answers in a %s execution', async (mode) => {
     expect((await sign(mode, { checkOnly: true }))[0][0].json).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: null });
+  });
+});
+
+// A workflow with Available in MCP on can be changed and run by an agent connected through the n8n MCP: RPA: 7 Agent
+// entry, and every workflow an agent builds and keeps visible. Sign Steps signs nothing there, in any mode; the approval
+// workflows (templates 2, 3 and 5) are hidden from the MCP and sign as before. Check Only still answers.
+describe('Sign Steps never signs in a workflow the n8n MCP can see', () => {
+  it.each(['webhook', 'integrated'])('a %s execution of a workflow with Available in MCP on signs nothing and records no decision', async (mode) => {
+    for (const approved of [true, false]) {
+      const json = (await sign(mode, { approved }, true, true))[0][0].json;
+      expect(json).toMatchObject({ error: NO_SIGNING_IN_MCP, details: { configError: true } });
+      expect(json).not.toHaveProperty('signature');
+      expect(json).not.toHaveProperty('status');
+    }
+    await expect(sign(mode, {}, false, true)).rejects.toThrow(NO_SIGNING_IN_MCP);
+  });
+
+  it.each([false, undefined])('Available in MCP %s: signs as before', async (availableInMCP) => {
+    expect((await sign('webhook', {}, true, availableInMCP))[0][0].json).toMatchObject({ name: 'items', version: 2, status: 'active' });
+  });
+
+  it('Check Only still answers there', async () => {
+    expect((await sign('webhook', { checkOnly: true }, true, true))[0][0].json).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: null });
+  });
+
+  it('the message says where to approve', () => {
+    expect(NO_SIGNING_IN_MCP).toBe('Sign Steps does not sign in a workflow the n8n MCP can see (Available in MCP is on in its settings): approve on the import form or by email');
   });
 });

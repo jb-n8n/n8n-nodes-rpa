@@ -216,6 +216,12 @@ self-approval, by accident or on purpose, harder and visible:
   where any node's output can be pinned), a retry or an evaluation that replays earlier data, a schedule, and any mode
   n8n adds later. **Check Only** still answers everywhere. So the import form's test address cannot sign: approve on
   its production address.
+- **Never in a workflow the MCP can see.** Sign Steps signs nothing, and records no decision, in a workflow with
+  **Available in MCP** on, whatever the mode: it stops with `Sign Steps does not sign in a workflow the n8n MCP can see
+  (Available in MCP is on in its settings): approve on the import form or by email`. **Check Only** still answers. An
+  agent can change and run such a workflow through the MCP, so neither **RPA: 7 Agent entry** nor a workflow an agent
+  builds and keeps visible to the MCP can sign, even with Check Only turned off. The approval workflows are hidden from
+  the MCP, and a sub-workflow reads its own settings, so they sign as before.
 - **A mail for every signed version.** After each signed row, the approvers get one mail with the bot's name, the
   version, who approved it as the row records it, and how. **RPA: 3 Approve steps** says it in **Email signed steps**,
   the confirmation it already sends its approver (**Settings → approver**), with "approved by email". **RPA: 5 Import a
@@ -230,7 +236,8 @@ self-approval, by accident or on purpose, harder and visible:
   command reuses as it is keeps its settings: when the MCP may see it, the command says so. A workflow imported from
   an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
 - **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
-  one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on, so it signs nothing. Its `try` runs
+  one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on and only checks; as the MCP can see
+  the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
   the steps up to the first one a try may not run, once, with every write blocked, **Allow Private Network** and AI
   repair off, and nothing sent for approval; its `approve` hands the steps to **RPA: 3 Approve steps** and never
   returns the approval link. The address of its trigger answers only a header whose random value the setup command
@@ -393,12 +400,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
   self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see
   [Agents and the n8n MCP](#agents-and-the-n8n-mcp).
-- **The test-run refusal is a tripwire, not a wall.** It looks at the mode of the execution Sign Steps runs in. An
-  agent connected through the MCP as the owner can build a workflow that starts with a Webhook trigger and holds a Sign
-  Steps node, and run it with the MCP's `execute_workflow` in production mode: that runs in `webhook` mode, as the
-  import form does, and signs. So does a Sign Steps node in a workflow that a test run starts as a sub-workflow, which
-  runs in `integrated` mode, as RPA: 3 Approve steps does. There the guard is the rules the agent is told to keep and
-  the mail to the approvers, which shows every signed version.
+- **The test-run and MCP refusals are tripwires, not walls.** They look at the mode of the execution Sign Steps runs
+  in and at the settings of the workflow that holds it. An agent connected through the MCP as the owner can build a
+  workflow that holds a Sign Steps node and turn **Available in MCP** off on it, then start it from a workflow the MCP
+  can see: as a sub-workflow, which runs in `integrated` mode, as RPA: 3 Approve steps does, or through a Webhook
+  trigger, which runs in `webhook` mode, as the import form does. It signs there. The guard is then the rules the agent
+  is told to keep and the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.
