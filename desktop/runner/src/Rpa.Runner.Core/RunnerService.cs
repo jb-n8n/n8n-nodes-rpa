@@ -511,19 +511,22 @@ public sealed class RunnerService
             var cur = element.GetParent();
             for (var i = 0; i < 64 && cur is not null; i++)
             {
-                if (string.Equals(cur.ControlType, "Window", StringComparison.OrdinalIgnoreCase)
-                    && (cur.ClassName == "#32770" || _desktop.GetOwnerWindow(cur) is not null)) return true;
+                if (IsDialogWindow(cur)) return true;
                 if (cur.Id == window.Id) return false;
                 cur = cur.GetParent();
             }
-            return string.Equals(window.ControlType, "Window", StringComparison.OrdinalIgnoreCase)
-                && (window.ClassName == "#32770" || _desktop.GetOwnerWindow(window) is not null);
+            return IsDialogWindow(window);
         }
         catch (ElementGoneException)
         {
             return true;
         }
     }
+
+    /// <summary>Whether the node is a Window that is a Win32 dialog (class #32770) or has an owner window (<see cref="InDialog"/>).</summary>
+    private bool IsDialogWindow(IUiNode node) =>
+        string.Equals(node.ControlType, "Window", StringComparison.OrdinalIgnoreCase)
+        && (node.ClassName == "#32770" || _desktop.GetOwnerWindow(node) is not null);
 
     /// <summary>Whether a window's title or any of its static texts has a write word. Fails closed: an unreadable window counts.</summary>
     private static bool WindowReadsLikeWrite(IUiNode window)

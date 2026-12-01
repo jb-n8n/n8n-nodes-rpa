@@ -149,11 +149,17 @@ function Read-RpaZipText($Archive, [string]$Name) {
   try { $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
 }
 
-# The SHA-256 of the package zip a version folder (<root>\<version>) was unpacked from: Expand-RpaPackage records it
-# there as <package>.zip.sha256, in the form of a .sha256 file. Nothing, when the folder holds no such record (a
-# Get-Rpa.ps1 from before the release unpacked it, or a person did) or the record holds no SHA-256.
+# Where a version folder (<root>\<version>) records the SHA-256 of the package zip it was unpacked from:
+# <package>.zip.sha256, in the form of a .sha256 file. Expand-RpaPackage writes it.
+function Get-RpaUnpackedRecord([string]$Folder) {
+  Join-Path $Folder ($PackageName + '.zip.sha256')
+}
+
+# The SHA-256 of the package zip a version folder was unpacked from, read from its record (Get-RpaUnpackedRecord).
+# Nothing, when the folder holds no such record (a Get-Rpa.ps1 from before the release unpacked it, or a person did) or
+# the record holds no SHA-256.
 function Get-RpaUnpackedHash([string]$Folder) {
-  $record = Join-Path $Folder ($PackageName + '.zip.sha256')
+  $record = Get-RpaUnpackedRecord $Folder
   if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { return $null }
   Get-RpaPublishedHash ([IO.File]::ReadAllText($record))
 }
@@ -163,8 +169,8 @@ function Get-RpaUnpackedHash([string]$Folder) {
 # same version (one built before the release). Nothing, when it was unpacked from that zip.
 function Get-RpaOtherBuild([string]$Folder, [string]$Version, [string]$Hash, [string]$Of) {
   $there = Get-RpaUnpackedHash $Folder
-  if ($there -and $there -eq $Hash) { return $null }
-  if (-not $there) { return ('{0} holds a package of version {1} with no record of the zip it was unpacked from ({2}), so it may be another build than {3}: remove {0} first, then run this again. Nothing was unpacked.' -f $Folder, $Version, (Join-Path $Folder ($PackageName + '.zip.sha256')), $Of) }
+  if (-not $there) { return ('{0} holds a package of version {1} with no record of the zip it was unpacked from ({2}), so it may be another build than {3}: remove {0} first, then run this again. Nothing was unpacked.' -f $Folder, $Version, (Get-RpaUnpackedRecord $Folder), $Of) }
+  if ($there -eq $Hash) { return $null }
   '{0} holds another build of version {1}: it was unpacked from a zip whose SHA-256 is {2}, not {4}, the SHA-256 of {3}. Remove {0} first, then run this again. Nothing was unpacked.' -f $Folder, $Version, $there, $Of, $Hash
 }
 
@@ -246,7 +252,7 @@ function Expand-RpaPackage([string]$ZipPath, [string]$ShaPath, [string]$Named, [
     [IO.Compression.ZipFileExtensions]::ExtractToDirectory($archive, $folder)
     if ($browserArchive) { [IO.Compression.ZipFileExtensions]::ExtractToDirectory($browserArchive, (Join-Path $folder $PackageName)) }
     # Which zip this folder holds, for a later Get-Rpa.ps1 of the same version (Get-RpaOtherBuild).
-    [IO.File]::WriteAllText((Join-Path $folder ($PackageName + '.zip.sha256')), ('{0}  {1}.zip' -f $hash, $PackageName))
+    [IO.File]::WriteAllText((Get-RpaUnpackedRecord $folder), ('{0}  {1}.zip' -f $hash, $PackageName))
   } finally {
     for ($i = $opened.Count - 1; $i -ge 0; $i--) { $opened[$i].Dispose() }
   }
