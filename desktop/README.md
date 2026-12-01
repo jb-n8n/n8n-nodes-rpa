@@ -503,6 +503,11 @@ dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests
 ```
 
 No .NET SDK? `docker run --rm -v "$PWD/desktop:/src" -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet test runner/test/Rpa.Runner.Core.Tests`.
+
+Each project's `packages.lock.json` pins its NuGet packages, the ones they pull in included, with their content
+hashes. In CI the restore runs in locked mode and fails when a project's packages differ from its lock file. After you
+change a `PackageReference`, run `dotnet restore desktop/Rpa.Desktop.sln --force-evaluate` and commit the lock files
+it changes with the project.
 The UI parts run only on Windows: the `desktop` workflow builds and publishes everything on `windows-latest` (Windows
 Server 2025 in November 2026), starts
 
