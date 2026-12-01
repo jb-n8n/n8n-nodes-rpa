@@ -396,7 +396,10 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   elsewhere, or an identifier from an address the run visited (an account code, a record id, a one-time file address)
   is dropped, and a step with no candidate left is refused (`step "…" finds its control only by "…", which belongs to
   the login or the visit that wrote it, …`). The page check after the step that leads to the data keeps only the generic
-  part of its address (`/export` for `/account/NF-4101/export`). A value the approved steps already name stays.
+  part of its address (`/export` for `/account/NF-4101/export`). A value counts only as a whole word in its own case
+  (a `currency` of `EUR` leaves `Europe` alone); the same value in capitals drops a candidate but never becomes the
+  variable. A variable whose value is `true` or `false`, or that drives an optional group, is not a value of the login.
+  A value the approved steps' own names, texts, selectors or addresses already name stays.
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or

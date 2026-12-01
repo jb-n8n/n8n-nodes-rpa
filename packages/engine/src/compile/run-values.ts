@@ -13,7 +13,10 @@ export interface RunValues {
   values: { value: string; varName?: string }[];
   /** Address segments with an identifier in them (an account code, a record id, a one-time token) the run visited. */
   ids: string[];
-  /** The approved document as text (lower case): a value it already names was approved by a person and stays. */
+  /**
+   * The approved steps' own strings (names, texts, selectors, addresses; never keys), joined and in lower case: an
+   * identifier they already name was approved by a person and stays.
+   */
   approved: string;
 }
 
@@ -32,19 +35,42 @@ export function isIdSegment(seg: string): boolean {
   return s !== '' && ((/\d/.test(s) && !isVersion(s)) || looksGenerated(s));
 }
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const pathOf = (url: string) => { try { return new URL(url).pathname; } catch { return url.split(/[?#]/)[0] ?? ''; } };
 
+/** A letter, digit or underscore: a value matches only where none of these touches it (a whole word). */
+const WORD = '[\\p{L}\\p{N}_]';
+const wordRe = (value: string, flags = '') => new RegExp(`(?<!${WORD})${escapeRe(value)}(?!${WORD})`, `u${flags}`);
+/** Whether the text names the value as a whole word, in the value's own case ("EUR" is not in "Europe" nor "eur"). */
+const namesWord = (text: string, value: string) => wordRe(value).test(text);
+/** As namesWord, or in capitals (a heading or button styled in capitals): such a candidate is dropped, never templated. */
+const namesWordOrCaps = (text: string, value: string) => namesWord(text, value) || (value !== value.toUpperCase() && namesWord(text, value.toUpperCase()));
+/** A flag's value: it names nothing of the login, and "true" is in many selectors ([aria-selected="true"]). */
+const isFlag = (v: string) => /^(true|false)$/i.test(v);
+
+/** The names of the optional groups (runIf) a step document's steps use: their variables are flags, not values. */
+function groupsOf(doc: unknown): Set<string> {
+  const steps = (doc as { steps?: unknown } | undefined)?.steps;
+  return new Set(Array.isArray(steps) ? steps.flatMap((s) => typeof s?.runIf === 'string' ? [s.runIf as string] : []) : []);
+}
+
 export function runValuesOf(input: {
-  vars?: Record<string, string>; username?: string; urls: string[]; approved?: unknown;
+  vars?: Record<string, string>; username?: string; urls: string[]; approved?: unknown; groups?: Iterable<string>;
 }): RunValues {
-  const approved = input.approved === undefined ? '' : JSON.stringify(input.approved).toLowerCase();
+  // The approved steps' strings, not the document as JSON text: a key ("optional", "checked") or a literal (true) of
+  // the document approves no value.
+  const doc = input.approved as { steps?: unknown; interrupts?: unknown } | undefined;
+  const approvedStrings = doc === undefined ? [] : leaves([doc.steps, doc.interrupts]);
+  const approved = approvedStrings.join('\n').toLowerCase();
+  const groups = new Set([...groupsOf(input.approved), ...(input.groups ?? [])]);
   const values: RunValues['values'] = [];
   const add = (value: string | undefined, varName?: string) => {
     const v = value?.trim();
-    if (!v || v.length < MIN_VALUE || approved.includes(v.toLowerCase()) || values.some((x) => x.value === v)) return;
+    if (!v || v.length < MIN_VALUE || isFlag(v) || values.some((x) => x.value === v)) return;
+    if (approvedStrings.some((a) => namesWord(a, v))) return;
     values.push({ value: v, ...(varName && VAR_NAME.test(varName) ? { varName } : {}) });
   };
-  for (const [name, value] of Object.entries(input.vars ?? {})) add(value, name);
+  for (const [name, value] of Object.entries(input.vars ?? {})) if (!groups.has(name)) add(value, name);
   add(input.username);
   // Longer values first: "Northfield Cars North" is templated before "Northfield Cars".
   values.sort((a, b) => b.value.length - a.value.length);
@@ -60,9 +86,10 @@ export function runValuesOf(input: {
 
 /** Whether a segment names something of this run: an identifier, or a value of the run's variables or login. */
 function runSegment(seg: string, rv: RunValues): boolean {
-  const s = decode(seg).toLowerCase();
-  if (isIdSegment(seg) && !rv.approved.includes(s)) return true;
-  return rv.values.some((v) => s.includes(v.value.toLowerCase()));
+  const s = decode(seg);
+  if (isIdSegment(seg) && !rv.approved.includes(s.toLowerCase())) return true;
+  // A segment that is the value (any case: addresses are often lower case), or names it as a whole word in its case.
+  return rv.values.some((v) => s.toLowerCase() === v.value.toLowerCase() || namesWord(s, v.value));
 }
 
 /**
@@ -83,9 +110,9 @@ export function generalPath(path: string, rv: RunValues): string | undefined {
 
 /** The first value of this run a string names, or undefined. Addresses in it are read segment by segment. */
 function namesRun(text: string, rv: RunValues): string | undefined {
-  const t = text.toLowerCase();
-  const value = rv.values.find((v) => t.includes(v.value.toLowerCase()));
+  const value = rv.values.find((v) => namesWordOrCaps(text, v.value));
   if (value) return value.value;
+  const t = text.toLowerCase();
   const id = rv.ids.find((x) => t.includes(x.toLowerCase()));
   if (id) return id;
   // An address inside a CSS selector (a[href="/files/<token>.csv"]): its own identifiers, visited or not (a download).
@@ -104,12 +131,10 @@ function leaves(v: unknown): string[] {
   return [];
 }
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Text with every variable's value in it as {{var.<name>}}. */
+/** Text with every variable's value in it, as a whole word in its own case, as {{var.<name>}}. */
 function withVars(text: string, rv: RunValues): string {
   let s = text;
-  for (const { value, varName } of rv.values) if (varName) s = s.replace(new RegExp(escapeRe(value), 'gi'), `{{var.${varName}}}`);
+  for (const { value, varName } of rv.values) if (varName) s = s.replace(wordRe(value, 'g'), `{{var.${varName}}}`);
   return s;
 }
 

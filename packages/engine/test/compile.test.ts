@@ -677,8 +677,10 @@ describe('repaired steps keep no value of the run that wrote them', () => {
     });
     const r = run([open, exportClick, download({ role: 'link', name: 'Click here to download', exact: true })]);
     expect(r.script.steps[4]).toMatchObject({
-      click: { role: 'link', name: 'Login as {{var.account}}', exact: true, fallbacks: [{ text: 'Login as {{var.account}}', exact: true }] },
+      click: { role: 'link', name: 'Login as {{var.account}}', exact: true },
     });
+    // The value in capitals (a styled heading) is this login's too: that candidate is dropped, not templated.
+    expect(r.script.steps[4]).not.toHaveProperty('click.fallbacks');
     expect(JSON.stringify(r.script.steps.slice(4))).not.toMatch(/northfield/i);
   });
 
