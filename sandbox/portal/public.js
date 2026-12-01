@@ -105,6 +105,9 @@ function storedZip(entries) {
 }
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+/** The bodies behind /public/notes's download links, each with a word found nowhere else in the portal. */
+const NOTES_TEXT = 'notes-body-quartz: the plain-text file a download link saves\n';
+const NOTES_JSON = { totals: 'notes-body-garnet' };
 const FILES = {
   'report.csv': { type: 'text/csv', body: Buffer.from('code,name\nSKU-1,Widget\n') },
   'archive.zip': { type: 'application/zip', body: storedZip([['readme.txt', 'Fixture archive.\n']]) },
@@ -257,6 +260,14 @@ export async function publicRoute(req, res, url) {
     publicCounters.posts.push({ path: p, name: '' });
     return attachment(res, 'export.csv', 'text/csv', Buffer.from('code,name\nSKU-1,Widget\n'));
   }
+  // Links with the download attribute, answered as plain text and JSON with no Content-Disposition: the browser saves
+  // them because the link says so, not because the answer does.
+  if (p === '/public/notes') {
+    const links = [['notes', 'notes.txt'], ['totals', 'totals.json']].map(([id, file]) => `<li><a id="${id}" href="/public/notes/${file}" download>${file}</a></li>`).join('');
+    return send(res, 200, publicPage('Notes', `<h1>Notes</h1><ul>${links}</ul>`));
+  }
+  if (p === '/public/notes/notes.txt') return send(res, 200, NOTES_TEXT, { 'Content-Type': 'text/plain; charset=utf-8' });
+  if (p === '/public/notes/totals.json') return json(res, 200, NOTES_JSON);
   const file = /^\/public\/files\/([^/]+)$/.exec(p)?.[1];
   if (file && Object.hasOwn(FILES, file)) return attachment(res, file, FILES[file].type, FILES[file].body);
 

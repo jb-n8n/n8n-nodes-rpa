@@ -115,6 +115,11 @@ interface ImportParams {
   tryOnly: boolean;
   /** Options → Sign-Ins Per Hour: with a Site Login, the most sign-ins of one account an hour; 0 for no limit. */
   signInsPerHour: number;
+  /**
+   * The workflow has Available in MCP on (the agent entry and its copies): an agent may have sent the start URL and the
+   * steps, so a private address is admitted only on a site the person named (namedHosts), as in a try.
+   */
+  namedPrivateOnly: boolean;
   common: CommonOptions;
 }
 
@@ -164,6 +169,7 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     accounts: asBoolean(ctx.getNodeParameter('options.handOverAccounts', i, false), false),
     tryOnly,
     signInsPerHour,
+    namedPrivateOnly: ctx.getWorkflowSettings?.().availableInMCP === true,
     ...codeWorkflowOptions(ctx, (option) => field(ctx.getNodeParameter('options', i, {}), option)),
     common,
   };
@@ -704,9 +710,14 @@ function pairsFlow(name: string, drafts: Draft[], desktopDrafts: DesktopDraft[])
   return nodes.length ? { name, nodes } : undefined;
 }
 
-/** The policy for a run: the Site Login's (Start URL may move the start page within it), or Start URL's site plus Also Allow These Sites. */
+/**
+ * The policy for a run: the Site Login's (Start URL may move the start page within it), or Start URL's site plus Also
+ * Allow These Sites. In a workflow the MCP can run, a private address only on the hosts the person named (namedHosts):
+ * never on a start site that came only from the agent's request or the steps.
+ */
 function policyOf(p: ImportParams, siteLogin: SiteLogin | undefined, url: string): PortalPolicy {
-  return policyFor({ siteLogin, url: url || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' });
+  const policy = policyFor({ siteLogin, url: url || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' });
+  return p.namedPrivateOnly ? { ...policy, privateHosts: namedHosts(siteLogin, p.common.allowedHosts) } : policy;
 }
 
 /**

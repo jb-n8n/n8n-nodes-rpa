@@ -4,6 +4,7 @@
 // approval's Repaired Steps output (J20, 2026-12-01: 4 nodes of 33), and validate_workflow still says valid; this code
 // declares every node and connects each output by number, so nothing hangs on a branch. Read back here with the same
 // SDK's parser that create_workflow_from_code uses.
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { EXIT, runCli } from '../setup/cli.mjs';
 import { ENTRY_NODE, entryNodes, loadEntryTemplate } from '../setup/entry.mjs';
+import { CLI } from './fixtures/fake-n8n-api.js';
 
 const TEMPLATE = loadEntryTemplate() as { name: string; nodes: Node[]; connections: Connections; settings: Record<string, unknown> };
 type Node = { name: string; type: string; typeVersion: number; parameters: Record<string, any>; credentials?: Record<string, { id: string; name: string }>; webhookId?: string; [k: string]: unknown };
@@ -122,6 +124,26 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
       expect(r.code, out + err).toBe(EXIT.ok);
       expect((parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[] }).nodes).toHaveLength(TEMPLATE.nodes.length);
     }
+  });
+
+  it('standard input (-) has the file\'s limit: 4 MB is read, a byte more is refused and not read on', async () => {
+    const LIMIT = 4 * 1024 * 1024;
+    const text = JSON.stringify({ workflow: entry() });
+    const padded = (bytes: number) => text + ' '.repeat(bytes - Buffer.byteLength(text));
+    const piped = (input: string) => {
+      const r = spawnSync(process.execPath, [CLI, 'workflow', 'copy-entry', '-', ...ARGS, '--json'], { input, env: { PATH: process.env.PATH }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      return { code: r.status, env: JSON.parse(r.stdout) };
+    };
+    const atLimit = piped(padded(LIMIT));
+    expect(atLimit.code, JSON.stringify(atLimit.env).slice(0, 500)).toBe(EXIT.ok);
+    expect(atLimit.env).toMatchObject({ ok: true, data: { name: NAME } });
+    const over = piped(padded(LIMIT + 1));
+    expect(over.code).toBe(EXIT.problems);
+    expect(over.env.error).toMatchObject({ code: 'FILE_TOO_LARGE' });
+    // The same answers as a file of that size.
+    expect((await copied(padded(LIMIT))).env.ok).toBe(true);
+    out = '';
+    expect((await copied(padded(LIMIT + 1))).env.error).toEqual(over.env.error);
   });
 
   it('without --json prints the code; --out writes it to a new file, never over one', async () => {

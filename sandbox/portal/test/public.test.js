@@ -159,6 +159,20 @@ test('POST /public/api/submit records the post and answers { ok: true }', async 
   assert.deepEqual((await counters()).posts, [{ path: '/public/api/submit', name: '' }]);
 });
 
+test('/public/notes links a text and a JSON file with the download attribute, answered without Content-Disposition', async () => {
+  const page = (await html('/public/notes')).body;
+  assert.ok(page.includes('<a id="notes" href="/public/notes/notes.txt" download>'));
+  assert.ok(page.includes('<a id="totals" href="/public/notes/totals.json" download>'));
+  const text = await get('/public/notes/notes.txt');
+  assert.equal(text.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(text.headers.get('content-disposition'), null);
+  assert.match(await text.text(), /^notes-body-quartz/);
+  const totals = await get('/public/notes/totals.json');
+  assert.equal(totals.headers.get('content-type'), 'application/json');
+  assert.equal(totals.headers.get('content-disposition'), null);
+  assert.deepEqual(await totals.json(), { totals: 'notes-body-garnet' });
+});
+
 test('/public/files links six attachments with real magic bytes, and a POST export', async () => {
   const page = (await html('/public/files')).body;
   for (const [id, file] of [['csv', 'report.csv'], ['zip', 'archive.zip'], ['pdf', 'doc.pdf'], ['json', 'data.json'], ['jpeg', 'photo.jpg'], ['docx', 'letter.docx']]) {

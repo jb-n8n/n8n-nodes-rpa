@@ -84,7 +84,7 @@ describe('try mode', () => {
 
   // A try admits a private address only for a host the person named (policy.privateHosts): the Site Login's sites, or
   // the node's Also Allow These Sites. Never for a start host that came only from the agent's request or the document.
-  const notNamed = (host: string) => `Blocked: ${host} resolves to a private network address, and a try opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
+  const notNamed = (host: string) => `Blocked: ${host} resolves to a private network address, and this run opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
   const publicDoc = (): Script => ({ startUrl: `${portal.url}/public/table`, steps: [{ intent: 'Wait for the table', waitFor: { target: { css: 'table' } } }] });
 
   it('Allow Private Network on, no Site Login: a private start host the person did not name is refused, and says where to name it', async () => {
@@ -174,6 +174,30 @@ describe('try mode', () => {
     }
     // The download's request is in the trace, by its address and headers: only its body is not.
     expect(downloads).toBeGreaterThan(0);
+  });
+
+  it("a try's trace holds no file a download link saved, sent as plain text or JSON, with or without a download step", async () => {
+    // Links with the download attribute, answered without Content-Disposition as text/plain and application/json: the
+    // browser saves them, so the try keeps their requests and drops their bodies.
+    const doc: Script = {
+      startUrl: `${portal.url}/public/notes`,
+      steps: [
+        { intent: 'Save the notes', download: { trigger: { css: '#notes' } } },
+        { intent: 'Save the totals', click: { css: '#totals' } },
+        { intent: 'Wait for the list', waitFor: { target: { css: 'ul' } } },
+      ],
+    };
+    const o = await tryIt(doc, { policy: publicPolicy(portal, { startUrl: `${portal.url}/public/notes` }), secrets: undefined, siteLogin: false, saveTrace: 'always' });
+    if (!o.ok) throw new Error(o.message);
+    expect(o.result.stopped).toBeUndefined();
+    expect(o.result.files).toEqual([{ name: 'notes.txt', size: expect.any(Number) }]);
+    const text = Object.values(unzipSync(new Uint8Array(o.traceFile as Buffer))).map((b) => strFromU8(b)).join('\n');
+    expect(text).toContain('/public/notes/notes.txt');
+    expect(text).toContain('/public/notes/totals.json');
+    expect(text).not.toContain('notes-body-quartz');
+    expect(text).not.toContain('notes-body-garnet');
+    // The page itself keeps its body.
+    expect(text).toContain('<h1>Notes</h1>');
   });
 
   it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {

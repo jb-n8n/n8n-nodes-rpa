@@ -144,6 +144,49 @@ describe('Import Steps against the sandbox (real engine)', () => {
     expect(await posts()).toEqual([{ path: '/public/form/submit', name: 'Ada Lovelace' }]);
   }, 180_000);
 
+  it('in a workflow the MCP can run, an import opens a private address only on a site the person named', async () => {
+    // The sandbox is on loopback, a private address. A screenshot of a public page: the import runs and proves it.
+    const doc = { name: 'shot', startUrl: `${portal.url}/public/table`, steps: [
+      { intent: 'Wait for the table', waitFor: { target: { css: 'table' } } },
+      { intent: 'Keep a screenshot', screenshot: { capture: 'viewport' } },
+    ] };
+    const browserOnly = { playwrightBrowserApi: { mode: 'local', headless: true } };
+    const importIt = async (o: { options?: IDataObject; credentials?: Record<string, ICredentialDataDecryptedObject>; mcp?: boolean }) => {
+      // The agent entry's Import for approval: the document and Start URL from the agent's request.
+      const params = {
+        ...importParams, source: 'steps', inputFrom: 'text', sourceText: JSON.stringify(doc), stepsName: 'shot', startUrl: `${portal.url}/public/table`, expectedFile: {},
+        options: { allowPrivateNetwork: true, timeout: 5, maxSeconds: 60, saveTrace: 'never', ...o.options },
+      };
+      return executeImportSteps(nodeContext({
+        params, rawParameters: params, items: [{ json: {} }], credentials: o.credentials ?? browserOnly, continueOnFail: true,
+        workflowSettings: { availableInMCP: o.mcp ?? true },
+      }), engine, { executionsMode: 'regular' });
+    };
+    const visits = async () => ((await (await fetch(`${portal.url}/public/api/counters`)).json()) as { hits: Record<string, number> }).hits['/public/table'] ?? 0;
+
+    // No Site Login, the start site only from the request: refused before the page opens, and the message says where to name it.
+    const [refused, none] = await importIt({});
+    expect(none).toEqual([]);
+    expect(JSON.stringify(refused[0].json)).toContain(`${portal.host} resolves to a private network address`);
+    expect(JSON.stringify(refused[0].json)).toContain(`add ${portal.host} to Options → Also Allow These Sites`);
+    expect(await visits()).toBe(0);
+
+    // The same site in Also Allow These Sites is reached.
+    const [named, fromNamed] = await importIt({ options: { allowedHosts: portal.host } });
+    expect(named[0].json.error, JSON.stringify(named[0].json).slice(0, 1500)).toBeUndefined();
+    expect(fromNamed).toHaveLength(1);
+
+    // A site of the Site Login is reached.
+    const [signedIn, fromSiteLogin] = await importIt({ credentials: { ...browserOnly, playwrightSiteLoginApi: credentials().playwrightSiteLoginApi } });
+    expect(signedIn[0].json.error, JSON.stringify(signedIn[0].json).slice(0, 1500)).toBeUndefined();
+    expect(fromSiteLogin).toHaveLength(1);
+
+    // A workflow the MCP cannot see (the import form) is as before: the option alone opens the start site.
+    const [form, fromForm] = await importIt({ mcp: false });
+    expect(form[0].json.error, JSON.stringify(form[0].json).slice(0, 1500)).toBeUndefined();
+    expect(fromForm).toHaveLength(1);
+  }, 180_000);
+
   it('a UiPath browser project with the Expected File template 5 sends (name pattern and columns) replays its download and signs', async () => {
     portal.setState({ mfa: 'totp' });
     const expectedFile = { file: { namePattern: '^LINEITEMS_1000_', requiredColumns: 'Document, Amount' } };

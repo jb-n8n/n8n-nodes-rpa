@@ -66,8 +66,8 @@ And:
 - Never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables or their rows yourself (the
   RPA workflows make them when they are missing). Reading them is fine.
 - Ask the person when a fix needs them: a credential, a Site Login's lists, a reset key, **Allow Private Network** or
-  **Also Allow These Sites** (a try opens a site on their own network only when they named it), a login page, an
-  approval.
+  **Also Allow These Sites** (a try or an `approve` opens a site on their own network only when they named it), a
+  login page, an approval.
 
 ## What the person sets up
 
@@ -350,9 +350,10 @@ successful sign-ins included, so fix what a try showed before you try again. Aft
 login breaker refuses further tries until the person acts: never try a failing sign-in again and again.
 
 A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off unless they
-turned it on). A site on the person's own network (an intranet portal, the sample site of the compose stack) is
-refused with `Blocked: <host> resolves to a private network address`: then ask the person whether to turn it on. Never
-turn it on yourself.
+turned it on), and `approve` follows it on **Import for approval**. A site on the person's own network (an intranet
+portal, the sample site of the compose stack) is refused with `Blocked: <host> resolves to a private network address`:
+then ask the person whether to turn it on, and, without a Site Login, to add the site to **Also Allow These Sites**.
+Never turn it on yourself.
 
 Errors: `DOCUMENT` (agent: the step document is not one a try runs; `steps check` says what is wrong), `NO_DOCUMENT`
 (agent), `BROWSER_MISSING` (person: no browser service), `SETTING` (person), `BUSY` (agent: another run of this

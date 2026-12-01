@@ -312,19 +312,22 @@ self-approval, by accident or on purpose, harder and visible:
   the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
   the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
   for approval. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
-  in the template). With it on, a try opens a private address only on a site named in the workflow or its
-  credentials: with a Site Login, its **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed
-  on **Try steps**. A start URL from the agent's request or from the step document is not enough on its own: without
-  a Site Login, a try whose start site is on your own network is refused until that site is in **Also Allow These
-  Sites**, and the message says so. The agent cannot change a Site Login over the MCP; an MCP connection that may
-  edit workflows can change the node's options, including in the agent's own copies of the entry, so with such a
-  connection the Site Login's sites are the limit you set, and the options are what you let the agent decide.
-  `--allow-private-network` turns the option on on **Try steps** and **Import for approval**. A try also follows
-  **Options → Debug Trace** as the person set it (Never in the template): with a trace, the try's item carries it as
-  binary `trace`, and an execution n8n saves keeps it. A try delivers nothing, and its trace follows that: it holds no
-  downloaded file (only its request, name and size) and no response body of a write, whether the try blocked it,
-  learned it or sent it to sign in. Page snapshots and the other responses stay, scrubbed as above, and values typed
-  into forms stay in it. Each run
+  in the template), and `approve` follows it on **Import for approval**. With it on, a try, and the test run and
+  replay of `approve`'s import, open a private address only on a site named in the workflow or its credentials: with a
+  Site Login, its **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed on that node. A
+  start URL from the agent's request or from the step document is not enough on its own: without a Site Login, a try
+  or an `approve` whose start site is on your own network is refused until that site is in **Also Allow These Sites**,
+  and the message says so. The import does this in every workflow with **Available in MCP** on; in the import form,
+  hidden from the MCP, the file a person uploads still decides the start site. The agent cannot change a Site Login
+  over the MCP; an MCP connection that may edit workflows can change the node's options, including in the agent's own
+  copies of the entry, so with such a connection the Site Login's sites are the limit you set, and the options are
+  what you let the agent decide. `--allow-private-network` turns the option on on **Try steps** and **Import for
+  approval**. A try also follows **Options → Debug Trace** as the person set it (Never in the template): with a trace,
+  the try's item carries it as binary `trace`, and an execution n8n saves keeps it. A try delivers nothing, and its
+  trace follows that: it holds no file the browser downloaded, whatever its type (only its request, name and size),
+  and no response body of a write, whether the try blocked it, learned it or sent it to sign in. Page snapshots and
+  the other responses stay, scrubbed as above, and values typed into forms stay in it: a file that page script fetched
+  and then saved stays as the response to that fetch. Each run
   of the setup command brings the entry up to this version's template and keeps what the person set on **Try steps**
   and **Import for approval**: their credentials, options and switches. Only the template's own wiring is put back:
   the operation, the source and the expressions that read the agent's request, **Try Only** on **Try steps**, and

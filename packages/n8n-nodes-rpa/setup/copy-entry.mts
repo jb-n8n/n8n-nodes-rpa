@@ -9,10 +9,9 @@
 // node, adds each one, and connects every output by number (`.connect(from, output, to, input)`), so no branch depends on
 // how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { ENTRY_NODE } from './entry.mjs';
-import { failure, isObj, parseJson, readArgs, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
+import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_COPY_ENTRY_USAGE } from './options.mjs';
 
@@ -142,19 +141,15 @@ export function sdkCode(w: Workflow): string {
   return `${lines.join('\n')}\n\n${chain.join('\n')};\n`;
 }
 
-function readInput(path: string): string | Outcome {
+/** The entry's text from the file, or from standard input for `-`: either way at most MAX_BYTES. */
+async function readInput(path: string): Promise<string | Outcome> {
   const fix = 'Give the file you saved get_workflow_details\' answer in.';
   const unreadable = failed('NOT_READ', 'The file could not be read: it is missing, or this user may not read it.', fix);
-  if (path === '-') {
-    try {
-      return readFileSync(0, 'utf8');
-    } catch {
-      return unreadable;
-    }
-  }
+  const tooLarge = failed('FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', fix);
+  if (path === '-') return readStdinText(MAX_BYTES, { tooLarge, unreadable });
   return readTextFile(path, MAX_BYTES, {
     notFile: failed('NOT_READ', 'The file could not be read: it is missing, or it is a folder.', fix),
-    tooLarge: failed('FILE_TOO_LARGE', 'The file is too large for an entry (over 4 MB).', fix),
+    tooLarge,
     unreadable,
   });
 }
@@ -165,7 +160,7 @@ const goodName = (s: string | undefined): s is string => s !== undefined && s.tr
 const goodId = (s: string | undefined): s is string => s !== undefined && /^[A-Za-z0-9_-]{1,64}$/.test(s);
 
 /** `workflow copy-entry` with its arguments (after `workflow copy-entry`). */
-export function workflowCopyEntry(argv: string[]): Outcome {
+export async function workflowCopyEntry(argv: string[]): Promise<Outcome> {
   const args = readArgs(COMMAND, argv, WORKFLOW_COPY_ENTRY_USAGE, {
     name: { type: 'string' }, 'site-login-id': { type: 'string' }, 'site-login-name': { type: 'string' }, out: { type: 'string' },
   });
@@ -181,7 +176,7 @@ export function workflowCopyEntry(argv: string[]): Outcome {
     return usageError(COMMAND, 'Give --site-login-id and --site-login-name: the id and the name of the other site\'s RPA Site Login, as list_credentials gives them.', WORKFLOW_COPY_ENTRY_USAGE);
   }
 
-  const text = readInput(positionals[0]);
+  const text = await readInput(positionals[0]);
   if (typeof text !== 'string') return text;
   const json = parseJson(text);
   if (!json) return failed('NOT_JSON', 'The input is not valid JSON.', 'Give get_workflow_details\' answer as it returned it.');

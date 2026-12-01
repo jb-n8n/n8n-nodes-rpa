@@ -7,7 +7,7 @@
 // of those is ever printed. A value of those fields that a message holds anyway is printed as [secret].
 import type { ErrorCode } from 'n8n-rpa-engine';
 import { AGENT_NOTES, CAUSES, CONFIG_GUIDANCE, decisionFor, GROUP_VAR_GUIDANCE, ERRORS_DOCS, GUIDANCE, MESSAGE_SAYS, type DecidedBy } from '../nodes/Playwright/guidance.js';
-import { failure, isObj, parseJson, readArgs, readTextFile, toolAnswer, usageAnswer, type Obj } from './command.mjs';
+import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { EXPLAIN_USAGE } from './options.mjs';
 
@@ -372,16 +372,7 @@ function understand(answer: unknown): RunData | { rows: unknown[] } | Outcome {
 }
 
 async function readInput(path: string): Promise<string | Outcome> {
-  if (path === '-') {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
-      size += chunk.length;
-      if (size > MAX_BYTES) return TOO_LARGE();
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks).toString('utf8');
-  }
+  if (path === '-') return readStdinText(MAX_BYTES, { tooLarge: TOO_LARGE(), unreadable: NOT_READ() });
   return readTextFile(path, MAX_BYTES, { notFile: NOT_READ(), tooLarge: TOO_LARGE(), unreadable: NOT_READ() });
 }
 

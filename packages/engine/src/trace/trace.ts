@@ -122,14 +122,28 @@ function writeAnswerDropped(req: NonNullable<NetworkSnapshot['request']>, policy
   return isWrite(req.method) && !(req.url && typeof req.method === 'string' && matchingReadPost(policy, req.url, req.method));
 }
 
+/** An address without its fragment: how a download event and the request it saved are matched. */
+const withoutFragment = (url: string): string => {
+  const at = url.indexOf('#');
+  return at < 0 ? url : url.slice(0, at);
+};
+/** The address of a Playwright download event in a trace (page.on('download'): `"method":"download"`), or undefined. */
+function downloadEventUrl(event: unknown): string | undefined {
+  if (!event || typeof event !== 'object') return undefined;
+  const e = event as { type?: unknown; method?: unknown; params?: { url?: unknown } };
+  return e.type === 'event' && e.method === 'download' && typeof e.params?.url === 'string' ? withoutFragment(e.params.url) : undefined;
+}
+
 /**
  * A try's trace (asTry): the response bodies it keeps none of, as a try delivers nothing. A download (the run's file
- * rule: names and sizes only), and any write (writeAnswerDropped): one the try blocked or learned, and the sign-in's.
+ * rule: names and sizes only): one the headers or type mark, or one Playwright saw downloaded (`downloads`: a link's
+ * download attribute saves a text or JSON answer too). And any write (writeAnswerDropped): one the try blocked or
+ * learned, and the sign-in's.
  */
-function tryDropsResponse(snap: NetworkSnapshot, policy: PortalPolicy): boolean {
+function tryDropsResponse(snap: NetworkSnapshot, policy: PortalPolicy, downloads: ReadonlySet<string>): boolean {
   const req = snap.request;
   if (!req) return false;
-  return isDownload(snap) || writeAnswerDropped(req, policy);
+  return isDownload(snap) || (typeof req.url === 'string' && downloads.has(withoutFragment(req.url))) || writeAnswerDropped(req, policy);
 }
 
 /**
@@ -187,7 +201,10 @@ function scrubFile(text: string): string {
   return scrubRaw(text);
 }
 
-function scrubEventLine(line: string, policy: PortalPolicy, asTry: boolean): string {
+/** asTry with the addresses Playwright saw downloaded; undefined for any other trace. */
+type TryDrops = ReadonlySet<string> | undefined;
+
+function scrubEventLine(line: string, policy: PortalPolicy, tryDownloads: TryDrops): string {
   if (!line.trim()) return line;
   const event = parse(line);
   if (event === undefined) return scrubRaw(line);
@@ -198,7 +215,7 @@ function scrubEventLine(line: string, policy: PortalPolicy, asTry: boolean): str
   // A write's answer (an OAuth token endpoint's access_token, a saved record) is dropped like a login page's.
   if (snap && dropsAnswer(snap, policy) && snap.response?.content && 'text' in snap.response.content) snap.response.content.text = REMOVED;
   // A try keeps the response's size and type, never its body (inline or by reference).
-  if (asTry && snap?.response?.content && tryDropsResponse(snap, policy)) {
+  if (tryDownloads && snap?.response?.content && tryDropsResponse(snap, policy, tryDownloads)) {
     const { mimeType, size } = snap.response.content;
     snap.response.content = { ...(mimeType !== undefined ? { mimeType } : {}), ...(size !== undefined ? { size } : {}) };
   }
@@ -210,27 +227,38 @@ function scrubEventLine(line: string, policy: PortalPolicy, asTry: boolean): str
  * response bodies of all writes but read-only POSTs (dropsAnswer), values under token, secret and session keys in JSON,
  * the values of sensitive URL parameters (query, fragment, ;jsessionid=) and binary entries from a Playwright trace zip,
  * and masks the rest. `asTry` (a try's trace, import/try.ts): also the response bodies a try delivers none of
- * (tryDropsResponse): downloads, keeping only their type and size.
+ * (tryDropsResponse): downloads, keeping only their type and size. A download is one the headers or type mark, or one
+ * whose address a Playwright download event in the same trace names, whatever its type.
  */
 export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; policy: PortalPolicy; asTry?: boolean }): Buffer {
   const asTry = opts.asTry === true;
   const files = unzipSync(new Uint8Array(raw));
   const isEvents = (name: string) => name.endsWith('.network') || name.endsWith('.trace');
-  // Login pages and every other write lose their request body; their answers go too (dropsAnswer), and in a try, downloads.
-  const drop = new Set<string>();
+  // One pass over the events: the network snapshots, and in a try the addresses Playwright saw downloaded (a download
+  // event may come after the snapshot of its request, or in another file).
+  const snaps: NetworkSnapshot[] = [];
+  const downloads = new Set<string>();
   for (const [name, bytes] of Object.entries(files)) {
     if (!isEvents(name)) continue;
     for (const line of strFromU8(bytes).split('\n')) {
-      const snap = (parse(line) as { snapshot?: NetworkSnapshot } | undefined)?.snapshot;
-      const req = snap?.request;
-      if (!req) continue;
-      const login = !!req.url && isLoginPage(opts.policy, req.url);
-      const refs = login || isWrite(req.method) ? [req.postData] : [];
-      if (dropsAnswer(snap, opts.policy) || (asTry && tryDropsResponse(snap, opts.policy))) refs.push(snap.response?.content);
-      for (const ref of refs) {
-        if (ref?._file) drop.add(ref._file);
-        if (ref?._sha1) drop.add(`resources/${ref._sha1}`);
-      }
+      const event = parse(line);
+      const snap = (event as { snapshot?: NetworkSnapshot } | undefined)?.snapshot;
+      if (snap?.request) snaps.push(snap);
+      const saved = asTry ? downloadEventUrl(event) : undefined;
+      if (saved !== undefined) downloads.add(saved);
+    }
+  }
+  const tryDownloads: TryDrops = asTry ? downloads : undefined;
+  // Login pages and every other write lose their request body; their answers go too (dropsAnswer), and in a try, downloads.
+  const drop = new Set<string>();
+  for (const snap of snaps) {
+    const req = snap.request as NonNullable<NetworkSnapshot['request']>;
+    const login = !!req.url && isLoginPage(opts.policy, req.url);
+    const refs = login || isWrite(req.method) ? [req.postData] : [];
+    if (dropsAnswer(snap, opts.policy) || (tryDownloads && tryDropsResponse(snap, opts.policy, tryDownloads))) refs.push(snap.response?.content);
+    for (const ref of refs) {
+      if (ref?._file) drop.add(ref._file);
+      if (ref?._sha1) drop.add(`resources/${ref._sha1}`);
     }
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -239,7 +267,7 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
     if (drop.has(name) || BINARY_NAME.test(name)) continue;
     let text: string;
     try { text = decoder.decode(bytes); } catch { continue; } // binary: dropped
-    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy, asTry)).join('\n') : scrubFile(text);
+    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy, tryDownloads)).join('\n') : scrubFile(text);
     out[name] = strToU8(opts.masker.mask(text));
   }
   return Buffer.from(zipSync(out));
