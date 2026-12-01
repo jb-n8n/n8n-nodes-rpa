@@ -5651,6 +5651,18 @@ Describe 'Get-Rpa.ps1' {
       $source.IndexOf('if (-not $adding) {') | Should -BeLessThan $source.IndexOf('$zipPath = Get-RpaTypedPath $Zip')
       $source.LastIndexOf('if (-not $adding) {') | Should -BeLessThan $source.IndexOf("-OutFile `$zipPath")
     }
+
+    # A version folder there already stops it without -WithBrowser, with nothing checked: the line that the browser zip of
+    # an install with the browser is checked and unpacked too is said only after those stops.
+    It 'says that it gets the browser zip for an install with the browser only after a version folder there already has stopped it' {
+      $source = Get-Content -Raw -LiteralPath $script:GetRpa
+      $line = $source.IndexOf("Write-Host 'This install has the browser, so its zip is checked and unpacked too")
+      $line | Should -BeGreaterThan 0
+      $source.IndexOf("Write-Host 'This install has the browser, so its zip", $line + 1) | Should -Be -1
+      $line | Should -BeGreaterThan $source.IndexOf('if ($other) { Stop-Rpa $other }')
+      $line | Should -BeGreaterThan $source.IndexOf('if (-not $WithBrowser) { Stop-Rpa')
+      $line | Should -BeLessThan $source.IndexOf('if ($Zip) {')
+    }
   }
 
   # A stand-in for gh.exe: exit codes for "auth status" and "attestation verify" from RPA_FAKE_AUTH and RPA_FAKE_VERIFY,

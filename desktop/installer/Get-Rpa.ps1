@@ -420,7 +420,6 @@ if (Test-Path -LiteralPath $installFile -PathType Leaf) {
 }
 $choice = Get-RpaBrowserChoice ([bool]$WithBrowser) ([bool]$NoBrowser) $Zip $BrowserZip $installedBrowser
 if ($choice.Refusal) { Stop-Rpa ('{0} Nothing was downloaded or unpacked.' -f $choice.Refusal) }
-if ($choice.Get -and -not $WithBrowser) { Write-Host 'This install has the browser, so its zip is checked and unpacked too (-NoBrowser removes the browser instead).' }
 if ($choice.Get -and $ghState -ne 'ready') {
   $early = Test-RpaAttestation $gh $ghState '' $Version ([bool]$RequireAttestation) ([bool]$BrowserPackageSha256) ($BrowserPackageName + '.zip')
   if ($early.Refusal) { Stop-Rpa ('{0} Nothing was downloaded or unpacked.' -f $early.Refusal) }
@@ -439,6 +438,8 @@ if ($Version -and (Test-Path -LiteralPath (Join-Path $root $Version))) {
   $adding = $true
   Write-Host ('{0} exists already: only the browser zip is checked and unpacked into it, the package zip is not used again.' -f $folder)
 }
+# Said only once the zips are to be checked: a folder there already stops it above, with nothing checked.
+if ($choice.Get -and -not $WithBrowser) { Write-Host 'This install has the browser, so its zip is checked and unpacked too (-NoBrowser removes the browser instead).' }
 
 if ($Zip) {
   # .NET resolves a relative path against the process's folder, not PowerShell's current location (cd): make it full.
