@@ -157,11 +157,18 @@ export function entryNodes(old: any | undefined, w: {
   });
 }
 
-/** Whether the entry holds these nodes, connections and settings already (nothing to write). */
-function holds(old: any, nodes: unknown, connections: unknown, settings: unknown): boolean {
+/** JSON with every object's keys in one order: n8n's API stores a node's keys in another order than the template. */
+function canonical(value: unknown): string {
+  const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
+  return JSON.stringify(sorted(value));
+}
+
+/** Whether the entry holds these nodes, connections and settings already (nothing to write), whatever their keys' order. */
+export function entryHolds(old: any, nodes: unknown, connections: unknown, settings: unknown): boolean {
   const strip = (list: any[]) => list.map(({ id: _id, position: _p, ...rest }) => rest);
-  return old?.active === true && JSON.stringify(strip(old.nodes ?? [])) === JSON.stringify(strip(nodes as any[]))
-    && JSON.stringify(old.connections) === JSON.stringify(connections) && JSON.stringify(old.settings) === JSON.stringify(settings);
+  return old?.active === true && canonical(strip(old.nodes ?? [])) === canonical(strip(nodes as any[]))
+    && canonical(old.connections) === canonical(connections) && canonical(old.settings) === canonical(settings);
 }
 
 /**
@@ -339,7 +346,7 @@ export async function setupEntry(c: {
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   const note = tie ? approvalTie(tie) : undefined;
-  if (old && holds(old, nodes, template.connections, settings)) {
+  if (old && entryHolds(old, nodes, template.connections, settings)) {
     detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
     return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
   }
