@@ -71,19 +71,22 @@ describe('Import Steps with Try Only', () => {
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
   });
 
-  it('Allow Private Network as the person set it: on with a Site Login, on without one, and off', async () => {
+  it('Allow Private Network as the person set it, a private address only for the hosts the person named', async () => {
     const { engine, tries } = tryEngine();
-    // On, with a Site Login: the credential's sites are the navigation hosts, the only hosts a private address is admitted for.
+    // On, with a Site Login: a private address only for the credential's sites.
     await run(params(DOC), engine);
-    expect(tries[0].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host] });
-    // On, without a Site Login: the start URL's host plus Allowed Hosts.
+    expect(tries[0].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [SITE.host] });
+    // On, without a Site Login: only for Also Allow These Sites as typed on the node, never for the start URL's host,
+    // which comes from the agent's request or the document.
     await run(params(DOC, { allowedHosts: 'intranet.example' }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
-    expect(tries[1].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host, 'intranet.example'] });
+    expect(tries[1].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host, 'intranet.example'], privateHosts: ['intranet.example'] });
+    await run(params(DOC, {}, { startUrl: `${SITE.url}/x` }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[2].policy).toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
     // Off (the default).
     await run(params(DOC, { allowPrivateNetwork: false }), engine);
-    expect(tries[2].policy.allowPrivateNetwork).toBe(false);
-    await run(params(DOC, { allowPrivateNetwork: undefined }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
     expect(tries[3].policy.allowPrivateNetwork).toBe(false);
+    await run(params(DOC, { allowPrivateNetwork: undefined }), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
+    expect(tries[4].policy.allowPrivateNetwork).toBe(false);
   });
 
   it('with no step document it runs nothing and says what the node has', async () => {

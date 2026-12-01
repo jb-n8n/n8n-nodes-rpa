@@ -1,6 +1,7 @@
 // The agent entry's try: a step document run once, up to the first step a try may not run (steps/tryable.ts, the rule
 // `steps check` shares), with every write blocked, AI repair off, and nothing delivered. Allow Private Network is the
-// caller's: the address check (browser/address.ts) admits a private address only for the policy's navigation hosts. What
+// caller's, but a private address is admitted only for the hosts the person named (policy.privateHosts: the Site Login's
+// sites, or the node's Also Allow These Sites), never for a start host from the agent's request or the document. What
 // comes back is what an agent needs to write the next version: each step's result, the steps not tried and why, the
 // writes the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers
 // (roles and names, masked), and the Site Login changes the run found it needs. Nothing goes to approval.
@@ -107,13 +108,15 @@ function needs(script: Script, policy: PortalPolicy, found: FoundRequest[], viol
  * Tries a step document: parsed, checked against the policy (validateScript, as an import checks it), then the steps up
  * to tryableUpTo run once in draft mode (lane/draft.ts tryRun: the no-write policy, the writes learned and never sent,
  * nothing delivered), with no repair whatever the caller passed. Allow Private Network is the policy's, as the caller passed
- * it. No second run in a fresh browser. A document whose first step a try may not run opens no browser. Every string is masked. Never throws.
+ * it, and admits private addresses only for policy.privateHosts (none when the caller passed no list). No second run in a
+ * fresh browser. A document whose first step a try may not run opens no browser. Every string is masked. Never throws.
  */
 export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const { draft: raw, siteLogin, ...rest } = input;
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint });
   const refuse = (message: string): TryOutcome => ({ ok: false, code: 'policy_violation', message: shownMessage(masker.mask(message), masker) });
-  const policy: PortalPolicy = input.policy;
+  // A private address only for the hosts the person named: none unless the caller says which.
+  const policy: PortalPolicy = { ...input.policy, privateHosts: [...(input.policy.privateHosts ?? [])] };
   let script: Script;
   try {
     script = parseScript(structuredClone(raw), { defaultStartUrl: policy.startUrl });

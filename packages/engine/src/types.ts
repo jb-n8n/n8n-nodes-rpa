@@ -262,6 +262,11 @@ export interface PortalPolicy {
   /** Admit private addresses (loopback, RFC 1918, …) for navigation hosts only. Default false. */
   allowPrivateNetwork?: boolean;
   /**
+   * When set, allowPrivateNetwork admits private addresses only for these hosts (and only those that are navigation
+   * hosts too): the hosts a person named, as a try sets it (import/try.ts). Unset: every navigation host.
+   */
+  privateHosts?: string[];
+  /**
    * Fill and Submit only: while the click at top-level step `step` runs, up to `maxPosts` (3) main-frame POST requests to
    * `hosts` pass the write rules. Never present in agent or prove sessions (noWritePolicy drops it).
    */

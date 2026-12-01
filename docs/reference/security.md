@@ -233,10 +233,11 @@ self-approval, by accident or on purpose, harder and visible:
   one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on, so it signs nothing. Its `try` runs
   the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
   for approval. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
-  in the template). With it on, a try may open private addresses on the sites it may open, and on no others: with a
-  Site Login, its **Sites the Browser May Open**, which the agent cannot change; without one, the start URL's site
-  plus **Also Allow These Sites**, and the start URL comes from the agent's request. So with it on and no Site Login,
-  the agent can open any address on your own network that n8n can reach. Its `approve` hands the steps to **RPA: 3
+  in the template). With it on, a try opens a private address only on a site the person named: with a Site Login, its
+  **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed on **Try steps**. The agent cannot
+  change either over the MCP. A start URL from the agent's request or from the step document is not enough on its
+  own: without a Site Login, a try whose start site is on your own network is refused until that site is in **Also
+  Allow These Sites**, and the message says so. Its `approve` hands the steps to **RPA: 3
   Approve steps** and never returns the approval link. The address of its trigger answers only a header whose random value the setup command
   made and never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept

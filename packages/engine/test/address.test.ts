@@ -100,6 +100,15 @@ describe('createAddressGuard', () => {
     expect(await g.check('intranet.example:8443')).toEqual({ ok: false, reason: 'private' });
     expect(await g.check('cdn.example')).toEqual({ ok: false, reason: 'private' });
   });
+  it('privateHosts narrows the opt-in: a navigation host a person did not name is not admitted', async () => {
+    const p = policy({ navHosts: ['intranet.example', '127.0.0.1:8080'], allowPrivateNetwork: true, privateHosts: ['127.0.0.1:8080', 'other.example'] });
+    const g = createAddressGuard(p, { resolveHost: resolver() });
+    expect(await g.check('127.0.0.1:8080')).toEqual({ ok: true, addresses: ['127.0.0.1'] });
+    expect(await g.check('intranet.example')).toEqual({ ok: false, reason: 'private' });
+    // Named but not a navigation host: still not admitted.
+    expect(g.admitted('other.example')).toBe(false);
+    expect(createAddressGuard(policy({ navHosts: ['intranet.example'], allowPrivateNetwork: true, privateHosts: [] })).admitted('intranet.example')).toBe(false);
+  });
   it('one private address among public ones counts as private', async () => {
     const g = createAddressGuard(policy({ navHosts: ['mixed.example'] }), { resolveHost: resolver() });
     expect(await g.check('mixed.example')).toEqual({ ok: false, reason: 'private' });
