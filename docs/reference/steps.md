@@ -385,6 +385,11 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   the output says `the repaired steps did not pass the proof, so the rows were not delivered (turn on Options → Deliver Unconfirmed Rows to receive them)`.
 - A file downloaded during a repair reaches Data only when the proof passed. **Deliver Unconfirmed Rows** never
   releases a file: `the repaired steps did not pass the proof, so the downloaded file was not delivered`.
+- An empty result never proves a repair, whatever the download step's checks allow: a file with no data rows (a CSV,
+  text or XLSX file with its header only) or no bytes does not count. The chat model is told so when it downloads one
+  and may set the page's choices and download again; a proof that downloads one fails
+  `the proof downloaded a file with no data rows, and an empty result cannot confirm repaired steps`. A data feed's proof
+  with no rows fails the same way (`a zero-row proof cannot confirm recorded steps`).
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or

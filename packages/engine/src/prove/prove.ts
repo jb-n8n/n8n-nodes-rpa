@@ -16,6 +16,8 @@ import { hostOf, isLoginPage, shownMessage } from '../steps/urls.js';
 import { CONDITION_NOT_MET, runSteps, type StepContext } from '../steps/run.js';
 import type { BrowserEndpoint, CodeProvider, FoundRequest, OutputSpec, ErrorCode, PortalPolicy, PortalSecrets, Row, Script, StepLogEntry, Violation } from '../types.js';
 import { verifyRows } from '../verify/verify.js';
+import { PROOF_EMPTY_FILE } from '../messages.js';
+import { isEmptyFile } from '../steps/file-check.js';
 
 const TOTP_WINDOW_MS = 30_000;
 
@@ -266,7 +268,12 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       const n = run.state.downloads.length;
       if (n > 1) reasons.push(`the proof downloaded ${n} files; expected one`);
       else if (!got) reasons.push('the proof downloaded no file');
-      else file = fileEvidence({ fileName: got.fileName, mimeType: got.mimeType, bytes: got.data.length, facts: got.facts }, masker);
+      else {
+        // An empty result never confirms steps an AI wrote (as a zero-row proof below): the file passed its step's checks,
+        // but a file with no data rows says nothing about whether the steps reach the data (an unticked filter does that).
+        if (isEmptyFile(got)) reasons.push(PROOF_EMPTY_FILE);
+        file = fileEvidence({ fileName: got.fileName, mimeType: got.mimeType, bytes: got.data.length, facts: got.facts }, masker);
+      }
     } else if (input.expectFiles) {
       // Several downloads or a screenshot: each download step's checks already passed (a failing check failed the step
       // above). A download step that ran but brought no file (an optional one) fails the proof; one its `when` skipped

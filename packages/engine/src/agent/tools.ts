@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { Page } from 'playwright-core';
-import { LOOKS_DESTRUCTIVE, NO_TOTP_SECRET } from '../messages.js';
+import { AGENT_EMPTY_FILE, LOOKS_DESTRUCTIVE, NO_TOTP_SECRET } from '../messages.js';
 import type { Masker } from '../secrets/mask.js';
 import { beginSignIn, findUsernamePage, submitPasswordPage, submitTotp, submitUsername } from '../steps/handlers/auth.js';
 import { DETECTED_PREFIX } from '../classify/classify.js';
 import { candidatesOf } from '../steps/locator.js';
 import { poll } from '../steps/poll.js';
 import { isLoginPage } from '../steps/urls.js';
-import { FILE_CHECK_FAILED_PREFIX, type DownloadTemplate } from '../steps/file-check.js';
+import { FILE_CHECK_FAILED_PREFIX, isEmptyFile, type DownloadTemplate } from '../steps/file-check.js';
 import { runSteps, type StepContext } from '../steps/run.js';
 import { surfaceOf } from '../surface/browser.js';
 import type { Interrupt, Locator, OutputSpec, RunState, Step } from '../types.js';
@@ -668,6 +668,12 @@ export class AgentTools {
     }
     const file = state.downloads.at(-1);
     if (!file) return this.refuse('download', url, 'no file arrived', undefined, step);
+    if (isEmptyFile(file)) {
+      // An empty file never confirms a repair (the proof refuses it too): it is not kept, so the agent may fix the page
+      // (a filter it changed) and download again. Its step is recorded as a failure, which compile never replays.
+      state.downloads.pop();
+      return this.refuse('download', url, AGENT_EMPTY_FILE, undefined, step);
+    }
     const cols = file.facts?.columns ? `, columns: ${file.facts.columns.slice(0, 20).map((c) => c.slice(0, 80)).join(', ')}` : '';
     const rows = file.facts?.rows != null ? `, rows: ${file.facts.rows}` : '';
     const facts = `File: ${JSON.stringify(file.fileName)} (${file.mimeType}, ${file.data.length} bytes)${cols}${rows}`;
