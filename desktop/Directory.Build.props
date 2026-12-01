@@ -13,5 +13,11 @@
     <Copyright>Copyright (c) 2026 Jay Byoun</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Each project's NuGet packages, the ones they pull in included, are pinned with their content hashes in its
+         packages.lock.json. In CI (GitHub Actions sets CI=true) a restore that would differ from it fails instead of
+         taking another version or other bytes. After a change to a PackageReference, update and commit the files
+         (desktop/README.md, Building and testing). -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
   </PropertyGroup>
 </Project>

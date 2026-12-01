@@ -21,7 +21,9 @@
 #   on the runner's port only), the scenario through the supervisor, and its uninstall. Both zips are uploaded as the
 #   artifact rpa-windows-package.
 # Uses no repository secrets. Actions are pinned by full commit SHA. What the job downloads besides them: the .NET
-# packages (NuGet), and for the package Node.js (checked against a SHA-256 written in Stage.ps1), Playwright (npm ci
+# packages (NuGet: each project's packages.lock.json pins them with their content hashes, and in CI the restore runs
+# in locked mode, desktop/Directory.Build.props; the runtime packs a self-contained publish needs come with the SDK's
+# version and are not in the lock files), and for the package Node.js (checked against a SHA-256 written in Stage.ps1), Playwright (npm ci
 # against the lockfile in images/browser/server) and Chromium (Playwright's installer; the list of the files it
 # installed is checked against a SHA-256 written in Stage.ps1).
 name: desktop
@@ -208,7 +210,11 @@ jobs:
           # loads them from there. Without it they stay beside the program, and Stage.ps1 copies them into the package.
           # The supervisor goes into the runner's folder, where Stage.ps1 takes it from; the two bring the same
           # libraries of the same runtime.
-          $single = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true')
+          # --no-restore: the build above restored every project in locked mode (the projects' RuntimeIdentifiers bring
+          # win-x64 and its runtime packs). A restore for the publish would see other inputs than the lock files hold
+          # (the runtime identifier on the libraries, and the SDK's Microsoft.NET.ILLink.Tasks for the single-file
+          # analyzer) and fail in locked mode. So the single-file analyzer does not run here.
+          $single = @('-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-p:PublishSingleFile=true', '--no-restore')
           dotnet publish desktop/runner/src/Rpa.Runner @single '-p:EnableCompressionInSingleFile=true' -o "$env:OUT\rpa-desktop-runner"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish desktop/runner/src/Rpa.Supervisor @single '-p:EnableCompressionInSingleFile=true' -o "$env:OUT\rpa-desktop-runner"

@@ -20,16 +20,21 @@ and the n8n settings that matter.
   ```sh
   v=0.2.0
   gh release download "v$v" --repo jb-n8n/n8n-nodes-rpa --pattern "n8n-nodes-rpa-$v.tgz*"
-  gh attestation verify "n8n-nodes-rpa-$v.tgz" --repo jb-n8n/n8n-nodes-rpa
+  gh attestation verify "n8n-nodes-rpa-$v.tgz" --repo jb-n8n/n8n-nodes-rpa \
+    --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref "refs/tags/v$v"
   sha256sum -c "n8n-nodes-rpa-$v.tgz.sha256"   # macOS: shasum -a 256 -c
   npm install --prefix ~/.n8n/nodes --omit=peer --ignore-scripts "./n8n-nodes-rpa-$v.tgz"
   ```
 
-  `--omit=peer` keeps n8n's own `n8n-workflow`. n8n does not list a package installed this way under **Settings →
+  With `--signer-workflow` and `--source-ref`, `gh` accepts only an attestation that the repository's publish
+  workflow made for that version's tag, not one from another workflow or branch of the repository. `--omit=peer` keeps
+  n8n's own `n8n-workflow`. n8n does not list a package installed this way under **Settings →
   Community nodes**. In queue mode, install it on the main instance, every worker and every webhook processor, or use
   the image.
-- **Check what you install**: npm shows which commit and workflow built each version (`npm audit signatures`). The
-  package's only runtime dependencies are `playwright-core`, `fflate` and `redis`, at exact versions.
+- **Check what you install**: each version on npm has a provenance statement that names the repository, workflow and
+  commit that built it (`npm view n8n-nodes-rpa@<version> dist.attestations`; `npm audit signatures` checks the
+  signatures and counts the verified attestations of what is installed). The package's only runtime dependencies are
+  `playwright-core`, `fflate` and `redis`, at exact versions.
 
 ## Where the browser runs
 
@@ -89,7 +94,7 @@ It can still reach the internet and n8n on port 5678. For production, put an egr
 that lets it reach only the sites your runs visit.
 
 **The published image.** `ghcr.io/jb-n8n/rpa-browser:<version>` (linux/amd64 and linux/arm64, with a build
-attestation: `gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --owner jb-n8n`). To run it without
+attestation: `gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/browser-image.yml --source-ref refs/tags/browser-v<version>`). To run it without
 compose: `docker run -d --name rpa-browser -p 127.0.0.1:3000:3000 --cap-drop ALL --security-opt no-new-privileges:true -e BROWSER_GATE_TOKEN=<token> ghcr.io/jb-n8n/rpa-browser:<version>`.
 
 **Sessions, health, metrics and stop.** The gate takes at most `BROWSER_GATE_MAX_SESSIONS` sessions (default 4, 1 to

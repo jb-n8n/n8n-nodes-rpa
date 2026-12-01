@@ -26,12 +26,20 @@ line of text with all n8n needs to reach the Windows machine: its address, a tok
 ## 1. Install RPA on Windows
 
 On the Windows machine, open **Windows PowerShell** as administrator (Start, type `Windows PowerShell`, right-click it,
-**Run as administrator**). Download the installer script and run it, with your n8n's IP address after `-AllowFrom`:
+**Run as administrator**). Download the installer script and check it with the [GitHub CLI](https://cli.github.com/),
+with the release's version in place of `<version>`:
 
 ```powershell
 Set-Location $env:USERPROFILE\Downloads
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v<version>/Get-Rpa.ps1 -OutFile Get-Rpa.ps1
+gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
+```
+
+When `gh` says the verification succeeded, run it, with your n8n's address after `-AllowFrom` (no GitHub CLI on
+this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand)):
+
+```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
 ```
@@ -124,10 +132,12 @@ your n8n login: choose **Allow access**. Someone who may not run the form's work
 
 ### No shell on n8n's machine: with an API key
 
-Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa setup --url <n8n address>`
-(Node.js 22.12 or later) anywhere: it uses n8n's public API and asks for an API key. `--api-key` takes this way also
-where the other would work, and `--no-api-key` refuses it. Until 0.2.0 is on npm, run it from a checkout of this
-repository instead: `pnpm install`, `pnpm --filter n8n-nodes-rpa build`, then
+Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa@<version> setup --url <n8n address>`
+(Node.js 22.12 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
+of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
+API key. `--api-key` takes this way also
+where the other would work, and `--no-api-key` refuses it.
+Until 0.2.0 is on npm, run it from a checkout of this repository instead: `pnpm install`, `pnpm --filter n8n-nodes-rpa build`, then
 `node packages/n8n-nodes-rpa/dist/setup.mjs setup --windows --url <n8n address>`. Away from n8n's machine, such as on
 a Mac, it always takes this way.
 

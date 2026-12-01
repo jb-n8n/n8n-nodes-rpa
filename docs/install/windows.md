@@ -49,19 +49,27 @@ administrator session. Not PowerShell 7 (`pwsh`) and not "Windows PowerShell (x8
 Set-Location $env:USERPROFILE\Downloads
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v<version>/Get-Rpa.ps1 -OutFile Get-Rpa.ps1
+gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
+```
+
+Run the script only when `gh` says the verification succeeded: it runs as administrator, and it holds the hash of each
+zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
+
+```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
 ```
 
 The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
 the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
-`desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first, to compare with the file you checked. It then
-downloads `rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's SHA-256 with that file and with
-the one the script names, and checks the build attestation with the GitHub CLI when `gh` is installed and signed in
-(without it, one line says so and gives the command to check it elsewhere). It unpacks into
-`C:\Program Files\RPA package\<version>`, checks that only administrators can change that folder, and starts
-`Install-Rpa.ps1` with the parameters you gave. A failed check stops it before anything is unpacked. `-RequireAttestation` makes the attestation
-check mandatory, and `-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
+`desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes from the script itself, so it says
+nothing about a copy you did not check first with `gh attestation verify`. It then downloads `rpa-windows-x64.zip` and
+its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one the script names, and checks
+the build attestation with the GitHub CLI when `gh` is installed and signed in (without it, one line says so and gives
+the command to check it elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only
+administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed check stops
+it before anything is unpacked. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
+zip you downloaded already (with its `.sha256` beside it).
 
 The install has no browser unless you add `-WithBrowser`. With it, `Get-Rpa.ps1` also downloads
 `rpa-browser-windows-x64.zip` from the same release, checks it the same way, and unpacks it into the package folder
@@ -474,13 +482,13 @@ To check the package yourself before anything runs, download it on another machi
 ```powershell
 $version = '<version>'
 gh release download "desktop-v$version" --repo jb-n8n/n8n-nodes-rpa --pattern 'rpa-windows-x64.zip*' --pattern 'Get-Rpa.ps1'
-foreach ($file in 'Get-Rpa.ps1', 'rpa-windows-x64.zip') { gh attestation verify $file --repo jb-n8n/n8n-nodes-rpa `
+foreach ($f in 'Get-Rpa.ps1', 'rpa-windows-x64.zip') { gh attestation verify $f --repo jb-n8n/n8n-nodes-rpa `
   --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref "refs/tags/desktop-v$version" }
 ```
 
 `Get-Rpa.ps1` names the zip's SHA-256 and prints its own when it starts: compare that with `Get-FileHash Get-Rpa.ps1`
 here. The attestation shows which workflow, tag and commit built each file. It does not show that the commit was
 reviewed. Copy `rpa-windows-x64.zip`, `rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run
-`.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For
-the browser, download `rpa-browser-windows-x64.zip*` too, check it with the same `gh attestation verify` command, copy
-it and its `.sha256` as well, and add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip`.
+`.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For the
+browser, download `rpa-browser-windows-x64.zip*` too, check it with the same `gh attestation verify` command, copy it
+and its `.sha256` as well, and add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip`.

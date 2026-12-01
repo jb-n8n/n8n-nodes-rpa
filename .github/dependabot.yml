@@ -63,6 +63,17 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
 
+  # The desktop projects' NuGet packages (desktop/**/*.csproj, each with its packages.lock.json). The restore runs in
+  # locked mode in CI: an update whose lock files did not change with it fails there, and needs
+  # `dotnet restore desktop/Rpa.Desktop.sln --force-evaluate` on its branch (desktop/README.md, Building and testing).
+  - package-ecosystem: nuget
+    directory: /desktop
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

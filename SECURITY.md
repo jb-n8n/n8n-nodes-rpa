@@ -10,12 +10,12 @@ Please keep the report private until a fixed version is published or we agree on
 
 ## Supported versions
 
-Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the latest `ghcr.io/jb-n8n/rpa-browser` image, and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
+Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarball on the GitHub Release), the `ghcr.io/jb-n8n/rpa-browser` image of the most recent `browser-v<version>` tag (no `latest` tag is published), and the Windows package of the latest `desktop-v<version>` GitHub Release (`rpa-windows-x64.zip`, `rpa-browser-windows-x64.zip` and `Get-Rpa.ps1`) are supported. Fixes land on `main` and ship in a new version.
 
 ## Scope
 
 In scope:
-- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the setup command (`npx n8n-nodes-rpa setup`, the package's bin, `packages/n8n-nodes-rpa/setup`).
+- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the setup command (`n8n-nodes-rpa setup`, the package's bin, `packages/n8n-nodes-rpa/setup`).
 - The `rpa-browser` image (`images/browser`): the token gate in front of the browser server, its supervisor and its Dockerfile.
 - The compose stack and images: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.queue.yml`, `docker/`.
 - The deployment files in `deploy/`: the Helm chart, the Terraform modules and `deploy/scripts/configure-n8n.mjs`.

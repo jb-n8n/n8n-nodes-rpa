@@ -7,8 +7,12 @@
 #   (images/browser/host/test), builds linux/amd64 and runs the docker tests (images/browser/test) against it.
 # - publish (needs test; environment ghcr; packages/id-token/attestations write): no Node, no install, no repository
 #   scripts. A fresh builder builds linux/amd64 and linux/arm64 from the Dockerfile with BuildKit provenance and an SBOM,
-#   pushes, and attests the pushed digest (`gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --owner
-#   jb-n8n`).
+#   pushes, and attests the pushed digest. Check an image with
+#     gh attestation verify oci://ghcr.io/jb-n8n/rpa-browser:<version> --repo jb-n8n/n8n-nodes-rpa \
+#       --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/browser-image.yml \
+#       --source-ref refs/tags/browser-v<version>
+#   (for a sha-<commit> image published from main: --source-ref refs/heads/main). With those two flags, gh refuses an
+#   attestation made by another workflow of the repository or for another ref.
 # Tags: <version> (browser-v0.1.0 -> 0.1.0, tag refs only) and sha-<short commit>; no `latest`.
 # CI (ci.yml, job browser-image) builds and tests the same Dockerfile on every pull request without pushing.
 # Actions are pinned by full commit SHA; the binfmt and BuildKit images by version and digest.

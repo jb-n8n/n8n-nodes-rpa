@@ -510,6 +510,11 @@ dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests
 ```
 
 No .NET SDK? `docker run --rm -v "$PWD/desktop:/src" -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet test runner/test/Rpa.Runner.Core.Tests`.
+
+Each project's `packages.lock.json` pins its NuGet packages, the ones they pull in included, with their content
+hashes. In CI the restore runs in locked mode and fails when a project's packages differ from its lock file. After you
+change a `PackageReference`, run `dotnet restore desktop/Rpa.Desktop.sln --force-evaluate` and commit the lock files
+it changes with the project.
 The UI parts run only on Windows: the `desktop` workflow builds and publishes everything on `windows-latest` (Windows
 Server 2025 in November 2026), starts
 
@@ -544,7 +549,8 @@ from the `Desktop release` workflow
    that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
    creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
-   repository's latest release, which stays the node's.
+   repository's latest release, which stays the node's. `gh release create` makes it a draft, uploads the files and
+   only then publishes it, so it works with immutable releases (below).
 
 A manual run (Actions, `Desktop release`, Run workflow, on `main`) is a dry run: it does steps 1 to 3 with the
 version of `desktop/Directory.Build.props` in place of a tag, and never attests or publishes anything.
@@ -559,6 +565,9 @@ version of `desktop/Directory.Build.props` in place of a tag, and never attests 
   workflow file that names the environment, and whoever can push a tag also chooses the workflow file of the tagged
   commit: one that leaves the environment out, or these checks, runs without asking anyone. The ruleset limits who
   can push such a tag.
+- General, Releases: turn on **Enable release immutability**. A release published after that keeps its files and its
+  tag: nobody, a leaked token included, can replace `Get-Rpa.ps1` or a zip on it, or move its tag. It covers only
+  releases published once it is on, so turn it on before the first tag is pushed.
 
 Then run the dry run once on `main`.
 

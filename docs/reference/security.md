@@ -85,7 +85,7 @@ Login.
 
 **One bot, many accounts.** A Site Login whose username and password are expressions signs in with each item's account under one signature, and the passwords then travel through the workflow's items, where whoever can open its executions can read them ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
 
-**Who holds the key.** Anyone who knows the signing key can sign steps. `npx n8n-nodes-rpa setup` therefore uses only
+**Who holds the key.** Anyone who knows the signing key can sign steps. The setup command (`n8n-nodes-rpa setup`) therefore uses only
 an **RPA Step Signing** credential that its own project owns, and never one of the same name made by another user, or
 one another user shared into the project. Run where n8n runs, with no API key, it works through n8n's own command
 line: its project is the n8n owner's personal project, and it reads who owns what from n8n's own tables (an export
@@ -345,7 +345,7 @@ To sign the step lists again with the new key:
    `REPLACE` when it asks. In the compose stack that needs no API key:
    `docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --replace-signing-key`
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
-   `npx n8n-nodes-rpa setup --replace-signing-key`. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
+   `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
    create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in template
    5 (and template 3) and on every **Run steps** node.
 2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page

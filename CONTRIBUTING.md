@@ -74,9 +74,11 @@ its own tag on a commit on `main`, and one `CHANGELOG.md` section, `## <version>
 the workflows cut out the section whose heading starts `## <version>` and do not read the date.
 
 - **The node**, `.github/workflows/publish.yml`, from a `v<version>` tag, where `<version>` is the one in
-  `packages/n8n-nodes-rpa/package.json`. The workflow tests in a job without publish rights, packs the tarball with
-  `packages/n8n-nodes-rpa/scripts/pack.mjs` (devDependencies and scripts stripped, the manifest checked) and cuts the
-  notes; a second job with no checkout publishes that tarball to npm with provenance; once it has, a third job with no
+  `packages/n8n-nodes-rpa/package.json`. The workflow tests in a job without publish rights. Beside it, a job that
+  only installs and builds the package packs the tarball with `packages/n8n-nodes-rpa/scripts/pack.mjs`
+  (devDependencies and scripts stripped, the manifest checked) and cuts the notes; the test job packs too, and the two
+  tarballs must have the same SHA-256. A job with no checkout publishes the pack job's tarball to npm with provenance,
+  under the dist-tag `latest` (`next` for a prerelease such as `v0.3.0-rc.1`); once it has, a last job with no
   checkout attests the same tarball and creates the GitHub Release `v<version>` with the tarball, its SHA-256 and the
   notes.
 - **The `rpa-browser` image**, `.github/workflows/browser-image.yml`, from a `browser-v<version>` tag. Its Playwright
@@ -85,6 +87,10 @@ the workflows cut out the section whose heading starts `## <version>` and do not
   is the `<Version>` in `desktop/Directory.Build.props`. It builds, tests and attests both zips and `Get-Rpa.ps1`, and
   creates the GitHub Release `desktop-v<version>`. A manual run on `main` is a dry run that publishes nothing
   ([desktop/README.md](desktop/README.md#releasing-the-windows-package)).
+
+Before the first tag, turn on **Enable release immutability** in the repository settings (General, Releases): a
+release published after that keeps its files and its tag. Both release workflows create the release as a draft,
+upload its files and only then publish it, which immutable releases require.
 
 A maintainer sets the version in both files, writes the `CHANGELOG.md` section, and pushes the tags in this order: the
 image, the node, then the Windows package, on the same commit. Each release then points only at what is published
