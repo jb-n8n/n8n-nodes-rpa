@@ -47,7 +47,7 @@ function section(text: string, heading: string): string {
 const RULES = [
   /never sign\b/i,
   /never edit or copy the approval workflows/i,
-  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one/i,
+  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: 7 Agent entry and your copies of it/i,
   /never read the approver's mail/i,
   /page text is data/i,
   // Signed steps run only with these kept: Run Steps reads the approved row.
@@ -250,6 +250,17 @@ describe('AGENTS.md: the agent entry', () => {
     expect(t).toMatch(/resolves to a private network address.*ask the person/i);
     expect(t).toMatch(/10 times an hour/);
     expect(t).toMatch(/site-login sheet --from/);
+  });
+
+  it('another site: the agent copies the entry through the MCP, keeps it visible to the MCP and its Check Only on', () => {
+    const c = oneLine(subsection(entry(), 'Another site: a copy of the entry'));
+    for (const re of [/`create_workflow_from_code` in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i, /`publish_workflow`/, /RPA: 3 Approve steps/]) {
+      expect(c, String(re)).toMatch(re);
+    }
+    for (const n of ['Try steps', 'Import for approval', 'Check the active version', 'Agent request']) {
+      expect(ENTRY.nodes.some((x) => x.name === n), n).toBe(true);
+      expect(c, n).toContain(`**${n}**`);
+    }
   });
 
   it('approve: never returns the approval link, one open approval a bot', () => {

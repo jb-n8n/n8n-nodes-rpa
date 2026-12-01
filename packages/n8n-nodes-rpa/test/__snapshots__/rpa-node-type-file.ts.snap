@@ -444,7 +444,7 @@ export interface PlaywrightV2Params {
 /**
  * Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.
  * @hint Off records a rejection
- * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed. A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it.
+ * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed. A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: 7 Agent entry as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.
  * @displayOptions.show { operation: ["signSteps"] }
  * @default false
  */

@@ -48,7 +48,7 @@ describe('the RPA node as the n8n MCP shows it (generateNodeTypeFile)', () => {
   it('tells a coding agent to keep signing on and leave Sign Steps alone (AGENTS.md rules)', () => {
     expect(file).not.toContain('Only turn this off');
     expect(file).toMatch(/@builderHint Keep it on: a person approves every version\. A coding agent never turns it off, never turns on Allow Unsigned Writes, and never types steps here\./);
-    expect(file).toMatch(/@builderHint .*A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it\./);
+    expect(file).toMatch(/@builderHint .*A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: 7 Agent entry as the setup command made it, or a copy of it, is expected/);
     expect(file).toMatch(/@builderHint Keep it off\. A coding agent never turns it on/);
   });
 
