@@ -93,6 +93,23 @@ encrypted with a key of its own, removed right after; no credential's data is de
 checks that the command line works on the running n8n's database. A credential's secret reaches n8n's command line in
 a file only its user can read, which is removed right after, never in a command's arguments.
 
+**What a second setup run changes.** On a form it finds, the setup command fills only empty slots: the RPA Desktop
+Runner and the RPA Browser on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
+**Import steps** and **Sign steps** (not beside another Site Login), and **Allow Private Network** on **Import steps**
+when `--allow-private-network` or `--sample-site` asks for it and the form has no value for it. A credential that is
+set, or Allow Private Network turned off by hand, stays as it is, and the command says what was set and what was not.
+With `--browser-url`, the address and token of an RPA Browser the project has change only when the person answers `y`
+at a terminal and the new ones pass the RPA node's own test, run in a credential made for it and deleted right after
+(through n8n's command line, the test runs where n8n runs). Where the test cannot run, they change only after a second
+`y`; a failed test keeps the old ones. The token is never printed.
+
+**n8n on the compose stack.** The compose stack publishes n8n on `127.0.0.1` only, and n8n names itself
+`http://localhost:<port>/`. `RPA_N8N_BIND_ADDRESS` and `RPA_N8N_PUBLIC_URL` in `.env` (both unset by default) publish
+it on another address of the computer and make that n8n's address for its forms and sign-in, so that another machine,
+such as the Windows machine's recorder, can open the import form. n8n's sign-in page is then open to everyone who
+reaches that address, and over `http://` the n8n password crosses the network unencrypted
+([desktop bot guide](../guides/desktop-bot.md#open-the-import-form-from-the-windows-machine)).
+
 **Approval.** Nothing an import or an AI repair makes runs until a person approves it and Sign Steps signs it.
 - **On the form (the default).** In **RPA: 5 Import a bot**, the person who imports reviews every step list on the next
   page of the form and chooses **Approve and sign** or **Reject**. Who can approve depends on how the form signs

@@ -66,8 +66,9 @@ Give the person the items they still need.
 Before the list: the RPA node is installed in their n8n, and the person ran the setup command once
 (`n8n-nodes-rpa setup`, where n8n runs, or elsewhere with an n8n API key). It makes the import form **RPA: 5 Import a
 bot** and the **RPA Step Signing** credential ([The import form](docs/guides/move-a-bot.md#the-import-form)). The
-setup flags named below set things on the form when the command makes it. On a form it made before, it leaves those
-settings as they are and says what to set in n8n by hand.
+setup flags named below set things on the form when the command makes it. On a form it made before, it fills only
+what is empty (a credential slot, Allow Private Network), never replaces what is set, and says what to set in n8n by
+hand.
 
 1. **The n8n MCP server, connected as the owner.** The person turns on n8n's MCP server and connects you to it with
    the n8n owner's account. It is your only way into n8n: no API key, no webhook, no shell on n8n's machine.

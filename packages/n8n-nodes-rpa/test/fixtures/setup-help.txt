@@ -1,8 +1,9 @@
 Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]
 
 Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential,
-and the workflow "RPA: 5 Import a bot", published. Run it again at any time: it reuses what is there, and offers to bring
-a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.
+and the workflow "RPA: 5 Import a bot", published. Run it again at any time: it reuses what is there, fills only what is
+empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to
+bring a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.
 
 Two ways in. Where n8n runs (inside n8n's container, as n8n's user), it uses n8n's own command line and needs no API key.
 Anywhere else, or with --api-key, it uses n8n's public API and an API key.
@@ -23,7 +24,8 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          with several it asks at a terminal, and stops elsewhere.
   --new-form-password    with --form-login basic: give the form a new password and print it (n8n never shows the old one again).
   --browser-url <ws-url> the browser service for browser bots: creates the RPA Browser credential, with the token from
-                         RPA_BROWSER_TOKEN, and sets it on Import steps.
+                         RPA_BROWSER_TOKEN, and sets it on Import steps. With one your project has, it keeps that one's
+                         address and token, and asks at a terminal whether to replace them: tested first, never printed.
   --sample-site          for the compose stack's sample site: makes the RPA Site Login "RPA Site Login (sample site)" with
                          the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private
                          Network. Only for the sample site: make a real site's Site Login in n8n, and give --site-login.

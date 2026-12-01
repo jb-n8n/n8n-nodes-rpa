@@ -24,6 +24,9 @@ export const BROWSER_TOKEN = 'browser-token-abcdefghijklmnopqrstuvwxyz-012345678
 // The node's own test messages for an RPA Desktop Runner (the engine's runnerConnected and runnerUnreachable).
 export const RUNNER_CONNECTED = 'Connected to the desktop runner (it has no Windows session to work in yet)';
 export const RUNNER_UNREACHABLE = 'Could not connect to the desktop runner at wss://win-1.example.internal:8765/rpa/v1 (no answer within 60 s). Is it running, and is the port open?';
+// The node's own test messages for an RPA Browser (credential-tests browserTestResult and the engine's refused token).
+export const BROWSER_CONNECTED = 'Connected to the browser server (1.63)';
+export const BROWSER_REFUSED = 'The browser server at wss://browser.example:3000/ refused the token. Check the Token in the RPA Browser credential.';
 export const FIELDS: Record<string, string[]> = {
   playwrightScriptSigningApi: ['notice', 'secretKey'],
   rpaDesktopRunnerApi: ['about', 'connectionLine', 'url', 'token', 'fingerprint'],
@@ -44,6 +47,8 @@ export interface Options {
   testMessage?: string;
   /** With test 'error': the test passes once the credential's Connection Line holds this text (a corrected line). */
   testOkWhen?: string;
+  /** POST /credentials/{id}/test of an RPA Browser: the node's own message, or a refused token. */
+  browserTest?: 'ok' | 'error';
   /** DELETE /credentials/{id}: false answers 403 (a key without credential:delete). */
   deleteCredentials?: boolean;
   /** Workflows the API key cannot see (not listed), whose forms still hold their paths. */
@@ -131,6 +136,9 @@ export async function fakeN8n(o: Options = {}) {
         if (o.test === 'forbidden') return send(403, { message: 'Forbidden' });
         const tested = state.credentials.find((x) => x.id === m![1]);
         if (!tested) return send(404, { message: 'Not Found' });
+        if (tested.type === 'playwrightBrowserApi') {
+          return send(200, o.browserTest === 'error' ? { status: 'Error', message: BROWSER_REFUSED } : { status: 'OK', message: BROWSER_CONNECTED });
+        }
         const fixed = o.testOkWhen !== undefined && String(tested.data?.connectionLine ?? '').includes(o.testOkWhen);
         if (o.test === 'error' && !fixed) return send(200, { status: 'Error', message: o.testMessage ?? RUNNER_UNREACHABLE });
         return send(200, { status: 'OK', message: RUNNER_CONNECTED });

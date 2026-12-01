@@ -60,6 +60,7 @@ import {
 } from './ownership.mjs';
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
+import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
   formSettings, isOwnForm, loadTemplate, namesFor, NODE,
@@ -909,7 +910,11 @@ async function run(inputs: Inputs): Promise<number> {
   let browserRef: Ref | undefined;
   if (inputs.browser) {
     const { href, token } = inputs.browser;
-    browserRef = (await credential(client, of(BROWSER), projectId, BROWSER, () => browserCredentialData(href, token), 'its endpoint and token stay as they are')).ref;
+    const browser = await credential(client, of(BROWSER), projectId, BROWSER, () => browserCredentialData(href, token), 'its address and token change only when you say so at a terminal');
+    browserRef = browser.ref;
+    // One the project had: kept as it is, said in the normal output, and replaced only when the person says so at a
+    // terminal and the new values pass the node's own test (offerBrowser).
+    if (!browser.created) await offerBrowser(inputs, browser.ref, inputs.browser, projectId);
   } else if (of(BROWSER).mine) {
     browserRef = { id: String(of(BROWSER).mine.id), name: String(of(BROWSER).mine.name ?? BROWSER.name) };
   }
@@ -945,22 +950,55 @@ async function run(inputs: Inputs): Promise<number> {
   } else if (workflow) {
     detail(`reused   workflow ${nameAndId(workflow)}: it matches the template${workflow.active ? '' : ', publishing it'}`);
   }
-  // An existing form whose Import steps has no RPA Desktop Runner gets the one this run picked or made, by the same rules
-  // as the signing key (the project's own, never a guess): the workflow it hands over then needs none picked. One that is
-  // set is never replaced.
+  // An existing form gets what this run picked or made where its slot is empty, by the same rules as the signing key
+  // (the project's own, never a guess): the RPA Desktop Runner and the RPA Browser on Import steps, the Site Login
+  // (--site-login, --sample-site) on Import steps and Sign steps, and Options → Allow Private Network on Import steps
+  // (--allow-private-network, --sample-site). The workflow it hands over then needs none picked. A slot that is set,
+  // or a switch turned off by hand, is never replaced: what stays to do is said below.
   let filled = false;
-  if (workflow && runnerRef) {
+  if (workflow) {
     const w = workflow;
+    const set: string[] = [];
     const imp = nodeOf(w, NODE.importSteps);
-    if (imp && !imp.credentials?.[RUNNER.type]) {
-      const ref = runnerRef;
-      const withRunner = w.nodes.map((n: any) => (n.name === NODE.importSteps ? { ...n, credentials: { ...n.credentials, [RUNNER.type]: ref } } : n));
-      const r = await putWorkflow(client, w, w.name, withRunner, w.connections);
-      if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set the RPA Desktop Runner on "${NODE.importSteps}" of the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
+    const sign = nodeOf(w, NODE.signSteps);
+    const creds = new Map<string, Record<string, Ref>>();
+    const put = (name: string, type: string, ref: Ref) => creds.set(name, { ...(creds.get(name) ?? {}), [type]: ref });
+    if (imp && runnerRef && !imp.credentials?.[RUNNER.type]) {
+      put(NODE.importSteps, RUNNER.type, runnerRef);
+      set.push(`${nameAndId(runnerRef)} on "${NODE.importSteps}"`);
+    }
+    if (imp && browserRef && !imp.credentials?.[BROWSER.type]) {
+      put(NODE.importSteps, BROWSER.type, browserRef);
+      set.push(`${nameAndId(browserRef)} on "${NODE.importSteps}"`);
+    }
+    // The Site Login goes on both nodes or on the empty one, never beside another Site Login on the other node.
+    const siteOf = (n: any) => n?.credentials?.[CREDENTIALS.siteLogin]?.id;
+    const other = (n: any) => siteOf(n) !== undefined && siteOf(n) !== null && String(siteOf(n)) !== siteRef?.id;
+    if (siteRef && imp && sign && !other(imp) && !other(sign)) {
+      const on = [imp, sign].filter((n) => siteOf(n) === undefined || siteOf(n) === null);
+      for (const n of on) put(n.name, CREDENTIALS.siteLogin, siteRef);
+      if (on.length) set.push(`${nameAndId(siteRef)} on ${on.map((n) => `"${n.name}"`).join(' and ')}`);
+    }
+    const privateOff = imp?.parameters?.options?.allowPrivateNetwork === undefined;
+    const turnOn = options.allowPrivateNetwork && imp && privateOff;
+    if (turnOn) set.push(`Options → Allow Private Network on "${NODE.importSteps}"`);
+    if (set.length) {
+      const withSlots = w.nodes.map((n: any) => {
+        const more = creds.get(n.name);
+        let out = more ? { ...n, credentials: { ...n.credentials, ...more } } : n;
+        if (turnOn && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, allowPrivateNetwork: true } } };
+        return out;
+      });
+      const r = await putWorkflow(client, w, w.name, withSlots, w.connections);
+      if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set ${set.join('; ')} on the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
       workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
       filled = true;
-      if (!updated) record.changed.push(`the form "${clean(w.name, w.id)}" (it now hands over "${clean(ref.name, ref.id)}")`);
-      detail(`set      the RPA Desktop Runner ${nameAndId(ref)} on "${NODE.importSteps}" of workflow ${nameAndId(w)}: its slot was empty`);
+      // The runner alone, as before; anything more is said in one line.
+      const runnerOnly = set.length === 1 && creds.get(NODE.importSteps)?.[RUNNER.type] !== undefined;
+      if (!updated) record.changed.push(runnerOnly ? `the form "${clean(w.name, w.id)}" (it now hands over "${clean((runnerRef as Ref).name, (runnerRef as Ref).id)}")` : `the form "${clean(w.name, w.id)}" (set where it was empty)`);
+      if (runnerOnly) detail(`set      the RPA Desktop Runner ${nameAndId(runnerRef)} on "${NODE.importSteps}" of workflow ${nameAndId(w)}: its slot was empty`);
+      // Each part may hold "and" itself: the last one follows ", and".
+      else say(`Set on the form ${nameAndId(w)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
     }
   }
   if (workflow) {
@@ -1086,7 +1124,7 @@ function onSignals() {
     process.once(signal, () => {
       removeSecretDirs();
       warn('Stopped.');
-      Promise.allSettled([removeTrial(), removeHalfMade()]).finally(() => process.exit(code));
+      Promise.allSettled([removeTrial(), removeBrowserTrial(), removeHalfMade()]).finally(() => process.exit(code));
     });
   }
 }
@@ -1110,10 +1148,12 @@ async function setupCommand(argv: string[]): Promise<number> {
     if (err instanceof Stop) {
       warn(err.message);
       await removeTrial();
+      await removeBrowserTrial();
       await removeHalfMade();
       return err.code;
     }
     await removeTrial();
+    await removeBrowserTrial();
     await removeHalfMade();
     warn(`Setup failed: ${(err as Error)?.message ?? String(err)}`);
     return 1;

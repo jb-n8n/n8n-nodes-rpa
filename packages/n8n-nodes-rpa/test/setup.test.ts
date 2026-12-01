@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { runnerNoTcpAnswer } from '../../engine/src/messages.js';
 import { TEMPLATE_010 } from '../setup/template-010.mjs';
-import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
+import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
 
 const ENV = { N8N_API_KEY: API_KEY };
 const setup = (url: string, ...more: string[]) => ['setup', '--verbose', '--url', url, '--approver', 'ops@example.com', ...more];
@@ -831,28 +831,25 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(node(wf, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual({ id: 'c-tsite', name: 'RPA Site Login account' });
     });
 
-    it('a workflow that is there already is left as it is: it says what it would have set', async () => {
+    it('a workflow that is there already gets them where its slots are empty, says so, and a run again has nothing to say', async () => {
       const fake = await n8n({ credentials: [MINE] });
       expect((await run(setup(fake.url), ENV)).code).toBe(0);
-      const before = JSON.stringify(formsOf(fake));
-      // The form's: the agent entry takes the Site Login --site-login names (its own test is in "the agent entry").
-      const puts = () => fake.state.requests.filter((x) => x.method === 'PUT' && x.path === `/api/v1/workflows/${formsOf(fake)[0].id}`).length;
-      const putsBefore = puts();
       const r = await run(setup(fake.url, ...siteArgs), ENV);
       expect(r.code, r.out).toBe(0);
       expect(r.stdout).toMatch(/reused +workflow "RPA: 5 Import a bot"/);
-      expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, pick "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and turn on Options → Allow Private Network on "Import steps", then publish it again.');
-      expect(r.stdout).not.toContain('Private network: on');
-      expect(JSON.stringify(formsOf(fake))).toBe(before);
-      expect(puts()).toBe(putsBefore);
-      // Once set by hand in n8n, a run with the same flags has nothing to say about them.
       const wf = formsOf(fake)[0];
-      for (const n of ['Import steps', 'Sign steps']) node(wf, n).credentials.playwrightSiteLoginApi = { id: 'c-site', name: 'RPA Site Login account' };
-      node(wf, 'Import steps').parameters.options = { allowPrivateNetwork: true };
+      expect(r.stdout).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);
+      expect(r.stdout).not.toContain('without what you asked for');
+      expect(r.stdout).toContain('Private network: on.');
+      for (const n of ['Import steps', 'Sign steps']) expect(node(wf, n).credentials.playwrightSiteLoginApi).toEqual({ id: 'c-site', name: 'RPA Site Login account' });
+      expect(node(wf, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+      // Once set, a run with the same flags has nothing to say about them and changes nothing.
+      const before = JSON.stringify(formsOf(fake));
       const again = await run(setup(fake.url, ...siteArgs), ENV);
       expect(again.code, again.out).toBe(0);
-      expect(again.stdout).not.toContain('without what you asked for');
+      expect(again.stdout).not.toMatch(/without what you asked for|where it was empty/);
       expect(again.stdout).toContain('Private network: on.');
+      expect(JSON.stringify(formsOf(fake))).toBe(before);
       expectSiteUntouched(fake, r.out + again.out);
     });
     describe('--code-workflow: the One-Time Code Workflow on Import steps, picked by name as a literal', () => {
@@ -1588,6 +1585,15 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
       `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(RUNNER_UNREACHABLE)}.replace('win-1.example.internal:8765', host) };`,
       `  return { status: 'OK', message: ${JSON.stringify(RUNNER_CONNECTED)} };`,
       '};',
+      // The RPA Browser's own test: the same fake engine, the browser's address (its host only) written to probes.log.
+      'exports.browserTestResult = async (data, engine) => {',
+      "  if (!engine || engine.probeRunner !== 'fake') throw new Error('no engine');",
+      '  const host = new URL(String(data.wsUrl)).host;',
+      `  appendFileSync(${JSON.stringify(join(root, 'probes.log'))}, host + '\\n');`,
+      "  const fail = process.env.FAKE_BROWSER_FAIL;",
+      `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(BROWSER_REFUSED)} };`,
+      `  return { status: 'OK', message: ${JSON.stringify(BROWSER_CONNECTED)} };`,
+      '};',
     ].join('\n'));
     writeFileSync(join(dist, 'engine.js'), "'use strict';\nexports.loadEngine = async () => ({ probeRunner: 'fake' });\n");
   }
@@ -1863,7 +1869,7 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(r.code, r.out).toBe(0);
     expect(credsOf(fake).map((c) => c.id), 'no credential made').toEqual(['c-010', 'c-b010']);
     expect(r.stdout).toContain('reused   credential "RPA Step Signing account" (id c-010): its key stays as it is');
-    expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010): its endpoint and token stay as they are');
+    expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010): its address and token change only when you say so at a terminal');
     const [wf] = formsOf(fake);
     expect(signOn(wf)).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
     expect(wf.nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
@@ -1958,7 +1964,8 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(browserOn(formsOf(fake)[0])).toBeUndefined();
     const asked = await n8n({ credentials: [KEY_010, BROWSER_010, BROWSER_2] });
     // Sorted by name: "Lab browser" is 1 on both ways in.
-    const t = await runAtTerminal(withBrowser(asked.url), BROWSER_ENV, [[QUESTION, '1']]);
+    // Then the picked one's address and token: Enter keeps them (launch review I2).
+    const t = await runAtTerminal(withBrowser(asked.url), BROWSER_ENV, [[QUESTION, '1'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(t.code, t.out).toBe(0);
     expect(browserOn(formsOf(asked)[0])).toEqual({ id: 'c-b2', name: 'Lab browser' });
     // Run again without a terminal: the form uses "Lab browser", which this run keeps; nothing asked, nothing made.
@@ -2060,7 +2067,8 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
 
   it('y at a terminal, with --form-login basic: updated in place with its Basic Auth login, address and credentials; Sign steps signs with the 0.1.0 key for its Site Login; nothing new made', async () => {
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y']]);
+    // Then the 0.1.0 RPA Browser's address and token are kept: Enter (launch review I2).
+    const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(yes.out).toContain('  It keeps its sign-in, Basic Auth, with its login.');
     expect(yes.code, yes.out).toBe(0);
     expect(credsOf(fake).map((c) => c.id), 'no credential made: no second key, no second browser, no form login').toEqual(CREDS.map((c) => c.id));
@@ -2813,5 +2821,177 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
     expect(r.code, r.out).toBe(0);
     expect(JSON.stringify(entryOf(fake.state.workflows))).toBe(before);
     expect(r.stdout).not.toContain('Agent entry:');
+  });
+});
+
+describe('--browser-url on a project that has an RPA Browser: said, and replaced only when asked and tested (launch review I2)', () => {
+  const NEW_BROWSER_TOKEN = 'new-browser-token-0123456789-abcdefghijklmnop';
+  const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true };
+  const NEW_URL = 'wss://browser.example:3000/';
+  const NEW_ENV = { ...ENV, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN };
+  const QUESTION = /Replace its address and token with wss:\/\/browser\.example:3000\/ and the token in RPA_BROWSER_TOKEN\? \(y\/N\) /;
+  /** A first run that made the form with its RPA Browser. */
+  const first = async (o: Parameters<typeof n8n>[0] = {}) => {
+    const fake = await n8n(o);
+    const r = await run(plain(fake.url, '--browser-url', 'ws://browser:3000/'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
+    expect(r.code, r.out).toBe(0);
+    return fake;
+  };
+  const browsers = (fake: Fake) => credsOf(fake).filter((c) => c.type === 'playwrightBrowserApi');
+
+  it('without a terminal: kept as it is, and the normal output says so and how to change it', async () => {
+    const fake = await first();
+    const r = await run(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV);
+    expect(r.code, r.out).toBe(0);
+    const [b] = browsers(fake);
+    expect(browsers(fake)).toHaveLength(1);
+    expect(b.data).toEqual(OLD);
+    expect(lines(r.stdout)).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed. To use ${NEW_URL} and the token in RPA_BROWSER_TOKEN, run this again at a terminal and answer y, or change them in that credential in n8n.`);
+    expect(fake.state.requests.some((q) => q.path.endsWith('/test'))).toBe(false);
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('at a terminal, y: the new address and token are tested first, in a credential of their own that is removed, then they replace the old ones', async () => {
+    const fake = await first();
+    const [before] = browsers(fake);
+    const r = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(`Your project has the RPA Browser "RPA Browser" (id ${before.id}).`);
+    expect(browsers(fake)).toHaveLength(1);
+    const [b] = browsers(fake);
+    expect(b.id).toBe(before.id);
+    expect(b.data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
+    const trial = fake.state.requests.find((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && JSON.parse(q.body).name === 'RPA Browser (testing a new address)');
+    expect(trial).toBeDefined();
+    expect(fake.state.requests.some((q) => q.method === 'DELETE' && q.path.startsWith('/api/v1/credentials/'))).toBe(true);
+    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser" (id ${b.id}): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}).`);
+    expect(r.out).toContain('Changed the address and token of "RPA Browser".');
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('a failed test keeps the old ones; Enter keeps them; no question without --browser-url', async () => {
+    const fake = await first({ browserTest: 'error' });
+    const [b] = browsers(fake);
+    const failed = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(failed.code, failed.out).toBe(0);
+    expect(browsers(fake)).toEqual([b]);
+    expect(browsers(fake)[0].data).toEqual(OLD);
+    expect(failed.out).toContain(`Not replaced: the new address and token did not pass the test: ${BROWSER_REFUSED}`);
+    expect(failed.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    const enter = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, '']]);
+    expect(enter.code, enter.out).toBe(0);
+    expect(browsers(fake)[0].data).toEqual(OLD);
+    expect(enter.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    const none = await runAtTerminal(plain(fake.url), ENV, []);
+    expect(none.code, none.out).toBe(0);
+    expect(none.out).not.toMatch(/Replace its address and token|was kept as it is/);
+    expectNoSecrets(failed.out + enter.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('where n8n cannot test them, it asks again, default no: Enter keeps the old ones, y replaces them untested; the test credential is removed', async () => {
+    const fake = await first({ test: 'forbidden' });
+    const [b] = browsers(fake);
+    const AGAIN = /Replace them untested\? The old address and token will be gone\. \(y\/N\) /;
+    const kept = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, '']]);
+    expect(kept.code, kept.out).toBe(0);
+    expect(kept.out).toContain('The new address and token could not be tested first (');
+    expect(kept.out).toContain('the scope credential:read');
+    expect(browsers(fake)).toHaveLength(1);
+    expect(browsers(fake)[0].data).toEqual(OLD);
+    expect(kept.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    const replaced = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, 'y']]);
+    expect(replaced.code, replaced.out).toBe(0);
+    expect(browsers(fake)).toHaveLength(1);
+    expect(browsers(fake)[0].data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
+    expect(replaced.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser" (id ${b.id}): it now points at ${NEW_URL}, untested.`);
+    expect(credsOf(fake).some((c) => c.name === 'RPA Browser (testing a new address)')).toBe(false);
+    expectNoSecrets(kept.out + replaced.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it("through n8n's command line: tested here with the node's own test before it replaces; a failed test keeps the old ones", async () => {
+    const HAND: Cred = { id: 'c-hb', name: 'RPA Browser account', type: 'playwrightBrowserApi', data: OLD };
+    const f = await cliN8n({ credentials: [HAND] });
+    const args = ['setup', '--url', f.url, '--approver', 'ops@example.com', '--browser-url', NEW_URL];
+    const ask = /Replace its address and token with wss:\/\/browser\.example:3000\/ and the token in RPA_BROWSER_TOKEN\? \(y\/N\) /;
+    const failed = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN, FAKE_BROWSER_FAIL: 'browser.example' }, [[ask, 'y']]);
+    expect(failed.code, failed.out).toBe(0);
+    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual(OLD);
+    expect(failed.out).toContain(`Not replaced: the new address and token did not pass the test: ${BROWSER_REFUSED}`);
+    const r = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN }, [[ask, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
+    expect(f.probes()).toEqual(['browser.example:3000', 'browser.example:3000']);
+    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}).`);
+    expectNoSecrets(failed.out + r.out, [NEW_BROWSER_TOKEN]);
+  });
+});
+
+describe('an existing form: empty Browser and Site Login slots, and Allow Private Network, are filled; a set one is never replaced (launch review I6)', () => {
+  const BROWSER_ENV = { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
+  const node = (wf: { nodes: any[] }, name: string) => wf.nodes.find((n) => n.name === name);
+  const templateOptions = () => JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
+
+  it("the browser guide's command after a Windows setup: the form gets the browser, the sample Site Login and Allow Private Network, says so, and is published again", async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    const r = await run(plain(fake.url, '--browser-url', 'ws://browser:3000/', '--sample-site'), BROWSER_ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(formsOf(fake)).toHaveLength(1);
+    const after = formsOf(fake)[0];
+    expect(after.id).toBe(wf.id);
+    const browser = credOf(fake, 'playwrightBrowserApi');
+    const site = credOf(fake, 'playwrightSiteLoginApi');
+    expect(node(after, 'Import steps').credentials).toMatchObject({ playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, playwrightSiteLoginApi: { id: site.id, name: 'RPA Site Login (sample site)' } });
+    expect(node(after, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual({ id: site.id, name: 'RPA Site Login (sample site)' });
+    expect(node(after, 'Import steps').parameters.options).toEqual({ ...templateOptions(), allowPrivateNetwork: true });
+    expect(after.active).toBe(true);
+    expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
+    expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Browser" (id ${browser.id}) on "Import steps", "RPA Site Login (sample site)" (id ${site.id}) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);
+    expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty).');
+    expect(r.stdout).toContain('  Private network: on.');
+    expect(r.out).not.toMatch(/without what you asked for|Its credentials were left as they are/);
+  });
+
+  it('a slot the person set is never replaced: another Site Login on Import steps, Allow Private Network turned off; what is left to do is said', async () => {
+    const site = (id: string, name: string): Cred => ({ id, name, type: 'playwrightSiteLoginApi', projectId: HOME, data: { username: 'u', password: 'made-up-site-pw' } });
+    const fake = await n8n({ credentials: [site('c-site', 'RPA Site Login account'), site('c-mine', 'Picked by hand')] });
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    node(wf, 'Import steps').credentials.playwrightSiteLoginApi = { id: 'c-mine', name: 'Picked by hand' };
+    node(wf, 'Import steps').parameters.options = { ...node(wf, 'Import steps').parameters.options, allowPrivateNetwork: false };
+    const before = JSON.stringify(formsOf(fake));
+    const r = await run(plain(fake.url, '--site-login', 'RPA Site Login account', '--allow-private-network'), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.stringify(formsOf(fake))).toBe(before);
+    expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, pick "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and turn on Options → Allow Private Network on "Import steps", then publish it again.');
+    expect(r.stdout).not.toContain('where it was empty');
+  });
+
+  it('an RPA Browser made after the form (the Windows browser): a run again puts it on Import steps', async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    fake.state.credentials.push({ id: 'c-win', name: 'RPA Browser account', type: 'playwrightBrowserApi', projectId: HOME, data: { mode: 'playwright', wsUrl: 'wss://win-1:3000/', token: BROWSER_TOKEN } });
+    const r = await run(plain(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const [wf] = formsOf(fake);
+    expect(node(wf, 'Import steps').credentials.playwrightBrowserApi).toEqual({ id: 'c-win', name: 'RPA Browser account' });
+    expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Browser account" (id c-win) on "Import steps".`);
+  });
+
+  it("through n8n's command line: filled the same way", async () => {
+    const f = await cliN8n();
+    expect((await run(['setup', '--url', f.url, '--approver', 'ops@example.com'], f.env)).code).toBe(0);
+    const r = await run(['setup', '--url', f.url, '--browser-url', 'ws://browser:3000/', '--sample-site'], { ...f.env, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
+    expect(r.code, r.out).toBe(0);
+    const s = f.state();
+    const [wf] = s.workflows.filter((w: any) => w.name === 'RPA: 5 Import a bot');
+    const site = s.credentials.find((c: any) => c.type === 'playwrightSiteLoginApi')!;
+    const browser = s.credentials.find((c: any) => c.type === 'playwrightBrowserApi')!;
+    expect(node(wf, 'Import steps').credentials).toMatchObject({ playwrightBrowserApi: { id: browser.id }, playwrightSiteLoginApi: { id: site.id } });
+    expect(node(wf, 'Sign steps').credentials.playwrightSiteLoginApi.id).toBe(site.id);
+    expect(node(wf, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+    expect(wf.activeVersionId).toBe(wf.versionId);
+    expect(r.stdout).toContain('where it was empty');
   });
 });
