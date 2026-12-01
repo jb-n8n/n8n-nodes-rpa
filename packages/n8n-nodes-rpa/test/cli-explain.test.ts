@@ -278,6 +278,19 @@ describe('npx n8n-nodes-rpa explain', () => {
     for (const out of [r.out, text.out]) for (const v of values) expect(out).not.toContain(v);
   });
 
+  it('the [secret] backstop: a 4-character password; a one-time link or a token fragment in the url field', async () => {
+    const reset = `https://x.example.com/reset/${'k9'.repeat(16)}`;
+    for (const url of [reset, 'https://portal.example.com/cb#access_token=at-123456']) {
+      const input = { password: 'q7Z!', url };
+      const message = `Open: a blocked request was attempted during the run: POST ${url}. Typed q7Z! there.`;
+      const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('policy_violation', message, {}, input)]])] }));
+      expect(r.code).toBe(4);
+      expect(r.out).not.toContain('q7Z!');
+      expect(r.out).not.toContain(url);
+      expect(r.env.data.message).toContain('Typed [secret] there.');
+    }
+  });
+
   it('the text form says how many failed items it was given, and that a narrowed read may give fewer', async () => {
     const r = await explain(file(mcp({ [RPA]: [task(1, [[], [drift, drift]])] })));
     expect(r.out).toMatch(/Failed items given: 2 \(a narrowed read with truncateData may give fewer than failed\); this is the first\./);

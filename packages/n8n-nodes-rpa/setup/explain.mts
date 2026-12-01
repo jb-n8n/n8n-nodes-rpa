@@ -87,19 +87,20 @@ interface Found {
 /**
  * The item fields that hold an address the run opens (a quick operation's `url`, an import's `startUrl`, a feed's `site`
  * or `host`): their values are not hidden, so that a message that names the page stays readable. Not one with a user
- * name or password in it, or a query string, which may carry a token.
+ * name or password in it, a query string or fragment, which may carry a token, or a one-time link's long path segment.
  */
 const ADDRESS_FIELDS = new Set(['url', 'site', 'startUrl', 'host']);
-const plainAddress = (v: string) => !/[?@]/.test(v) && !/\s/.test(v);
+/** No user name or password, query, fragment or whitespace, and no path segment of 16 characters or more (a one-time link). */
+const plainAddress = (v: string) => !/[?@#\s]/.test(v) && !/\/[^/]{16,}/.test(v.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, ''));
 /**
  * The values in a value, at most a few levels down: the fields of the item that came in, to keep out of the output.
- * Strings of 6 characters or more and numbers of 4 digits or more (a PIN), whatever they look like; only the plain
+ * Strings of 4 characters or more (a Secret Variables value may be that short) and numbers of 4 digits or more (a PIN), whatever they look like; only the plain
  * address of a top-level address field (ADDRESS_FIELDS) is left. Shorter strings are left alone, so that a word such as
  * a status does not hide the same word in a message.
  */
 function valuesIn(v: unknown, depth = 0, out: string[] = []): string[] {
   if (typeof v === 'string') {
-    if (v.length >= 6) out.push(v);
+    if (v.length >= 4) out.push(v);
   } else if (typeof v === 'number') {
     if (Number.isFinite(v) && /\d{4}/.test(String(v))) out.push(String(v));
   } else if (depth < 5 && (Array.isArray(v) || isObj(v))) {
