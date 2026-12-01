@@ -32,6 +32,10 @@ guidance reading `Check the node parameters and the RPA credentials.` A Sign Ste
 
 ## Codes
 
+The same codes, with these fixes and who acts on each (`agent`, the coding agent that builds the bot, or `person`),
+ship in the package as `dist/error-catalogue.json`. `npx n8n-nodes-rpa explain` reads a failed execution and answers
+with them; Import Steps' error item has `details.guidance` and `details.decidedBy`.
+
 | Code | Meaning | What to do |
 |---|---|---|
 | `login_failed` | The site rejected the username or password. No further login is tried with them (the login breaker opens). | Correct the username or password in the RPA Site Login or, when its Username and Password are expressions, in the data they read: the next run tries once. If they were right, type a new value (any text, such as today's date) in **Options → Login Breaker Reset Key**. |

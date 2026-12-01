@@ -1,0 +1,223 @@
+// `npx n8n-nodes-rpa explain <file | ->` (dist/setup.mjs, built by `pnpm test`): reads what the n8n MCP's
+// get_workflow_execution returned (or the REST API's execution, or run log rows from get_data_table_rows) and answers
+// the RPA node's failure as data, with the fix and who acts on it. It reads only the RPA node's error fields: never the
+// other fields of the item, which for a bot with many logins hold each account's password. Exit 4 when it explains a
+// failed run, 2 when there is nothing to explain in what it got, 1 for a usage error.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ErrorCode } from 'n8n-rpa-engine';
+import {
+  CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, ERRORS_DOCS, GUIDANCE, guidanceFor, shownMessage,
+} from '../nodes/Playwright/errors.js';
+import { CLI, run } from './fixtures/fake-n8n-api.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'rpa-explain-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+let n = 0;
+const file = (content: unknown) => {
+  const path = join(dir, `execution-${n++}.json`);
+  writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
+  return path;
+};
+const explain = (...args: string[]) => run(['explain', ...args]);
+async function explained(content: unknown) {
+  const r = await explain(file(content), '--json');
+  return { ...r, env: JSON.parse(r.stdout) };
+}
+
+const RPA = 'Run steps';
+const META = { id: '812', workflowId: 'wf-orders', mode: 'trigger', status: 'error', startedAt: '2026-11-30T08:00:00.000Z', stoppedAt: '2026-11-30T08:00:31.000Z', retryOf: null, retrySuccessId: null, waitTill: null };
+
+/** Run Steps' error item as the node makes it (output.ts failureItem): the input item's fields, then error, message, details. */
+function errorItem(code: ErrorCode, engineMessage: string, extra: Record<string, unknown> = {}, input: Record<string, unknown> = {}): { json: { error: string; message: string; details: Record<string, unknown> } & Record<string, unknown>; pairedItem: { item: number } } {
+  const message = shownMessage(engineMessage);
+  return {
+    json: {
+      ...input,
+      error: `${code}: ${message}`,
+      message,
+      details: {
+        code, message, name: 'orders', version: 2, hash: 'a'.repeat(64), lane: 'script', stepIntent: null, traceRef: 'trace', durationMs: 31000, llmTokens: 0, llmCalls: 0,
+        log: [{ step: 1, intent: 'Open the orders page', ok: true }], submitted: false, guidance: guidanceFor(code, engineMessage), ...extra,
+      },
+    },
+    pairedItem: { item: 0 },
+  };
+}
+/** A node's run: its items on output 0 and 1 (the error output). */
+const task = (index: number, outputs: unknown[][], more: Record<string, unknown> = {}) => ({ startTime: 1764489600000 + index, executionIndex: index, executionTime: 5, executionStatus: 'success', source: [], data: { main: outputs }, ...more });
+/** What get_workflow_execution returns with includeData: { execution, data }. */
+const mcp = (runData: Record<string, unknown[]>, meta = META) => ({ execution: meta, data: { startData: {}, resultData: { runData, lastNodeExecuted: Object.keys(runData).at(-1) } } });
+
+const DRIFT = 'Sign in: No element found for Role and Name button "Sign In" on https://portal.example.com/login after 30 s. The page shows these links and buttons: "Log in", "Help".';
+const drift = errorItem('drift_detected', DRIFT, {
+  stepIntent: 'Sign in',
+  missingControls: [{ step: 3, intent: 'Sign in', lookedFor: 'Role and Name button "Sign In"', kind: 'buttons', offered: ['Log in', 'Help'], more: 0 }],
+});
+
+describe('npx n8n-nodes-rpa explain', () => {
+  it('a drift: the step, what it looked for, what the page shows, the fix, the agent acts; exit 4', async () => {
+    const r = await explained(mcp({ 'Schedule': [task(0, [[{ json: {} }]])], [RPA]: [task(1, [[], [drift]])] }));
+    expect(r.code, r.out).toBe(4);
+    expect(r.env).toMatchObject({ ok: false, command: 'explain', error: { code: 'RUN_FAILED', fix: GUIDANCE.drift_detected, decidedBy: 'agent' } });
+    expect(r.env.error.message).toMatch(/^Run steps failed: drift_detected: Sign in: No element found/);
+    expect(r.env.data).toMatchObject({
+      node: RPA, bot: 'orders', version: 2, code: 'drift_detected', step: 3, stepIntent: 'Sign in', expected: 'Role and Name button "Sign In"', pageShows: ['Log in', 'Help'],
+      fix: GUIDANCE.drift_detected, decidedBy: 'agent', docs: `${ERRORS_DOCS}#a-control-that-is-not-there`, executionId: '812', workflowId: 'wf-orders', failures: 1,
+    });
+    expect(r.env.data.agentNote).toMatch(/steps check/);
+    const text = await explain(file(mcp({ [RPA]: [task(1, [[], [drift]])] })));
+    expect(text.code).toBe(4);
+    for (const line of [/Run steps failed: drift_detected/, /Step 3 \(Sign in\)/, /Looked for: Role and Name button "Sign In"/, /The page shows: "Log in", "Help"/, /Fix \(yours\): /, /errors\.md#a-control-that-is-not-there/]) expect(text.out).toMatch(line);
+  });
+
+  it('login_failed thrown by the node (no error output), from the REST API\'s execution: the person acts', async () => {
+    const message = 'Sign in: the site rejected the username or password';
+    const error = {
+      message: `login_failed: ${message}`, description: `login_failed: ${GUIDANCE.login_failed}`, name: 'NodeOperationError', timestamp: 1,
+      context: { code: 'login_failed', name: 'orders', version: 2, hash: 'h', lane: 'script', stepIntent: 'Sign in', traceRef: null, submitted: false, itemIndex: 0 },
+    };
+    const rest = { id: '813', finished: false, mode: 'trigger', status: 'error', workflowId: 'wf-orders', data: { resultData: { runData: { [RPA]: [{ startTime: 1, executionIndex: 1, executionStatus: 'error', source: [], error }] }, error, lastNodeExecuted: RPA } } };
+    const r = await explained(rest);
+    expect(r.code, r.out).toBe(4);
+    expect(r.env.data).toMatchObject({ node: RPA, code: 'login_failed', message, stepIntent: 'Sign in', fix: GUIDANCE.login_failed, decidedBy: 'person', executionId: '813' });
+    expect(r.env.error).toMatchObject({ decidedBy: 'person' });
+    const text = await explain(file(rest));
+    expect(text.out).toMatch(/Fix \(ask the person\): /);
+  });
+
+  it('locked_out, from the run log rows get_data_table_rows returned: the newest failure', async () => {
+    const rows = {
+      rows: [
+        { id: 1, name: 'orders', code: '', message: '', guidance: '', account: 'ops-1', executionId: '800', createdAt: '2026-11-30T07:00:00.000Z' },
+        { id: 2, name: 'orders', code: 'locked_out', message: 'A previous login of this account on portal.example.com failed, so no login was tried.', guidance: GUIDANCE.locked_out, account: 'ops-1', executionId: '812', createdAt: '2026-11-30T08:00:00.000Z' },
+        { id: 3, name: 'orders', code: '', message: '', guidance: '', account: 'ops-2', executionId: '812', createdAt: '2026-11-30T08:00:01.000Z' },
+      ],
+      count: 3,
+    };
+    const r = await explained(rows);
+    expect(r.code, r.out).toBe(4);
+    expect(r.env.data).toMatchObject({ node: null, bot: 'orders', code: 'locked_out', fix: GUIDANCE.locked_out, decidedBy: 'person', executionId: '812', failures: 1 });
+    expect(r.out).not.toContain('ops-1');
+    const none = await explained({ rows: [rows.rows[0]], count: 1 });
+    expect(none.code).toBe(2);
+    expect(none.env.error.code).toBe('NO_RPA_FAILURE');
+  });
+
+  it('policy_violation with a found request: the request, and the person lists it in the Site Login', async () => {
+    const message = 'Confirm the order: a blocked request was attempted during the run: POST portal.example.com/orders/confirm. If it only reads data, list it in the RPA Site Login under Requests That Only Read, as POST portal.example.com/orders/confirm; if it saves or sends, only a step that submits may send it, listed under Forms It May Submit.';
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('policy_violation', message, { stepIntent: 'Confirm the order' })]])] }));
+    expect(r.code).toBe(4);
+    expect(r.env.data).toMatchObject({ code: 'policy_violation', request: 'POST portal.example.com/orders/confirm', stepIntent: 'Confirm the order', decidedBy: 'person', fix: GUIDANCE.policy_violation });
+  });
+
+  it('auth_blocked after the site refused the workflow\'s code: the cause\'s own fix (a reset key), the person acts', async () => {
+    const raw = 'Sign in: detected:mfa_code: the site rejected the one-time code from the workflow twice';
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('auth_blocked', raw)]])] }));
+    expect(r.code).toBe(4);
+    expect(r.env.data).toMatchObject({ code: 'auth_blocked', message: shownMessage(raw), fix: CODE_REFUSED_GUIDANCE, decidedBy: 'person', docs: `${ERRORS_DOCS}#codes` });
+    expect(r.env.data.message).not.toContain('detected:');
+  });
+
+  it('script_untrusted: the fix, and a note that the MCP binds credentials by type, so bind them by id', async () => {
+    const message = 'The steps are not signed, or the signature is not valid, and Require Signed Steps is on.';
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [errorItem('script_untrusted', message, { lane: null })]])] }));
+    expect(r.code).toBe(4);
+    expect(r.env.data).toMatchObject({ code: 'script_untrusted', fix: GUIDANCE.script_untrusted, decidedBy: 'agent' });
+    expect(r.env.data.agentNote).toMatch(/list_credentials/);
+    expect(r.env.data.agentNote).toMatch(/by (its|their) id/);
+    expect((await explain(file(mcp({ [RPA]: [task(1, [[], [errorItem('script_untrusted', message)]])] })))).out).toMatch(/list_credentials/);
+  });
+
+  it('a many-logins execution with passwords in its items: the output holds none of them', async () => {
+    const accounts = [
+      { username: 'ops-alpha@example.com', password: 'Pw-alpha-7f3k2', totp: 'JBSWY3DPEHPK3PXQ' },
+      { username: 'ops-bravo@example.com', password: 'Pw-bravo-9q1z8', totp: 'JBSWY3DPEHPK3PXR' },
+      { username: 'ops-charlie@example.com', password: 'Pw-charlie-4m6n0', totp: 'JBSWY3DPEHPK3PXS' },
+    ];
+    const items = accounts.map((a) => ({ json: a }));
+    // A message that (wrongly) holds a password: explain still never prints it.
+    const failed = [
+      errorItem('login_failed', `Sign in: the site rejected the username or password (${accounts[1].password})`, { account: accounts[1].username }, accounts[1]),
+      errorItem('locked_out', 'A previous login of this account on portal.example.com failed, so no login was tried.', { account: accounts[2].username }, accounts[2]),
+    ];
+    const whole = mcp({
+      'Accounts': [task(0, [items])],
+      [RPA]: [task(1, [[{ json: { ...accounts[0], rows: [] } }], failed])],
+      'Log failed run': [task(2, [failed.map((f) => ({ json: { name: 'orders', code: f.json.details.code, message: f.json.message, account: f.json.details.account } }))])],
+      'Pass on': [task(3, [failed])],
+    });
+    const r = await explained(whole);
+    expect(r.code, r.out).toBe(4);
+    expect(r.env.data).toMatchObject({ node: RPA, code: 'login_failed', failures: 2 });
+    const text = await explain(file(whole));
+    for (const out of [r.out, text.out]) {
+      for (const a of accounts) for (const value of Object.values(a)) expect(out).not.toContain(value);
+    }
+  });
+
+  it('no RPA node failed: exit 2, "no RPA node failed here"', async () => {
+    const httpError = { message: 'The service was not able to process your request', name: 'NodeApiError', context: {} };
+    const r = await explained(mcp({ [RPA]: [task(1, [[{ json: { rows: [] } }], []])], 'HTTP Request': [{ startTime: 2, executionIndex: 2, executionStatus: 'error', source: [], error: httpError }] }));
+    expect(r.code).toBe(2);
+    expect(r.env).toMatchObject({ ok: false, command: 'explain', error: { code: 'NO_RPA_FAILURE', decidedBy: 'agent' } });
+    expect(r.env.error.message).toMatch(/no RPA node failed here/i);
+  });
+
+  it('metadata only (includeData false): exit 2 with the narrowed call to make', async () => {
+    const r = await explained({ execution: META });
+    expect(r.code).toBe(2);
+    expect(r.env.error).toMatchObject({ code: 'NO_DATA', decidedBy: 'agent' });
+    const fix = r.env.error.fix as string;
+    for (const part of ['get_workflow_execution', '"workflowId": "wf-orders"', '"executionId": "812"', '"includeData": true', '"nodeNames": [', '"truncateData": 1']) expect(fix).toContain(part);
+  });
+
+  it('an execution n8n did not keep: exit 2, turn on saving failed executions', async () => {
+    const missing = await explained({ execution: null, error: "Execution '9' not found for workflow 'wf-orders'" });
+    expect(missing.code).toBe(2);
+    expect(missing.env.error).toMatchObject({ code: 'NOT_SAVED', decidedBy: 'person' });
+    expect(missing.env.error.message).toMatch(/not saved/);
+    expect(missing.env.error.fix).toMatch(/sav(e|ing) failed (production )?executions/i);
+    const noData = await explained({ execution: META, data: null });
+    expect(noData.code).toBe(2);
+    expect(noData.env.error.code).toBe('NOT_SAVED');
+  });
+
+  it('reads the MCP tool\'s whole answer (content text or structuredContent), a configuration error, and stdin', async () => {
+    const result = mcp({ [RPA]: [task(1, [[], [drift]])] });
+    const asText = await explained({ content: [{ type: 'text', text: JSON.stringify(result) }] });
+    expect(asText.code).toBe(4);
+    expect(asText.env.data.code).toBe('drift_detected');
+    expect((await explained({ content: [], structuredContent: result })).env.data.code).toBe('drift_detected');
+    const config = { json: { error: 'Run Steps needs a step document.', message: 'Run Steps needs a step document.', details: { configError: true, code: null, name: 'orders', version: null, hash: '', lane: null, log: [], submitted: false, guidance: CONFIG_GUIDANCE } } };
+    const c = await explained(mcp({ [RPA]: [task(1, [[], [config]])] }));
+    expect(c.code).toBe(4);
+    expect(c.env.data).toMatchObject({ code: 'config_error', message: 'Run Steps needs a step document.', fix: CONFIG_GUIDANCE, decidedBy: 'person' });
+    const piped = spawnSync(process.execPath, [CLI, 'explain', '-', '--json'], { input: JSON.stringify(result), env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    expect(piped.status).toBe(4);
+    expect(JSON.parse(piped.stdout).data.code).toBe('drift_detected');
+  });
+
+  it('what it cannot read: exit 2 with the reason; no file, two files or an unknown flag: exit 1, nothing echoed', async () => {
+    expect((await explained('{ "execution": ')).env.error.code).toBe('NOT_JSON');
+    expect((await explained({ hello: 'world' })).env.error.code).toBe('NOT_AN_EXECUTION');
+    const missing = await explain(join(dir, 'none.json'), '--json');
+    expect(missing.code).toBe(2);
+    expect(JSON.parse(missing.stdout).error.code).toBe('FILE_NOT_READ');
+    for (const args of [[], ['--json'], ['a.json', 'b.json'], ['a.json', '--token', 'sk-typed-secret-0123']]) {
+      const r = await explain(...args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out).not.toContain('sk-typed-secret');
+    }
+  });
+
+  it('the text form never prints a control character from the execution', async () => {
+    const item = errorItem('drift_detected', 'Sign in: No element found \u001b[2J for Role and Name button "Go"', { stepIntent: 'Sign\u001b[31m in' });
+    const r = await explain(file(mcp({ [RPA]: [task(1, [[], [item]])] })));
+    expect(r.code).toBe(4);
+    expect(r.out).not.toMatch(/\u001b/);
+  });
+});

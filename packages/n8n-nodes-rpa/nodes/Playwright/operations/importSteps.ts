@@ -6,7 +6,7 @@ import type {
 import { browserConfig, ConfigError, CREDENTIALS, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
+import { CHECKED_NOT_RUN, configNodeError, decisionFor, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
 import { breakerFor, noteRepairRan, repairAlreadyRan, runGuarded, siteLoginGuard, type GuardedResult } from '../execute.js';
 import {
   DESKTOP_DOCUMENT_EVIDENCE_LINE, DESKTOP_EVIDENCE_LINE, DESKTOP_RECORDING_EVIDENCE_LINE, importAddedSteps, reviewSteps, reviewWrites,
@@ -73,9 +73,8 @@ export const WRITES_FOR_APPROVAL =
 /** A step list the test run stopped in at a request it sends (partly replayed): it goes to approval, where the request may be allowed. */
 export const PARTLY_FOR_APPROVAL = (step: number) =>
   `The import's test run stopped at step ${step}, at a request these steps send that an import never sends: they go to approval partly replayed. Tick the requests they need on the review page, and check every step from step ${step} on.`;
-/** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make: nothing ran. */
-export const CHECKED_NOT_RUN =
-  "The steps were checked against the rules that Sign Steps and Run Steps apply, and were not run: the message says which rule they break. Correct the step document, or the Site Login's settings, and import it again.";
+/** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make (guidance.ts). */
+export { CHECKED_NOT_RUN };
 /** A UiPath project with browser sequences, imported without an RPA Browser credential (its desktop sequences need none). */
 export const IMPORT_BROWSER_NEEDED = 'The project has browser steps: attach an RPA Browser credential to replay them.';
 
@@ -468,12 +467,14 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     const message = outcomes.length === 1 ? what : NONE_ADOPTED(outcomes.length, `${first.draft.name}: ${what}`);
     // No description when the message itself says what to do (guidanceFor gives '').
     const guidance = first.code ? first.guidance ?? guidanceFor(first.code, first.reason) : '';
+    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides.
+    const decided = first.code ? { guidance, decidedBy: decisionFor(first.code, first.reason, guidance).decidedBy } : {};
     const description = first.code ? (guidance ? `${first.code}: ${guidance}` : undefined) : 'No step list was replayed. The reasons are in details.drafts.';
     const error = new NodeOperationError(node, message, { itemIndex: i, ...(description ? { description } : {}) });
     error.message = message;
     Object.assign(error.context, { code: first.code ?? null, name: p.name });
     const item: INodeExecutionData = {
-      json: errorJson(message, message, { code: first.code ?? null, configError: false, name: p.name, traceRef: captures.trace ? 'trace' : null, ...fields }),
+      json: errorJson(message, message, { code: first.code ?? null, configError: false, name: p.name, traceRef: captures.trace ? 'trace' : null, ...decided, ...fields }),
       pairedItem: paired,
       ...binaryField,
     };

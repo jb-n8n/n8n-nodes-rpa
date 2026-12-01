@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CODE_WORKFLOW_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { CODE_WORKFLOW_GUIDANCE, GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { NO_MODEL } from '../nodes/Playwright/operations/common.js';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData, type INodeProperties, type INodePropertyOptions } from 'n8n-workflow';
@@ -504,7 +504,8 @@ describe('Import Steps: execution', () => {
     const [data, repaired] = await run(engine);
     expect(repaired).toEqual([]);
     expect(data[0].json.error).toBe('drift_detected: No element found for Visible Text "Line Item Report"');
-    expect(details(data[0])).toMatchObject({ code: 'drift_detected', configError: false, name: 'sap-export' });
+    // The guidance and who acts on it (the agent entry's answer): the error catalogue's.
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', configError: false, name: 'sap-export', guidance: GUIDANCE.drift_detected, decidedBy: 'agent' });
     expect(details(data[0]).report).toMatchObject({ source: 'chrome' });
     expect((details(data[0]).drafts as IDataObject[])[0]).toMatchObject({ name: 'sap-export', adopted: false, code: 'drift_detected' });
     await expect(run(importEngine(drift), { continueOnFail: false })).rejects.toThrow(NodeOperationError);

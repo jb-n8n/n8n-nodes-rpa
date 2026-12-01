@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const ROUTED = ['setup', 'steps check', 'guide', 'help'];
+const ROUTED = ['setup', 'steps check', 'explain', 'guide', 'help'];
 
 describe('npx n8n-nodes-rpa <command>', () => {
   it('help lists every subcommand, with the envelope and the exit codes', async () => {
@@ -28,7 +28,7 @@ describe('npx n8n-nodes-rpa <command>', () => {
       expect(await runCli(argv)).toBe(EXIT.ok);
       for (const name of ROUTED) expect(out, argv.join(' ')).toMatch(new RegExp(`^  ${name}\\b`, 'm'));
       expect(out).toContain('--json');
-      expect(out).toMatch(/0 ok, 1 usage, 2 problems in the input/);
+      expect(out).toMatch(/0 ok, 1 usage, 2 problems in the input, 4 a failed run explained/);
     }
   });
 
@@ -75,13 +75,13 @@ describe('npx n8n-nodes-rpa <command>', () => {
       expect(await runCli(argv, { setup })).toBe(0);
       expect(setup, argv.join(' ')).toHaveBeenCalledWith(argv);
     }
-    // A file named setup after steps check, and help about setup, are not setup's.
+    // A file named setup after steps check or explain, and help about setup, are not setup's.
     setup.mockClear();
-    for (const argv of [['steps', 'check', 'setup', '--json'], ['steps', 'check', '--json', 'setup'], ['help', 'setup'], ['--help', 'setup'], ['guide', 'setup']]) {
+    for (const argv of [['steps', 'check', 'setup', '--json'], ['steps', 'check', '--json', 'setup'], ['explain', 'setup', '--json'], ['explain', '--json', 'setup'], ['help', 'setup'], ['--help', 'setup'], ['guide', 'setup']]) {
       out = '';
       const code = await runCli(argv, { setup });
       expect(setup, argv.join(' ')).not.toHaveBeenCalled();
-      if (argv.includes('steps')) {
+      if (argv.includes('steps') || argv.includes('explain')) {
         expect(code).toBe(EXIT.problems);
         expect(JSON.parse(out).error.code).toBe('FILE_NOT_READ');
       }

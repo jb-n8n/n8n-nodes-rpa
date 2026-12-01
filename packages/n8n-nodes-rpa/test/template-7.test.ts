@@ -197,8 +197,8 @@ describe('approve', () => {
     expect(cond({ drafts: [{ adopted: true }] })).toBe(false);
     expect(cond({ drafts: [{ adopted: false, forApproval: true }] })).toBe(false);
     expect(envelope('Not imported', { drafts: [{ adopted: false, reason: 'The steps read nothing.' }] })).toMatchObject({ ok: false, error: { code: 'NOT_IMPORTED', message: 'The steps read nothing.', decidedBy: 'agent' } });
-    expect(envelope('Import failed', { message: 'login_failed: rejected', details: { code: 'login_failed', guidance: 'g' } })).toMatchObject({ error: { code: 'LOGIN_FAILED', decidedBy: 'person' } });
-    expect(envelope('Import failed', { message: 'drift', details: { code: 'drift_detected', guidance: 'g' } })).toMatchObject({ error: { code: 'DRIFT_DETECTED', decidedBy: 'agent' } });
+    expect(envelope('Import failed', { message: 'login_failed: rejected', details: { code: 'login_failed', guidance: 'g', decidedBy: 'person' } })).toMatchObject({ error: { code: 'LOGIN_FAILED', fix: 'g', decidedBy: 'person' } });
+    expect(envelope('Import failed', { message: 'drift', details: { code: 'drift_detected', guidance: 'g', decidedBy: 'agent' } })).toMatchObject({ error: { code: 'DRIFT_DETECTED', decidedBy: 'agent' } });
   });
 });
 

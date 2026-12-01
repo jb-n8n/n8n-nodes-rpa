@@ -117,6 +117,22 @@ export const STEPS_CHECK_USAGE = [
   '',
   'Exit codes: 0 no errors (warnings may be listed), 1 usage, 2 errors in the document, or a file it cannot read.',
 ].join('\n');
+export const EXPLAIN_USAGE = [
+  'Usage: npx n8n-nodes-rpa explain <file | -> [--json]',
+  '',
+  'Explains a failed run of an RPA node, offline: its code and message, the step, what the step looked for and what the',
+  'page showed instead, the fix, and who acts on it (agent or person). It reads, from the file or with - standard input:',
+  "  - what the n8n MCP's get_workflow_execution returned, with includeData true and nodeNames naming the RPA node",
+  '    (truncateData 1 is enough), or the n8n REST API\'s execution read with includeData=true;',
+  '  - or the run log rows of playwright_runs that get_data_table_rows returned: it explains the newest failure.',
+  "It reads only the RPA node's error fields, never the other fields of an item: those of a bot with many logins hold",
+  "each account's password.",
+  '',
+  '  --json                 print one JSON object (see npx n8n-nodes-rpa help): the explanation is its data.',
+  '',
+  'Exit codes: 4 a failed run explained, 1 usage, 2 nothing to explain: no RPA node failed, only the status was read (it',
+  'prints the call that reads the data), or a file it cannot read.',
+].join('\n');
 export const GUIDE_USAGE = [
   'Usage: npx n8n-nodes-rpa guide [--skill] [--json]',
   '',
@@ -131,6 +147,7 @@ export const HELP_USAGE = ['Usage: npx n8n-nodes-rpa help [<command>] [--json]',
 export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
   { name: 'steps check', summary: 'checks a step document offline: every problem with its step, and how far a try runs it.', help: STEPS_CHECK_USAGE },
+  { name: 'explain', summary: 'explains a failed run: the RPA error as data, its fix, and who acts on it.', help: EXPLAIN_USAGE },
   { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots.', help: GUIDE_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
@@ -143,7 +160,8 @@ export const CLI_USAGE = [
   '',
   'With --json (every command but setup) it prints one JSON object: {"ok": true, "command": "<name>", "data": {...}}, or',
   '{"ok": false, "command": "<name>", "error": {"code", "message", "fix", "decidedBy": "agent" | "person"}}; a fix decided',
-  'by a person is one to ask them for. Exit codes: 0 ok, 1 usage, 2 problems in the input.',
+  'by a person is one to ask them for. Exit codes: 0 ok, 1 usage, 2 problems in the input, 4 a failed run explained',
+  '(explain).',
 ].join('\n');
 
 export interface Options {

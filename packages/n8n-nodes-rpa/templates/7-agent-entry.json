@@ -688,7 +688,7 @@
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((e, code) => ({ envelope: { ok: false, command: 'approve', error: { code: code === '' ? 'SETTING' : code.toUpperCase(), message: String(e.message ?? e.error ?? ''), fix: String(e.details?.guidance ?? ''), decidedBy: code === '' || ['login_failed', 'account_locked', 'locked_out', 'auth_blocked', 'browser_unavailable', 'site_down'].includes(code) ? 'person' : 'agent' } } }))($json, String($json.details?.code ?? '')) }}",
+        "jsonOutput": "={{ ((e, code) => ({ envelope: { ok: false, command: 'approve', error: { code: code === '' ? 'SETTING' : code.toUpperCase(), message: String(e.message ?? e.error ?? ''), fix: String(e.details?.guidance ?? ''), decidedBy: e.details?.decidedBy === 'agent' ? 'agent' : 'person' } } }))($json, String($json.details?.code ?? '')) }}",
         "options": {}
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000036",
