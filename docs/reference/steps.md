@@ -201,10 +201,11 @@ so such a post is blocked. The import's test run finds them for you:
 - **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
   "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
   checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
-  start until the network is quiet after it: no request the step started still open, for half a second, waiting at
-  most 2 seconds and never for an event stream or a request open longer than 2 seconds), at most 3 times each time
+  start until every request the step started is done and nothing changed for half a second, up to the step's
+  timeout, so a follow-up post that comes after a slow request of the step still passes), at most 3 times each time
   the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
-  fails `policy_violation`.
+  fails `policy_violation`. The import's test run waits less after each step (at most 2 seconds, never for an event
+  stream or a request open longer than 2 seconds); that shorter wait never closes an allowed request's window.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
   When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
   form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to
