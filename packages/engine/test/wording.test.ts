@@ -83,6 +83,8 @@ describe('the agent prompts', () => {
     '- When the rows are on the page, call extract. If they continue on more pages, call next_page and extract again on every page.',
     '- Element refs such as e12 change after every action: only use refs from the latest result.',
     '- A field shows what it holds now as value="…": do not fill or select a field again when it already holds the value you want, and value=(hidden) means it holds something you may not see: do not refill it unless the page says it is wrong.',
+    '- A checkbox or radio button shows checked=true or checked=false, and a menu or section expanded=true or expanded=false. Clicking a checkbox changes it: click one only when it does not show the state you want (a box that should be ticked and shows checked=true is already right).',
+    '- Do only what the task needs: every action you take can become a step of the automation.',
     '- Finish with done: "found" once every row has been extracted, "not_found" if the data is not on the site, "blocked" if you cannot continue (for example a text-message code is required).',
   ].join('\n');
   it('the row prompt is unchanged', () => {

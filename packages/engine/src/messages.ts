@@ -358,6 +358,11 @@ export const FIRST_RUN_NEEDS_TARGET =
   'A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.';
 // A first run's Expected File meets the download step rules before the browser opens.
 export const expectedFileInvalid = (issues: string[]) => `Expected File: ${issues.join('; ')}`;
+// An empty result is never evidence that steps an AI wrote work: a file with no data rows (or no bytes) does not count,
+// in the agent's own download as in the proof, whatever the download step's checks allow.
+export const PROOF_EMPTY_FILE = 'the proof downloaded a file with no data rows, and an empty result cannot confirm repaired steps';
+export const AGENT_EMPTY_FILE =
+  'the file has no data rows, so it does not count: if the page has choices (boxes, dates, filters), set them and download again; if the data is really not there, call done with not_found';
 export const FILE_WITHHELD = 'the repaired steps did not pass the proof, so the downloaded file was not delivered';
 // A file task never succeeds without its file.
 export const FILE_NOT_DELIVERABLE = 'the proof passed but there is no downloaded file to deliver, so nothing was delivered';

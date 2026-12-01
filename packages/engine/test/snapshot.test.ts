@@ -370,3 +370,24 @@ describe('a secret cut by the in-page clip never reaches the model', () => {
     for (let k = 4; k <= secret.length; k++) expect(sent).not.toContain(secret.slice(0, k));
   });
 });
+
+describe('toggle states the model sees', () => {
+  it('a checkbox and a radio show checked=true or false, a disclosure menu and an ARIA toggle expanded=true or false', async () => {
+    await show('<label><input type="checkbox" checked> New</label><label><input type="checkbox"> Used</label>'
+      + '<label><input type="radio" name="f" checked> CSV</label><details><summary>Reports</summary><a href="/x">Stock exports</a></details>'
+      + '<button aria-expanded="false">Menu</button><div role="checkbox" aria-checked="true" tabindex="0">Demo</div>');
+    const text = renderSnapshot(await snapshot(page, masker));
+    expect(text).toMatch(/checkbox "New" checked=true\b/);
+    expect(text).toMatch(/checkbox "Used" checked=false\b/);
+    expect(text).toMatch(/radio "CSV" checked=true\b/);
+    expect(text).toMatch(/summary "Reports" expanded=false\b/);
+    expect(text).toMatch(/button "Menu" expanded=false\b/);
+    expect(text).toMatch(/checkbox "Demo" checked=true\b/);
+    expect(text).not.toContain('Stock exports"');
+    expect(text).not.toContain('native=');
+    await page.click('summary');
+    const open = renderSnapshot(await snapshot(page, masker));
+    expect(open).toMatch(/summary "Reports" expanded=true\b/);
+    expect(open).toContain('link "Stock exports"');
+  });
+});

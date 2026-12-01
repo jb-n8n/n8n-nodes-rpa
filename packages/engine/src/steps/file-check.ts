@@ -7,6 +7,14 @@ export type { FileCheck, FileFacts };
 /** A failed download check starts its message with this; classifyFailure treats it as drift (not an incomplete prefix). */
 export const FILE_CHECK_FAILED_PREFIX = 'download check failed: ';
 
+/**
+ * A file with nothing in it: no bytes, or a table (CSV, text or XLSX facts) with no data rows. Files whose type has no
+ * rows (a PDF, an archive) count as empty only with no bytes.
+ */
+export function isEmptyFile(file: { data: Buffer; facts?: FileFacts }): boolean {
+  return file.data.length === 0 || file.facts?.rows === 0;
+}
+
 /** A download step minus trigger, via and intent: what the agent proposes and compile fills in. */
 export type DownloadTemplate = { mime?: string[]; maxBytes?: number; check: FileCheck };
 

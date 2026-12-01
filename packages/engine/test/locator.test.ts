@@ -78,6 +78,21 @@ describe('locator resolution', () => {
   });
 });
 
+describe('a fallback never wins a race against its primary', () => {
+  it('a control the page reveals while the candidates are checked is matched by its primary', async () => {
+    // A stand-in page: '#primary' shows up in the moment between its own check and the fallback's (a download link the
+    // page reveals a moment after it loads). The fallback matched first; the primary matches too by then, so it wins.
+    let shown = false;
+    const fake = (sel: string) => ({
+      count: async () => { if (sel === '#fallback') shown = true; return sel === '#fallback' || shown ? 1 : 0; },
+      isVisible: async () => sel === '#fallback' || shown,
+    });
+    const root = { isClosed: () => false, locator: fake } as unknown as Page;
+    const r = await resolveUnique(root, { css: '#primary', fallbacks: [{ css: '#fallback' }] }, 1000);
+    expect(r.candidate).toBe(0);
+  });
+});
+
 describe('golden locator messages', () => {
   let p: Page;
   beforeAll(async () => {

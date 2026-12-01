@@ -45,7 +45,8 @@ describe('compileProposal', () => {
     expect(stable('/sap(bD1lbiZjPTAwMQ%3d%3d)/bc/gui/sap/its/webgui')).toMatchObject({ expect: { url: '/bc/gui/sap/its/webgui' } });
     // Only session-shaped segments count: other parentheses stay in the path.
     expect(stable('/wiki/Foo_(bar)')).toMatchObject({ expect: { url: '/wiki/Foo_(bar)' } });
-    expect(stable('/odata/Products(1)/Details')).toMatchObject({ expect: { url: '/odata/Products(1)/Details' } });
+    // An identifier in the address (a digit) is this run's: only the part after it is checked.
+    expect(stable('/odata/Products(1)/Details')).toMatchObject({ expect: { url: '/Details' } });
   });
   it('keeps the passed prefix and checkpoints the step that reaches the rows', () => {
     const base = baselineScript(portal.url);
@@ -630,5 +631,108 @@ describe('conditions other than when.visible', () => {
       const cp = compileProposal(repair([click('Field Actions', '/acme/service'), gate(click('Details', at)), extract(at), doneA(at)])).script.steps.slice(4);
       expect(cp.map((s) => [s.intent, s.checkpoint ?? false]), label).toEqual([['Open Field Actions', true], ['Open Details', false], ['Read the rows on this page', false]]);
     }
+  });
+});
+
+describe('repaired steps keep no value of the run that wrote them', () => {
+  // A bot that runs once per login: this run's login works as account NF-4101 ("Northfield Cars", the variable account).
+  const VARS = { account: 'Northfield Cars' };
+  const navs = [U('/acme/account/NF-4101'), U('/acme/account/NF-4101/exports'), U('/acme/account/NF-4101/export')];
+  const TEMPLATE = { mime: ['text/csv'], check: { name: '^stock-.*\\.csv$', minBytes: 10 } };
+  const act = (tool: string, at: string, step: Step): AgentAction => ({ tool, ok: true, url: U(at), step });
+  const run = (actions: AgentAction[], over: Partial<CompileInput> = {}) =>
+    compileProposal(repair(actions, { vars: VARS, observedNavigations: navs, download: TEMPLATE, ...over }));
+  const exportClick = act('click', '/acme/account/NF-4101/exports', {
+    intent: 'Click Download report', click: { role: 'button', name: 'Download report', exact: true, within: { role: 'main' }, fallbacks: [{ css: '#export' }] },
+  });
+  const ONE_TIME = 'a[href="/acme/account/NF-4101/files/e95847cde42b72e397.csv"]';
+  const download = (trigger: Locator) => act('download', '/acme/account/NF-4101/export', { intent: 'Download with Click here to download', download: { trigger, ...TEMPLATE } });
+
+  it('the page check after the export keeps the generic part of the address, never the account in it', () => {
+    const r = run([exportClick, download({ role: 'link', name: 'Click here to download', exact: true })]);
+    expect(r.script.steps[4]).toMatchObject({ checkpoint: true, expect: { url: '/export' } });
+    expect(JSON.stringify(r.script)).not.toContain('NF-4101');
+  });
+
+  it('an address that ends with the account keeps what comes before it; one with nothing generic gets no address check', () => {
+    const rows = (at: string) => run([click('Orders', '/acme/service'), extract(at)], { download: undefined }).script.steps[4];
+    expect(rows('/acme/orders/NF-4101')).toMatchObject({ checkpoint: true, expect: { url: '/acme/orders/' } });
+    expect(rows('/NF-4101')).toMatchObject({ checkpoint: true });
+    expect(rows('/NF-4101')).not.toHaveProperty('expect');
+    // A variable's value in the address counts too; a version marker does not.
+    expect(rows('/v2/northfield cars/orders')).toMatchObject({ expect: { url: '/orders' } });
+    expect(rows('/api/v2/orders')).toMatchObject({ expect: { url: '/api/v2/orders' } });
+  });
+
+  it('a fallback with a one-time file address or the account is dropped; the generic candidates stay', () => {
+    const r = run([exportClick, download({ role: 'link', name: 'Click here to download', exact: true, fallbacks: [{ css: ONE_TIME }, { text: 'NF-4101 file' }, { css: '#download' }] })]);
+    const dl = r.script.steps.find((s) => 'download' in s) as Extract<Step, { download: unknown }>;
+    expect(dl.download.trigger).toEqual({ role: 'link', name: 'Click here to download', exact: true, fallbacks: [{ css: '#download' }] });
+  });
+
+  it("a variable's value in a control's name becomes the variable, so the step follows the login", () => {
+    const open = act('click', '/acme/home', {
+      intent: 'Open Login as Northfield Cars',
+      click: { role: 'link', name: 'Login as Northfield Cars', exact: true, fallbacks: [{ text: 'Login as NORTHFIELD CARS', exact: true }, { label: 'Northfield Cars' }] },
+    });
+    const r = run([open, exportClick, download({ role: 'link', name: 'Click here to download', exact: true })]);
+    expect(r.script.steps[4]).toMatchObject({
+      click: { role: 'link', name: 'Login as {{var.account}}', exact: true, fallbacks: [{ text: 'Login as {{var.account}}', exact: true }] },
+    });
+    expect(JSON.stringify(r.script.steps.slice(4))).not.toMatch(/northfield/i);
+  });
+
+  it('a step found only by values of this run is refused', () => {
+    const only = download({ css: ONE_TIME });
+    expect(() => run([exportClick, only])).toThrow(CompileError);
+    expect(() => run([exportClick, only])).toThrow(/step "Download with Click here to download" finds its control only by "NF-4101", which belongs to the login or the visit that wrote it/);
+  });
+
+  it('a value the approved steps already name was approved and stays', () => {
+    const base = baselineScript(portal.url);
+    const approved: Script = { ...base, steps: [...base.steps.slice(0, 4), { intent: 'Open the account', click: { role: 'link', name: 'Account NF-4101', exact: true } }, ...base.steps.slice(4)] };
+    const r = run([exportClick, download({ role: 'link', name: 'Click here to download', exact: true, fallbacks: [{ css: ONE_TIME }] })], { base: approved, resumeFrom: 4 });
+    expect(r.script.steps[5]).toMatchObject({ expect: { url: '/acme/account/NF-4101/export' } });
+    // The one-time token was never approved: that fallback still goes.
+    expect(JSON.stringify(r.script)).not.toContain('e95847cde42b72e397');
+  });
+});
+
+describe('exploration never becomes a step', () => {
+  const box = (name: string, checked: boolean, at: string, state: string): AgentAction => ({
+    tool: 'click', ok: true, url: U(at), pageState: state,
+    step: { intent: `${checked ? 'Tick' : 'Untick'} ${name}`, check: { field: { role: 'checkbox', name, exact: true, within: { role: 'main' } }, checked } },
+  });
+  const nav = (name: string, at: string, state: string): AgentAction => ({ ...click(name, at), pageState: state });
+  const ticked = (): Script => {
+    const base = baselineScript(portal.url);
+    const tick: Step = { intent: 'Tick Open only', check: { field: { role: 'checkbox', name: 'Open only', exact: true } } };
+    return { ...base, steps: [...base.steps.slice(0, 4), tick, ...base.steps.slice(4)] };
+  };
+  const at = '/acme/service/field-actions';
+
+  it('what the agent did after the last read is dropped', () => {
+    const r = compileProposal(repair([click('Field Actions', '/acme/service'), extract(at), click('Service', at), click('Parts', '/acme/service')]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', READ.intent]);
+  });
+
+  it('a box set and set back on the same page, with a click away and back, is cut like any exploration loop', () => {
+    const r = compileProposal(repair([
+      box('Open only', false, '/acme/service', 'S1'), box('Open only', true, '/acme/service', 'S2'),
+      box('Closed', true, '/acme/service', 'S1'), nav('Field Actions', '/acme/service', 'S3'), nav('Service', at, 'S4'),
+      nav('Field Actions', '/acme/service', 'S1'), extract(at),
+    ]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', READ.intent]);
+  });
+
+  it('repeated settings of one box collapse to the last one', () => {
+    const r = compileProposal(repair([box('Closed', true, '/acme/service', 'A'), box('Closed', false, '/acme/service', 'B'), click('Field Actions', '/acme/service'), extract(at)]));
+    expect(r.script.steps.slice(4).map((s) => s.intent)).toEqual(['Untick Closed', 'Open Field Actions', READ.intent]);
+  });
+
+  it('a box set against the approved steps is refused; set as they set it, it stays', () => {
+    const run = (checked: boolean) => compileProposal(repair([box('Open only', checked, '/acme/service', 'A'), click('Field Actions', '/acme/service'), extract(at)], { base: ticked(), resumeFrom: 4 }));
+    expect(() => run(false)).toThrow(/step "Untick Open only" would untick a box the approved step "Tick Open only" ticks; a repair may not change what the approved steps choose/);
+    expect(run(true).script.steps.slice(5).map((s) => s.intent)).toEqual(['Tick Open only', 'Open Field Actions', READ.intent]);
   });
 });

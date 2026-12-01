@@ -40,8 +40,9 @@ export interface SnapshotElement {
   /** Ref of the covering overlay this element sits in. */
   overlay?: string;
   /**
-   * ARIA and native toggle states (aria-selected, aria-expanded, aria-checked, aria-pressed, checked), e.g.
-   * "selected=true expanded=false". Only part of the page-state fingerprint; never shown to the model.
+   * ARIA and native toggle states (aria-selected, aria-expanded, aria-checked, aria-pressed, checked, and an open or
+   * closed <details> on its summary), e.g. "selected=true expanded=false". Part of the page-state fingerprint, and shown
+   * to the model (shownStates): a click on a checkbox toggles it, so the model must see whether it is ticked.
    */
   states?: string;
 }
@@ -304,6 +305,9 @@ function collect(arg: CollectArg, targetOf: typeof formTarget): RawSnapshot {
       return v === null ? [] : [`${k}=${v}`];
     });
     if (tag === 'input' && ['checkbox', 'radio'].includes((el as HTMLInputElement).type)) states.push(`native=${(el as HTMLInputElement).checked}`);
+    // A disclosure menu's summary: whether its links are showing (a closed menu lists none of them).
+    const parent = el.parentElement;
+    if (tag === 'summary' && parent?.tagName === 'DETAILS' && attr(el, 'aria-expanded') === null) states.push(`expanded=${(parent as HTMLDetailsElement).open}`);
     if (states.length) item.states = states.join(' ');
     elements.push(item);
   }

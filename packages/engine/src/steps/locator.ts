@@ -53,18 +53,31 @@ export function describeLocator(loc: Locator): string {
 export async function resolveUnique(root: Root, loc: Locator, timeoutMs: number): Promise<{ locator: PwLocator; candidate: number }> {
   const cands = candidatesOf(loc);
   let primaryCount = 0;
+  const one = async (i: number) => {
+    try {
+      const l = build(root, cands[i]);
+      const n = await l.count();
+      if (i === 0) primaryCount = n;
+      return n === 1 && (await l.isVisible()) ? { locator: l, candidate: i } : undefined;
+    } catch (err) {
+      // A closed page (cancel, budget, disconnect) ends the wait now instead of polling until the step timeout.
+      if (pageOf(root).isClosed()) throw err;
+      // Race: element appeared/changed between count and isVisible; treat as no match yet.
+      return undefined;
+    }
+  };
   const hit = await poll(async () => {
     for (let i = 0; i < cands.length; i++) {
-      try {
-        const l = build(root, cands[i]);
-        const n = await l.count();
-        if (i === 0) primaryCount = n;
-        if (n === 1 && (await l.isVisible())) return { locator: l, candidate: i };
-      } catch (err) {
-        // A closed page (cancel, budget, disconnect) ends the wait now instead of polling until the step timeout.
-        if (pageOf(root).isClosed()) throw err;
-        // Race: element appeared/changed between count and isVisible; treat as no match yet.
+      const found = await one(i);
+      if (!found) continue;
+      // A control the page reveals while the candidates are checked (a link shown a moment after load) can match a
+      // fallback first: the earlier candidates are checked once more, so a fallback wins only when they really miss
+      // (a proof fails on a fallback match of a step the AI wrote).
+      for (let j = 0; j < i; j++) {
+        const earlier = await one(j);
+        if (earlier) return earlier;
       }
+      return found;
     }
     return undefined;
   }, timeoutMs);
