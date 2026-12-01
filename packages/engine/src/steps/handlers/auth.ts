@@ -12,6 +12,7 @@ import { DETECTED_PREFIX } from '../../classify/classify.js';
 import {
   CODE_WORKFLOW_NOT_A_CODE, CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, codeWorkflowFailed, codeWorkflowTimedOut, SIGNIN_NEEDS_SITE_LOGIN,
   SIGNIN_NEXT_NO_PASSWORD, changePasswordFormMissing, signInAgainPageMissing, signInCodeFieldMissing, UNSIGNED_CHANGE_PASSWORD,
+  TOTP_CODE_REFUSED,
 } from '../../messages.js';
 import { SECRET_FILL_VALUE } from '../../secrets/render.js';
 import { renderSecretValue } from '../../secrets/secret-fills.js';
@@ -213,9 +214,13 @@ export async function submitTotp(ctx: StepContext, spec: CodeSpec, timeout: numb
   // masker (shared with the trace scrubbing) learns it, and the adjacent windows', before it is typed.
   ctx.masker.add([totp(totpSecret, now - 30_000), code, totp(totpSecret, now + 30_000)], { wholeNumber: true });
   await field.locator.fill(code, { timeout });
+  const typed = await field.locator.elementHandle({ timeout });
   await tickChecks(ctx, spec.check, timeout);
   await button.locator.click({ timeout });
   await settle(ctx.page);
+  // A code page that stays (a wrong key, or the host's clock off) is a refused code, not a changed site: the run stops
+  // as auth_blocked, and the node opens the login breaker, so later runs do not type wrong codes again.
+  if (await codeRejected(ctx, spec.field, typed, timeout)) throw new Error(`${DETECTED_PREFIX}mfa_totp: ${TOTP_CODE_REFUSED}`);
 }
 
 /**
@@ -225,8 +230,8 @@ export async function submitTotp(ctx: StepContext, spec: CodeSpec, timeout: numb
 export const WORKFLOW_CODE = /^[0-9]{6,10}$/;
 /** Prefix of every failure of a code from the workflow: classified auth_blocked (a second factor the run could not answer). */
 const CODE_FAILURE = `${DETECTED_PREFIX}mfa_code: `;
-/** How long a submitted code may take to leave the code page before it counts as rejected. */
-const CODE_REJECTED_WAIT_MS = 5000;
+/** How long a submitted code may take to leave the code page before it counts as rejected (as long as a password may take). */
+const CODE_REJECTED_WAIT_MS = 15_000;
 /** How long the code field must stay gone from a loaded document before the code counts as accepted. */
 const CODE_GONE_STABLE_MS = 1000;
 

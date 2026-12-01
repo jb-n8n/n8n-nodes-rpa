@@ -655,8 +655,8 @@ const f1 = (i: number) => i + 1;
 /** A masker that asks for the run's masker at every use: typed values the steps add later are masked too. */
 export function liveMasker(current: () => Masker): Masker {
   return {
-    mask: (t) => current().mask(t),
-    containsSecret: (t) => current().containsSecret(t),
+    mask: (t, o) => current().mask(t, o),
+    containsSecret: (t, o) => current().containsSecret(t, o),
     get secrets() { return current().secrets; },
     get maxLength() { return current().maxLength; },
     add: (values, opts) => current().add(values, opts),

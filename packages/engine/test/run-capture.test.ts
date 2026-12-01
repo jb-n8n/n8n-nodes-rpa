@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import { openSession, type Session } from '../src/browser/session.js';
 import { classifyFailure, shownFailure, toErrorCode } from '../src/classify/classify.js';
-import { runScriptLane, type ScriptLaneInput } from '../src/lane/script-lane.js';
+import { laneMasker, runScriptLane, type ScriptLaneInput } from '../src/lane/script-lane.js';
 import {
   captureTooLarge, elementTooTall, FRAME_NOT_CHECKED, locatorNotUnique, NOT_A_TABLE, PAGE_SHOWS_CREDENTIAL, PDF_NEEDS_HEADLESS, PDF_TIMED_OUT,
   runBinaryTooLarge, screenshotTooTall,
@@ -84,6 +84,38 @@ describe('screenshot', () => {
     expect(MAX_CAPTURE_BYTES).toBe(52_428_800);
     expect(captureTooLarge('screenshot', 52_428_801)).toBe('limit: the screenshot is 52428801 bytes; the limit is 52428800 bytes');
     expect(captureTooLarge('PDF', 60_000_000)).toBe('limit: the PDF is 60000000 bytes; the limit is 52428800 bytes');
+  });
+  it('with a Site Login, the user name on the page refuses no screenshot or PDF; the password does', async () => {
+    const short = { ...SECRETS, username: 'ops' };
+    for (const step of [{ intent: 'Shot', screenshot: { capture: 'viewport' } }, { intent: 'Print', pdf: {} }] as Step[]) {
+      const shown = await onPublic(`/public/echo?text=${encodeURIComponent(`Signed in as ${short.username}`)}`, { secrets: short, masker: laneMasker({ secrets: short, endpoint: LOCAL }) });
+      try {
+        const r = await runSteps(shown, [step, { intent: 'Read', read: { what: 'text' } }]);
+        if (!r.ok) throw new Error(r.failure.message);
+        expect(r.state.outputs[0].binary?.data.length).toBeGreaterThan(0);
+        // A short user name is data in a read value: left as it is.
+        expect(r.state.outputs[1].text).toBe('Signed in as ops');
+      } finally { await session.close(); }
+      const pw = await onPublic(`/public/echo?text=${encodeURIComponent(SECRETS.password)}`, { secrets: short, masker: laneMasker({ secrets: short, endpoint: LOCAL }) });
+      try {
+        const r = await runSteps(pw, [step]);
+        if (r.ok) throw new Error('expected failure');
+        expect(r.failure.message).toBe(PAGE_SHOWS_CREDENTIAL);
+      } finally { await session.close(); }
+    }
+  });
+  it('with a Site Login, a short user name is left as it is in rows; a longer one is masked there only as a whole word', async () => {
+    const text = 'Workshops ops OPS-2024 summit-ops Summit-Ops';
+    const extract: Step = { intent: 'Read rows', extract: { scope: { css: 'body' }, item: { css: '#echo' } } };
+    for (const [username, want] of [['ops', text], ['summit-ops', 'Workshops ops OPS-2024 [secret] Summit-Ops']]) {
+      const secrets = { ...SECRETS, username };
+      const ctx = await onPublic(`/public/echo?text=${encodeURIComponent(text)}`, { secrets, masker: laneMasker({ secrets, endpoint: LOCAL }) });
+      try {
+        const r = await runSteps(ctx, [extract]);
+        if (!r.ok) throw new Error(r.failure.message);
+        expect(r.state.rows, username).toEqual([{ text: want }]);
+      } finally { await session.close(); }
+    }
   });
   it('with a Site Login, a screenshot or PDF of a page that shows a secret is a policy violation', async () => {
     for (const step of [{ intent: 'Shot', screenshot: { capture: 'viewport' } }, { intent: 'Print', pdf: {} }] as Step[]) {

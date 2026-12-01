@@ -16,30 +16,48 @@ type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
 /** Network quiet that ends the write window: nothing in flight for this long. */
 const QUIET_MS = 500;
+/** The longest wait for quiet after a step, whatever its timeout: a page that polls never goes quiet. */
+export const QUIET_CAP_MS = 2000;
+/** A request open this long is long-lived (a long poll, a stream): the wait for quiet no longer counts it. */
+const LONG_LIVED_MS = 2000;
+/** Requests that stay open by design: never waited for. */
+const STREAMS = new Set(['eventsource', 'websocket']);
 
 /**
  * Requests of a browser context from now on. `quiet` resolves once nothing started since then is still in flight and
- * nothing changed for QUIET_MS, when the context closes (cancel, budget, disconnect), or after timeoutMs, whichever
- * comes first. A request the click starts reaches the session's route handler while it is in flight, so the window
+ * nothing changed for QUIET_MS, when the context closes (cancel, budget, disconnect), or after timeoutMs capped at
+ * QUIET_CAP_MS, whichever comes first. An event stream, a WebSocket, and a request open longer than LONG_LIVED_MS are
+ * not waited for. A request the click starts reaches the session's route handler while it is in flight, so the window
  * cannot close before the session has decided on it. A navigation stays in flight until its document arrives, so this
- * also covers "waits for the next page load".
+ * also covers "waits for the next page load" (up to the cap).
  */
 export function watchNetwork(context: BrowserContext) {
-  const inFlight = new Set<Request>();
+  const inFlight = new Map<Request, number>();
   let lastChange = Date.now();
   let closed = false;
-  const started = (r: Request) => { inFlight.add(r); lastChange = Date.now(); };
+  const started = (r: Request) => {
+    if (STREAMS.has(r.resourceType())) return;
+    inFlight.set(r, Date.now());
+    lastChange = Date.now();
+  };
   const ended = (r: Request) => { if (inFlight.delete(r)) lastChange = Date.now(); };
   const gone = () => { closed = true; };
+  /** Requests still in flight that are not long-lived yet. */
+  const waitingFor = (now: number): number => {
+    let n = 0;
+    for (const at of inFlight.values()) if (now - at < LONG_LIVED_MS) n++;
+    return n;
+  };
   context.on('request', started);
   context.on('requestfinished', ended);
   context.on('requestfailed', ended);
   context.on('close', gone);
   return {
     async quiet(timeoutMs: number): Promise<void> {
-      const until = Date.now() + timeoutMs;
+      const until = Date.now() + Math.min(timeoutMs, QUIET_CAP_MS);
       while (!closed && Date.now() < until) {
-        if (inFlight.size === 0 && Date.now() - lastChange >= QUIET_MS) return;
+        const now = Date.now();
+        if (waitingFor(now) === 0 && now - lastChange >= QUIET_MS) return;
         await sleep(Math.max(1, Math.min(50, until - Date.now())));
       }
     },

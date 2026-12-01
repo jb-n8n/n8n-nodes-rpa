@@ -5,6 +5,8 @@ import { createMasker } from '../src/secrets/mask.js';
 import { installInterrupts } from '../src/steps/interrupts.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';
 import { runTask } from '../src/lane/task.js';
+import { TOTP_CODE_REFUSED } from '../src/messages.js';
+import { totpSecretProblem } from '../src/secrets/totp.js';
 import type { PortalSecrets, Script, Step } from '../src/types.js';
 import { fakeModel } from './fake-model.js';
 import { baselineScript, LOCAL, policyFor, SECRETS, SIGN_IN_STEPS, signedLaneInput } from './helpers.js';
@@ -53,6 +55,44 @@ describe('signIn / detect / interrupts', () => {
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.failure.message).toBe('detected:mfa_totp: the site asked for a one-time code and the Site Login has no TOTP Secret');
     } finally { await session.close(); }
+  });
+  it('a code the site refuses (a wrong TOTP Secret) stops the sign-in as detected:mfa_totp, never as drift', async () => {
+    portal.setState({ mfa: 'totp' });
+    const ctx = await atLogin({ ...SECRETS, totpSecret: 'KRSXG5CTMVRXEZLU' });
+    try {
+      const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
+      if (r.ok) throw new Error('expected failure');
+      expect(r.failure.message).toBe(`detected:mfa_totp: ${TOTP_CODE_REFUSED}`);
+      expect(r.failure.index).toBe(SIGN_IN_STEPS.findIndex((s) => 'signIn' in s));
+    } finally { await session.close(); }
+  });
+  it('a right code the site takes 6.5 s to accept is not a refused code (it may take up to 15 s, as a password may)', async () => {
+    portal.setState({ mfa: 'totp' });
+    const ctx = await atLogin();
+    ctx.defaultTimeoutMs = 20_000;
+    // A slow SSO: after Verify the code page stays as it is, its field and the typed code still there, for 6.5 s, then
+    // the site moves on.
+    await session.page.addInitScript(() => {
+      if (!location.pathname.endsWith('/mfa')) return;
+      document.addEventListener('submit', (e) => {
+        const form = e.target as HTMLFormElement;
+        e.preventDefault();
+        setTimeout(() => form.submit(), 6500);
+      }, true);
+    });
+    try {
+      const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
+      if (!r.ok) throw new Error(r.failure.message);
+    } finally { await session.close(); }
+  }, 30_000);
+  it('a TOTP Secret that is not a base32 key stops the run before the browser opens, without quoting it', async () => {
+    portal.setState({ mfa: 'totp' });
+    for (const bad of ['JBSWY3DPEHPK3PX0', 'JBSW-Y3DP', 'JBSWY3DP']) {
+      const r = await runTask(signedLaneInput(baselineScript(portal.url), { endpoint: LOCAL, policy: policyFor(portal), secrets: { ...SECRETS, totpSecret: bad } }));
+      expect(r, bad).toMatchObject({ ok: false, code: 'policy_violation', configError: true, log: [], message: totpSecretProblem(bad) });
+      if (!r.ok) expect(r.message).not.toContain(bad);
+    }
+    expect(portal.state().logins ?? 0).toBe(0);
   });
   it('detects SMS MFA and failed logins', async () => {
     portal.setState({ mfa: 'sms' });
