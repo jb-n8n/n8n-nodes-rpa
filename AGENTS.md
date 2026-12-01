@@ -195,6 +195,7 @@ it.
 | `n8n-nodes-rpa steps check <file>` | checks a step document offline ([Checking steps](#checking-steps-steps-check)) |
 | `n8n-nodes-rpa site-login sheet` | lists every RPA Site Login field with what to fill in, for the person ([Handing over](#handing-over-to-the-person)) |
 | `n8n-nodes-rpa workflow new` | writes a ready-to-fill workflow that runs an approved bot ([Workflow patterns](#workflow-patterns)) |
+| `n8n-nodes-rpa workflow copy-entry <file>` | turns the entry into code for a copy on another Site Login ([Another site](#another-site-a-copy-of-the-entry)) |
 | `n8n-nodes-rpa explain <file>` | explains a failed run ([Reading a failure](#reading-a-failure)) |
 | `n8n-nodes-rpa guide` | prints this file; `n8n-nodes-rpa guide --skill` prints the skill |
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
@@ -401,17 +402,27 @@ not `ok`, in the order of [What the person sets up](#what-the-person-sets-up).
 
 ### Another site: a copy of the entry
 
-For a bot on a site whose RPA Site Login is not the entry's, copy the entry through the MCP: read it with
-`get_workflow_details`, and make the copy with `create_workflow_from_code` in the same project, changed only in:
-- its name (for example `RPA: 7 Agent entry (<site>)`) and the path of **Agent request**, which must be its own;
-- the other site's RPA Site Login, bound by id after `list_credentials`, on **Try steps**, **Import for approval** and
-  **Check the active version**;
-- every other credential bound by the same id the entry has: the RPA Browser, the header credential on **Agent
-  request**, RPA Step Signing on **Check the active version**, and RPA Redis where the entry has it.
+For a bot on a site whose RPA Site Login is not the entry's, copy the entry with `n8n-nodes-rpa workflow copy-entry`,
+never by hand: n8n's own conversion of a workflow to code (n8n 2.45) leaves out the branch on **Import for approval**'s
+Repaired Steps output, and `validate_workflow` does not notice.
 
-Keep **Check Only** on in **Check the active version**, change no other setting, keep the copy available in MCP
-(**Available in MCP** on in its settings), then `validate_workflow` and `publish_workflow`. Call it as the entry, with
-its own id. Its `approve` hands the steps to the same **RPA: 3 Approve steps**, which signs for the Site Login on its
+1. `list_credentials` filtered by `playwrightSiteLoginApi`: the other site's RPA Site Login, to be bound by id after
+   `list_credentials`. With several, ask the person which.
+2. `get_workflow_details` on the entry. Save its whole answer to a file.
+3. `n8n-nodes-rpa workflow copy-entry <file> --name "RPA: 7 Agent entry (<site>)" --site-login-id <its id>
+   --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes` and
+   `data.nodeNames`. The copy differs from the entry only in its name, the path of **Agent request** (its own), and
+   that Site Login on **Try steps**, **Import for approval** and **Check the active version**. Every other credential
+   keeps the id the entry has: the RPA Browser, the header credential on **Agent request**, RPA Step Signing on **Check
+   the active version**, and RPA Redis where the entry has it.
+4. `create_workflow_from_code` with `data.code`, in the same project. Read the copy back with `get_workflow_details`: it
+   must have `data.nodes` nodes, named as in `data.nodeNames`. If one is missing, archive the copy and tell the person.
+5. `validate_workflow`, then `publish_workflow`. Call the copy as the entry, with its own id.
+
+Keep **Check Only** on in **Check the active version**, change no other setting, and keep the copy available in MCP
+(**Available in MCP** on in its settings): the command's code does all three.
+
+Its `approve` hands the steps to the same **RPA: 3 Approve steps**, which signs for the Site Login on its
 own **Sign steps**: before you send a bot of another site there, ask the person whether that is this site's Site Login.
 If it is not, hand the steps to the person for this site's import form, which
 `n8n-nodes-rpa setup --new-workflow --site-login "<its name>"` makes.

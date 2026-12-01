@@ -160,6 +160,21 @@ export const WORKFLOW_NEW_USAGE = [
   '  --out <file>           write it to this new file (never over one) instead of printing it.',
   '  --json                 print one JSON object: data.code or data.workflow, and data.fill (see npx n8n-nodes-rpa help).',
 ].join('\n');
+export const WORKFLOW_COPY_ENTRY_USAGE = [
+  'Usage: npx n8n-nodes-rpa workflow copy-entry <file | -> --name <name> --site-login-id <id> --site-login-name <name>',
+  '                                             [--out <file>] [--json]',
+  '',
+  "Turns RPA: 7 Agent entry, as the n8n MCP's get_workflow_details returned it (the file, or - for standard input), into",
+  "Workflow SDK code for a copy on another RPA Site Login, for create_workflow_from_code. The copy has every node of the",
+  "entry; only its name, the address of Agent request and the Site Login on Try steps, Import for approval and Check the",
+  'active version differ. Offline: nothing is sent. It refuses an entry whose Sign Steps node signs.',
+  '',
+  "  --name <name>          the copy's name, such as \"RPA: 7 Agent entry (<site>)\".",
+  "  --site-login-id <id>   the other site's RPA Site Login, by its id (list_credentials).",
+  '  --site-login-name <n>  its name, as list_credentials gives it.',
+  '  --out <file>           write the code to this new file (never over one) instead of printing it.',
+  '  --json                 print one JSON object: data.code, data.nodes and data.nodeNames (see npx n8n-nodes-rpa help).',
+].join('\n');
 export const SITE_LOGIN_SHEET_USAGE = [
   'Usage: npx n8n-nodes-rpa site-login sheet [--from <try-result.json>] [--json]',
   '',
@@ -179,6 +194,7 @@ export const COMMANDS = [
   { name: 'explain', summary: 'explains a failed run: the RPA error as data, its fix, and who acts on it.', help: EXPLAIN_USAGE },
   { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots.', help: GUIDE_USAGE },
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
+  { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;

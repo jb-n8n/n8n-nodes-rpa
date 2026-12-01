@@ -1,11 +1,12 @@
 // The command's subcommands: `setup` (setup.mts, unchanged), `steps check` (check.mts), `explain` (explain.mts), `guide`
-// (guide.mts), `workflow new` (patterns.mts), `site-login sheet` (site-login-sheet.mts) and `help`. Only setup reaches n8n; the others work offline. With --json every command but setup prints
+// (guide.mts), `workflow new` (patterns.mts), `workflow copy-entry` (copy-entry.mts), `site-login sheet` (site-login-sheet.mts) and `help`. Only setup reaches n8n; the others work offline. With --json every command but setup prints
 // one envelope (Envelope) and exits with its code (EXIT). What a person typed is never echoed: a secret may have been
 // typed in the wrong place.
 import { parseArgs } from 'node:util';
 import { stepsCheck } from './check.mjs';
 import { explain } from './explain.mjs';
 import { guide } from './guide.mjs';
+import { workflowCopyEntry } from './copy-entry.mjs';
 import { workflowNew } from './patterns.mjs';
 import { siteLoginSheet } from './site-login-sheet.mjs';
 import { respond, usageError, type Outcome } from './envelope.mjs';
@@ -59,7 +60,11 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
   else if (first === 'steps') outcome = second === 'check' ? stepsCheck(argv.slice(2)) : usageError('steps', 'Unknown command: the steps command is steps check.');
   else if (first === 'explain') outcome = await explain(argv.slice(1));
   else if (first === 'guide') outcome = guide(argv.slice(1));
-  else if (first === 'workflow') outcome = second === 'new' ? workflowNew(argv.slice(2)) : usageError('workflow', 'Unknown command: the workflow command is workflow new.');
+  else if (first === 'workflow') {
+    outcome = second === 'new' ? workflowNew(argv.slice(2))
+      : second === 'copy-entry' ? workflowCopyEntry(argv.slice(2))
+        : usageError('workflow', 'Unknown command: the workflow commands are workflow new and workflow copy-entry.');
+  }
   else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
   else outcome = usageError('unknown', 'Unknown command.');
   return respond(outcome.env, json, outcome.text);

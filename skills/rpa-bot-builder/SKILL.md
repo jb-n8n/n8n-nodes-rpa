@@ -35,9 +35,11 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 - Never create, change or delete the playwright_steps and playwright_runs Data Tables or their rows.
 - Never run the setup command: the person runs it. Never change RPA: 7 Agent entry, nor a copy of it once made: their
   settings (Sign-Ins Per Hour, Allow Private Network, the entry's Site Login) are the person's.
-- For a bot on another site, copy the entry through the MCP (create_workflow_from_code in the same project), changed
-  only in its name, the path of Agent request and that site's RPA Site Login bound by id; every other credential keeps
-  the entry's id. Keep the copy available in MCP and its Check Only on, then publish it (the guide: Another site).
+- For a bot on another site, copy the entry with `n8n-nodes-rpa workflow copy-entry` (from what get_workflow_details
+  returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login bound by
+  id; every other credential keeps the entry's id. Create it with create_workflow_from_code in the same project, check
+  it has every node the command listed, keep it available in MCP and its Check Only on, then publish it (the guide:
+  Another site).
 - You reach n8n only through the n8n MCP, never through its API, a webhook or a shell on its machine. The person
   decides what else you may use: use what they gave you, and ask before you use more.
 

@@ -254,7 +254,13 @@ describe('AGENTS.md: the agent entry', () => {
 
   it('another site: the agent copies the entry through the MCP, keeps it visible to the MCP and its Check Only on', () => {
     const c = oneLine(subsection(entry(), 'Another site: a copy of the entry'));
-    for (const re of [/`create_workflow_from_code` in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i, /`publish_workflow`/, /RPA: 3 Approve steps/]) {
+    for (const re of [
+      /`create_workflow_from_code` with `data.code`, in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i,
+      /`publish_workflow`/, /RPA: 3 Approve steps/,
+      // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
+      /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
+      /must have `data.nodes` nodes, named as in `data.nodeNames`/,
+    ]) {
       expect(c, String(re)).toMatch(re);
     }
     for (const n of ['Try steps', 'Import for approval', 'Check the active version', 'Agent request']) {

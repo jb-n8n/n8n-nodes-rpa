@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const ROUTED = ['setup', 'steps check', 'explain', 'guide', 'workflow new', 'site-login sheet', 'help'];
+const ROUTED = ['setup', 'steps check', 'explain', 'guide', 'workflow new', 'workflow copy-entry', 'site-login sheet', 'help'];
 
 describe('npx n8n-nodes-rpa <command>', () => {
   it('help lists every subcommand, with the envelope and the exit codes', async () => {
