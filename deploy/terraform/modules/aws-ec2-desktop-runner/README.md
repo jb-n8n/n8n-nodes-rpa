@@ -50,7 +50,7 @@ A step that fails ends the setup there: it writes the marker `setup.failed`, `se
 
 The installer is run with `-AllowFromAnyAddress -IncludePublicNetwork`: its two Windows Firewall rules let the runner port and the browser port in from any address, on every kind of network. In this test bed the security group in front of the VM is what limits them to `allowed_cidrs`, as it was before the installer existed. The CIDRs are deliberately not passed to the VM. They would be part of the user data, and a change of the user data replaces the VM, with new passwords, tokens and certificates; `desktop-testbed.sh up` takes your current public address by default, so a second `up` from another network would do that.
 
-This is a choice for this module only. On a machine without such a filter in front of it, name the n8n host instead: `Install-Rpa.ps1 -AllowFrom <n8n address>`.
+This is a choice for this module only. On a machine without such a filter in front of it, name the n8n host instead: `Install-Rpa.ps1 -AllowFrom <n8n's IP address>`.
 
 ### The instance metadata blocks
 

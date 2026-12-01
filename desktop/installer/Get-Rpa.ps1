@@ -1,7 +1,7 @@
 # Gets the RPA Windows package of the release this file is published with, checks it, unpacks it and starts its
 # installer. Run it from an administrator Windows PowerShell (powershell.exe, 64-bit):
 #
-#   .\Get-Rpa.ps1 -AllowFrom <n8n address> [-RequireAttestation] [-Zip <path> [-BrowserZip <path>]]
+#   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> [-RequireAttestation] [-Zip <path> [-BrowserZip <path>]]
 #                 [the other parameters of Install-Rpa.ps1, -WithBrowser among them]
 #
 # What it does, each step said in one line, and stopping with the reason when a check fails:
@@ -29,14 +29,17 @@
 #      check is always mandatory, for each zip it names no SHA-256 for.
 #   5. Unpacks into C:\Program Files\RPA package\<version>, a new folder that takes the access rules of Program Files
 #      (only administrators can change it), refusing an entry outside rpa-windows-x64\, and a folder that is there
-#      already. The browser zip goes into the package folder rpa-windows-x64\, refusing an entry outside browser\ and
-#      scripts\start-browser.ps1, and a browser zip of another version (its browser\VERSION). Both zips are checked
+#      already (and says when that folder holds another build of the version: see below). It records the zip's
+#      SHA-256 there, in rpa-windows-x64.zip.sha256. The browser zip goes into the package folder rpa-windows-x64\,
+#      refusing an entry outside browser\ and scripts\start-browser.ps1, and a browser zip of another version (its browser\VERSION). Both zips are checked
 #      before either is unpacked. Then it checks that no account other than Administrators, SYSTEM, TrustedInstaller
 #      and you can change that folder, or delete or rename it or a folder above it, and unblocks the files.
 #      With -WithBrowser, when that folder is there already (the package unpacked earlier without the browser), it gets
 #      and checks only the browser zip, as above, and unpacks it into that package folder: only when the folder holds
 #      the package of this version (its VERSION), the same check finds nobody else who can change it, and it has no
-#      browser yet. Otherwise it stops with the reason, and unpacks nothing over it.
+#      browser yet. Otherwise it stops with the reason, and unpacks nothing over it. A folder there already that was
+#      not unpacked from the zip this script names (its rpa-windows-x64.zip.sha256 says another SHA-256, or nothing)
+#      holds another build of the version, one built before the release: it stops and says to remove it first.
 #   6. Starts rpa-windows-x64\Install-Rpa.ps1 from there, in this PowerShell, with the parameters it was given (a
 #      -UserPassword as the same SecureString). The installer then checks the package itself, as it always does.
 #
@@ -146,6 +149,25 @@ function Read-RpaZipText($Archive, [string]$Name) {
   try { $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
 }
 
+# The SHA-256 of the package zip a version folder (<root>\<version>) was unpacked from: Expand-RpaPackage records it
+# there as <package>.zip.sha256, in the form of a .sha256 file. Nothing, when the folder holds no such record (a
+# Get-Rpa.ps1 from before the release unpacked it, or a person did) or the record holds no SHA-256.
+function Get-RpaUnpackedHash([string]$Folder) {
+  $record = Join-Path $Folder ($PackageName + '.zip.sha256')
+  if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { return $null }
+  Get-RpaPublishedHash ([IO.File]::ReadAllText($record))
+}
+
+# Why the version folder -Folder (of -Version) is not used for the package zip of SHA-256 -Hash (-Of names that zip in
+# the message): it was unpacked from another zip, or from one it has no record of, so it may hold another build of the
+# same version (one built before the release). Nothing, when it was unpacked from that zip.
+function Get-RpaOtherBuild([string]$Folder, [string]$Version, [string]$Hash, [string]$Of) {
+  $there = Get-RpaUnpackedHash $Folder
+  if ($there -and $there -eq $Hash) { return $null }
+  if (-not $there) { return ('{0} holds a package of version {1} with no record of the zip it was unpacked from ({2}), so it may be another build than {3}: remove {0} first, then run this again. Nothing was unpacked.' -f $Folder, $Version, (Join-Path $Folder ($PackageName + '.zip.sha256')), $Of) }
+  '{0} holds another build of version {1}: it was unpacked from a zip whose SHA-256 is {2}, not {4}, the SHA-256 of {3}. Remove {0} first, then run this again. Nothing was unpacked.' -f $Folder, $Version, $there, $Of, $Hash
+}
+
 # Whether a zip entry's name stays inside where it is unpacked: no drive, no .. part.
 function Test-RpaEntryName([string]$Name) {
   -not $Name.Contains(':') -and @($Name.Split('/') | Where-Object { $_ -eq '..' }).Count -eq 0
@@ -214,12 +236,17 @@ function Expand-RpaPackage([string]$ZipPath, [string]$ShaPath, [string]$Named, [
 
     $folder = Join-Path $Root $held
     if (Test-Path -LiteralPath $folder) {
+      # Another build of this version (one from before the release): said, never installed from.
+      $other = Get-RpaOtherBuild $folder $held $hash $ZipPath
+      if ($other) { throw $other }
       throw ('{0} exists already. To install from it, run {1} with the same parameters; to unpack again, remove {0} first.' -f $folder, (Join-Path (Join-Path $folder $PackageName) 'Install-Rpa.ps1'))
     }
     New-Item -ItemType Directory -Force -Path $Root | Out-Null
     New-Item -ItemType Directory -Path $folder | Out-Null
     [IO.Compression.ZipFileExtensions]::ExtractToDirectory($archive, $folder)
     if ($browserArchive) { [IO.Compression.ZipFileExtensions]::ExtractToDirectory($browserArchive, (Join-Path $folder $PackageName)) }
+    # Which zip this folder holds, for a later Get-Rpa.ps1 of the same version (Get-RpaOtherBuild).
+    [IO.File]::WriteAllText((Join-Path $folder ($PackageName + '.zip.sha256')), ('{0}  {1}.zip' -f $hash, $PackageName))
   } finally {
     for ($i = $opened.Count - 1; $i -ge 0; $i--) { $opened[$i].Dispose() }
   }
@@ -399,6 +426,9 @@ $root = Join-Path $programFiles 'RPA package'
 $adding = $false
 if ($Version -and (Test-Path -LiteralPath (Join-Path $root $Version))) {
   $folder = Join-Path $root $Version
+  # A folder of another build of this version (one built before the release) is never used: said, with the way out.
+  $other = Get-RpaOtherBuild $folder $Version $PackageSha256 ('the zip this Get-Rpa.ps1 of release {0} names' -f $Version)
+  if ($other) { Stop-Rpa $other }
   if (-not $WithBrowser) { Stop-Rpa ('{0} exists already. To install from it, run {1} with the same parameters; to unpack again, remove {0} first.' -f $folder, (Join-Path (Join-Path $folder $PackageName) 'Install-Rpa.ps1')) }
   $adding = $true
   Write-Host ('{0} exists already: only the browser zip is checked and unpacked into it, the package zip is not used again.' -f $folder)

@@ -433,7 +433,7 @@ function Get-RpaInstallPlan {
         $allowFrom = @($Facts.InstalledAllowFrom)
         $publicNetwork = ($allowFrom -notcontains 'any') -or $includePublic -or [bool]$Facts.InstalledPublicNetwork
       }
-      else { $refusals.Add('Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.') }
+      else { $refusals.Add('Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.') }
       foreach ($address in $given) {
         if (-not (Test-RpaAddress $address)) { $refusals.Add(('-AllowFrom: {0} is not an IP address or a range such as 10.0.0.0/24.' -f $address)) }
         # A range of every address would open the ports on every network without the two switches meant for that.
@@ -444,7 +444,7 @@ function Get-RpaInstallPlan {
           if ($browser) { $warnings.Add('This machine is on a network that Windows treats as Public. The firewall rules are for Domain and Private networks, so they let nothing in on that network.') }
           else { $warnings.Add('This machine is on a network that Windows treats as Public. The firewall rule is for Domain and Private networks, so it lets nothing in on that network.') }
         } else {
-          $refusals.Add("This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n address>, or add -IncludePublicNetwork, or use -NoFirewall.")
+          $refusals.Add("This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n's IP address>, or add -IncludePublicNetwork, or use -NoFirewall.")
         }
       }
     }

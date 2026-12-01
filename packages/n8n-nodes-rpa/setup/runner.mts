@@ -10,7 +10,7 @@ import { type Inputs, RUNNER } from './options.mjs';
 import { byNameThenId, record, type Ref, replaceData } from './ownership.mjs';
 
 /** A message from n8n fit for one printed line: control characters removed, spaces collapsed, cut at 300 characters. */
-const oneLine = (text: unknown, most = 300) => String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most);
+export const oneLine = (text: unknown, most = 300) => String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most);
 
 /**
  * The installed RPA node's own test of an RPA Desktop Runner (credential-tests desktopRunnerTestResult with the engine's
