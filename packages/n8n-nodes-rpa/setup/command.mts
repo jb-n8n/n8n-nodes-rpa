@@ -50,6 +50,25 @@ export function readTextFile(path: string, maxBytes: number, notRead: { notFile:
   }
 }
 
+/**
+ * Standard input's text, read as `readTextFile` reads a file: `tooLarge` as soon as more than `maxBytes` came in (the
+ * rest is not read), `unreadable` when it cannot be read.
+ */
+export async function readStdinText(maxBytes: number, notRead: { tooLarge: Outcome; unreadable: Outcome }): Promise<string | Outcome> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > maxBytes) return notRead.tooLarge;
+      chunks.push(chunk);
+    }
+  } catch {
+    return notRead.unreadable;
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** The JSON in a file's text (a byte order mark at its start is left out), or undefined when it is not JSON. */
 export function parseJson(text: string): { value: unknown } | undefined {
   try {

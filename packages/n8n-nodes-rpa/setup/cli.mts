@@ -54,7 +54,7 @@ export async function runCli(argv: string[], commands: { setup?: (argv: string[]
   else if (first === 'guide') outcome = guide(argv.slice(1));
   else if (first === 'workflow') {
     outcome = second === 'new' ? workflowNew(argv.slice(2))
-      : second === 'copy-entry' ? workflowCopyEntry(argv.slice(2))
+      : second === 'copy-entry' ? await workflowCopyEntry(argv.slice(2))
         : usageError('workflow', 'Unknown command: the workflow commands are workflow new and workflow copy-entry.');
   }
   else if (first === 'site-login') outcome = second === 'sheet' ? siteLoginSheet(argv.slice(2)) : usageError('site-login', 'Unknown command: the site-login command is site-login sheet.');
