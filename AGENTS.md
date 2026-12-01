@@ -115,7 +115,11 @@ hand.
    follows the import form's **Approval by email** note (choose it in **Approve steps**, turn that node on, and set
    `approval` to `by email` in **Settings**). By email no allowed request and no optional group is signed: a bot that
    needs them is approved on the form. It signs for the one Site Login on its **Sign steps**, so by email it approves
-   that site's bots only; after the person changes that Site Login, they run the setup command again.
+   that site's bots only; after the person changes that Site Login, they run the setup command again. With more than
+   one (one per site), the agent entry's `approve` goes to the one its **Send for approval** names: the setup command
+   sets the one the form's **Approve steps** picks, else keeps the one named there, else sets the one whose **Sign
+   steps** signs for the entry's Site Login; when several fit, it names them, and the person picks one there and runs
+   the setup command again.
 5. **The One-Time Code Workflow and its mailbox** (sites that ask for a one-time code at sign-in). First choice: the
    account's authenticator key in the Site Login's **TOTP Secret**, so the run makes the code itself, with no workflow
    and no Windows machine. Otherwise the person imports **RPA: 6 One-time code**, sets its `source` (`email`, `app` or
