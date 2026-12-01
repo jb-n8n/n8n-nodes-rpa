@@ -20,7 +20,7 @@ import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
 } from './common.js';
-import { DEFAULT_SIGN_INS_PER_HOUR, giveBackSignIns, SIGN_IN_BUDGET_FIX, takeSignIns } from '../sign-in-budget.js';
+import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
 import { signingPolicy } from './signSteps.js';
 
@@ -389,9 +389,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
             desktop: true, secretVariables: d.secretVariables, ...(hasStart ? { startValues } : {}),
             ...(source === 'recording' ? { added: importAddedSteps(d.script.steps) } : {}),
           }) as unknown as IDataObject[],
-          // The rule's candidates and the steps the source marked as writes (a stored row's, when a bot is signed again):
-          // a mark the rule does not make is `marked`, and the review page lists it unticked.
-          writeCandidates: ((ruled: number[]) => reviewWrites(d.script.steps, d.writeCandidates, d.secretVariables).map((c) => (ruled.includes(c.step) ? c : { ...c, marked: true })))(engine.desktopWriteCandidates(d.script)) as unknown as IDataObject[],
+          writeCandidates: desktopWriteCandidates(engine, d),
         };
       } catch (error) {
         problem = mask(errorMessage(error));
@@ -600,15 +598,8 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
       const guard = siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, budgetMs + TOTP_WAIT_MS)(await openGuardStore(ctx, i, deps));
       ran = await runGuarded<Ran>(ctx, {
         guard,
-        call: async () => {
-          // Taken under the run lock, so two tries of one account cannot both take the last sign-in of the hour, and
-          // given back when the try ran no step (nothing signed in).
-          const taken = await takeSignIns(guard.store, guard.key, signsIn ? 1 : 0, p.signInsPerHour);
-          if (!taken.ok) return { budget: taken.message };
-          const r = await run();
-          if (!r.ok || r.result.ran === 0) await giveBackSignIns(guard.store, guard.key, taken);
-          return r;
-        },
+        // Given back when the try ran no step (nothing signed in).
+        call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0),
         loginFailure: (r) => {
           const stopped = 'ok' in r && r.ok ? r.result.stopped : undefined;
           const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;
@@ -630,6 +621,15 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy, asTry: true })?.trace : undefined;
   const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
   return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
+}
+
+/**
+ * A desktop draft's write candidates on the review page: the rule's, and the steps the source marked as writes (a stored
+ * row's, when a bot is signed again). A mark the rule does not make is `marked`, and the review page lists it unticked.
+ */
+function desktopWriteCandidates(engine: Engine, d: DesktopDraft): IDataObject[] {
+  const ruled = engine.desktopWriteCandidates(d.script);
+  return reviewWrites(d.script.steps, d.writeCandidates, d.secretVariables).map((c) => (ruled.includes(c.step) ? c : { ...c, marked: true })) as unknown as IDataObject[];
 }
 
 /**
@@ -796,15 +796,8 @@ async function adoptAll(
       const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
       ran = await runGuarded<AdoptResult | { budget: string }>(ctx, {
         ...(guard ? { guard } : {}),
-        call: async () => {
-          // Taken under the run lock, as in a try, and given back when the import refused the steps before any browser.
-          if (!guard) return engine.adoptDraft(input);
-          const taken = await takeSignIns(guard.store, guard.key, signIns, p.signInsPerHour);
-          if (!taken.ok) return { budget: taken.message };
-          const r = await engine.adoptDraft(input);
-          if (!r.ok && r.configError) await giveBackSignIns(guard.store, guard.key, taken);
-          return r;
-        },
+        // As in a try, and given back when the import refused the steps before any browser.
+        call: () => (guard ? withSignIns(guard, signIns, p.signInsPerHour, () => engine.adoptDraft(input), (r) => !r.ok && r.configError === true) : engine.adoptDraft(input)),
         loginFailure: (r) => { if ('budget' in r) return undefined; const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },
       });
     } catch (error) {
