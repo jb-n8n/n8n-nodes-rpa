@@ -162,6 +162,12 @@ interface GuardedOptions<T> {
   loginFailure: (result: T) => { code: BreakerCode; message: string } | undefined;
   /** Whether the call changed the Site Login's password (later calls for the key in this execution are then turned away). */
   passwordChanged?: (result: T) => boolean;
+  /**
+   * Whether the call typed the login (default: yes). A corrected login clears the breaker it got past only once it was
+   * typed and not rejected: a call that typed nothing (a sign-in budget refusal, a try that stopped before the sign-in)
+   * says nothing about the login and leaves the breaker as it was.
+   */
+  typedLogin?: (result: T) => boolean;
 }
 
 async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promise<GuardedResult<T>> {
@@ -203,9 +209,9 @@ async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promis
     if (changedNow) changedInExecution(ctx)[guard.key] = true;
     const login = changedNow ? undefined : opts.loginFailure(result);
     if (!login) {
-      // The corrected login was not rejected: clear the breaker it got past. A failed clear only means the next run
-      // compares the login again.
-      for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
+      // The corrected login was typed and not rejected: clear the breaker it got past. A failed clear only means the next
+      // run compares the login again.
+      if (opts.typedLogin?.(result) !== false) for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
       return { kind: 'ran', result, tripped: false };
     }
     // Without a fingerprint (none could be computed) the record opens only with a new reset key.

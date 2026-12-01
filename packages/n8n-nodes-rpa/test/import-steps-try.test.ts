@@ -11,7 +11,7 @@ import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { memoryGuardStore, type GuardStore } from '../nodes/Playwright/guard-store.js';
 import { siteLoginKey } from '../nodes/Playwright/guard.js';
-import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
+import { SIGN_IN_BUDGET_FIX, SIGN_IN_BUDGET_TOO_LOW_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { guardStoreOnClient, type GuardClient } from '../nodes/Playwright/redis-store.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
@@ -291,6 +291,40 @@ describe('Import Steps with Try Only', () => {
       expect(adoptions, `typed: ${typed}`).toHaveLength(typed ? 1 : 2);
       expect(code, `typed: ${typed}`).toBe(typed ? 'locked_out' : 'account_locked');
     }
+  });
+
+  it('a corrected login keeps the breaker open until it is typed: a budget refusal or a try that typed nothing clears nothing', async () => {
+    const corrected = { ...CREDS, playwrightSiteLoginApi: siteLoginData(SITE, 'corrected-password') };
+    const notTyped = tried({ ran: 1, stopped: { code: 'policy_violation', message: 'Sign in: signIn refused: not listed' } }, false);
+    for (const second of ['not typed', 'budget'] as const) {
+      resetGuardsForTests();
+      const staticData: IDataObject = {};
+      const rejected = tryEngine(() => tried({ ran: 1, stopped: { code: 'login_failed', message: 'Sign in: the site rejected the login' } }));
+      await run(params(DOC), rejected.engine, { staticData });
+      if (second === 'budget') await memoryGuardStore().setSignIns(ACCOUNT, [new Date().toISOString()], 60 * 60 * 1000);
+      const next = tryEngine(() => notTyped);
+      const { out } = await run(params(DOC, second === 'budget' ? { signInsPerHour: 1 } : {}), next.engine, { credentials: corrected, staticData });
+      if (second === 'budget') expect(out[0][0].json.refused).toMatchObject({ code: 'SIGN_IN_BUDGET' });
+      else expect(out[0][0].json.try).toBeDefined();
+      // The rejected login is still refused: its breaker was not cleared.
+      const again = tryEngine();
+      const { out: locked } = await run(params(DOC), again.engine, { staticData });
+      expect(again.tries, second).toHaveLength(0);
+      expect(locked[0][0].json.refused, second).toMatchObject({ code: 'LOCKED_OUT' });
+    }
+  });
+
+  it('an import that needs more sign-ins than the setting allows says so up front, and that waiting does not help', async () => {
+    const engine = Object.assign(fakeEngine(() => { throw new Error('no runTask'); }), {
+      adoptDraft: async (): Promise<AdoptResult> => { throw new Error('not replayed'); },
+    });
+    const doc = { ...DOC, steps: DOC.steps.slice(0, 2) };
+    const p = { ...params(doc, { tryOnly: false, signInsPerHour: 1 }), aiRepair: false };
+    const out = await executeImportSteps(nodeContext({ params: p, credentials: CREDS, continueOnFail: true }), engine);
+    const details = out[0][0].json.details as IDataObject;
+    expect(details).toMatchObject({ code: 'sign_in_budget', guidance: SIGN_IN_BUDGET_TOO_LOW_FIX, decidedBy: 'person' });
+    expect(String(out[0][0].json.error)).toMatch(/needs 2 sign-ins of this account.*must be at least 2/);
+    expect(String(out[0][0].json.error)).not.toMatch(/allowed in/);
   });
 
   it('an import counts two sign-ins (its run and its replay) when Sign-Ins Per Hour is set', async () => {

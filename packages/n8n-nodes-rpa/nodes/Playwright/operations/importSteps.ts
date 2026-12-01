@@ -20,7 +20,7 @@ import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
 } from './common.js';
-import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns } from '../sign-in-budget.js';
+import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
 import { signingPolicy } from './signSteps.js';
 
@@ -480,7 +480,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     const message = outcomes.length === 1 ? what : NONE_ADOPTED(outcomes.length, `${first.draft.name}: ${what}`);
     // No description when the message itself says what to do (guidanceFor gives '').
     const code = first.code === SIGN_IN_BUDGET_CODE ? undefined : first.code;
-    const guidance = code ? first.guidance ?? guidanceFor(code, first.reason) : first.code ? SIGN_IN_BUDGET_FIX : '';
+    const guidance = code ? first.guidance ?? guidanceFor(code, first.reason) : first.code ? first.guidance ?? SIGN_IN_BUDGET_FIX : '';
     // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides; the
     // person for a spent budget (they wait, or raise the setting).
     const decided = code ? { guidance, decidedBy: decisionFor(code, first.reason, guidance).decidedBy } : first.code ? { guidance, decidedBy: 'person' } : {};
@@ -606,7 +606,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
     endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
     viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
   });
-  type Ran = TryOutcome | { budget: string };
+  type Ran = TryOutcome | BudgetRefusal;
   let ran: GuardedResult<Ran>;
   try {
     if (siteLogin && siteLoginId) {
@@ -623,6 +623,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
           const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;
           return b && stopped ? { code: b, message: stopped.message } : undefined;
         },
+        typedLogin: (r) => 'ok' in r && r.ok && r.signInTried,
       });
     } else {
       ran = { kind: 'ran', result: await run(), tripped: false };
@@ -632,7 +633,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   }
   if (ran.kind === 'blocked') return ran.code === 'busy' ? refused('BUSY', ran.message, FIX.busy, 'agent') : refused('LOCKED_OUT', ran.message, FIX.lockedOut, 'person');
   const r = ran.result;
-  if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, SIGN_IN_BUDGET_FIX, 'person');
+  if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, r.fix, 'person');
   if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
   // Options → Debug Trace: the engine's trace (scrubbed there as a try's), scrubbed again here as a try's (no download
   // body, no write's response body), as binary `trace`.
@@ -811,17 +812,18 @@ async function adoptAll(
       ...(signal ? { signal } : {}),
       ...(repair ? { repair } : {}),
     };
-    let ran: GuardedResult<AdoptResult | { budget: string }>;
+    let ran: GuardedResult<AdoptResult | BudgetRefusal>;
     // Options → Sign-Ins Per Hour: an adoption that signs in does so twice (its run and its replay in a fresh browser).
     const signIns = siteLogin && siteLoginId && draft.script.steps.some((step) => 'signIn' in step) ? 2 : 0;
     try {
       // One store per adoption: runGuarded closes it. Queue mode without Redis was refused before the import.
       const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
-      ran = await runGuarded<AdoptResult | { budget: string }>(ctx, {
+      ran = await runGuarded<AdoptResult | BudgetRefusal>(ctx, {
         ...(guard ? { guard } : {}),
         // As in a try, and given back when the import refused the steps before any browser.
         call: () => (guard ? withSignIns(guard, signIns, p.signInsPerHour, () => engine.adoptDraft(input), (r) => !r.ok && r.configError === true) : engine.adoptDraft(input)),
         loginFailure: (r) => { if ('budget' in r || r.ok || !typedLogin(engine, r, signIns > 0)) return undefined; const b = breakerFor(r.code, r.message); return b ? { code: b, message: r.message } : undefined; },
+        typedLogin: (r) => !('budget' in r) && (r.ok ? signIns > 0 || r.lane === 'agent' : typedLogin(engine, r, signIns > 0)),
       });
     } catch (error) {
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });
@@ -832,7 +834,7 @@ async function adoptAll(
       continue;
     }
     if ('budget' in ran.result) {
-      outcomes.push({ draft, kind: 'failed', code: SIGN_IN_BUDGET_CODE, reason: ran.result.budget, guidance: SIGN_IN_BUDGET_FIX });
+      outcomes.push({ draft, kind: 'failed', code: SIGN_IN_BUDGET_CODE, reason: ran.result.budget, guidance: ran.result.fix });
       continue;
     }
     const r = ran.result;
