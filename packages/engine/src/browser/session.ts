@@ -19,6 +19,7 @@ import { ALLOW_METHODS } from '../steps/parse.js';
 import { matchingReadPost, readPostLabel, readPostsProblem } from '../policy/read-posts.js';
 import type { BrowserEndpoint, FoundRequest, PortalPolicy, RequestRecord, Violation } from '../types.js';
 import { createAddressGuard, defaultResolveHost, hostnameOf, isPrivateAddress, type AddressGuard, type ResolveHost } from './address.js';
+import { cdpEndpoint, CdpEndpointError } from './cdp-endpoint.js';
 import { HARDEN_SCRIPT } from './harden.js';
 import { openPinnedTunnel, pinnedFingerprint } from './pinned-tunnel.js';
 import { startRedirectGuard, type HopVerdict, type RedirectGuard } from './redirects.js';
@@ -479,7 +480,15 @@ async function connect(
       ? connectPinned(wsUrl, e.fingerprint, (url) => connectServer(url, { ...options, timeout: PINNED_CONNECT_TIMEOUT_MS }))
       : connectServer(wsUrl, options);
   }
-  return chromium.connectOverCDP(e.wsUrl as string, options);
+  // CDP: the engine runs the http(s) discovery itself, so the token goes only to the configured host and port
+  // (browser/cdp-endpoint.ts).
+  let cdpUrl: string;
+  try {
+    cdpUrl = await cdpEndpoint(e.wsUrl as string, headers, CONNECT_TIMEOUT_MS);
+  } catch (err) {
+    throw err instanceof CdpEndpointError ? new BrowserUnavailableError(err.message) : err;
+  }
+  return chromium.connectOverCDP(cdpUrl, options);
 }
 
 /**

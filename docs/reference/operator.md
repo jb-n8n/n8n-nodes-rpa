@@ -55,8 +55,11 @@ node's (1.63).
 
 **Which addresses are accepted.** `ws://` only for loopback (`127.0.0.1`, `localhost`, `[::1]`), or for a host on a
 private network when **Private Network Endpoint** is on and a token is set. Every other endpoint must be `wss://` with
-a token. Put the token in the Token field, not in the URL. Local Browser runs with n8n's network identity and files:
-use it for development only.
+a token. Put the token in the Token field, not in the URL. With an `https://` (or `http://`) address in CDP mode, n8n
+asks it for the browser's address (`/json/version`) itself: it follows no redirect, and connects only to the host and
+port of the Endpoint URL, over `wss://` when the Endpoint URL is `https://`, whatever host or scheme the answer names. An
+answer that names another host is refused: put that host's `wss://` address in Endpoint URL if it is meant. Local
+Browser runs with n8n's network identity and files: use it for development only.
 
 **The compose stack.** The `browser` service runs `playwright run-server` on the container's loopback (port 3001),
 behind a small gate on port 3000 that checks the token (`images/browser/gate`). No port is published on your machine:
@@ -158,9 +161,10 @@ for a demo or a live view (over CDP or a Browser Server, a live view attached to
 ### Address checks run in n8n
 
 The private-network block resolves host names with n8n's own resolver and checks the server address the browser
-reports for each response. A remote browser behind an explicit proxy, or with its own DNS view, can reach another
-address than the one n8n resolved. Give the browser the same DNS view as n8n and no forward proxy, or let the browser's
-network reach only what runs may visit. Hosts you listed are resolved like any program on the n8n machine,
+reports for each response. A remote browser behind an explicit proxy, or with its own DNS view, or a name whose answer
+changes between the two lookups, can reach another address than the one n8n resolved
+([Security reference](security.md#names-a-remote-browser-looks-up)). Give the browser the same DNS view as n8n and no
+forward proxy, and let the browser's network reach only what runs may visit. Hosts you listed are resolved like any program on the n8n machine,
 `/etc/hosts` included. Hosts allowed only because any site may load files are resolved with c-ares straight from the
 DNS servers, so `/etc/hosts` is skipped and a VPN split-DNS name does not resolve: such names fail closed. List the
 host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to resolve it like a listed site.
