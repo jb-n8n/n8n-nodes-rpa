@@ -8,19 +8,15 @@
   (
     (r) => ({
       envelope: r.refused
-        ? { ok: false, command: 'try', error: r.refused }
+        ? ENVELOPE_ERROR('try', r.refused)
         : r.try
-        ? { ok: true, command: 'try', data: r.try }
-        : {
-          ok: false,
-          command: 'try',
-          error: {
-            code: 'NO_DOCUMENT',
-            message: 'try needs a step document in document.',
-            fix: 'Pass the browser step document as document, as Run Steps takes it.',
-            decidedBy: 'agent'
-          }
-        }
+        ? ENVELOPE_OK('try', r.try)
+        : ENVELOPE_ERROR('try', {
+          code: 'NO_DOCUMENT',
+          message: 'try needs a step document in document.',
+          fix: 'Pass the browser step document as document, as Run Steps takes it.',
+          decidedBy: 'agent'
+        })
     })
   )($json)
 }}

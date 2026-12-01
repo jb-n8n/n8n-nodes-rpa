@@ -10,22 +10,18 @@
   (
     (x, f, name, e) => (
       (signsFor, importedWith) => ({
-        envelope: {
-          ok: true,
-          command: 'approve',
-          data: {
-            sent: false,
-            version: x.version,
-            approver: $('Approval facts').first().json.approver,
-            needsForm: true,
-            reason: 'RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + ': a bot it approved would fail script_untrusted.',
-            fix: x.siteLogin?.id
-              ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" once, then upload the step document there.'
-              : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: 5 Import a bot).',
-            decidedBy: 'person',
-            message: 'Version ' + x.version + ' of "' + name + '" was not sent: RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.'
-          }
-        }
+        envelope: ENVELOPE_OK('approve', {
+          sent: false,
+          version: x.version,
+          approver: $('Approval facts').first().json.approver,
+          needsForm: true,
+          reason: 'RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + ': a bot it approved would fail script_untrusted.',
+          fix: x.siteLogin?.id
+            ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" once, then upload the step document there.'
+            : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: 5 Import a bot).',
+          decidedBy: 'person',
+          message: 'Version ' + x.version + ' of "' + name + '" was not sent: RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.'
+        })
       })
     )(
       String(f.approvalSiteLoginId ?? '') !== '' ? 'the Site Login "' + e(f.approvalSiteLogin) + '"' : 'no RPA Site Login',

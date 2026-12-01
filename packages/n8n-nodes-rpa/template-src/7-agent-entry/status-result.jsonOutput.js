@@ -9,18 +9,14 @@
   (
     (a, rows, check) => (
       (waiting) => ({
-        envelope: {
-          ok: true,
-          command: 'status',
-          data: {
-            state: waiting.length ? 'waiting' : a.version !== undefined ? 'active' : 'none',
-            ...(a.version !== undefined ? { version: Number(a.version) } : { }),
-            signatureFits: check.approvedVersion?.signatureFits === true,
-            ...(waiting.length ? { waitingVersion: Math.max(...waiting) } : { })
-          }
-        }
+        envelope: ENVELOPE_OK('status', {
+          state: waiting.length ? 'waiting' : a.version !== undefined ? 'active' : 'none',
+          ...(a.version !== undefined ? { version: Number(a.version) } : { }),
+          signatureFits: check.approvedVersion?.signatureFits === true,
+          ...(waiting.length ? { waitingVersion: Math.max(...waiting) } : { })
+        })
       })
-    )(rows.filter(WAITING_ROW).map((x) => Number(x.version)))
+    )(WAITING_VERSIONS(rows))
   )(
     $('Active row').first().json,
     $('Approved rows').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name),

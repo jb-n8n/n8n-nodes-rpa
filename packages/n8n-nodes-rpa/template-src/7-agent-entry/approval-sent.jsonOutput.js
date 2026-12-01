@@ -9,27 +9,21 @@
 ={{
   (
     (x, approver, name, started) => ({
-      envelope: started ? {
-        ok: true,
-        command: 'approve',
-        data: {
+      envelope: started
+        ? ENVELOPE_OK('approve', {
           sent: true,
           version: x.version,
           approver,
           message: 'Version ' + x.version + ' of "' + name + '" was sent for approval by email to ' + (approver || 'the approver set in RPA: 3 Approve steps') + ' at ' + $now.toISO() + '. Nothing runs until they approve it: status says when it is approved.'
-        }
-      } : {
-        ok: true,
-        command: 'approve',
-        data: {
+        })
+        : ENVELOPE_OK('approve', {
           sent: false,
           version: x.version,
           approver,
           needsForm: true,
           reason: 'Send for approval is turned off in this workflow.',
           message: 'Version ' + x.version + ' of "' + name + '" was not sent: Send for approval is turned off in RPA: 7 Agent entry. The person turns it on (or runs npx n8n-nodes-rpa setup again), or uploads the step document on the import form, RPA: 5 Import a bot, and approves it there.'
-        }
-      }
+        })
     })
   )(
     $json,
