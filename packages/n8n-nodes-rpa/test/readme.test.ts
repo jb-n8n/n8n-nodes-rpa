@@ -68,10 +68,12 @@ const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the toke
 describe('the README', () => {
   it('is the way in: its sections in order, at most 250 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
-      'What it replaces', 'Three ways in', 'How approval works', 'Where the browser runs', 'Where things live', 'Project status', 'Development',
+      'Who it is for', 'What it replaces', 'Install', 'Quick start', 'Ways in', 'How approval works', 'Self-healing', 'Where the browser runs', 'Where things live',
+      'Security', 'Project status', 'Development',
     ].map((h) => `## ${h}`));
     expect(doc.readme.split('\n').length).toBeLessThanOrEqual(250);
-    for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have']) expect(doc.readme).toContain(way);
+    for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
+    expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
     expect(doc.readme).toContain('Power Automate Desktop has no importer');
   });
@@ -81,9 +83,13 @@ describe('the README', () => {
     for (const text of ['docker compose up -d browser', 'rpa status', '(docs/reference/operator.md#where-the-browser-runs)']) expect(s, text).toContain(text);
   });
 
-  it('says plainly what is not released', () => {
-    expect(section(doc.readme, '## Project status')).toContain('**Not released yet:**');
-    expect(doc.readme).toContain('Version 0.1.0 (browser bots) is on npm');
+  it('names the release of each part, and the setup command at the node\'s version', () => {
+    const install = section(doc.readme, '## Install');
+    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
+      'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
+    for (const text of ['npx n8n-nodes-rpa@0.2.0', 'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`']) expect(doc.npm, text).toContain(text);
+    expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
+    expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
   it('counts six credentials', () => {
@@ -115,6 +121,8 @@ describe('every page', () => {
       expect(text, `${name}: em dash`).not.toContain('—');
       expect(text.match(/\b(simply|just|easy|seamless(ly)?|robust|leverage|guarantees?|ensures?)\b/gi) ?? [], name).toEqual([]);
       expect(text, name).not.toMatch(/proposal/i);
+      // 0.2.0 is published: no page says a part is still to come.
+      expect(text, name).not.toMatch(/not released yet|until 0\.2\.0|not published yet/i);
     }
   });
 
@@ -230,7 +238,7 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('teaches the short path: one command, one line, record, approve on the form, run', () => {
     for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n\'s IP address>', 'Set-Location $env:USERPROFILE\\Downloads', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
       'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/5-import-a-bot.json', '**Approve and sign**',
-      'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**', '**Not released yet.**',
+      'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**',
       // The setup command asks for the line only on a Windows setup, tests the machine, and asks about a second machine.
       'n8n-nodes-rpa setup --windows', 'Paste the Connection Line, which starts', 'The Windows machine is connected.', 'another Windows machine (a)', '`RPA Desktop Runner (<address>)`']) {
       expect(doc.desktopBot, text).toContain(text);
