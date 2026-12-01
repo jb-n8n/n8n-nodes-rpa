@@ -790,7 +790,10 @@ jobs:
           $package = Join-Path $folder 'rpa-windows-x64'
           Assert (-not (Test-Path -LiteralPath $folder)) "there is no $folder yet"
           Expand-Archive -LiteralPath "$env:OUT\package\rpa-windows-x64.zip" -DestinationPath $folder
-          $zips = @('-Zip', "$env:OUT\package\rpa-windows-x64.zip", '-BrowserZip', "$env:OUT\package\rpa-browser-windows-x64.zip")
+          # As Get-Rpa.ps1 leaves the folder it unpacked: with its record of the zip (the zip's .sha256 file), without
+          # which it refuses the folder as possibly another build of the same version.
+          Copy-Item -LiteralPath "$env:OUT\package\rpa-windows-x64.zip.sha256" -Destination $folder
+          $zips =@('-Zip', "$env:OUT\package\rpa-windows-x64.zip", '-BrowserZip', "$env:OUT\package\rpa-browser-windows-x64.zip")
           function Invoke-GetRpa([string[]]$More) {
             $global:LASTEXITCODE = 0
             $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$env:OUT\package\Get-Rpa.ps1" @zips -User rpa-ci-bot -Force @More)
