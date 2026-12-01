@@ -570,7 +570,8 @@ Runner** credential bound by id.
 `n8n-nodes-rpa workflow new --pattern <name> --bot <name> --json` writes a ready-to-fill workflow that runs an approved
 bot, as Workflow SDK code for `create_workflow_from_code` (`--format json` gives the JSON for n8n's Import from File).
 The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-export` (many logins in turn, with a
-one-time code, optional exports, each file written to disk and a run log), `desktop-bot` (a Windows desktop bot) and
+one-time code, optional exports, each file written to disk and a run log; a file it cannot write, such as one in a
+folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot) and
 `bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: 3 Approve steps** for a person).
 `--bot` is the name the steps were approved under. Every pattern runs only the approved row, signs nothing and holds
 no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its

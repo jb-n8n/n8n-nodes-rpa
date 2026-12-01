@@ -100,7 +100,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Write the export',
         field: 'fileName',
-        why: 'Where each file goes, as <login>_<file name>: n8n\'s file folder, /home/node/.n8n-files in n8n\'s Docker image. Ask the person where n8n runs otherwise.',
+        why: 'Where each file goes, as <login>_<file name>: n8n\'s file folder, /home/node/.n8n-files in n8n\'s Docker image, or a folder in it that is there (Write the export makes none; a file it cannot write is a run log row). Ask the person where n8n runs otherwise.',
         decidedBy: 'agent',
       },
     ],

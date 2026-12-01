@@ -17,6 +17,7 @@ import { EXIT } from '../setup/envelope.mjs';
 import { BOT_NAME, BOT_TOKEN, codeFor, PATTERNS, workflowFor, workflowNew } from '../setup/patterns.mjs';
 import { WORKFLOW_NEW_USAGE } from '../setup/options.mjs';
 import { tablesNotMadeFirst } from './tables-made-first.js';
+import { evaluate } from './template-harness.js';
 
 interface Node { id: string; name: string; type: string; typeVersion: number; position: [number, number]; parameters: Record<string, unknown>; credentials?: Record<string, unknown>; disabled?: boolean; onError?: string; executeOnce?: boolean; notes?: string }
 interface Flow { name: string; nodes: Node[]; connections: Record<string, Record<string, { node: string; type: string; index: number }[][]>>; settings?: Record<string, unknown> }
@@ -243,6 +244,36 @@ describe('many-logins-code-export', () => {
     expect(write).toMatchObject({ type: 'n8n-nodes-base.readWriteFile', parameters: { operation: 'write', dataPropertyName: '={{ $json.files.binaryProperty }}' } });
     expect(write.parameters.fileName).toMatch(/^=\/home\/node\/\.n8n-files\/\{\{/);
     expect(w.settings).toMatchObject({ saveDataErrorExecution: 'none', saveDataSuccessExecution: 'none', saveManualExecutions: false });
+  });
+
+  it('a file that cannot be written (a folder that is not there) is a run log row, and the run goes on to the failed logins', () => {
+    // n8n runs Run steps' branches top to bottom (executionOrder v1): the exports before the failed logins, whose
+    // branch ends in Stop and Error. A write that stopped the run there left the failed logins out of the run log.
+    expect(byName(w, 'One item per file').position[1]).toBeLessThan(byName(w, 'Log failed run').position[1]);
+    const write = byName(w, 'Write the export');
+    expect(write.onError).toBe('continueErrorOutput');
+    expect(targets(w, 'Write the export', 0)).toEqual([]);
+    expect(targets(w, 'Write the export', 1)).toEqual(['Log failed export']);
+    expect(targets(w, 'Log failed export')).toEqual(['Write failed export row']);
+    // It does not stop the run: the failed logins' branch comes after, and ends it.
+    expect(targets(w, 'Write failed export row')).toEqual([]);
+    expect(byName(w, 'Write failed export row')).toMatchObject({
+      onError: 'continueRegularOutput',
+      parameters: { resource: 'row', operation: 'insert', dataTableId: { value: RUN_TABLE }, columns: { mappingMode: 'autoMapInputData' } },
+    });
+    // The item n8n gives on the error output: the input item (the login and its file) with the error.
+    const item = { account: 'pine-ops', files: { fileName: 'sales.csv', binaryProperty: 'data' }, error: 'The file "/home/node/.n8n-files/portal-b/pine-ops_sales.csv" is not writable.' };
+    const all = RUN_TABLE_COLUMNS.map((c) => ({ name: c.name }));
+    const ran: Record<string, Record<string, unknown>> = { 'Create run log table': { columns: all }, 'Get active steps': { name: BOT, version: 3, hash: 'h3' } };
+    const scope = (json: Record<string, unknown>, have = ran) => ({ $json: json, $execution: { id: '77' }, $: (name: string) => ({ first: () => ({ json: have[name] ?? {} }) }) });
+    const row = evaluate(String(byName(w, 'Log failed export').parameters.jsonOutput), scope(item)) as Record<string, unknown>;
+    expect(row).toMatchObject({ name: BOT, code: 'config_error', account: 'pine-ops', file: 'sales.csv', version: 3, hash: 'h3', executionId: '77' });
+    expect(row.message).toBe('Write the export did not write sales.csv of pine-ops: The file "/home/node/.n8n-files/portal-b/pine-ops_sales.csv" is not writable.');
+    expect(String(row.guidance)).toMatch(/Write the export.+File Path and Name.+\/home\/node\/\.n8n-files.+a folder that is there/);
+    expect(Object.keys(row).sort()).toEqual(RUN_TABLE_COLUMNS.map((c) => c.name).sort());
+    // Only the columns the table has (one made by an earlier version has fewer); an error given as an object.
+    const fewer = evaluate(String(byName(w, 'Log failed export').parameters.jsonOutput), scope({ account: 'pine-ops', error: { message: 'no access' } }, { ...ran, 'Create run log table': { columns: [{ name: 'name' }, { name: 'code' }, { name: 'message' }] } }));
+    expect(fewer).toEqual({ name: BOT, code: 'config_error', message: 'Write the export did not write the file of pine-ops: no access' });
   });
 });
 
