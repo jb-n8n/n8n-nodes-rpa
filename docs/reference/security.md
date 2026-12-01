@@ -381,10 +381,12 @@ the gated keys and the export folder. n8n cannot switch it off.
   Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
   self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see
   [Agents and the n8n MCP](#agents-and-the-n8n-mcp).
-- **The test-run refusal is a tripwire, not a wall.** It looks at the mode of the execution Sign Steps runs in. A
-  workflow that a test run starts as a sub-workflow runs in `integrated` mode, as RPA: 3 Approve steps does, so a Sign
-  Steps node there signs; so does one in a workflow started at a production form or webhook address. Whoever can make
-  such a workflow and use the Step Signing credential can sign that way. The mail to the approvers is what shows it.
+- **The test-run refusal is a tripwire, not a wall.** It looks at the mode of the execution Sign Steps runs in. An
+  agent connected through the MCP as the owner can build a workflow that starts with a Webhook trigger and holds a Sign
+  Steps node, and run it with the MCP's `execute_workflow` in production mode: that runs in `webhook` mode, as the
+  import form does, and signs. So does a Sign Steps node in a workflow that a test run starts as a sub-workflow, which
+  runs in `integrated` mode, as RPA: 3 Approve steps does. There the guard is the rules the agent is told to keep and
+  the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.

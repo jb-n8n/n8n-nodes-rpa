@@ -148,15 +148,15 @@ describe('3-approve-steps.json', () => {
     expect(render(p.subject, scope(signed))).toBe('Signed: steps version 1 for erp are active');
     // A step marked as a write changes the hash: one sentence says so.
     expect(render(p.text, scope(signed))).toBe(
-      `Steps version 1 for erp are signed and active, approved by email by ${APPROVER} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash changed because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
+      `Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash changed because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
     );
     const two = { ...signed, writeSteps: [{ step: 4, intent: 'Press Enter' }, { step: 16, intent: 'Click Save' }], writeLine: 'Signed as writes: step 4 (Press Enter), step 16 (Click Save)' };
     expect(render(p.text, scope(two)).split('\n')[1]).toBe('Signed as writes: step 4 (Press Enter), step 16 (Click Save). The hash changed because steps 4 and 16 were marked as writes.');
     const none = { ...signed, hash: 'h0', writeSteps: [], writeLine: 'Signed as writes: none' };
-    expect(render(p.text, scope(none))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${APPROVER} at 2026-10-29T12:00:00.000Z.\nSigned as writes: none.\n\nReference: hash h0, review digest d0.`);
+    expect(render(p.text, scope(none))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: none.\n\nReference: hash h0, review digest d0.`);
     // Browser steps: no write line.
     const { writeLine: _w, writeSteps: _s, ...browser } = { ...signed, hash: 'h0' };
-    expect(render(p.text, scope(browser))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${APPROVER} at 2026-10-29T12:00:00.000Z.\n\nReference: hash h0, review digest d0.`);
+    expect(render(p.text, scope(browser))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\n\nReference: hash h0, review digest d0.`);
   });
   it('Ask for approval waits at most approvalTimeoutHours; Timed out? is true when send-and-wait resumed without an answer', () => {
     const ask = byName(t, 'Ask for approval').parameters;

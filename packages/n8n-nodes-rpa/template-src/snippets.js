@@ -819,8 +819,9 @@ const DESKTOP_IN_USE =
       : []
   );
 
-// A name or an address as one line of plain text in a mail to the approvers: line breaks become spaces, and a zero-width space
-// after each "." and ":" keeps mail programs from making a link of it. Templates 3 and 5, Notify approvers.
+// A name or an address as one line of plain text in a mail to the approvers: line breaks become spaces, and a
+// zero-width space after each "." and ":" keeps mail programs from making a link of it. Template 3, Email signed steps;
+// template 5, Notify approvers.
 const PLAIN_LINE =
   (s) =>
     String(s ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\u200b');

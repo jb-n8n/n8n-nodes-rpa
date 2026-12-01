@@ -493,9 +493,9 @@
         "operation": "send",
         "fromEmail": "n8n-rpa@localhost",
         "toEmail": "={{ $('Settings').item.json.approver }}",
-        "subject": "=Signed: steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are active",
+        "subject": "=Signed: steps version {{ $('Sign steps').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} are active",
         "emailFormat": "text",
-        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by email by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
+        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} are signed and active, approved by email by {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.approvedBy) }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000319",
@@ -634,14 +634,7 @@
     "Timed out?": { "main": [[{ "node": "Record expiry", "type": "main", "index": 0 }], [{ "node": "Repaired steps to sign", "type": "main", "index": 0 }]] },
     "Repaired steps to sign": { "main": [[{ "node": "Sign steps", "type": "main", "index": 0 }]] },
     "Sign steps": { "main": [[{ "node": "Signed?", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
-    "Save signed steps": {
-      "main": [
-        [
-          { "node": "Supersede older versions", "type": "main", "index": 0 },
-          { "node": "Email signed steps", "type": "main", "index": 0 }
-        ]
-      ]
-    },
+    "Save signed steps": { "main": [[{ "node": "Supersede older versions", "type": "main", "index": 0 }, { "node": "Email signed steps", "type": "main", "index": 0 }]] },
     "Signed?": { "main": [[{ "node": "Save signed steps", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
     "Desktop steps?": {
       "main": [[{ "node": "Higher than the version in use?", "type": "main", "index": 0 }], [{ "node": "Partly replayed?", "type": "main", "index": 0 }]]

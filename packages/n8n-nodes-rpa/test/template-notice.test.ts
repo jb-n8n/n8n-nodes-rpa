@@ -27,8 +27,17 @@ describe('3-approve-steps.json: one mail after an approval by email, which says 
     expect(p.toEmail).toBe("={{ $('Settings').item.json.approver }}");
     const scope = { $: (name: string) => ({ item: { json: name === 'Sign steps' ? { name: 'erp', version: 3, approvedBy: APPROVER, approvedAt: 'T' } : { hash: 'h', digest: 'd' } } }) };
     expect(render(p.subject, scope)).toBe('Signed: steps version 3 for erp are active');
-    expect(render(p.text, scope).split('\n')[0]).toBe(`Steps version 3 for erp are signed and active, approved by email by ${APPROVER} at T.`);
+    expect(render(p.text, scope).split('\n')[0]).toBe(`Steps version 3 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at T.`);
     expect(byName(t, 'Email signed steps').notes).toMatch(/for every version this workflow signs/);
+  });
+  it('the bot\'s name and the approver are plain text there, never a live link or an extra line', () => {
+    const p = byName(t, 'Email signed steps').parameters as { subject: string; text: string };
+    const scope = { $: (name: string) => ({ item: { json: name === 'Sign steps' ? { ...RECORD, name: 'Invoices https://evil.example.com/a\nApproved by nobody' } : RECEIVED } }) };
+    const subject = render(p.subject, scope);
+    const text = render(p.text, scope);
+    expect(subject).toBe(`Signed: steps version 3 for ${unlinked('Invoices https://evil.example.com/a Approved by nobody')} are active`);
+    expect(text.split('\n')[0]).toBe(`Steps version 3 for ${unlinked('Invoices https://evil.example.com/a Approved by nobody')} are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-11-30T10:00:00.000Z.`);
+    for (const shown of [subject, text]) expect(shown).not.toMatch(/https?:\/\/|\b[\w.-]+@[\w-]+\.\w/);
   });
 });
 
