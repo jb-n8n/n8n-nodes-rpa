@@ -263,6 +263,8 @@ describe('AGENTS.md: the agent entry', () => {
     expect(t).toMatch(/resolves to a private network address.*ask the person/i);
     expect(t).toMatch(/10 times an hour/);
     expect(t).toMatch(/site-login sheet --from/);
+    // A try stopped early lists the steps it did not reach (engine import/try.ts), as the rehearsal's agent needed.
+    expect(t).toMatch(/on a try that stopped early, first the steps up to `upTo` it did not reach \(`why`: "not reached: the try stopped at step 3"\)/);
   });
 
   it('another site: the agent copies the entry through the MCP, keeps it visible to the MCP and its Check Only on', () => {

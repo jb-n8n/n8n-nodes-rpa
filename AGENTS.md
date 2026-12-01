@@ -343,7 +343,8 @@ sent for approval and nothing is saved. A variable takes its value from **Try st
 Returns as `data`:
 - `ran` (the steps it reached), `upTo` (the last step a try runs) and `total` (the document's steps);
 - `trace`: `[{ step, intent, status, note }]`, with `status` `ok`, `skipped` or `failed` and a `note` on why;
-- `notTried`: `[{ step, why }]`, the steps after `upTo`;
+- `notTried`: `[{ step, why }]`, the steps the try did not run: those after `upTo`, and on a try that stopped early,
+  first the steps up to `upTo` it did not reach (`why`: "not reached: the try stopped at step 3");
 - `foundRequests`: `[{ step, method, host, path }]`, the writes it blocked: what the steps would send;
 - `files`: `[{ name, size }]`, the files the steps downloaded;
 - `mismatch`: `{ step, candidates: [{ role, name, label }] }`, when a step's control was not there: the controls the

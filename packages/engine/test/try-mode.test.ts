@@ -254,6 +254,26 @@ describe('try mode', () => {
     expect(Object.keys(r.files[0]).sort()).toEqual(['name', 'size']);
   });
 
+  it('a try that stops early lists the steps it did not reach in notTried, with why, before those after upTo', async () => {
+    const doc = withSubmit();
+    // Step 4 (Open Reports) finds no such link: steps 5 to 7 are not reached.
+    (doc.steps[3] as { click: { name: string } }).click.name = 'Reports archive';
+    const r = result(await tryIt(doc));
+    expect(r.stopped?.code).toBe('drift_detected');
+    expect(r).toMatchObject({ upTo: 5, total: 7, ran: 4 });
+    expect(r.notTried).toEqual([
+      { step: 5, why: 'not reached: the try stopped at step 4' },
+      { step: 6, why: 'it submits a form (submit)' },
+      { step: 7, why: 'after step 6, which a try does not run' },
+    ]);
+    // Stopped before its first step (the policy refused it, no browser): every step up to upTo is not reached.
+    const refused = result(await tryIt({ startUrl: `${portal.url}/acme/login`, steps: [{ intent: 'Open', goto: 'https://elsewhere.example/' }, { intent: 'Wait', waitFor: { target: { text: 'x' } } }] }, { endpoint: { mode: 'playwright', wsUrl: 'ws://127.0.0.1:9/' } }));
+    expect(refused.notTried).toEqual([
+      { step: 1, why: 'not reached: the try stopped before its first step' },
+      { step: 2, why: 'not reached: the try stopped before its first step' },
+    ]);
+  });
+
   it('a document that does not parse is refused; one the policy refuses opens no browser and says what the Site Login needs', async () => {
     const bad = await tryIt({ steps: [{ intent: 'Nothing' }] } as unknown as Script);
     expect(bad.ok).toBe(false);
