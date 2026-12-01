@@ -169,7 +169,8 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     accounts: asBoolean(ctx.getNodeParameter('options.handOverAccounts', i, false), false),
     tryOnly,
     signInsPerHour,
-    namedPrivateOnly: ctx.getWorkflowSettings?.().availableInMCP === true,
+    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+    namedPrivateOnly: typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true,
     ...codeWorkflowOptions(ctx, (option) => field(ctx.getNodeParameter('options', i, {}), option)),
     common,
   };

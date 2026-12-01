@@ -874,6 +874,14 @@ describe('Import Steps: execution', () => {
     // With a Site Login, its sites.
     expect(await policyOf({ ...mcp, params: params({}, { allowPrivateNetwork: true }) }))
       .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [SITE.host] });
+    // An n8n that cannot say whether the MCP sees the workflow (no getWorkflowSettings): as if it did.
+    {
+      const engine = importEngine((input) => proved(input));
+      const ctx = nodeContext({ params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true }), items: [fileItem(CHROME)], credentials: browserOnly as never, continueOnFail: true });
+      delete (ctx as { getWorkflowSettings?: unknown }).getWorkflowSettings;
+      await run(engine, {}, ctx as Harness);
+      expect(engine.adoptions[0].policy).toMatchObject({ allowPrivateNetwork: true, privateHosts: [] });
+    }
     // A workflow the MCP cannot see (the import form): the file a person uploads decides, as before.
     for (const settings of [undefined, { availableInMCP: false }]) {
       expect(await policyOf({ credentials: browserOnly, params: params({}, { allowPrivateNetwork: true }), ...(settings ? { workflowSettings: settings } : {}) }))
