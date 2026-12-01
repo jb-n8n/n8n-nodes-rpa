@@ -48,9 +48,8 @@ export function cdpSocketUrl(configured: string, reported: string): string {
  * cdpSocketUrl. Errors carry the status as Playwright's did (" 401" reads as a refused token), or Node's own TLS error.
  */
 export async function cdpEndpoint(wsUrl: string, headers: Record<string, string> | undefined, timeoutMs: number): Promise<string> {
-  const u = new URL(wsUrl);
-  if (u.protocol === 'ws:' || u.protocol === 'wss:') return wsUrl;
-  const discovery = new URL(u.href);
+  const discovery = new URL(wsUrl);
+  if (discovery.protocol === 'ws:' || discovery.protocol === 'wss:') return wsUrl;
   if (!discovery.pathname.endsWith('/')) discovery.pathname += '/';
   discovery.pathname += 'json/version/';
   const body = await new Promise<string>((resolve, reject) => {
