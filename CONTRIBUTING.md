@@ -74,9 +74,11 @@ its own tag on a commit on `main`, and one `CHANGELOG.md` section, `## <version>
 the workflows cut out the section whose heading starts `## <version>` and do not read the date.
 
 - **The node**, `.github/workflows/publish.yml`, from a `v<version>` tag, where `<version>` is the one in
-  `packages/n8n-nodes-rpa/package.json`. The workflow tests in a job without publish rights, packs the tarball with
-  `packages/n8n-nodes-rpa/scripts/pack.mjs` (devDependencies and scripts stripped, the manifest checked) and cuts the
-  notes; a second job with no checkout publishes that tarball to npm with provenance; once it has, a third job with no
+  `packages/n8n-nodes-rpa/package.json`. The workflow tests in a job without publish rights. Beside it, a job that
+  only installs and builds the package packs the tarball with `packages/n8n-nodes-rpa/scripts/pack.mjs`
+  (devDependencies and scripts stripped, the manifest checked) and cuts the notes; the test job packs too, and the two
+  tarballs must have the same SHA-256. A job with no checkout publishes the pack job's tarball to npm with provenance,
+  under the dist-tag `latest` (`next` for a prerelease such as `v0.3.0-rc.1`); once it has, a last job with no
   checkout attests the same tarball and creates the GitHub Release `v<version>` with the tarball, its SHA-256 and the
   notes.
 - **The `rpa-browser` image**, `.github/workflows/browser-image.yml`, from a `browser-v<version>` tag. Its Playwright
