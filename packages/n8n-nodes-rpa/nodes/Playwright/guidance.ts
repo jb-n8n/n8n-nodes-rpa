@@ -213,7 +213,6 @@ export const CAUSES: readonly Cause[] = [
   { code: 'drift_detected', when: 'a repair of these steps already failed, so AI Repair did not run', is: says(REPAIR_HELD_WORDS), guidance: fixed(REPAIR_HELD_GUIDANCE), decidedBy: 'agent', docs: 'a-failed-repair-does-not-try-again' },
   // Fixes Import Steps gives of its own: chosen where it fails, not by the message.
   { code: 'policy_violation', when: 'Import Steps checked the steps against the rules and did not run them', guidance: fixed(CHECKED_NOT_RUN), decidedBy: 'agent' },
-  { code: 'locked_out', when: 'Import Steps: the account used its Sign-Ins Per Hour', guidance: fixed(SIGN_IN_BUDGET_FIX), decidedBy: 'person' },
 ];
 
 /** The cause the message names, if any (the first that fits, as guidanceFor chooses). */

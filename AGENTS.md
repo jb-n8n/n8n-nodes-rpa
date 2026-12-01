@@ -399,7 +399,9 @@ for another site; then `fix` says what the person does and `decidedBy` is `perso
 person for the import form ([Handing over](#handing-over-to-the-person)).
 
 Errors: `APPROVAL_OPEN` (person: a version of this bot waits for the approver), `NO_NAME` and `NO_DOCUMENT` (agent),
-`NOT_IMPORTED` (agent: the import gave no step list; the message says why), `SETTING` (person), and the import's own
+`NOT_IMPORTED` (agent: the import gave no step list; the message says why), `SETTING` (person), `SIGN_IN_BUDGET`
+(person: the account's sign-ins of the hour are spent, or an import needs more than **Import for approval → Options →
+Sign-Ins Per Hour** allows; wait, or ask whether to raise the limit), and the import's own
 error code in capitals (for example `POLICY_VIOLATION`), with the fix and `decidedBy` the import gave.
 
 ### `status`

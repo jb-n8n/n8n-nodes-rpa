@@ -11,6 +11,7 @@ import { resetGuardsForTests } from '../nodes/Playwright/guard.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { memoryGuardStore, type GuardStore } from '../nodes/Playwright/guard-store.js';
 import { siteLoginKey } from '../nodes/Playwright/guard.js';
+import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
 import { guardStoreOnClient, type GuardClient } from '../nodes/Playwright/redis-store.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
@@ -309,6 +310,11 @@ describe('Import Steps with Try Only', () => {
     const out = await executeImportSteps(second, engine);
     expect(adoptions).toHaveLength(1);
     expect(JSON.stringify(out[0][0].json)).toMatch(/signed in 2 times in the last hour and may sign in 3 times an hour/);
+    // Its own code, not locked_out: the agent entry answers SIGN_IN_BUDGET, decided by the person.
+    const details = out[0][0].json.details as IDataObject;
+    expect(details).toMatchObject({ code: 'sign_in_budget', guidance: SIGN_IN_BUDGET_FIX, decidedBy: 'person' });
+    expect((details.drafts as IDataObject[])[0]).toMatchObject({ code: 'sign_in_budget' });
+    expect(String(out[0][0].json.error)).not.toMatch(/locked_out/);
     expect(real.tryableUpTo).toBeTypeOf('function');
   });
 });

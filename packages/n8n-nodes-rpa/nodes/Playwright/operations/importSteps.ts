@@ -201,12 +201,19 @@ async function readSource(ctx: NodeContext, i: number, p: ImportParams): Promise
   return data;
 }
 
+/**
+ * The code of a draft that was not replayed because its account used its Options → Sign-Ins Per Hour: not an engine code
+ * (no login failed, no breaker is open), so the agent entry answers SIGN_IN_BUDGET, never LOCKED_OUT.
+ */
+export const SIGN_IN_BUDGET_CODE = 'sign_in_budget';
+type DraftCode = ErrorCode | typeof SIGN_IN_BUDGET_CODE;
+
 /** What became of one draft. `code` is the engine's error code when the engine refused or failed it. */
 type DraftOutcome =
   | { draft: Draft; kind: 'adopted'; proposal: Proposal; /** The chat model repaired the draft (the agent lane). */ byModel: boolean }
   | { draft: Draft; kind: 'forApproval'; review: IDataObject }
   | { draft: Draft; kind: 'notAdoptable'; code?: ErrorCode; reason: string }
-  | { draft: Draft; kind: 'failed'; code?: ErrorCode; reason: string; captures?: Captures; guidance?: string };
+  | { draft: Draft; kind: 'failed'; code?: DraftCode; reason: string; captures?: Captures; guidance?: string };
 
 /** A failed draft's failure screenshot and trace (Debug Trace not Never); the node scrubs the trace again before it is attached. */
 interface Captures { screenshot?: Buffer; trace?: Buffer }
@@ -472,9 +479,11 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     const what = `${first.code ? `${first.code}: ` : ''}${withReplayVariableHint(shownMessage(mask(first.reason)))}`;
     const message = outcomes.length === 1 ? what : NONE_ADOPTED(outcomes.length, `${first.draft.name}: ${what}`);
     // No description when the message itself says what to do (guidanceFor gives '').
-    const guidance = first.code ? first.guidance ?? guidanceFor(first.code, first.reason) : '';
-    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides.
-    const decided = first.code ? { guidance, decidedBy: decisionFor(first.code, first.reason, guidance).decidedBy } : {};
+    const code = first.code === SIGN_IN_BUDGET_CODE ? undefined : first.code;
+    const guidance = code ? first.guidance ?? guidanceFor(code, first.reason) : first.code ? SIGN_IN_BUDGET_FIX : '';
+    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides; the
+    // person for a spent budget (they wait, or raise the setting).
+    const decided = code ? { guidance, decidedBy: decisionFor(code, first.reason, guidance).decidedBy } : first.code ? { guidance, decidedBy: 'person' } : {};
     const description = first.code ? (guidance ? `${first.code}: ${guidance}` : undefined) : 'No step list was replayed. The reasons are in details.drafts.';
     const error = new NodeOperationError(node, message, { itemIndex: i, ...(description ? { description } : {}) });
     error.message = message;
@@ -823,7 +832,7 @@ async function adoptAll(
       continue;
     }
     if ('budget' in ran.result) {
-      outcomes.push({ draft, kind: 'failed', code: 'locked_out', reason: ran.result.budget, guidance: SIGN_IN_BUDGET_FIX });
+      outcomes.push({ draft, kind: 'failed', code: SIGN_IN_BUDGET_CODE, reason: ran.result.budget, guidance: SIGN_IN_BUDGET_FIX });
       continue;
     }
     const r = ran.result;
