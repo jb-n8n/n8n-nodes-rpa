@@ -159,7 +159,7 @@
           "conditions": [
             {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b8",
-              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && r.json.hash !== $('Repaired steps received').item.json.hash && !['rejected', 'expired'].includes(r.json.status)) }}",
+              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && r.json.hash !== $('Repaired steps received').item.json.hash && (['active', 'superseded'].includes(r.json.status) || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json))) }}",
               "rightValue": "",
               "operator": { "type": "boolean", "operation": "true", "singleValue": true }
             }
@@ -174,7 +174,7 @@
       "typeVersion": 2.2,
       "position": [1220, -460],
       "executeOnce": true,
-      "notes": "Other steps already hold this name and version (active, superseded or waiting): no two rows share a name and version, so these are not sent. The same steps sent again reuse their row, and a rejected or expired version may be proposed again."
+      "notes": "Other steps already hold this name and version (active, superseded, or pending and not past its expiresAt): no two rows share a name and version, so these are not sent. The same steps sent again reuse their row, and a rejected, expired or lapsed pending version may be proposed again."
     },
     {
       "parameters": {

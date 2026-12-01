@@ -238,8 +238,9 @@ self-approval, by accident or on purpose, harder and visible:
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
   beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
   a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the
-  pending row a moment later. Each goes to the approver as its own version, and RPA: 3 Approve steps refuses a version
-  another row of the name already holds.
+  pending row a moment later. Both then take the same version. RPA: 3 Approve steps usually refuses the second one
+  (**Version taken**), though the agent was already told it was sent. When the two truly overlap, both reach the
+  approver as the same version, and the later approval supersedes the earlier one.
 - **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
   never to bind RPA Step Signing to a Sign Steps node, and never to read the approver's mail.
 

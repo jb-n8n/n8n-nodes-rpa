@@ -829,12 +829,17 @@ describe('the comparison runs in n8n as it runs here', () => {
 
 describe('3-approve-steps.json refuses a version another row of the name already holds', () => {
   const t3 = load('3-approve-steps.json');
-  const taken = (item: { hash: string; version: number }, rows: { hash: string; status: string }[]) => evaluate(
+  const NOW = Date.parse('2026-11-30T12:00:00.000Z');
+  const taken = (item: { hash: string; version: number }, rows: { hash: string; status: string; expiresAt?: string }[]) => evaluate(
     String((byName(t3, 'Version taken?').parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue),
-    { $: (name: string) => (name === 'Rows of this version' ? { all: () => rows.map((json) => ({ json })) } : { item: { json: item } }) },
+    {
+      $: (name: string) => (name === 'Rows of this version' ? { all: () => rows.map((json) => ({ json })) } : { item: { json: item } }),
+      $now: { toMillis: () => NOW },
+    },
   );
   it('other steps active, superseded or waiting at this version: refused with a stop, before Mark pending', () => {
     for (const status of ['active', 'superseded', 'pending']) expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status }]), status).toBe(true);
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-12-02T00:00:00.000Z' }])).toBe(true);
     expect(byName(t3, 'Version taken').type).toBe('n8n-nodes-base.stopAndError');
     expect(String(byName(t3, 'Version taken').parameters.errorMessage)).toContain('already has other steps in playwright_steps');
     expect(byName(t3, 'Version taken?').executeOnce).toBe(true);
@@ -846,5 +851,7 @@ describe('3-approve-steps.json refuses a version another row of the name already
     expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'pending' }])).toBe(false);
     expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'rejected' }, { hash: 'c', status: 'expired' }])).toBe(false);
     expect(taken({ hash: 'b', version: 3 }, [{} as { hash: string; status: string }])).toBe(false);
+    // A pending row past its expiresAt no longer waits (as Approval facts and the data feed read it): not taken.
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-11-29T00:00:00.000Z' }])).toBe(false);
   });
 });
