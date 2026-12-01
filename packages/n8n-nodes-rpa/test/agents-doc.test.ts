@@ -1,6 +1,6 @@
 // AGENTS.md and the builder skill are what a coding agent reads before it builds a bot: these tests keep every command
 // and flag they name real, their rules in place, their example output what the command prints, and `guide` printing
-// them. Commands that are not built yet may be named only in a paragraph that says they are coming.
+// them, every action of the agent entry documented with what it takes and returns, and nothing said to be coming.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,8 +16,6 @@ const AGENTS = read('AGENTS.md');
 const SKILL = read('skills/rpa-bot-builder/SKILL.md');
 const DOCS = { 'AGENTS.md': AGENTS, 'the skill': SKILL } as const;
 
-/** Commands the plan adds later: named only where the paragraph says they are coming (none left). */
-const COMING: string[] = [];
 const ROUTED: string[] = COMMANDS.map((c) => c.name);
 const usageOf = (name: string) => COMMANDS.find((c) => c.name === name)?.help ?? '';
 const ALL_USAGE = [CLI_USAGE, ...COMMANDS.map((c) => c.help)].join('\n');
@@ -31,7 +29,7 @@ function invocations(paragraph: string): { name: string | undefined; words: stri
   for (const m of code.matchAll(/n8n-nodes-rpa(?:@\S+)?((?: +(?:[a-z][a-z-]*|--[a-z][a-z-]*|<[^>]+>|"[^"]*"|\S+\.json))+)/g)) {
     const tokens = m[1].trim().split(/ +/);
     const words = tokens.filter((t) => /^[a-z][a-z-]*$/.test(t));
-    const known = [...ROUTED, ...COMING].sort((a, b) => b.length - a.length);
+    const known = [...ROUTED].sort((a, b) => b.length - a.length);
     const name = known.find((k) => words.slice(0, k.split(' ').length).join(' ') === k);
     found.push({ name, words: words.join(' '), flags: tokens.filter((t) => t.startsWith('--')) });
   }
@@ -65,7 +63,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ');
 const codeBlocks = (text: string, lang: string) => [...text.matchAll(new RegExp(`^\`\`\`${lang}\\n([\\s\\S]*?)^\`\`\``, 'gm'))].map((m) => m[1]);
 
 describe('AGENTS.md and the skill name only what exists', () => {
-  it('every n8n-nodes-rpa command they name is routed, or said to be coming, and its flags are in its usage', () => {
+  it('every n8n-nodes-rpa command they name is routed, and its flags are in its usage', () => {
     for (const [doc, text] of Object.entries(DOCS)) {
       let seen = 0;
       for (const p of paragraphs(text)) {
@@ -74,10 +72,6 @@ describe('AGENTS.md and the skill name only what exists', () => {
           if (!inv.words) continue;
           seen++;
           expect(inv.name, `${doc}: n8n-nodes-rpa ${inv.words}`).toBeDefined();
-          if (COMING.includes(inv.name!)) {
-            expect(p, `${doc}: n8n-nodes-rpa ${inv.name} is not built yet, so its paragraph says it is coming`).toMatch(/\bcoming\b/i);
-            continue;
-          }
           for (const flag of inv.flags) expect(usageOf(inv.name!), `${doc}: n8n-nodes-rpa ${inv.name} ${flag}`).toMatch(new RegExp(`${flag}\\b`));
         }
       }
@@ -88,7 +82,6 @@ describe('AGENTS.md and the skill name only what exists', () => {
   it('every --flag they name is in a usage text', () => {
     for (const [doc, text] of Object.entries(DOCS)) {
       for (const p of paragraphs(text)) {
-        if (/\bcoming\b/i.test(p)) continue;
         for (const m of p.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) expect(ALL_USAGE, `${doc}: ${m[0]}`).toMatch(new RegExp(`${m[0]}\\b`));
       }
     }
@@ -119,20 +112,25 @@ describe('AGENTS.md and the skill name only what exists', () => {
 });
 
 describe('AGENTS.md: its sections and rules', () => {
-  it('has its sections in order, the ones not built yet marked coming', () => {
+  it('has its sections in order, and no section says it is coming', () => {
     const headings = AGENTS.match(/^## .+$/gm)!.map((h) => h.slice(3));
     expect(headings).toEqual([
       'What this package does',
       'The rules',
       'What the person sets up',
       'Writing steps',
+      'The n8n-nodes-rpa command',
       'Checking steps: steps check',
       'Working through the n8n MCP',
-      'Trying steps on the site (coming)',
-      'Sending steps for approval (coming)',
+      'The agent entry: RPA: 7 Agent entry',
+      'From steps to a running bot',
+      'Handing over to the person',
       'Reading a failure',
+      'Repairs',
+      'Desktop bots',
       'Workflow patterns',
     ]);
+    for (const [doc, text] of Object.entries(DOCS)) expect(text, doc).not.toMatch(/\bcoming\b/i);
   });
 
   it('says that approval is the one human step, and holds the rules', () => {
@@ -143,12 +141,150 @@ describe('AGENTS.md: its sections and rules', () => {
     }
   });
 
+  it('reaches n8n only through the n8n MCP, and leaves what else the agent may use to the person', () => {
+    for (const [doc, text] of Object.entries(DOCS)) {
+      expect(oneLine(text), doc).toMatch(/reach n8n only through the n8n MCP/i);
+      expect(oneLine(text), doc).toMatch(/the person decides what else/i);
+    }
+  });
+
   it('orders the person\'s checklist by IT lead time', () => {
     const list = section(AGENTS, 'What the person sets up');
     const order = [/MCP server, connected as the owner/, /browser service/i, /RPA Site Login for each site/, /approval by email/i, /One-Time Code Workflow/, /The approver/];
     const at = order.map((re) => list.search(re));
     for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('uses the command at the version of the node, which has it from 0.2.0', () => {
+    const command = oneLine(section(AGENTS, 'The n8n-nodes-rpa command'));
+    expect(command).toMatch(/npx n8n-nodes-rpa@<version> <command>/);
+    expect(command).toMatch(/never run a bare `npx n8n-nodes-rpa`/i);
+    expect(command).toMatch(/the n8n-nodes-rpa command exists from version 0\.2\.0/i);
+    expect(AGENTS).not.toMatch(/commands other than `?setup`? exist/i);
+  });
+
+  it('gives the MCP calls in order', () => {
+    const mcp = oneLine(section(AGENTS, 'Working through the n8n MCP'));
+    const order = [
+      /`execute_workflow` on RPA: 7 Agent entry/,
+      /`get_workflow_execution` narrowed to its `Result` node/,
+      /`list_credentials`/,
+      /bind each by its id/i,
+      /`create_workflow_from_code` in the project the setup command worked in/,
+      /`validate_workflow`/,
+      /`publish_workflow`/,
+    ];
+    const at = order.map((re) => mcp.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(mcp).toMatch(/never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables/i);
+    expect(mcp).toMatch(/`try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose/);
+  });
+});
+
+/** The entry as the package ships it: its actions are the outputs of its Action node. */
+const ENTRY = JSON.parse(read('packages/n8n-nodes-rpa/templates/7-agent-entry.json')) as { nodes: { name: string; type: string; parameters: Record<string, unknown> }[] };
+const node = (name: string) => ENTRY.nodes.find((n) => n.name === name)!;
+const ACTIONS = (node('Action').parameters.rules as { values: { outputKey: string }[] }).values.map((v) => v.outputKey);
+/** What each action returns in its envelope's data (try: the engine's TryResult; the rest: the entry's result nodes). */
+const OUTPUT: Record<string, string[]> = {
+  try: ['ran', 'upTo', 'total', 'trace', 'notTried', 'foundRequests', 'files', 'mismatch', 'siteLoginNeeds', 'stopped'],
+  approve: ['sent', 'version', 'approver', 'needsForm', 'reason', 'message'],
+  status: ['state', 'version', 'signatureFits', 'waitingVersion'],
+  list: ['name', 'version', 'state'],
+  steps: ['steps'],
+  doctor: ['item', 'ok', 'fix', 'decidedBy'],
+};
+/** Every error code the entry answers with: its result nodes', and Try steps' refusals (Import Steps' Try Only). */
+const ENTRY_CODES = [
+  ...new Set([
+    ...ENTRY.nodes.flatMap((n) => [...JSON.stringify(n.parameters).matchAll(/code: '([A-Z_]+)'/g)].map((m) => m[1])),
+    ...[...read('packages/n8n-nodes-rpa/nodes/Playwright/operations/importSteps.ts').matchAll(/refused\('([A-Z_]+)'/g)].map((m) => m[1]),
+    'SIGN_IN_BUDGET',
+  ]),
+];
+/** The text under a `### ` heading inside a section, up to the next one. */
+function subsection(text: string, heading: string): string {
+  const start = text.indexOf(`\n### ${heading}\n`);
+  expect(start, heading).toBeGreaterThan(-1);
+  const rest = text.slice(start + heading.length + 6);
+  const end = rest.search(/\n##+ /);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe('AGENTS.md: the agent entry', () => {
+  const entry = () => section(AGENTS, 'The agent entry: RPA: 7 Agent entry');
+
+  it('says how to start it through the MCP and read its one result', () => {
+    const call = oneLine(subsection(entry(), 'Calling it'));
+    expect(ENTRY.nodes.some((n) => n.name === 'Agent request' && n.type === 'n8n-nodes-base.webhook')).toBe(true);
+    expect(call).toMatch(/"triggerNodeName": "Agent request"/);
+    expect(call).toMatch(/"executionMode": "production"/);
+    expect(call).toMatch(/"webhookData": \{ "method": "POST", "body": \{/);
+    expect(call).toMatch(/"includeData": true, "nodeNames": \["Result"\]/);
+    expect(call).toMatch(/\{ envelope \}/);
+  });
+
+  it('documents every action, with what it takes and what it returns', () => {
+    expect(ACTIONS).toEqual(['try', 'approve', 'status', 'list', 'steps', 'doctor']);
+    for (const action of ACTIONS) {
+      const text = subsection(entry(), `\`${action}\``);
+      expect(text, action).toMatch(new RegExp(`"action": "${action}"`));
+      expect(oneLine(text), action).toMatch(/\bTakes\b/);
+      expect(oneLine(text), action).toMatch(/\bReturns\b/);
+      // Each field is named in code: `ran`, or inside a shape such as `[{ name, version, state }]`.
+      const code = [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).join(' ');
+      for (const key of OUTPUT[action]) expect(code, `${action}: ${key}`).toMatch(new RegExp(`\\b${key}\\b`));
+    }
+  });
+
+  it('names every error code the entry answers with', () => {
+    expect(ENTRY_CODES.length).toBeGreaterThan(10);
+    for (const code of ENTRY_CODES) expect(entry(), code).toContain(`\`${code}\``);
+  });
+
+  it('try: follows the person\'s Allow Private Network, and asks the person when a private site is refused', () => {
+    const t = oneLine(subsection(entry(), '`try`'));
+    expect(t).toMatch(/follows \*\*Options → Allow Private Network\*\* on its \*\*Try steps\*\* node as the person set it/);
+    expect(t).toMatch(/resolves to a private network address.*ask the person/i);
+    expect(t).toMatch(/10 times an hour/);
+    expect(t).toMatch(/site-login sheet --from/);
+  });
+
+  it('approve: never returns the approval link, one open approval a bot', () => {
+    const a = oneLine(subsection(entry(), '`approve`'));
+    expect(a).toMatch(/never returns the approval link/i);
+    expect(a).toMatch(/one approval of a bot at a time/i);
+  });
+});
+
+describe('AGENTS.md: the recipe after the entry', () => {
+  it('hands over to the person: the approval, the import form when asked, the Site Login, never the link', () => {
+    const h = oneLine(section(AGENTS, 'Handing over to the person'));
+    for (const re of [/needsForm/, /site-login sheet/, /never ask for the approval link/i, /status/, /Forms It May Submit/]) expect(h, String(re)).toMatch(re);
+  });
+
+  it('runs the whole path in order: check, try, approve, status, wire', () => {
+    const r = oneLine(section(AGENTS, 'From steps to a running bot'));
+    const order = [/steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /`publish_workflow`/];
+    const at = order.map((re) => r.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('repairs go through a new version a person approves', () => {
+    const r = oneLine(section(AGENTS, 'Repairs'));
+    for (const re of [/explain/, /`steps`/, /`try`/, /`approve`/, /bot-with-repair/, /never change the active row/i]) expect(r, String(re)).toMatch(re);
+  });
+
+  it('desktop: the TOTP Secret first, desktop steps through the import form', () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    const totp = d.search(/\*\*TOTP Secret\*\*/);
+    expect(totp).toBeGreaterThan(-1);
+    expect(totp).toBeLessThan(d.search(/`source` `app`/));
+    expect(d).toMatch(/`try` and `approve` take browser steps only/);
+    expect(d).toMatch(/workflow new --pattern desktop-bot/);
   });
 });
 
@@ -171,6 +307,14 @@ describe('the skill', () => {
       expect(oneLine(SKILL), String(rule)).toMatch(rule);
     }
     expect(SKILL).toMatch(/n8n-nodes-rpa@<version> guide/);
+  });
+
+  it('gives the whole path: the entry, check, try, approve, status, wire, explain, repair', () => {
+    const work = oneLine(SKILL.slice(SKILL.indexOf('## The work')));
+    const order = [/RPA: 7 Agent entry/, /steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /explain/, /repair/i];
+    const at = order.map((re) => work.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 });
 
