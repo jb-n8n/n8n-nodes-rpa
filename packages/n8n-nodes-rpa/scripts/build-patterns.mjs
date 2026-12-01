@@ -6,12 +6,55 @@
 // parsed, node IDs made from the names, laid out. The SDK is a devDependency only: the command prints both files as
 // they are, so it never runs the SDK. test/patterns.test.ts checks every workflow.json is what this script writes, and
 // validates the code as the MCP does. On a clean checkout it changes nothing.
+//
+// The blocks every pattern shares are written once, in template-src/patterns/shared.js, and copied into each pattern
+// before its JSON is built: from a `// [shared: <block>]` line to its `// [end shared: <block>]` line, the pattern
+// holds the block of shared.js. test/patterns-shared.test.ts checks every pattern holds the blocks as this script
+// writes them.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseWorkflowCodeToBuilder } from '@n8n/workflow-sdk';
 
-export const PATTERNS = join(dirname(fileURLToPath(import.meta.url)), '..', 'template-src', 'patterns');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const PATTERNS = join(ROOT, 'template-src', 'patterns');
+export const SHARED = join(PATTERNS, 'shared.js');
+
+/** Each `// [shared: <block>]` … `// [end shared: <block>]` of a file's text: its name, and where it starts and ends. */
+function blocksIn(text, file) {
+  const found = [];
+  let open;
+  for (const m of text.matchAll(/^\/\/ \[(end )?shared: ([^\]\n]+)\]$/gm)) {
+    const [line, end, name] = m;
+    if (!end) {
+      if (open) throw new Error(`${file}: [shared: ${name}] starts inside [shared: ${open.name}]`);
+      open = { name, start: m.index };
+    } else {
+      if (open?.name !== name) throw new Error(`${file}: [end shared: ${name}] ends no [shared: ${name}]`);
+      if (found.some((b) => b.name === name)) throw new Error(`${file}: [shared: ${name}] is there twice`);
+      found.push({ name, start: open.start, end: m.index + line.length });
+      open = undefined;
+    }
+  }
+  if (open) throw new Error(`${file}: [shared: ${open.name}] has no [end shared: ${open.name}]`);
+  return found;
+}
+
+/** The blocks of shared.js by name, markers included. */
+export function readShared(text = readFileSync(SHARED, 'utf8')) {
+  return new Map(blocksIn(text, 'template-src/patterns/shared.js').map((b) => [b.name, text.slice(b.start, b.end)]));
+}
+
+/** A pattern's code with each of its shared blocks as `blocks` has it. */
+export function withShared(code, blocks, file = 'a pattern') {
+  let out = code;
+  for (const b of blocksIn(code, file).reverse()) {
+    const block = blocks.get(b.name);
+    if (block === undefined) throw new Error(`${file}: shared.js has no block [shared: ${b.name}]`);
+    out = out.slice(0, b.start) + block + out.slice(b.end);
+  }
+  return out;
+}
 
 /** The import lines removed, as the MCP does (n8n's stripImportStatements): the SDK's functions are globals there. */
 export const stripImports = (code) => code.replace(/^\s*import\s+(?:[\s\S]*?from\s+)?['"][^'"]+['"];?\s*$/gm, '').trim();
@@ -29,9 +72,12 @@ export function buildPattern(code) {
   return json;
 }
 
+/** The patterns' folder names. */
+export const patternNames = () => readdirSync(PATTERNS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+
 /** Every pattern: its folder name, its code, the JSON in its folder now, and the JSON its code builds. */
 export function readPatterns() {
-  return readdirSync(PATTERNS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().map((name) => {
+  return patternNames().map((name) => {
     const code = readFileSync(join(PATTERNS, name, 'workflow.js'), 'utf8');
     const file = join(PATTERNS, name, 'workflow.json');
     let before = '';
@@ -45,6 +91,16 @@ export function readPatterns() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const blocks = readShared();
+  for (const name of patternNames()) {
+    const file = join(PATTERNS, name, 'workflow.js');
+    const code = readFileSync(file, 'utf8');
+    const shared = withShared(code, blocks, `template-src/patterns/${name}/workflow.js`);
+    if (shared !== code) {
+      writeFileSync(file, shared);
+      console.log(`template-src/patterns/${name}/workflow.js: shared blocks written`);
+    }
+  }
   for (const { name, file, before, after } of readPatterns()) {
     if (after === before) console.log(`template-src/patterns/${name}/workflow.json: unchanged`);
     else {

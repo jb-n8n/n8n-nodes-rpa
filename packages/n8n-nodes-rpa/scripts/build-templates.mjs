@@ -183,7 +183,8 @@ export function readSource(file, pieces = readSnippets(), shapes = readShapes())
 /** Every source file, with the template it belongs to (template-src/<name>/ for templates/<name>.json). */
 export function readSources() {
   const { pieces, shapes } = readSnippetFile(join(SOURCES, 'snippets.js'));
-  return readdirSync(SOURCES, { withFileTypes: true }).filter((d) => d.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((d) =>
+  // template-src/patterns/ is not a template's: scripts/build-patterns.mjs builds it.
+  return readdirSync(SOURCES, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== 'patterns').sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((d) =>
     readdirSync(join(SOURCES, d.name)).filter((f) => f.endsWith('.js')).sort().map((f) => ({ template: `${d.name}.json`, ...readSource(join(SOURCES, d.name, f), pieces, shapes) })));
 }
 
