@@ -143,7 +143,7 @@ function parseV6(input: string): number[] | null {
   return [...head, ...new Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...tail].map((g) => parseInt(g, 16));
 }
 
-function privateV4([a, b, c]: number[]): boolean {
+function privateV4([a, b, c, d]: number[]): boolean {
   return a === 0                                         // 0.0.0.0/8 unspecified
     || a === 10                                          // 10/8
     || a === 127                                         // 127/8 loopback
@@ -157,6 +157,7 @@ function privateV4([a, b, c]: number[]): boolean {
     || (a === 198 && (b === 18 || b === 19))             // 198.18/15 benchmarking
     || (a === 198 && b === 51 && c === 100)              // 198.51.100/24 TEST-NET-2
     || (a === 203 && b === 0 && c === 113)               // 203.0.113/24 TEST-NET-3
+    || (a === 168 && b === 63 && c === 129 && d === 16)  // 168.63.129.16/32 Azure WireServer (host platform endpoint)
     || (a >= 224 && a <= 239)                            // 224/4 multicast
     || a >= 240;                                         // 240/4 reserved, includes broadcast 255.255.255.255
 }
@@ -188,6 +189,7 @@ function privateV6(g: number[]): boolean {
  * True for loopback, RFC 1918, ULA, link-local, site-local, CGNAT, unspecified, multicast, reserved 240/4 (broadcast
  * included), benchmarking 198.18/15, IETF protocol assignments 192.0.0/24, the documentation ranges (192.0.2/24,
  * 198.51.100/24, 203.0.113/24, 2001:db8::/32, 3fff::/20), IPv6 benchmarking 2001:2::/48, the 6to4 relay 192.88.99/24,
+ * Azure's WireServer 168.63.129.16 (public by its range, but served by the host of every Azure VM, like 169.254.169.254),
  * Teredo 2001::/32, local-use NAT64
  * 64:ff9b:1::/48, discard-only 100::/64, and the IPv4-mapped, IPv4-translated, IPv4-compatible, NAT64 64:ff9b::/96 and
  * 6to4 2002::/16 forms of the private IPv4 ranges. Anything that is not an IP address counts as

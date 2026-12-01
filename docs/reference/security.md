@@ -24,9 +24,9 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 | Import Steps | As Run Steps. | Nothing. Imported steps that submit a form or download through a form post are refused before the browser opens, and every write is blocked. A write from the steps' own sites is recorded (step, method, host, path) for the review page; one in the background lets the run go on. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
 
 **What every browser run does.**
-- It blocks a site on your own network (loopback, private, link-local, shared address space) as a literal address, as
-  a name that resolves to one, and on every redirect hop, unless **Allow Private Network** is on. The checks run in
-  n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+- It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
+  168.63.129.16) as a literal address, as a name that resolves to one, and on every redirect hop, unless **Allow
+  Private Network** is on. The checks run in n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
 - Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every request goes
   through the checks above.
