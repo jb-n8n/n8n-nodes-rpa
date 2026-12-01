@@ -190,7 +190,7 @@ const ACTIONS = (node('Action').parameters.rules as { values: { outputKey: strin
 /** What each action returns in its envelope's data (try: the engine's TryResult; the rest: the entry's result nodes). */
 const OUTPUT: Record<string, string[]> = {
   try: ['ran', 'upTo', 'total', 'trace', 'notTried', 'foundRequests', 'files', 'mismatch', 'siteLoginNeeds', 'stopped'],
-  approve: ['sent', 'version', 'approver', 'needsForm', 'reason', 'message'],
+  approve: ['sent', 'version', 'approver', 'needsForm', 'reason', 'fix', 'decidedBy', 'message'],
   status: ['state', 'version', 'signatureFits', 'waitingVersion'],
   list: ['name', 'version', 'state'],
   steps: ['steps'],
@@ -224,6 +224,11 @@ describe('AGENTS.md: the agent entry', () => {
     expect(call).toMatch(/"webhookData": \{ "method": "POST", "body": \{/);
     expect(call).toMatch(/"includeData": true, "nodeNames": \["Result"\]/);
     expect(call).toMatch(/\{ envelope \}/);
+    // n8n 2.45, seen live (J20): a publish takes a moment to reach production runs, and the MCP limits requests.
+    expect(call).toMatch(/After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s/);
+    expect(call).toMatch(/100 requests from one address in 5 minutes/);
+    expect(call).toMatch(/`get_workflow_execution` every 5 s or more/);
+    expect(call).toMatch(/429/);
   });
 
   it('documents every action, with what it takes and what it returns', () => {
@@ -260,6 +265,9 @@ describe('AGENTS.md: the agent entry', () => {
       // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
       /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
       /must have `data.nodes` nodes, named as in `data.nodeNames`/,
+      // A second site's approvals (J20): RPA: 3 Approve steps signs for one Site Login; the copy's approve says so.
+      /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
+      /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
     ]) {
       expect(c, String(re)).toMatch(re);
     }
@@ -273,6 +281,7 @@ describe('AGENTS.md: the agent entry', () => {
     const a = oneLine(subsection(entry(), '`approve`'));
     expect(a).toMatch(/never returns the approval link/i);
     expect(a).toMatch(/one approval of a bot at a time/i);
+    expect(a).toMatch(/imported with another RPA Site Login than the one RPA: 3 Approve steps signs for/);
   });
 });
 

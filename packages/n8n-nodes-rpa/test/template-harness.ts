@@ -14,7 +14,7 @@ import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.j
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine } from './fake-engine.js';
-import { nodeContext, siteLoginData } from './feed-fixtures.js';
+import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
 import { nodeTypes } from './n8n-harness.js';
 import { expect } from 'vitest';
@@ -244,6 +244,8 @@ export async function signAfterReview(ran: Record<string, INodeExecutionData[][]
   const params = (i: number) => Object.fromEntries(Object.entries(sign).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $, $itemIndex: i }) : v]));
   const ctx = harness({
     params, rawParameters: sign, items: lists.map((json) => ({ json })), credentials: { playwrightScriptSigningApi: { secretKey: key }, ...(withSiteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) }, continueOnFail: true,
+    // The same Site Login as Import steps (runImport: nodeContext's), by id, as the setup command picks it on both.
+    ...(withSiteLogin ? { credentialIds: { playwrightSiteLoginApi: SITE_LOGIN_ID } } : {}),
     evaluateExpression: (expression, i) => evaluate(expression, { $, $itemIndex: i }),
   });
   const out = await executeSignSteps(ctx, importEngine(() => NOT_ADOPTABLE), () => new Date('2026-11-11T10:00:01.000Z'));

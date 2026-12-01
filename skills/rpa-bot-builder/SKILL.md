@@ -39,15 +39,17 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
   returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login bound by
   id; every other credential keeps the entry's id. Create it with create_workflow_from_code in the same project, check
   it has every node the command listed, keep it available in MCP and its Check Only on, then publish it (the guide:
-  Another site).
+  Another site). RPA: 3 Approve steps signs for one Site Login: while it is another one, the copy's `approve` answers
+  needsForm and the person approves this site's bots on its own import form, which they make once.
 - You reach n8n only through the n8n MCP, never through its API, a webhook or a shell on its machine. The person
   decides what else you may use: use what they gave you, and ask before you use more.
 
 ## The work
 
 1. Ask RPA: 7 Agent entry for `doctor` (execute_workflow on the entry in production mode, trigger Agent request, the
-   action in the webhook body; then get_workflow_execution narrowed to its Result node). Give the person what is
-   missing, in the guide's order (What the person sets up).
+   action in the webhook body; then get_workflow_execution narrowed to its Result node, every 5 s or more: the MCP
+   takes 100 requests in 5 minutes, so back off on a 429). Give the person what is missing, in the guide's order (What
+   the person sets up). After a publish, wait 15 s before a production run: n8n may still run the previous version.
 2. Write the step document against the schema in the package, dist/schema/steps.schema.json. Run
    `n8n-nodes-rpa steps check <file> --json` after every change, until it reports no error. Leave allow, runIf and
    desktop write out: the approver chooses them.

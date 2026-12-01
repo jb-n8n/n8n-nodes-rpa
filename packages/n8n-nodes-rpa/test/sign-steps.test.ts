@@ -119,6 +119,20 @@ describe('Sign Steps: approve', () => {
     expect(verifyScript(raw, KEY, { approvedBy: APPROVER, siteLoginId: 'site-b', signature })).toBe(false);
     expect(verifyScript(raw, KEY, { approvedBy: APPROVER, signature })).toBe(false);
   });
+  it('refuses steps imported with another Site Login than its own (a bot run with that one would fail script_untrusted); the same one, or none named, signs', async () => {
+    const withSite = { credentials: { ...SIGNING, playwrightSiteLoginApi: SITE_LOGIN }, credentialIds: { playwrightSiteLoginApi: 'site-a' }, credentialNames: { playwrightSiteLoginApi: 'Riverside portal' } };
+    const other = only(await sign(repairedItem(STEPS, { siteLogin: { id: 'site-b', name: 'Lakeside' } }), withSite)).json;
+    expect(other.error).toBe(
+      'Sign Steps refused: these steps were imported with the RPA Site Login "Lakeside", and this node signs for "Riverside portal": a bot that runs them with "Lakeside" would fail script_untrusted. Approve them on the import form of "Lakeside" (npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" makes one)',
+    );
+    expect(other).not.toHaveProperty('signature');
+    // This node without a Site Login: steps imported with one are refused too.
+    const none = only(await sign(repairedItem(STEPS, { siteLogin: { id: 'site-b', name: 'Lakeside' } }))).json;
+    expect(String(none.error)).toContain('this node signs for no RPA Site Login');
+    expect(only(await sign(repairedItem(STEPS, { siteLogin: { id: 'site-a', name: 'Riverside portal' } }), withSite)).json.status).toBe('active');
+    // An item without the field (Run Steps' repairs, items made before it existed) signs as before.
+    expect(only(await sign(repairedItem(STEPS), withSite)).json.status).toBe('active');
+  });
   it('signs with a Site Login whose username and password are expressions on the account items (empty on the approval item)', async () => {
     const { loginUrl } = SITE_LOGIN;
     for (const siteLogin of [{ loginUrl, username: '', password: '' }, { loginUrl }] as ICredentialDataDecryptedObject[]) {

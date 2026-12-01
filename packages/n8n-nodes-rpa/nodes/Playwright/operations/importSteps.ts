@@ -483,13 +483,18 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     return { kind: 'error', item, error };
   }
 
+  // The Site Login browser steps were imported with, by id and name: Sign Steps refuses to sign them for another one (a
+  // bot run with this one would fail script_untrusted), and the agent entry does not send them to an approval that would.
+  // Outside the digest: it says where the steps belong, it is not part of what is signed.
+  const siteLoginName = ctx.getNode().credentials?.[CREDENTIALS.siteLogin]?.name;
+  const importedWith: IDataObject = siteLoginId ? { siteLogin: { id: siteLoginId, name: typeof siteLoginName === 'string' ? siteLoginName : '' } } : {};
   const repaired: INodeExecutionData[] = [];
   for (const o of outcomes) {
     if (o.kind === 'adopted') {
       const item = await repairedStepsItem(ctx, engine, withLeftOut(o.proposal), { byModel: o.byModel });
-      repaired.push({ ...item, pairedItem: paired });
+      repaired.push({ ...item, json: { ...item.json, ...importedWith }, pairedItem: paired });
     }
-    if (o.kind === 'forApproval') repaired.push({ json: o.review, pairedItem: paired });
+    if (o.kind === 'forApproval') repaired.push({ json: { ...o.review, ...importedWith }, pairedItem: paired });
   }
   for (const o of desktopOut) if (o.review) repaired.push({ json: o.review, pairedItem: paired });
   return { kind: 'ok', data: { json: fields, pairedItem: paired, ...binaryField }, repaired };

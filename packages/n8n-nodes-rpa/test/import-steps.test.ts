@@ -25,7 +25,7 @@ import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import type { WorkflowJson } from '../nodes/Playwright/import/workflow.js';
 import { DISPATCH, Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine } from './fake-engine.js';
-import { credentialsV2, nodeContext, signStepsParams, siteLoginData } from './feed-fixtures.js';
+import { credentialsV2, nodeContext, SITE_LOGIN_ID, signStepsParams, siteLoginData } from './feed-fixtures.js';
 import { SECRETS } from './fixtures.js';
 import type { Harness } from './harness.js';
 
@@ -329,13 +329,14 @@ describe('Import Steps: execution', () => {
     expect(JSON.stringify(input.draft)).not.toContain(SECRETS.password);
 
     // Repaired Steps: exactly the item Run Steps emits for the same proposal, with what the import left out, plus its steps
-    // as the review page lists them (shown only).
+    // as the review page lists them (shown only) and the Site Login they were imported with (by id and name).
     expect(repaired).toHaveLength(1);
     const proposal = (await proved(input)) as Extract<AdoptResult, { ok: true }>;
     const leftOut = (data[0].json.report as { items: { kind: string; at: string; what: string; reason: string }[] }).items
       .filter((i) => i.kind === 'untranslated' || (i.kind === 'dropped' && !(i as { notNeeded?: true }).notNeeded)).map((i) => `${i.at}, ${i.what}: ${i.reason}`);
     expect(repaired[0].json).toEqual({
       ...repairedStepsJson(engine, { ...proposal.proposal, leftOut }, 'after'), reviewSteps: reviewSteps(proposal.proposal.steps.steps, { desktop: false, shownUrl: real.shownUrl }),
+      siteLogin: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' },
     });
     expect(repaired[0].json).toMatchObject({ name: 'sap-export', baseVersion: null, version: 1 });
     expect(repaired[0].binary?.after).toMatchObject({ mimeType: 'image/png', fileName: 'after-v1.png' });
@@ -839,6 +840,11 @@ describe('Import Steps: execution', () => {
     expect(fromDraft.adoptions[0].policy).toMatchObject({ startUrl: `${SITE.url}/acme/login`, navHosts: [SITE.host], login: [], allowedSubmits: [] });
     expect(fromDraft.adoptions[0]).not.toHaveProperty('secrets');
 
+    // Its Repaired Steps item names no Site Login: Sign Steps signs it only where it has none either.
+    const [, repaired] = await run(importEngine((input) => proved(input)), { credentials: browserOnly });
+    expect(repaired).toHaveLength(1);
+    expect(repaired[0].json).not.toHaveProperty('siteLogin');
+
     const typed = importEngine((input) => proved(input));
     await run(typed, { credentials: browserOnly, params: params({ startUrl: 'https://other.example.com/start' }) });
     expect(typed.imports[0][2]).toMatchObject({ startUrl: 'https://other.example.com/start' });
@@ -1334,6 +1340,7 @@ describe('Import Steps: a step document', () => {
       expect(item.binary).toBeUndefined();
       expect(item.json).toMatchObject({
         name: 'sap-export', baseVersion: null, version: 1, evidence: { count: 0, total: null, diff: { missing: [], extra: [] } }, evidenceLine: NOT_REPLAYED, attachmentNames: '',
+        siteLogin: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' },
       });
       expect((item.json.changes as IDataObject[]).map((c) => c.was)).toEqual([null, null, null]);
       // Approved, Sign Steps signs it.

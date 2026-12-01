@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### RPA: 7 Agent entry (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: 3 Approve steps** (approval by email) without waiting; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
+        "content": "### RPA: 7 Agent entry (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: 3 Approve steps** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
         "height": 620,
         "width": 500,
         "color": 7
@@ -73,6 +73,18 @@
               "name": "notifyApprovers",
               "value": false,
               "type": "boolean"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000048",
+              "name": "approvalSiteLoginId",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000049",
+              "name": "approvalSiteLogin",
+              "value": "",
+              "type": "string"
             }
           ]
         },
@@ -86,7 +98,7 @@
         440,
         0
       ],
-      "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: 3 Approve steps, published, with a mail account and an approver), its approver, and whether Notify approvers of the import form mails the approvers. doctor and approve read it."
+      "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: 3 Approve steps, published, with a mail account and an approver), its approver, whether Notify approvers of the import form mails the approvers, and the RPA Site Login the Sign steps of RPA: 3 Approve steps signs for (id and name; empty for none). doctor and approve read it."
     },
     {
       "parameters": {
@@ -646,6 +658,41 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000050",
+              "leftValue": "={{ String($json.siteLogin?.id ?? '') === String($('Set by setup').first().json.approvalSiteLoginId ?? '') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000051",
+      "name": "Signs for this Site Login?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        -160
+      ],
+      "notes": "RPA: 3 Approve steps signs for one RPA Site Login (Set by setup). Steps imported with another one (a copy of this workflow for another site) would fail script_untrusted once approved there: they are not sent, and the person approves them on that Site Login's import form."
+    },
+    {
+      "parameters": {
         "source": "database",
         "workflowId": {
           "__rl": true,
@@ -663,8 +710,8 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        2220,
-        -160
+        2440,
+        -200
       ],
       "disabled": true,
       "notes": "RPA: 3 Approve steps, picked by the setup command when it finds it (off until then). Fire and forget: it mails the approver and waits for them; this run finishes now. The approval link stays in the approver's mail."
@@ -680,10 +727,25 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2440,
-        -160
+        2660,
+        -200
       ],
       "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((x, f, name, e) => ((signsFor, importedWith) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + ': a bot it approved would fail script_untrusted.', fix: x.siteLogin?.id ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login \"<its name>\" once, then upload the step document there.' : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: 5 Import a bot).', decidedBy: 'person', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: RPA: 3 Approve steps signs for ' + signsFor + ', and these steps were imported with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.' } } }))(String(f.approvalSiteLoginId ?? '') !== '' ? 'the Site Login \"' + e(f.approvalSiteLogin) + '\"' : 'no RPA Site Login', x.siteLogin?.id ? '\"' + e(x.siteLogin.name) + '\"' : 'no RPA Site Login'))($json, $('Set by setup').first().json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000052",
+      "name": "Other Site Login",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2440,
+        -40
+      ]
     },
     {
       "parameters": {
@@ -889,7 +951,7 @@
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2700,
+        2920,
         0
       ],
       "executeOnce": true,
@@ -1174,7 +1236,25 @@
         ],
         [
           {
+            "node": "Signs for this Site Login?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signs for this Site Login?": {
+      "main": [
+        [
+          {
             "node": "Send for approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Other Site Login",
             "type": "main",
             "index": 0
           }
@@ -1204,6 +1284,17 @@
       ]
     },
     "Approval sent": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Other Site Login": {
       "main": [
         [
           {

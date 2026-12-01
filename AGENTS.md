@@ -111,7 +111,8 @@ hand.
    credentials on its **Sign steps** and **Check the approved version**, the approver's address) and publishes it, then
    follows the import form's **Approval by email** note (choose it in **Approve steps**, turn that node on, and set
    `approval` to `by email` in **Settings**). By email no allowed request and no optional group is signed: a bot that
-   needs them is approved on the form.
+   needs them is approved on the form. It signs for the one Site Login on its **Sign steps**, so by email it approves
+   that site's bots only; after the person changes that Site Login, they run the setup command again.
 5. **The One-Time Code Workflow and its mailbox** (sites that ask for a one-time code at sign-in). First choice: the
    account's authenticator key in the Site Login's **TOTP Secret**, so the run makes the code itself, with no workflow
    and no Windows machine. Otherwise the person imports **RPA: 6 One-time code**, sets its `source` (`email`, `app` or
@@ -311,6 +312,14 @@ fix that `decidedBy` says is yours; ask the person for the others. Any action ma
 action is not one of the six) or `SETTING` (person: a setting or credential of the entry, which the message names).
 A `try` takes from seconds to minutes: a sign-in with a one-time code by email waits for the mail.
 
+Two things n8n 2.45 does here:
+- After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s. After you
+  publish a workflow (the entry's copy, a bot), wait 15 s before you run it, and when a run still behaves like the
+  old version, wait and check again before you change anything.
+- The n8n MCP takes at most 100 requests from one address in 5 minutes, and answers 429 to the next. Call
+  `get_workflow_execution` every 5 s or more, never in a tight loop; on a 429, wait a minute or more, then poll less
+  often.
+
 ### `try`
 
 Takes `{ "action": "try", "document": {...}, "name": "<bot>", "startUrl": "<url>" }`. Only `document` is needed: a
@@ -367,9 +376,11 @@ send another.
 
 Returns as `data`: `sent` (whether it went to the approver), `version`, `approver`, and `message`, built from n8n's
 own facts: pass it to the person as it is. When it was not sent, `needsForm` is true and `reason` says why: approval
-by email is not set up, **Send for approval** is turned off, or the test run stopped at or blocked a request the
-steps send, which only the import form lets the approver allow (by email no allowed request and no optional group is signed).
-Then hand the steps to the person for the import form ([Handing over](#handing-over-to-the-person)).
+by email is not set up, **Send for approval** is turned off, the test run stopped at or blocked a request the steps
+send, which only the import form lets the approver allow (by email no allowed request and no optional group is signed),
+or the steps were imported with another RPA Site Login than the one RPA: 3 Approve steps signs for (a copy of the entry
+for another site; then `fix` says what the person does and `decidedBy` is `person`). Then hand the steps to the
+person for the import form ([Handing over](#handing-over-to-the-person)).
 
 Errors: `APPROVAL_OPEN` (person: a version of this bot waits for the approver), `NO_NAME` and `NO_DOCUMENT` (agent),
 `NOT_IMPORTED` (agent: the import gave no step list; the message says why), `SETTING` (person), and the import's own
@@ -424,10 +435,15 @@ Repaired Steps output, and `validate_workflow` does not notice.
 Keep **Check Only** on in **Check the active version**, change no other setting, and keep the copy available in MCP
 (**Available in MCP** on in its settings): the command's code does all three.
 
-Its `approve` hands the steps to the same **RPA: 3 Approve steps**, which signs for the Site Login on its
-own **Sign steps**: before you send a bot of another site there, ask the person whether that is this site's Site Login.
-If it is not, hand the steps to the person for this site's import form, which
-`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"` makes.
+Its `approve` goes to the same **RPA: 3 Approve steps**, which signs for one RPA Site Login: the one on its own
+**Sign steps**. Steps imported with another one would fail `script_untrusted` once approved there, so the copy's
+`approve` answers `needsForm`, with a `fix` and `decidedBy: "person"`, and sends nothing; and Sign Steps refuses to
+sign steps imported with another Site Login than its own, wherever they come from. So this site's bots are approved on
+an import form of this site. Before the copy's first `approve`, ask the person to set that up once: they run
+`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`, which makes an import form for this site's Site Login
+(beside the first one, signing with the same RPA Step Signing key). For each bot of this site, hand them the step
+document for that form ([Handing over](#handing-over-to-the-person)); `status`, `list` and `steps` on the copy then
+see what they approved there.
 
 ## From steps to a running bot
 

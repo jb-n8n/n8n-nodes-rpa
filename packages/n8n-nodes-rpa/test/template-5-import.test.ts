@@ -1182,7 +1182,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const untranslated = 'step 11, Wait for a JavaScript condition: steps do not run page JavaScript: add a waitFor on what the page shows when it is ready';
     expect(item.leftOut).toContain(untranslated);
     const t3 = load('3-approve-steps.json');
-    const review = render(String(byName(t3, 'Email repaired steps').parameters.html), { $json: item });
+    const review = render(String(byName(t3, 'Email repaired steps').parameters.html), { $: () => ({ isExecuted: false }), $json: item });
     const ask = render(String(byName(t3, 'Ask for approval').parameters.message), {
       $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : item } }),
     });
