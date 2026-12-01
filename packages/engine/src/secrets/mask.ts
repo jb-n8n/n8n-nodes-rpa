@@ -210,7 +210,7 @@ export const USERNAME_DATA_MIN_LENGTH = 4;
 const WORD_BEFORE = String.raw`(?:(?<![\p{L}\p{N}_])|(?<=%[0-9A-Fa-f]{2})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=&#?[0-9A-Za-z]{1,8};)|(?<=\\[ntrbf]))`;
 const WORD_AFTER = String.raw`(?![\p{L}\p{N}_])`;
 /** The user name's own pattern: found case-insensitively in any encoding, then kept only where it reads in its own case. */
-type Word = { re: RegExp; loose: RegExp; exact: string; short: boolean; max: number; decoded?: RegExp };
+type Word = { re: RegExp; loose: RegExp; exact: string; short: boolean; max: number; decoded: RegExp };
 // No digit directly before, judged by what the text decodes to: an escape for a non-digit (%22, \x22, ") ends in a
 // digit character but is not one, so the code after it is still a whole number. An escaped digit (%31, 1) is not.
 const NOT_DIGIT_BEFORE = String.raw`(?:(?<![0-9])|(?<=(?:%|\\x)(?!3[0-9])[0-9A-Fa-f]{2})|(?<=\\u(?!003[0-9])[0-9A-Fa-f]{4}))`;
@@ -257,7 +257,7 @@ function compileWord(e: Entry): Word | undefined {
 }
 
 function compile(entries: Entry[]): Compiled {
-  const words = entries.filter((e) => e.word);
+  const username = entries.find((e) => e.word);
   const secrets = entries.filter((e) => !e.word);
   // Longest secret first: at a position where two secrets match, the longer one wins (one alternation, leftmost first).
   const bySize = [...secrets].sort((a, b) => b.value.length - a.value.length);
@@ -275,8 +275,8 @@ function compile(entries: Entry[]): Compiled {
     if (n) normalized.set(n, (normalized.get(n) ?? true) && e.wholeNumber);
   }
   const decodedSource = [...normalized].map(([n, whole]) => (whole ? `${NOT_DIGIT_BEFORE}${esc(n)}${NOT_DIGIT_AFTER}` : esc(n))).join('|');
-  const word = words.length ? compileWord(words[0]) : undefined;
-  const wordB64 = word ? [...new Set(base64Forms(words[0].value))].filter((t) => !b64.includes(t)).sort((a, b) => b.length - a.length) : [];
+  const word = username ? compileWord(username) : undefined;
+  const wordB64 = word && username ? [...new Set(base64Forms(username.value))].filter((t) => !b64.includes(t)).sort((a, b) => b.length - a.length) : [];
   return {
     patterns,
     subsets: new Map(),
@@ -290,9 +290,14 @@ function compile(entries: Entry[]): Compiled {
 
 /** Base64 first (case-sensitive): a raw match inside a base64 run would break the run before it is recognised. */
 function maskBase64(c: Compiled, text: string, opts: MaskOptions = {}): string {
+  const out = replaceForms(text, c.b64);
+  return opts.data ? out : replaceForms(out, c.wordB64);
+}
+
+/** Every occurrence of each form, in order, replaced by [secret]. */
+function replaceForms(text: string, forms: readonly string[]): string {
   let out = text;
-  for (const n of c.b64) if (out.includes(n)) out = out.split(n).join(REPLACEMENT);
-  if (!opts.data) for (const n of c.wordB64) if (out.includes(n)) out = out.split(n).join(REPLACEMENT);
+  for (const n of forms) if (out.includes(n)) out = out.split(n).join(REPLACEMENT);
   return out;
 }
 
@@ -308,9 +313,8 @@ function maskWord(c: Compiled, text: string, opts: MaskOptions = {}): string {
 
 /** Whether the text holds the user name as a whole word in its own case. */
 function hasWord(w: Word, text: string): boolean {
-  if (!w.loose.test(text)) return w.decoded ? w.decoded.test(decodeNormalize(text)) : false;
-  for (const m of text.matchAll(w.re)) if (decodeNormalize(m[0]).trim() === w.exact) return true;
-  return w.decoded ? w.decoded.test(decodeNormalize(text)) : false;
+  if (w.loose.test(text)) for (const m of text.matchAll(w.re)) if (decodeNormalize(m[0]).trim() === w.exact) return true;
+  return w.decoded.test(decodeNormalize(text));
 }
 
 /**
