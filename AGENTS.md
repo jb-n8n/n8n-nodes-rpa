@@ -7,7 +7,9 @@ This guide is for coding agents (Claude Code, Codex or any other harness) that b
 Paths such as `docs/reference/steps.md` are in the repository, https://github.com/jb-n8n/n8n-nodes-rpa. The npm
 package carries this file, the skill (`skills/rpa-bot-builder/SKILL.md`), the step schema
 (`dist/schema/steps.schema.json`) and the workflow templates (`templates/`, in the repository
-`packages/n8n-nodes-rpa/templates/`).
+`packages/n8n-nodes-rpa/templates/`). Without web access, the command prints the step reference
+(`n8n-nodes-rpa guide --steps`, the repository's `docs/reference/steps.md`) and the step schema
+(`n8n-nodes-rpa guide --schema`).
 
 ## What this package does
 
@@ -133,10 +135,11 @@ hand.
 A step document is `{ "name"?, "version"?, "startUrl"?, "steps": [...] }` for a browser bot, or with
 `"surface": "desktop"` and `"app": { "exe": "<file name>.exe" }` for a desktop bot. Every step has an `intent` (plain
 words, shown in logs, errors and on the review page) and one verb. The full reference:
-[Steps](docs/reference/steps.md).
+[Steps](docs/reference/steps.md), which `n8n-nodes-rpa guide --steps` prints.
 
 - **Schema.** `dist/schema/steps.schema.json` in the installed package (`packages/engine/schema/steps.schema.json` in
-  the repository) is a JSON Schema (draft-07) of browser and desktop step documents. Do not add a `$schema` key: Run
+  the repository; `n8n-nodes-rpa guide --schema` prints it) is a JSON Schema (draft-07) of browser and desktop step
+  documents. Do not add a `$schema` key: Run
   Steps refuses keys it does not know. A few rules are beyond the schema, and `steps check` checks them too.
 - **Samples.** In the repository's `docs/samples/`: `sandbox-line-items.steps.json` (sign-in with an authenticator
   code, a report, a checked download), `sandbox-rows.steps.json` (sign-in, rows read page by page),
@@ -152,7 +155,9 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
   "automationId": "…" }] } }`.
 - **Sign-in.** A browser sign-in is one `signIn` step: it types the RPA Site Login's username, password and TOTP code,
   only on a page listed under **Pages Where the Password May Be Typed**. Never type them with `fill`. A site that asks
-  for the username first uses `next`; a code from a workflow uses `"totp": { …, "source": "workflow" }`.
+  for the username first uses `next`; a code from a workflow uses `"totp": { …, "source": "workflow" }`. Buttons the
+  site needs clicked after the password and before the code, such as "Use a verification code" or "Send me the code",
+  go in `totp.via` (1 to 5, in order), and checkboxes to tick before the code is submitted in `totp.check`.
 - **Secrets.** A step document holds no secret. Any other secret (an export password, a desktop app's password) is a
   variable that an **RPA Secret Variables** credential holds: in the browser a `fill` with `"secret": true` and the
   value exactly `{{var.name}}`, on the desktop a `fill` of exactly `{{var.name}}`. Only signed steps type one.
@@ -200,7 +205,7 @@ it.
 | `n8n-nodes-rpa workflow new` | writes a ready-to-fill workflow that runs an approved bot ([Workflow patterns](#workflow-patterns)) |
 | `n8n-nodes-rpa workflow copy-entry <file>` | turns the entry into code for a copy on another Site Login ([Another site](#another-site-a-copy-of-the-entry)) |
 | `n8n-nodes-rpa explain <file>` | explains a failed run ([Reading a failure](#reading-a-failure)) |
-| `n8n-nodes-rpa guide` | prints this file; `n8n-nodes-rpa guide --skill` prints the skill |
+| `n8n-nodes-rpa guide` | prints this file; with `--skill` the skill, `--steps` the step reference, `--schema` the step schema |
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
 | `n8n-nodes-rpa setup` | sets up n8n: the person runs it, never you |
 

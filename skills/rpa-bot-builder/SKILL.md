@@ -51,7 +51,8 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
    action in the webhook body; then get_workflow_execution narrowed to its Result node, every 5 s or more: the MCP
    takes 100 requests in 5 minutes, so back off on a 429). Give the person what is missing, in the guide's order (What
    the person sets up). After a publish, wait 15 s before a production run: n8n may still run the previous version.
-2. Write the step document against the schema in the package, dist/schema/steps.schema.json. Run
+2. Write the step document against the step reference and the schema: `npx n8n-nodes-rpa@<version> guide --steps`
+   and `guide --schema` print them, no web access needed (the schema is dist/schema/steps.schema.json). Run
    `n8n-nodes-rpa steps check <file> --json` after every change, until it reports no error. Leave allow, runIf and
    desktop write out: the approver chooses them.
 3. `try` it through RPA: 7 Agent entry: it runs the steps up to the first one a try may not run, once, with every

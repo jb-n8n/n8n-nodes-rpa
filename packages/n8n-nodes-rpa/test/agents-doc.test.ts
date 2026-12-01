@@ -14,6 +14,8 @@ const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
 const AGENTS = read('AGENTS.md');
 const SKILL = read('skills/rpa-bot-builder/SKILL.md');
+const STEPS_MD = read('docs/reference/steps.md');
+const SCHEMA = read('packages/engine/schema/steps.schema.json');
 const DOCS = { 'AGENTS.md': AGENTS, 'the skill': SKILL } as const;
 
 const ROUTED: string[] = COMMANDS.map((c) => c.name);
@@ -389,6 +391,24 @@ describe('npx n8n-nodes-rpa guide', () => {
     expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'skills/rpa-bot-builder/SKILL.md', text: SKILL } });
   });
 
+  it('with --steps prints the step reference, with --schema the step schema: an agent without web access has both', async () => {
+    expect(await runCli(['guide', '--steps'])).toBe(EXIT.ok);
+    expect(out).toBe(`${STEPS_MD}\n`);
+    // The reference names what the rehearsal's agent missed: the clicks before a one-time code.
+    expect(out).toMatch(/`totp\.via`/);
+    out = '';
+    expect(await runCli(['guide', '--steps', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'docs/reference/steps.md', text: STEPS_MD } });
+    out = '';
+    expect(await runCli(['guide', '--schema'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual(JSON.parse(SCHEMA));
+    out = '';
+    expect(await runCli(['guide', '--schema', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out).data).toEqual({ file: 'dist/schema/steps.schema.json', text: SCHEMA });
+    out = '';
+    expect(await runCli(['guide', '--steps', '--skill'])).toBe(EXIT.usage);
+  });
+
   it('refuses an argument or an unknown flag as a usage error', async () => {
     for (const argv of [['guide', 'x'], ['guide', '--nope']]) expect(await runCli(argv), argv.join(' ')).toBe(EXIT.usage);
   });
@@ -398,5 +418,7 @@ describe('npx n8n-nodes-rpa guide', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toBe(`${AGENTS}\n`);
     expect((await run(['guide', '--skill'])).stdout).toBe(`${SKILL}\n`);
+    expect((await run(['guide', '--steps'])).stdout).toBe(`${STEPS_MD}\n`);
+    expect(JSON.parse((await run(['guide', '--schema'])).stdout)).toEqual(JSON.parse(SCHEMA));
   });
 });
