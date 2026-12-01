@@ -9,6 +9,7 @@ import { APPROVER } from './fixtures.js';
 import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { adoptDraft as realAdoptDraft, buildProposal, createMasker, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, notReplayedProposal, parseScript, partlyReplayedProposal, verifyScript, proposalDigest, validateScript, type AdoptInput, type AdoptResult, type Script } from 'n8n-rpa-engine';
 import { nodeOutputs } from '../nodes/Playwright/description/io.js';
+import { APPROVER_NEEDED } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { template5 as t, CHROME, COMPARED, COMPLETION, type FormField, LEFT_OUT_HEADING, NODE_TYPE, NOT_ADOPTABLE, NOT_REPLAYED_LINE, REVIEW, SITE, STICKY, byName, changePath, changedUpload, compared, completion, escapeHtml, evaluate, failure, fields, form, formItem, imp, importedRecording, jsonFormFields, line, load, loadInN8n, nodesRan, render, resolved, review, reviewFields, runImport, settingsJson, signAfterReview, signedIn, sticky, table, targets, uipathZip } from './template-harness.js';
 
@@ -143,11 +144,16 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     // Set 3.4 passes the upload (binary bot) on unless told to strip it.
     expect(settings).not.toHaveProperty('parameters.options.stripBinary');
     const cond = (name: string) => (byName(t, name).parameters as { conditions: { conditions: { leftValue: string }[] } }).conditions.conditions[0].leftValue;
-    const scope = (approval: string, lists: number) => ({ $: nodesRan({ Settings: [[{ json: { approval } }]], 'Import steps': [[{ json: {} }], Array.from({ length: lists }, () => ({ json: {} }))] }) });
+    const scope = (approval: string, lists: number, json: IDataObject = {}) => ({ $json: json, $: nodesRan({ Settings: [[{ json: { approval } }]], 'Import steps': [[{ json: {} }], Array.from({ length: lists }, () => ({ json: {} }))] }) });
     for (const [approval, lists, byEmail, onForm] of [['on this form', 1, false, true], ['by email', 1, true, false], ['on this form', 0, false, false], ['anything else', 2, false, true]] as const) {
       expect(evaluate(cond('Approval by email?'), scope(approval, lists)), approval).toBe(byEmail);
       expect(evaluate(cond('Approve on this form?'), scope(approval, lists)), approval).toBe(onForm);
     }
+    // A step list that needs a request allowed is not sent by email: RPA: 3 Approve steps would refuse it, and nobody
+    // would be told. The last page says why instead.
+    expect(evaluate(cond('Approval by email?'), scope('by email', 1, { evidence: { stoppedAt: 3, blocked: [{ step: 3 }] } }))).toBe(false);
+    expect(evaluate(cond('Approval by email?'), scope('by email', 1, { evidence: { count: 2, blocked: [{ step: 2 }] } }))).toBe(false);
+    expect(evaluate(cond('Approval by email?'), scope('by email', 1, { evidence: { count: 2, blocked: [] } }))).toBe(true);
   });
 
   it('creates both Data Tables when they are missing, as template 3 does, before the review page', () => {
@@ -1217,11 +1223,18 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     const draft = (over: Record<string, unknown>) => ({ name: 'n', adopted: false, ...over });
     // Approve steps names no workflow in the file: the page says that nothing was sent.
     expect(email([draft({ adopted: true })])).toBe('Nothing was sent for approval: Settings say approval by email, but Approve steps names no workflow. Follow the sticky Approval by email, or set approval to on this form.');
-    const setUp = (drafts: Record<string, unknown>[]) => render(shown.completionMessage, {
-      $: (name: string) => (name === 'Approve steps'
-        ? { ...nodesRan({})(name), params: { workflowId: { __rl: true, mode: 'list', value: 'wf-3' } } }
-        : nodesRan({ Settings: [[{ json: { ...settingsJson(), approval: 'by email' } }]], 'Import steps': [[{ json: { report: { steps: 9, items: [] }, drafts } }], []] })(name)),
-    }).split('\n')[1];
+    // Approve steps picked: it ran once for each step list it was given, and each item that started an approval carries
+    // n8n's subExecution. Turned off, n8n passes the items on without one.
+    const started = (json: IDataObject) => ({ json, metadata: { subExecution: { executionId: '7', workflowId: 'wf-3' } } });
+    const setUp = (drafts: Record<string, unknown>[], o: { lists?: IDataObject[]; approve?: INodeExecutionData[] } = {}) => {
+      const lists: IDataObject[] = o.lists ?? drafts.filter((d) => d.adopted || d.forApproval).map((d) => ({ name: String(d.name) }));
+      const sent = o.approve ?? lists.map(started);
+      return render(shown.completionMessage, {
+        $: (name: string) => (name === 'Approve steps'
+          ? { ...nodesRan(sent.length ? { 'Approve steps': [sent] } : {})(name), params: { workflowId: { __rl: true, mode: 'list', value: 'wf-3' } } }
+          : nodesRan({ Settings: [[{ json: { ...settingsJson(), approval: 'by email' } }]], 'Import steps': [[{ json: { report: { steps: 9, items: [] }, drafts } }], lists.map((json) => ({ json }))] })(name)),
+      }).split('\n')[1];
+    };
     expect(setUp([draft({ adopted: true })])).toBe('1 of 1 step list passed the replay and is waiting for approval in RPA: 3 Approve steps.');
     expect(setUp([draft({ adopted: true }), draft({ adopted: true }), draft({}), draft({ surface: 'desktop', forApproval: true }), draft({ surface: 'desktop', forApproval: true })]))
       .toBe('2 of 3 step lists passed the replay and are waiting for approval in RPA: 3 Approve steps. 2 desktop step lists are waiting there too, not replayed: review every step and tick the steps that save, send or submit.');
@@ -1229,6 +1242,17 @@ describe('5-import-a-bot.json (the first-day import)', () => {
       .toBe('0 of 1 step list passed the replay. 2 browser step lists are waiting for approval in RPA: 3 Approve steps, not replayed because the steps submit a form, download through a form, type a secret or change a password: check every step, the target of each form and each download.');
     expect(setUp([draft({ surface: 'desktop', forApproval: true }), draft({ forApproval: true })]))
       .toBe('1 desktop step list is waiting for approval in RPA: 3 Approve steps, not replayed: review every step and tick the steps that save, send or submit. 1 browser step list is waiting there too, not replayed because the steps submit a form, download through a form, type a secret or change a password: check every step, the target of each form and each download.');
+    // A step list that needs a request allowed was not sent: the page says so first, and why, and where to approve it.
+    const partly = { name: 'export', evidence: { stoppedAt: 4, blocked: [{ step: 4 }] } };
+    const keepalive = { name: 'orders', evidence: { count: 3, blocked: [{ step: 2 }, { step: 6 }] } };
+    const HOW = 'Approve it on this form, where the requests it needs can be ticked: set approval to on this form in this workflow\'s Settings (or use an import form that approves on the form), then import the file again.';
+    expect(setUp([draft({ name: 'export', forApproval: true })], { lists: [partly], approve: [] }))
+      .toBe(`export was not sent for approval by email: the import's test run stopped at step 4, at a request the steps send, and approval by email cannot allow a request. ${HOW}`);
+    expect(setUp([draft({ name: 'orders', adopted: true }), draft({ name: 'feed', adopted: true })], { lists: [keepalive, { name: 'feed' }], approve: [started({ name: 'feed' })] }))
+      .toBe(`2 of 2 step lists passed the replay; 1 of them is waiting for approval in RPA: 3 Approve steps. orders was not sent for approval by email: the import's test run blocked 2 requests the steps send, and approval by email cannot allow a request. ${HOW}`);
+    // Approve steps turned off (a workflow picked, the node still off): nothing was sent, and the page says so.
+    expect(setUp([draft({ name: 'feed', adopted: true })], { lists: [{ name: 'feed' }], approve: [{ json: { name: 'feed' } }] }))
+      .toBe('1 of 1 step list passed the replay. Nothing was sent for approval: Approve steps is turned off. Turn it on (sticky Approval by email), or set approval to on this form.');
     // After the review page: one line per step list, from Sign steps' outputs, escaped.
     const reviewed = (signed: IDataObject[], refused: IDataObject[], drafts = [draft({ adopted: true }), draft({})]) => page(shown.completionMessage, {
       'Import steps': [[{ json: { report: { steps: 9, items: [] }, drafts } }], []], [REVIEW]: [[{ json: { decision_0: 'Approve' } }]],
@@ -1245,6 +1269,9 @@ describe('5-import-a-bot.json (the first-day import)', () => {
       'Not signed. Sign Steps needs an RPA Step Signing credential.',
     ]);
     expect(reviewed([], [], [draft({ surface: 'desktop', forApproval: true })])).toEqual(['Nothing was signed: the review page was not answered in time.']);
+    // Basic Auth with several addresses on the Approver Allowlist: the page says exactly what to change.
+    expect(reviewed([], [{ error: `Sign Steps refused: ${APPROVER_NEEDED}`, details: { name: 'feed', version: 2 } }])[1])
+      .toBe(`Not signed: feed version 2. Sign Steps refused: ${APPROVER_NEEDED}. This form signs in with Basic Auth, so it cannot tell who approved: in this workflow, keep one address on Sign steps → Approver Allowlist (with Basic Auth that address is recorded as the approver).`);
     // Both pages say the same about the step lists.
     const lists = (m: string) => /\{\{ \$\('Review and approve'\)\.isExecuted[\s\S]*? \}\}/.exec(m)?.[0];
     expect(lists(completion('Imported, with the workflow file').completionMessage)).toBeDefined();

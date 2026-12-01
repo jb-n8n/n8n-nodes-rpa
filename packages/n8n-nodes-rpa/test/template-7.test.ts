@@ -188,6 +188,16 @@ describe('approve', () => {
     expect(off).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3, reason: 'Send for approval is turned off in this workflow.' } });
     const partly = envelope('Needs the form', { ...item, evidence: { stoppedAt: 4 } }, { 'Approval facts': [{ approver: 'approver@example.com' }] });
     expect(partly).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3 } });
+    // A test run that blocked a request the steps send needs the form too (RPA: 3 Approve steps refuses it by email).
+    const partlyIf = String((byName(t, 'Partly replayed?').parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue);
+    const goesToForm = (evidence: IDataObject) => evaluate(partlyIf, scope({ ...item, evidence }, {}));
+    expect(goesToForm({ stoppedAt: 4 })).toBe(true);
+    expect(goesToForm({ count: 1, blocked: [{ step: 2, method: 'POST', host: 'portal.example.com', path: '/keepalive' }] })).toBe(true);
+    expect(goesToForm({ count: 1 })).toBe(false);
+    expect(goesToForm({ count: 1, blocked: [] })).toBe(false);
+    const blocked = envelope('Needs the form', { ...item, evidence: { count: 1, blocked: [{ step: 2 }, { step: 5 }] } }, { 'Approval facts': [{ approver: 'approver@example.com' }] });
+    expect(blocked).toMatchObject({ ok: true, data: { sent: false, needsForm: true, version: 3, reason: 'The test run blocked 2 requests the steps send: only the import form lets the approver allow them.' } });
+    expect(String((blocked.data as IDataObject).message)).toContain('was not sent: the import\'s test run blocked 2 requests the steps send, and only the import form, RPA: 5 Import a bot, lets the approver allow them. The person uploads the step document there.');
   });
 
   it('an import that gives nothing to send, or fails, says why', () => {

@@ -606,7 +606,7 @@
           "conditions": [
             {
               "id": "7a9e4c10-2b3d-4f5e-8a61-000000000031",
-              "leftValue": "={{ $json.evidence?.stoppedAt !== undefined }}",
+              "leftValue": "={{ $json.evidence?.stoppedAt !== undefined || [].concat($json.evidence?.blocked ?? []).length > 0 || Number($json.evidence?.blockedMore ?? 0) > 0 }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -627,12 +627,12 @@
         2000,
         -260
       ],
-      "notes": "RPA: 3 Approve steps refuses steps whose test run stopped at a request they send: only the import form lets the approver allow it."
+      "notes": "RPA: 3 Approve steps refuses steps whose test run stopped at a request they send, or blocked one: only the import form lets the approver allow it."
     },
     {
       "parameters": {
         "mode": "raw",
-        "jsonOutput": "={{ ((x, name) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'The test run stopped at step ' + x.evidence.stoppedAt + ', at a request the steps send: only the import form lets the approver allow it.', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: the import\\'s test run stopped at step ' + x.evidence.stoppedAt + ', at a request the steps send, and only the import form, RPA: 5 Import a bot, lets the approver allow it. The person uploads the step document there.' } } }))($json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name)) }}",
+        "jsonOutput": "={{ ((x, name, n) => ((what, them) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'The test run ' + what + ': only the import form lets the approver allow ' + them + '.', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: the import\\'s test run ' + what + ', and only the import form, RPA: 5 Import a bot, lets the approver allow ' + them + '. The person uploads the step document there.' } } }))(x.evidence?.stoppedAt !== undefined ? 'stopped at step ' + x.evidence.stoppedAt + ', at a request the steps send' : 'blocked ' + (n === 1 ? 'a request' : n + ' requests') + ' the steps send', x.evidence?.stoppedAt === undefined && n > 1 ? 'them' : 'it'))($json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), [].concat($json.evidence?.blocked ?? []).length + Number($json.evidence?.blockedMore ?? 0)) }}",
         "options": {}
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000033",

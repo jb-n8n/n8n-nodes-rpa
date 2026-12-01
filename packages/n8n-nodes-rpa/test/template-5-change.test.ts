@@ -1442,6 +1442,13 @@ describe('5-import-a-bot.json (the first-day import)', () => {
         'Open the form again and start again: it shows the version that runs now.',
       ]);
     }
+    // A version that only waits for its approver (a data feed's repair, or one sent by email) is named as waiting, not
+    // as approved or rejected.
+    const waiting = after([list('feed', 7)], [row('feed', 6), row('feed', 7, 'pending')]);
+    expect(waiting.next).toBe(false);
+    expect(waiting.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed (version 7) was sent for approval by email and waits for its approver.');
+    const both = after([list('feed', 7), list('feed-1', 7)], [row('feed', 7, 'pending'), row('feed-1', 7)]);
+    expect(both.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed-1 (version 7) was approved or rejected; another version of feed (version 7) was sent for approval by email and waits for its approver.');
     // A new bot (an empty table, which still gives one empty item) and another name's rows do not stop it.
     expect(after([list('feed', 1)], [{ json: {} }]).next).toBe(true);
     expect(after([list('feed', 1)], [row('other', 9)]).next).toBe(true);
@@ -1450,7 +1457,7 @@ describe('5-import-a-bot.json (the first-day import)', () => {
     expect(many.next).toBe(false);
     expect(many.page.split('\n')[0]).toBe('Nothing was signed or rejected. While this page was open, another version of feed &lt;2&gt; (version 8) was approved or rejected.');
     // The completion page ends the run: nothing after it.
-    expect(completion('Approved meanwhile')).toMatchObject({ operation: 'completion', respondWith: 'text', completionTitle: 'Approved or rejected meanwhile' });
+    expect(completion('Approved meanwhile')).toMatchObject({ operation: 'completion', respondWith: 'text', completionTitle: 'Another version came first' });
   });
 
   it('a file uploaded under the name of an approved bot is its next version, and the review page and the last page say which version it replaces', () => {

@@ -10,7 +10,7 @@ import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
 import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, loadInN8n, render, sticky, table, targets } from './template-harness.js';
 
-const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}";
+const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
 
 describe('2-data-feed.json', () => {
   const t = load('2-data-feed.json');
@@ -62,13 +62,16 @@ describe('2-data-feed.json', () => {
       { keyName: 'status', condition: 'eq', keyValue: 'active' },
     ]);
   });
-  it('Get pending: every pending row for the Settings name, always outputs', () => {
+  it('Get pending: every pending and failed row for the Settings name (every status but active, superseded, rejected and expired), always outputs', () => {
     const n = byName(t, 'Get pending');
     expect(n).toMatchObject({ type: DATA_TABLE, alwaysOutputData: true });
     expect(table(n)).toMatchObject({ resource: 'row', operation: 'get', dataTableId: { mode: 'name', value: STEPS_TABLE }, matchType: 'allConditions', returnAll: true });
     expect(table(n).filters?.conditions).toEqual([
       { keyName: 'name', condition: 'eq', keyValue: `={{ ${SETTINGS_NAME} }}` },
-      { keyName: 'status', condition: 'eq', keyValue: 'pending' },
+      { keyName: 'status', condition: 'neq', keyValue: 'active' },
+      { keyName: 'status', condition: 'neq', keyValue: 'superseded' },
+      { keyName: 'status', condition: 'neq', keyValue: 'rejected' },
+      { keyName: 'status', condition: 'neq', keyValue: 'expired' },
     ]);
   });
   it('Run steps has exactly the intended parameters: signed steps from the active row, Name and Expected Version, AI Repair off while a pending row is unexpired', () => {
@@ -92,10 +95,10 @@ describe('2-data-feed.json', () => {
     });
   });
   it('the AI Repair expression is off only while an unexpired pending row exists (bootstrap item and expired rows do not count)', () => {
-    const at = (rows: IDataObject[]) => evaluate(AI_REPAIR, {
+    const at = (rows: IDataObject[], active: IDataObject = {}) => evaluate(AI_REPAIR, {
       $: (name: string) => {
-        expect(name).toBe('Get pending');
-        return { all: () => rows.map((json) => ({ json })) };
+        expect(['Get pending', 'Get active steps']).toContain(name);
+        return { all: () => rows.map((json) => ({ json })), item: { json: active } };
       },
       DateTime: { fromISO: (s: unknown) => new Date(String(s)) },
       $now: new Date('2026-10-06T12:00:00.000Z'),
@@ -105,6 +108,12 @@ describe('2-data-feed.json', () => {
     expect(at([{ hash: 'h1', expiresAt: '2026-10-07T12:00:00.000Z' }])).toBe(false);
     expect(at([{ hash: 'h1', expiresAt: '2026-10-05T12:00:00.000Z' }])).toBe(true);
     expect(at([{ hash: 'h1', expiresAt: '2026-10-05T12:00:00.000Z' }, { hash: 'h2', expiresAt: '2026-10-09T00:00:00.000Z' }])).toBe(false);
+    // Approved but not signed (RPA: 3 Approve steps marks it failed): AI Repair stays off while that row is newer than
+    // the version in use, whatever its expiresAt, so a repair that would fail the same way is not paid for every 6 hours.
+    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 3 })).toBe(false);
+    expect(at([{ hash: 'h1', status: 'failed', version: 1 }])).toBe(false);
+    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 5 })).toBe(true);
+    expect(at([{ hash: 'h4', status: 'failed', version: 4 }], { version: 4 })).toBe(true);
   });
   it('Data → Log run → destination; Repaired Steps → Approve steps; the error output, index 2, → Alert on failure → Log failed run → Write failed run row → Stop and Error', () => {
     expect(nodeOutputs('runSteps', run.parameters.aiRepair)).toHaveLength(2); // so n8n appends the error output at index 2
@@ -250,6 +259,15 @@ describe('2-data-feed.json', () => {
         expect(render(alert, scope(drift, pending))).not.toContain('waiting for approval');
         expect(evaluate(stop, scope(drift, pending))).not.toContain('waiting for approval');
       }
+    });
+    it('while a failed row holds AI Repair, Stop and Error and the alert say why and how to let it repair again', () => {
+      const FAILED = [{ hash: 'h4', status: 'failed', version: 4 }];
+      const HELD = 'Steps version 4 for example-feed were approved but could not be signed (RPA: 3 Approve steps mailed the approver why), so AI Repair is off: a new repair would fail the same way. Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.';
+      expect(evaluate(stop, scope(drift, FAILED))).toBe(`The run failed: drift_detected on example-feed. Detect afterLogin: none of logged_in, login_failed appeared. ${HELD} What to do: The site changed. Turn on AI Repair, or fix the steps.`);
+      expect(render(alert, scope(drift, FAILED))).toContain(`\n${HELD}\nWhat to do:`);
+      expect(render(alert, scope(drift, FAILED))).not.toContain('waiting for approval');
+      // A failed row is never counted as waiting, and both sentences come when both hold.
+      expect(evaluate(stop, scope(drift, [...FAILED, PENDING[0]]))).toContain(`${WAITING} ${HELD}`);
     });
     it('the alert says what to do, and points to errors.md when the message itself says it', () => {
       expect(render(alert, scope(drift, []))).toContain('\nWhat to do: The site changed. Turn on AI Repair, or fix the steps.\n');

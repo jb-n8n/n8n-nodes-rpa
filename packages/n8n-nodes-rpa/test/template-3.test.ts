@@ -64,12 +64,16 @@ describe('3-approve-steps.json', () => {
     expect(String(JSON.stringify(byName(t, 'Partly replayed?').parameters))).toContain('evidence?.stoppedAt !== undefined');
     expect(String(byName(t, 'Not a higher version').parameters.errorMessage)).toContain('Approve it on the import form, where the requests it needs can be ticked');
     expect(targets(t, 'Higher than the version in use?')).toEqual([['Ask for approval (desktop steps)'], ['Record refusal']]);
-    expect(targets(t, 'Record refusal')).toEqual([['Not a higher version']]);
+    expect(targets(t, 'Record refusal')).toEqual([['Email refusal']]);
+    expect(targets(t, 'Email refusal')).toEqual([['Not a higher version']]);
     expect(targets(t, 'Email repaired steps')).toEqual([['Ask for approval']]);
     expect(targets(t, 'Ask for approval')).toEqual([['Timed out?']]);
     expect(targets(t, 'Ask for approval (desktop steps)')).toEqual([['Desktop answer']]);
     expect(targets(t, 'Desktop answer')).toEqual([['Timed out?']]);
-    expect(targets(t, 'Timed out?')).toEqual([['Record expiry'], ['Repaired steps to sign']]);
+    // After the answer, the active rows are read again: an approved repair lower than a version approved meanwhile is not signed.
+    expect(targets(t, 'Timed out?')).toEqual([['Record expiry'], ['Versions in use now']]);
+    expect(targets(t, 'Versions in use now')).toEqual([['Still higher than the version in use?']]);
+    expect(targets(t, 'Still higher than the version in use?')).toEqual([['Repaired steps to sign'], ['Record failure']]);
     expect(targets(t, 'Repaired steps to sign')).toEqual([['Sign steps']]);
     // Settings keeps the item (and its screenshots, which Set 3.4 passes on) for the review email, and adds the approver.
     expect(byName(t, 'Settings').parameters).toMatchObject({
@@ -101,14 +105,14 @@ describe('3-approve-steps.json', () => {
     });
   });
   it('the upsert and every update are keyed by hash (and the Settings name)', () => {
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection']) {
+    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record failure']) {
       expect(table(byName(t, name)).operation).toBe(name === 'Mark pending' ? 'upsert' : 'update');
       expect(conditions(name).map((c) => [c.keyName, c.condition])).toEqual([['hash', 'eq'], ['name', 'eq']]);
       expect(conditions(name)[1].keyValue).toBe(`={{ ${SETTINGS_NAME} }}`);
     }
     // Save signed steps updates the pending row of the reviewed hash and writes the signed hash: they differ only for
     // desktop steps with Write steps (the declared write flags are part of what is signed).
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection']) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
+    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record failure']) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
     expect(table(byName(t, 'Record expiry')).columns?.value).toEqual({ status: 'expired' });
     expect(table(byName(t, 'Save signed steps')).columns?.value).toEqual({
       status: 'active', steps: '={{ $json.steps }}', hash: '={{ $json.hash }}', signature: '={{ $json.signature }}', approvedBy: '={{ $json.approvedBy }}', approvedAt: '={{ $json.approvedAt }}',
@@ -174,7 +178,7 @@ describe('3-approve-steps.json', () => {
     expect(evaluate(timedOut.conditions.conditions[0].leftValue, { $json: { name: 'feed', hash: 'h', status: 'pending' } })).toBe(true);
     expect(evaluate(timedOut.conditions.conditions[0].leftValue, { $json: { data: { approved: false } } })).toBe(false);
   });
-  it('Sign steps signs the restored Repaired steps item; signed → Save signed steps; rejected or refused (error output, index 1) → Record rejection', () => {
+  it('Sign steps signs the restored Repaired steps item; signed → Save signed steps; rejected → Record rejection; refused (error output, index 1) → Record failure after Approve, Record rejection after Reject', () => {
     expect(byName(t, 'Repaired steps to sign').parameters).toEqual({ mode: 'raw', jsonOutput: "={{ $('Repaired steps received').item.json }}", options: {} });
     const sign = byName(t, 'Sign steps');
     expect(sign).toMatchObject({ type: NODE_TYPE, onError: 'continueErrorOutput' });
@@ -184,7 +188,8 @@ describe('3-approve-steps.json', () => {
     });
     expect(nodeOutputs('signSteps', undefined)).toHaveLength(1);
     expect(loadInN8n(sign).outputs).toEqual(['Success', 'Error']);
-    expect(targets(t, 'Sign steps')).toEqual([['Signed?'], ['Record rejection']]);
+    expect(targets(t, 'Sign steps')).toEqual([['Signed?'], ['Approved, not signed?']]);
+    expect(targets(t, 'Approved, not signed?')).toEqual([['Record failure'], ['Record rejection']]);
     expect(targets(t, 'Signed?')).toEqual([['Save signed steps'], ['Record rejection']]);
     const signed = byName(t, 'Signed?').parameters as { conditions: { conditions: { leftValue: string; rightValue: string; operator: unknown }[] } };
     expect(signed.conditions.conditions).toEqual([expect.objectContaining({ leftValue: '={{ $json.status }}', rightValue: 'active', operator: { type: 'string', operation: 'equals' } })]);
@@ -853,5 +858,101 @@ describe('3-approve-steps.json refuses a version another row of the name already
     expect(taken({ hash: 'b', version: 3 }, [{} as { hash: string; status: string }])).toBe(false);
     // A pending row past its expiresAt no longer waits (as Approval facts and the data feed read it): not taken.
     expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-11-29T00:00:00.000Z' }])).toBe(false);
+  });
+});
+
+describe('3-approve-steps.json: what cannot be approved by email, a signature Sign steps refuses, and a late approval (launch review 2026-11-30)', () => {
+  const t3 = load('3-approve-steps.json');
+  const NOW = Date.parse('2026-11-30T12:00:00.000Z');
+  const cond = (name: string) => String((byName(t3, name).parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue);
+  const item = (over: IDataObject = {}): IDataObject => ({ name: 'orders', version: 4, baseVersion: 3, hash: 'h4', steps: { steps: [] }, evidence: { count: 1, total: 1, diff: { missing: [], extra: [] } }, ...over });
+  /** n8n's $() for these expressions: the trigger's item, Settings, Timed out?'s answer, rows of the table and Sign steps' outputs. */
+  const scope = (j: IDataObject, o: { rows?: IDataObject[]; active?: IDataObject[]; approved?: boolean; refused?: string } = {}) => ({
+    $: (name: string) => ({
+      isExecuted: name !== 'Sign steps' || o.refused !== undefined,
+      item: { json: name === 'Settings' ? { name: j.name, approver: APPROVER } : name === 'Timed out?' ? { data: { approved: o.approved ?? true } } : j },
+      all: (branch?: number) => (
+        name === 'Rows of this version' ? o.rows ?? []
+          : name === 'Versions in use now' ? o.active ?? [{}]
+          : name === 'Sign steps' && branch === 1 && o.refused !== undefined ? [{ error: o.refused, message: o.refused }]
+          : []
+      ).map((json) => ({ json })),
+    }),
+    $now: { toMillis: () => NOW, toISO: () => new Date(NOW).toISOString() },
+  });
+
+  it('browser steps whose test run blocked a request they send are refused as partly replayed ones are, with the reason, and the approver is told', () => {
+    const blocked = item({ baseVersion: null, version: 1, evidence: { count: 1, total: 1, diff: { missing: [], extra: [] }, blocked: [{ step: 3, method: 'POST', host: 'portal.example.com', path: '/keepalive' }] } });
+    expect(evaluate(cond('Partly replayed?'), scope(blocked))).toBe(true);
+    expect(evaluate(cond('Partly replayed?'), scope(item({ evidence: { stoppedAt: 2, blocked: [{ step: 2 }] } })))).toBe(true);
+    expect(evaluate(cond('Partly replayed?'), scope(item()))).toBe(false);
+    expect(evaluate(cond('Partly replayed?'), scope(item({ evidence: { count: 1, total: 1, diff: { missing: [], extra: [] }, blocked: [] } })))).toBe(false);
+    const said = render(String(byName(t3, 'Not a higher version').parameters.errorMessage), scope(blocked));
+    expect(said).toBe("Not sent for approval: the import's test run of steps version 1 for orders blocked a request they send, and approval by email cannot allow one: approved by email, the steps would stop at it on every run. Approve it on the import form, where the requests it needs can be ticked. Nothing was signed.");
+    // Record refusal → Email refusal (to the approver, the same sentence; a mail that fails does not hide the stop) → Not a higher version.
+    expect(targets(t3, 'Record refusal')).toEqual([['Email refusal']]);
+    expect(targets(t3, 'Email refusal')).toEqual([['Not a higher version']]);
+    const mail = byName(t3, 'Email refusal');
+    expect(mail).toMatchObject({ type: 'n8n-nodes-base.emailSend', onError: 'continueRegularOutput', parameters: { toEmail: SETTINGS_APPROVER, emailFormat: 'text' } });
+    expect(render(String(mail.parameters.text), scope(blocked))).toBe(said);
+    expect(render(String(mail.parameters.subject), scope(blocked))).toBe('Not sent for approval: steps version 1 for orders');
+  });
+
+  it('a signature Sign steps refuses after Approve is not a rejection: the row is failed and the approver gets why, with the list to fix', () => {
+    expect(targets(t3, 'Sign steps')).toEqual([['Signed?'], ['Approved, not signed?']]);
+    expect(targets(t3, 'Approved, not signed?')).toEqual([['Record failure'], ['Record rejection']]);
+    expect(evaluate(cond('Approved, not signed?'), scope(item(), { approved: true }))).toBe(true);
+    expect(evaluate(cond('Approved, not signed?'), scope(item(), { approved: false }))).toBe(false);
+    expect(targets(t3, 'Record failure')).toEqual([['Email not signed']]);
+    const record = table(byName(t3, 'Record failure'));
+    expect(record).toMatchObject({ resource: 'row', operation: 'update', dataTableId: { value: STEPS_TABLE }, matchType: 'allConditions' });
+    expect(record.filters?.conditions.map((c) => [c.keyName, c.condition, c.keyValue])).toEqual([
+      ['hash', 'eq', "={{ $('Repaired steps received').item.json.hash }}"], ['name', 'eq', `={{ ${SETTINGS_NAME} }}`],
+    ]);
+    expect(record.columns?.value).toEqual({ status: 'failed', approvedBy: SETTINGS_APPROVER, approvedAt: '={{ $now.toISO() }}' });
+    expect(byName(t3, 'Record failure').alwaysOutputData).toBe(true);
+    const mail = byName(t3, 'Email not signed');
+    expect(mail).toMatchObject({ type: 'n8n-nodes-base.emailSend', executeOnce: true, parameters: { toEmail: SETTINGS_APPROVER, emailFormat: 'text' } });
+    const notOnList = scope(item(), { refused: 'Sign Steps refused: Approved By is not on the Approver Allowlist' });
+    expect(render(String(mail.parameters.subject), notOnList)).toBe('Not signed: steps version 4 for orders');
+    const text = render(String(mail.parameters.text), notOnList);
+    // Text from the refusal and the approver's address as plain text: a zero-width space after each "." and ":".
+    const plain = (x: string) => x.replace(/[.:]/g, (ch) => `${ch}\u200b`);
+    expect(text).toBe(`Steps version 4 for orders were approved by email but could not be signed: ${plain('Sign Steps refused: Approved By is not on the Approver Allowlist')}. In RPA: 3 Approve steps, Settings → approver is ${APPROVER.split('.').join('.​')}: type that same address in Sign steps → Approver Allowlist, and publish the workflow.\n`
+      + 'Nothing was signed, and the version in use keeps running. The row of version 4 in playwright_steps is now failed: while it is newer than the version in use, RPA: 2 Data feed does not repair orders again. When the cause is fixed, delete that row, or send the steps again.');
+    const other = render(String(mail.parameters.text), scope(item(), { refused: 'Sign Steps refused: the steps changed after review' }));
+    expect(other.split('\n')[0]).toBe(`Steps version 4 for orders were approved by email but could not be signed: ${plain('Sign Steps refused: the steps changed after review')}.`);
+  });
+
+  it('an approval that comes after a higher version was approved meanwhile is not signed: the row is failed and the approver is told why', () => {
+    expect(targets(t3, 'Timed out?')).toEqual([['Record expiry'], ['Versions in use now']]);
+    expect(targets(t3, 'Versions in use now')).toEqual([['Still higher than the version in use?']]);
+    expect(targets(t3, 'Still higher than the version in use?')).toEqual([['Repaired steps to sign'], ['Record failure']]);
+    const now = table(byName(t3, 'Versions in use now'));
+    expect(byName(t3, 'Versions in use now').alwaysOutputData).toBe(true);
+    expect(now).toMatchObject({ resource: 'row', operation: 'get', dataTableId: { value: STEPS_TABLE }, returnAll: true });
+    expect(now.filters?.conditions).toEqual([{ keyName: 'name', condition: 'eq', keyValue: `={{ ${SETTINGS_NAME} }}` }, { keyName: 'status', condition: 'eq', keyValue: 'active' }]);
+    expect(byName(t3, 'Still higher than the version in use?').executeOnce).toBe(true);
+    const higher = (j: IDataObject, active: IDataObject[], approved = true) => evaluate(cond('Still higher than the version in use?'), scope(j, { active, approved }));
+    expect(higher(item(), [{ version: 3 }])).toBe(true);
+    expect(higher(item(), [{}])).toBe(true);
+    expect(higher(item(), [{ version: 5 }])).toBe(false);
+    expect(higher(item(), [{ version: 3 }, { version: 4 }])).toBe(false);
+    expect(higher(item({ evidence: { proof: {} } }), [{ version: 6 }])).toBe(false);
+    // A rejection still goes to Sign steps (it records it), and an import (no base version) replaces what runs, as before.
+    expect(higher(item(), [{ version: 5 }], false)).toBe(true);
+    expect(higher(item({ baseVersion: null }), [{ version: 5 }])).toBe(true);
+    const text = render(String(byName(t3, 'Email not signed').parameters.text), scope(item(), { active: [{ version: 5 }, { version: 2 }] }));
+    expect(text.split('\n')[0]).toBe('Steps version 4 for orders were approved by email but could not be signed: version 5 of orders was approved meanwhile and is the one in use, so version 4 would never run.');
+  });
+
+  it('the same steps already active at this version are not sent again: the answer says so, and nothing changes', () => {
+    const taken = (rows: IDataObject[]) => evaluate(cond('Version taken?'), scope(item(), { rows }));
+    expect(taken([{ hash: 'h4', status: 'active' }])).toBe(true);
+    expect(taken([{ hash: 'h4', status: 'pending' }])).toBe(false);
+    expect(taken([{ hash: 'h4', status: 'rejected' }, { hash: 'h4', status: 'failed' }])).toBe(false);
+    const stop = String(byName(t3, 'Version taken').parameters.errorMessage);
+    expect(render(stop, scope(item(), { rows: [{ hash: 'h4', status: 'active', version: 4 }] }))).toBe('Not sent for approval: these steps of orders are already approved as version 4, and they are the ones in use. Nothing changed.');
+    expect(render(stop, scope(item(), { rows: [{ hash: 'h9', status: 'active', version: 4 }] }))).toBe('Not sent for approval: version 4 of orders already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed.');
   });
 });

@@ -222,7 +222,8 @@ export interface Changes { added: string[]; removed: string[]; changed: string[]
  * form's sign-in (Authentication, Require Execute Permission), its address (Form Path, and every form node's webhook id,
  * its address without one) and title, every credential picked on a node, Allow Private Network, the One-Time Code
  * Workflow and its timeout on Import steps, the values of the template's Settings node and the workflow picked on
- * Approve steps (both set for approval by email), and whether Notify approvers is on, with its sender.
+ * Approve steps (both set for approval by email), whether Approve steps is on (with a workflow picked), and whether
+ * Notify approvers is on, with its sender.
  */
 export function updatedNodes(workflow: any, template: { nodes: Record<string, any>[] } = loadTemplate()): Record<string, any>[] {
   const old = new Map<string, any>((workflow.nodes as any[]).map((n) => [String(n?.name), n]));
@@ -260,6 +261,9 @@ export function updatedNodes(workflow: any, template: { nodes: Record<string, an
       }
     }
     if (n.name === 'Approve steps' && op.workflowId?.value) p.workflowId = op.workflowId;
+    // Approval by email, once the person turned Approve steps on with a workflow picked, stays on: the template has it
+    // off, and n8n publishes a workflow only when an Execute Workflow node that is on names its workflow.
+    if (n.name === 'Approve steps' && o.disabled !== true && op.workflowId?.value) delete n.disabled;
     // The mail to the approvers for every signed version: on once the person picked a mail account and turned it on.
     if (n.name === NOTIFY) {
       if (o.disabled === true) n.disabled = true;
