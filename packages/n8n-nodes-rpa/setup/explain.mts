@@ -139,7 +139,10 @@ function fromItem(node: string, json: Obj): Omit<Found, 'failures'> | undefined 
   const imported = isCode(d.code) && d.configError === false;
   if (!config && !imported && !(isCode(d.code) && error.startsWith(`${d.code}: `))) return undefined;
   const code = config ? 'config_error' : (d.code as ErrorCode);
-  const rest = Object.fromEntries(Object.entries(json).filter(([k]) => !['error', 'message', 'details'].includes(k)));
+  // The documented pattern feeds Run Steps the active steps row, whose name and version are the bot's own (the node
+  // names them in details too): those are not hidden. A name or version that is not the bot's stays in the backstop.
+  const own = (k: string, v: unknown) => (k === 'name' || k === 'version') && v === d[k];
+  const rest = Object.fromEntries(Object.entries(json).filter(([k, v]) => !['error', 'message', 'details'].includes(k) && !own(k, v)));
   return {
     node,
     code,

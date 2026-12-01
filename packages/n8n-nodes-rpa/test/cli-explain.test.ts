@@ -291,6 +291,27 @@ describe('npx n8n-nodes-rpa explain', () => {
     }
   });
 
+  it('the active steps row as the incoming item (J20): the bot\'s name and version stay; the backstop still hides the rest', async () => {
+    // The documented pattern: Get active steps → Run steps, so Run steps' error item carries the row's fields.
+    const row = {
+      name: 'j20-line-items', version: 1, steps: '{"name":"j20-line-items","steps":[]}', hash: 'b'.repeat(64), signature: 'c'.repeat(64),
+      approvedBy: 'ops-lead@example.com', approvedAt: '2026-12-01T05:45:55.153Z', status: 'active', expiresAt: '2026-12-04T05:45:35.036Z',
+      id: 30, createdAt: '2026-12-01T05:45:35.041Z', updatedAt: '2026-12-01T05:45:55.177Z', password: 'Pw-row-8d2k',
+    };
+    const message = 'Click Line Item Report: No element found for Role and Name button "Line Item Report" on https://portal.example.com/x after 30 s. Typed Pw-row-8d2k for j20-line-items.';
+    const item = errorItem('drift_detected', message, { name: row.name, version: row.version, stepIntent: 'Click Line Item Report' }, row);
+    const r = await explained(mcp({ [RPA]: [task(1, [[], [item]])] }));
+    expect(r.code, r.out).toBe(4);
+    expect(r.env.data).toMatchObject({ bot: 'j20-line-items', version: 1 });
+    expect(r.env.data.message).toContain('Typed [secret] for j20-line-items.');
+    expect(r.out).not.toContain('Pw-row-8d2k');
+    // An item whose name is not the bot's (a feed's account holder, say) is still hidden where it shows.
+    const feed = errorItem('drift_detected', 'Open: no element for Alice Example.', {}, { name: 'Alice Example' });
+    const f = await explained(mcp({ [RPA]: [task(1, [[], [feed]])] }));
+    expect(f.env.data.bot).toBe('orders');
+    expect(f.out).not.toContain('Alice Example');
+  });
+
   it('the text form says how many failed items it was given, and that a narrowed read may give fewer', async () => {
     const r = await explain(file(mcp({ [RPA]: [task(1, [[], [drift, drift]])] })));
     expect(r.out).toMatch(/Failed items given: 2 \(a narrowed read with truncateData may give fewer than failed\); this is the first\./);
