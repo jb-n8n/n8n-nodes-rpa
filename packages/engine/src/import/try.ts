@@ -58,6 +58,7 @@ export interface TryResult {
   /** The document's top-level steps. */
   total: number;
   trace: TriedStep[];
+  /** The steps the try did not run, with why: on a try that stopped early, those it did not reach first, then those after upTo. */
   notTried: NotTried[];
   /** The writes the run blocked: what the steps would send (masked). */
   foundRequests: FoundRequest[];
@@ -81,6 +82,16 @@ export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer; sign
 const unique = (list: string[]) => [...new Set(list)];
 const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : '');
 const pageOf = (url: string) => (URL.canParse(url) ? `${new URL(url).host}${new URL(url).pathname}` : '');
+
+/**
+ * notTried for a try that stopped before upTo: the steps up to upTo it did not reach (after the last step its trace
+ * holds), each with why, then those after upTo (tryableUpTo's).
+ */
+function withNotReached(notTried: NotTried[], upTo: number, trace: TriedStep[]): NotTried[] {
+  const last = Math.max(0, ...trace.map((t) => t.step));
+  const why = last ? `not reached: the try stopped at step ${last}` : 'not reached: the try stopped before its first step';
+  return [...Array.from({ length: Math.max(0, upTo - last) }, (_, k) => ({ step: last + k + 1, why })), ...notTried];
+}
 
 /** The run's trace, scrubbed again as a try's (scrubTrace asTry); none when it cannot be read. */
 function tryTrace(raw: Buffer | undefined, opts: { masker: Masker; policy: PortalPolicy }): Buffer | undefined {
@@ -165,7 +176,7 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
   const checked = validateScript(tried, { policy: { ...noWritePolicy(policy), learnWrites: true }, secrets: input.secrets, mode: 'load' });
   if (!checked.ok) {
     const stopped = { code: 'policy_violation', message: shownMessage(checked.violations.join('; '), masker) };
-    return { ok: true, result: masked(withNeeds({ ...empty, stopped }, declaredNeeds)), signInTried: false };
+    return { ok: true, result: masked(withNeeds({ ...empty, notTried: withNotReached(notTried, upTo, []), stopped }, declaredNeeds)), signInTried: false };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
   // A try delivers nothing, its trace included: no download body, no response of a write (the sign-in's included).
@@ -188,6 +199,7 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     ...empty,
     ran: new Set(trace.map((t) => t.step)).size,
     trace, foundRequests: found, files,
+    ...(r.ok ? {} : { notTried: withNotReached(notTried, upTo, trace) }),
     ...(mismatch ? { mismatch } : {}),
     ...(siteLoginNeeds ? { siteLoginNeeds } : {}),
     ...(r.ok ? {} : { stopped: { code: r.code, message: r.message } }),

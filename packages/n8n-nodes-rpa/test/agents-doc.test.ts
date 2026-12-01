@@ -14,6 +14,8 @@ const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
 const AGENTS = read('AGENTS.md');
 const SKILL = read('skills/rpa-bot-builder/SKILL.md');
+const STEPS_MD = read('docs/reference/steps.md');
+const SCHEMA = read('packages/engine/schema/steps.schema.json');
 const DOCS = { 'AGENTS.md': AGENTS, 'the skill': SKILL } as const;
 
 const ROUTED: string[] = COMMANDS.map((c) => c.name);
@@ -244,6 +246,12 @@ describe('AGENTS.md: the agent entry', () => {
     }
   });
 
+  it('says how long a try may take, so an agent does not take an authenticator sign-in for a stuck run', () => {
+    const e = oneLine(entry());
+    expect(e).toMatch(/one with an authenticator code \(the Site Login's \*\*TOTP Secret\*\*\) often takes 30 s or more/);
+    expect(e).toMatch(/not stuck before \*\*Try steps → Options → Max Seconds\*\* \(180 by default\)/);
+  });
+
   it('names every error code the entry answers with', () => {
     expect(ENTRY_CODES.length).toBeGreaterThan(10);
     for (const code of ENTRY_CODES) expect(entry(), code).toContain(`\`${code}\``);
@@ -255,6 +263,8 @@ describe('AGENTS.md: the agent entry', () => {
     expect(t).toMatch(/resolves to a private network address.*ask the person/i);
     expect(t).toMatch(/10 times an hour/);
     expect(t).toMatch(/site-login sheet --from/);
+    // A try stopped early lists the steps it did not reach (engine import/try.ts), as the rehearsal's agent needed.
+    expect(t).toMatch(/on a try that stopped early, first the steps up to `upTo` it did not reach \(`why`: "not reached: the try stopped at step 3"\)/);
   });
 
   it('another site: the agent copies the entry through the MCP, keeps it visible to the MCP and its Check Only on', () => {
@@ -265,6 +275,8 @@ describe('AGENTS.md: the agent entry', () => {
       // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
       /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
       /must have `data.nodes` nodes, named as in `data.nodeNames`/,
+      // n8n's create_workflow_from_code fills an empty slot (the rehearsal: RPA Step Signing): the read-back compares credentials too.
+      /each node exactly the credentials of `data.credentials`, compared by type and id, with no other/, /`data.open`/, /`data.filled`/,
       // A second site's approvals (J20): RPA: 3 Approve steps signs for one Site Login; the copy's approve says so.
       /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
       /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
@@ -387,6 +399,24 @@ describe('npx n8n-nodes-rpa guide', () => {
     expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'skills/rpa-bot-builder/SKILL.md', text: SKILL } });
   });
 
+  it('with --steps prints the step reference, with --schema the step schema: an agent without web access has both', async () => {
+    expect(await runCli(['guide', '--steps'])).toBe(EXIT.ok);
+    expect(out).toBe(`${STEPS_MD}\n`);
+    // The reference names what the rehearsal's agent missed: the clicks before a one-time code.
+    expect(out).toMatch(/`totp\.via`/);
+    out = '';
+    expect(await runCli(['guide', '--steps', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'docs/reference/steps.md', text: STEPS_MD } });
+    out = '';
+    expect(await runCli(['guide', '--schema'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual(JSON.parse(SCHEMA));
+    out = '';
+    expect(await runCli(['guide', '--schema', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out).data).toEqual({ file: 'dist/schema/steps.schema.json', text: SCHEMA });
+    out = '';
+    expect(await runCli(['guide', '--steps', '--skill'])).toBe(EXIT.usage);
+  });
+
   it('refuses an argument or an unknown flag as a usage error', async () => {
     for (const argv of [['guide', 'x'], ['guide', '--nope']]) expect(await runCli(argv), argv.join(' ')).toBe(EXIT.usage);
   });
@@ -396,5 +426,7 @@ describe('npx n8n-nodes-rpa guide', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toBe(`${AGENTS}\n`);
     expect((await run(['guide', '--skill'])).stdout).toBe(`${SKILL}\n`);
+    expect((await run(['guide', '--steps'])).stdout).toBe(`${STEPS_MD}\n`);
+    expect(JSON.parse((await run(['guide', '--schema'])).stdout)).toEqual(JSON.parse(SCHEMA));
   });
 });

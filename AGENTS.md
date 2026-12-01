@@ -7,7 +7,9 @@ This guide is for coding agents (Claude Code, Codex or any other harness) that b
 Paths such as `docs/reference/steps.md` are in the repository, https://github.com/jb-n8n/n8n-nodes-rpa. The npm
 package carries this file, the skill (`skills/rpa-bot-builder/SKILL.md`), the step schema
 (`dist/schema/steps.schema.json`) and the workflow templates (`templates/`, in the repository
-`packages/n8n-nodes-rpa/templates/`).
+`packages/n8n-nodes-rpa/templates/`). Without web access, the command prints the step reference
+(`n8n-nodes-rpa guide --steps`, the repository's `docs/reference/steps.md`) and the step schema
+(`n8n-nodes-rpa guide --schema`).
 
 ## What this package does
 
@@ -119,7 +121,8 @@ hand.
    `typed`), for email picks the mail account on **Read new mail** and sets `sender` (and `mailFor` when one mailbox
    gets the codes of several logins), turns off saving successful executions, publishes it, and picks it in
    **Options → One-Time Code Workflow** (`n8n-nodes-rpa setup --code-workflow "RPA: 6 One-time code"` does that on the
-   import form). The `signIn` step's `totp` then says `"source": "workflow"`
+   import form and on the entry's **Try steps** and **Import for approval**, where `doctor` reads it). The `signIn`
+   step's `totp` then says `"source": "workflow"`
    ([When the site sends a one-time code](docs/guides/many-accounts.md#when-the-site-sends-a-one-time-code)).
 6. **The approver.** The n8n user who approves must be on the import form's **Sign steps → Approver Allowlist**:
    `n8n-nodes-rpa setup --approver <email>`, or by default the n8n owner (with an API key, the key's owner).
@@ -132,10 +135,11 @@ hand.
 A step document is `{ "name"?, "version"?, "startUrl"?, "steps": [...] }` for a browser bot, or with
 `"surface": "desktop"` and `"app": { "exe": "<file name>.exe" }` for a desktop bot. Every step has an `intent` (plain
 words, shown in logs, errors and on the review page) and one verb. The full reference:
-[Steps](docs/reference/steps.md).
+[Steps](docs/reference/steps.md), which `n8n-nodes-rpa guide --steps` prints.
 
 - **Schema.** `dist/schema/steps.schema.json` in the installed package (`packages/engine/schema/steps.schema.json` in
-  the repository) is a JSON Schema (draft-07) of browser and desktop step documents. Do not add a `$schema` key: Run
+  the repository; `n8n-nodes-rpa guide --schema` prints it) is a JSON Schema (draft-07) of browser and desktop step
+  documents. Do not add a `$schema` key: Run
   Steps refuses keys it does not know. A few rules are beyond the schema, and `steps check` checks them too.
 - **Samples.** In the repository's `docs/samples/`: `sandbox-line-items.steps.json` (sign-in with an authenticator
   code, a report, a checked download), `sandbox-rows.steps.json` (sign-in, rows read page by page),
@@ -151,7 +155,9 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
   "automationId": "…" }] } }`.
 - **Sign-in.** A browser sign-in is one `signIn` step: it types the RPA Site Login's username, password and TOTP code,
   only on a page listed under **Pages Where the Password May Be Typed**. Never type them with `fill`. A site that asks
-  for the username first uses `next`; a code from a workflow uses `"totp": { …, "source": "workflow" }`.
+  for the username first uses `next`; a code from a workflow uses `"totp": { …, "source": "workflow" }`. Buttons the
+  site needs clicked after the password and before the code, such as "Use a verification code" or "Send me the code",
+  go in `totp.via` (1 to 5, in order), and checkboxes to tick before the code is submitted in `totp.check`.
 - **Secrets.** A step document holds no secret. Any other secret (an export password, a desktop app's password) is a
   variable that an **RPA Secret Variables** credential holds: in the browser a `fill` with `"secret": true` and the
   value exactly `{{var.name}}`, on the desktop a `fill` of exactly `{{var.name}}`. Only signed steps type one.
@@ -199,7 +205,7 @@ it.
 | `n8n-nodes-rpa workflow new` | writes a ready-to-fill workflow that runs an approved bot ([Workflow patterns](#workflow-patterns)) |
 | `n8n-nodes-rpa workflow copy-entry <file>` | turns the entry into code for a copy on another Site Login ([Another site](#another-site-a-copy-of-the-entry)) |
 | `n8n-nodes-rpa explain <file>` | explains a failed run ([Reading a failure](#reading-a-failure)) |
-| `n8n-nodes-rpa guide` | prints this file; `n8n-nodes-rpa guide --skill` prints the skill |
+| `n8n-nodes-rpa guide` | prints this file; with `--skill` the skill, `--steps` the step reference, `--schema` the step schema |
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
 | `n8n-nodes-rpa setup` | sets up n8n: the person runs it, never you |
 
@@ -312,7 +318,10 @@ Then call `get_workflow_execution` until the execution has finished, and read it
 "data": ... }`, or `{ "ok": false, "command": "<action>", "error": { "code", "message", "fix", "decidedBy" } }`. Do a
 fix that `decidedBy` says is yours; ask the person for the others. Any action may answer `UNKNOWN_ACTION` (agent: the
 action is not one of the six) or `SETTING` (person: a setting or credential of the entry, which the message names).
-A `try` takes from seconds to minutes: a sign-in with a one-time code by email waits for the mail.
+A `try` takes from seconds to minutes: a sign-in with a one-time code by email waits for the mail, and one with an
+authenticator code (the Site Login's **TOTP Secret**) often takes 30 s or more, as it waits for a fresh 30-second code
+when the site refuses one or the current code is about to expire. Keep polling: a try is not stuck before **Try steps →
+Options → Max Seconds** (180 by default), the deadline at which it stops by itself.
 
 Two things n8n 2.45 does here:
 - After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s. After you
@@ -336,7 +345,8 @@ sent for approval and nothing is saved. A variable takes its value from **Try st
 Returns as `data`:
 - `ran` (the steps it reached), `upTo` (the last step a try runs) and `total` (the document's steps);
 - `trace`: `[{ step, intent, status, note }]`, with `status` `ok`, `skipped` or `failed` and a `note` on why;
-- `notTried`: `[{ step, why }]`, the steps after `upTo`;
+- `notTried`: `[{ step, why }]`, the steps the try did not run: those after `upTo`, and on a try that stopped early,
+  first the steps up to `upTo` it did not reach (`why`: "not reached: the try stopped at step 3");
 - `foundRequests`: `[{ step, method, host, path }]`, the writes it blocked: what the steps would send;
 - `files`: `[{ name, size }]`, the files the steps downloaded;
 - `mismatch`: `{ step, candidates: [{ role, name, label }] }`, when a step's control was not there: the controls the
@@ -428,13 +438,20 @@ Repaired Steps output, and `validate_workflow` does not notice.
    `list_credentials`. With several, ask the person which.
 2. `get_workflow_details` on the entry. Save its whole answer to a file.
 3. `n8n-nodes-rpa workflow copy-entry <file> --name "RPA: 7 Agent entry (<site>)" --site-login-id <its id>
-   --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes` and
-   `data.nodeNames`. The copy differs from the entry only in its name, the path of **Agent request** (its own), and
-   that Site Login on **Try steps**, **Import for approval** and **Check the active version**. Every other credential
-   keeps the id the entry has: the RPA Browser, the header credential on **Agent request**, RPA Step Signing on **Check
-   the active version**, and RPA Redis where the entry has it.
+   --site-login-name "<its name>" --json`. It answers `data.code` (the copy as Workflow SDK code), `data.nodes`,
+   `data.nodeNames` and `data.credentials` (each node's credentials, by type, id and name). The copy differs from the
+   entry only in its name, the path of **Agent request** (its own), and that Site Login on **Try steps**, **Import for
+   approval** and **Check the active version**. Every other credential keeps the id the entry has: the RPA Browser, the
+   header credential on **Agent request**, RPA Step Signing on **Check the active version**, and RPA Redis where the
+   entry has it. `create_workflow_from_code` fills every credential slot the code leaves empty with the project's first
+   credential of that type, so the code leaves none: a slot the entry has empty gets the entry's own credential of that
+   type (RPA Step Signing on **Try steps** and **Import for approval**, only passed on to the workflow file an import
+   makes), listed in `data.filled`. `data.open` lists the slots the entry has no credential for: n8n fills those.
 4. `create_workflow_from_code` with `data.code`, in the same project. Read the copy back with `get_workflow_details`: it
-   must have `data.nodes` nodes, named as in `data.nodeNames`. If one is missing, archive the copy and tell the person.
+   must have `data.nodes` nodes, named as in `data.nodeNames`, and each node exactly the credentials of
+   `data.credentials`, compared by type and id, with no other. If `data.open` is not empty, tell the person which
+   credential n8n put there. If a node or a credential is missing or differs, or n8n added one, archive the copy and
+   tell the person.
 5. `validate_workflow`, then `publish_workflow`. Call the copy as the entry, with its own id.
 
 Keep **Check Only** on in **Check the active version**, change no other setting, and keep the copy available in MCP

@@ -7,6 +7,10 @@ sandbox/portal/state
 packages/eval/eval-report-*.json
 .claude
 .env*
-docs
+# Only the step reference, which the package build bundles (setup/guide.mts: guide --steps).
+docs/*
+!docs/reference
+docs/reference/*
+!docs/reference/steps.md
 *.tsbuildinfo
 demo

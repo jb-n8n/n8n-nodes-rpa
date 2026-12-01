@@ -124,8 +124,9 @@ With a TOTP Secret the run makes the code itself, and you are done (see **Codes 
    execution. Click **Publish**.
 4. On your bot's RPA node, choose it in **Options → One-Time Code Workflow**. Pick it from the list: an expression is
    refused. Choose it on your import form's **Import steps** node too, then publish the form again: an import replays
-   the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this for a form it
-   makes: add `--code-workflow "RPA: 6 One-time code"` (the workflow's name).
+   the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this on the import
+   form and on the agent entry's **Try steps** and **Import for approval**, made or already there: add
+   `--code-workflow "RPA: 6 One-time code"` (the workflow's name). It replaces another one picked there, and says so.
 5. In the bot's sign-in step, `totp` needs `"source": "workflow"`. A recording imported with **One-Time Code
    Workflow** set on **Import steps** gets it. In a step document you write it yourself.
 

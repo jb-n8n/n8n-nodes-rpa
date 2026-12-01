@@ -88,7 +88,9 @@ export const USAGE = [
   '  --allow-private-network  turn on Allow Private Network on Import steps, for a site on this computer or your network.',
   '  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: 6 One-time',
   '                         code"): a workflow of your project, picked by its name on Import steps → Options → One-Time Code',
-  '                         Workflow, so imports and the workflow the form hands over take the code from it. Publish it first.',
+  '                         Workflow, so imports and the workflow the form hands over take the code from it, and on the agent',
+  '                         entry\'s Try steps and Import for approval. On a form or entry that has another one, it replaces',
+  '                         it and says so. Publish it first.',
   '  --project-id <id>      the n8n project to work in (default: the API key owner\'s personal project). Only what that',
   '                         project owns is reused.',
   '  --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there',
@@ -137,11 +139,14 @@ export const EXPLAIN_USAGE = [
   'prints the call that reads the data), or a file it cannot read.',
 ].join('\n');
 export const GUIDE_USAGE = [
-  'Usage: npx n8n-nodes-rpa guide [--skill] [--json]',
+  'Usage: npx n8n-nodes-rpa guide [--skill | --steps | --schema] [--json]',
   '',
-  'Prints the guide for coding agents that build RPA bots (AGENTS.md, which the package also ships).',
+  'Prints the guide for coding agents that build RPA bots (AGENTS.md, which the package also ships). Offline.',
   '',
   '  --skill                print the builder skill instead (skills/rpa-bot-builder/SKILL.md in the package).',
+  '  --steps                print the step reference instead: every verb, field and rule of a step document',
+  '                         (docs/reference/steps.md in the repository).',
+  '  --schema               print the step document\'s JSON Schema instead (dist/schema/steps.schema.json in the package).',
   '  --json                 print one JSON object: data.file names the file, data.text holds it.',
 ].join('\n');
 export const HELP_USAGE = ['Usage: npx n8n-nodes-rpa help [<command>] [--json]', '', 'Lists the commands, or prints the usage of one.'].join('\n');
@@ -195,7 +200,7 @@ export const COMMANDS = [
   { name: 'setup', summary: 'sets up n8n for importing a bot (npx n8n-nodes-rpa setup --help for its options).', help: USAGE },
   { name: 'steps check', summary: 'checks a step document offline: every problem with its step, and how far a try runs it.', help: STEPS_CHECK_USAGE },
   { name: 'explain', summary: 'explains a failed run: the RPA error as data, its fix, and who acts on it.', help: EXPLAIN_USAGE },
-  { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots.', help: GUIDE_USAGE },
+  { name: 'guide', summary: 'prints the guide for coding agents that build RPA bots, the step reference or the step schema.', help: GUIDE_USAGE },
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },

@@ -44,7 +44,9 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
   --allow-private-network  turn on Allow Private Network on Import steps, for a site on this computer or your network.
   --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: 6 One-time
                          code"): a workflow of your project, picked by its name on Import steps → Options → One-Time Code
-                         Workflow, so imports and the workflow the form hands over take the code from it. Publish it first.
+                         Workflow, so imports and the workflow the form hands over take the code from it, and on the agent
+                         entry's Try steps and Import for approval. On a form or entry that has another one, it replaces
+                         it and says so. Publish it first.
   --project-id <id>      the n8n project to work in (default: the API key owner's personal project). Only what that
                          project owns is reused.
   --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there

@@ -15,7 +15,7 @@ import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
 import { BROWSER, SIGNING } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
-import { NODE, settingsWith } from './template.mjs';
+import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
 
 export const ENTRY_NAME = 'RPA: 7 Agent entry';
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
@@ -88,6 +88,8 @@ export function entryNodes(old: any | undefined, w: {
   header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
   /** The RPA Redis the form shares its login breaker through (queue mode): carried with Share Login Breaker Across Workers on. */
   redis?: Ref;
+  /** --code-workflow: the One-Time Code Workflow it names, set on Try steps and Import for approval in place of any other. */
+  namedCodeWorkflow?: Ref;
 }): Record<string, any>[] {
   return loadEntryTemplate().nodes.map((node: Record<string, any>) => {
     const n: Record<string, any> = structuredClone(node);
@@ -118,6 +120,10 @@ export function entryNodes(old: any | undefined, w: {
       const oldOptions = op.options && typeof op.options === 'object' ? op.options : {};
       for (const [key, value] of Object.entries(oldOptions)) if (!wired(ENTRY_WIRING.options, key)) options[key] = structuredClone(value);
       if (oldOptions.codeWorkflowId === undefined && w.codeWorkflow !== undefined && w.codeWorkflow !== '') options.codeWorkflowId = structuredClone(w.codeWorkflow);
+      // Named by --code-workflow: set, or in place of another one (picked by id as the same workflow, it is kept).
+      if (w.namedCodeWorkflow && codeWorkflowOn({ nodes: [{ name: NODE.importSteps, parameters: { options } }] }) !== w.namedCodeWorkflow.id) {
+        options.codeWorkflowId = codeWorkflowValue(w.namedCodeWorkflow);
+      }
       if (w.allowPrivateNetwork) options.allowPrivateNetwork = true;
       n.parameters.options = options;
     }
@@ -144,6 +150,45 @@ function holds(old: any, nodes: unknown, connections: unknown, settings: unknown
 }
 
 /**
+ * What a run changed on the entry `old` to make it `nodes`, in words a person reads: approval by email and its approver,
+ * where approve sends, the Site Login RPA: 3 Approve steps signs for, and what Try steps tries with (Site Login, browser,
+ * One-Time Code Workflow, RPA Redis, Allow Private Network). Anything else is "brought up to this version".
+ */
+export function entryChanges(old: any, nodes: any[]): string[] {
+  const now = { nodes };
+  const facts = (w: any): Record<string, unknown> => {
+    const list = nodeIn(w, ENTRY_NODE.facts)?.parameters?.assignments?.assignments;
+    return Object.fromEntries((Array.isArray(list) ? list : []).map((a: any) => [a?.name, a?.value]));
+  };
+  const [was, is] = [facts(old), facts(now)];
+  const out: string[] = [];
+  if ((was.emailApproval === true) !== (is.emailApproval === true)) out.push(`approval by email ${is.emailApproval === true ? 'on' : 'off'}`);
+  if (typeof is.approver === 'string' && is.approver !== '' && was.approver !== is.approver) out.push(`approver ${clean(is.approver)}`);
+  const send = (w: any) => {
+    const n = nodeIn(w, ENTRY_NODE.send);
+    return n && n.disabled !== true && n.parameters?.workflowId?.value ? { id: String(n.parameters.workflowId.value), name: String(n.parameters.workflowId.cachedResultName ?? '') } : undefined;
+  };
+  const [sentTo, sendsTo] = [send(old), send(now)];
+  if (sentTo?.id !== sendsTo?.id) out.push(sendsTo ? `approve sends to "${clean(sendsTo.name, sendsTo.id)}"` : 'approve sends nothing by email');
+  if (String(was.approvalSiteLoginId ?? '') !== String(is.approvalSiteLoginId ?? '')) {
+    out.push(is.approvalSiteLoginId ? `RPA: 3 Approve steps signs for "${clean(is.approvalSiteLogin, String(is.approvalSiteLoginId))}"` : 'RPA: 3 Approve steps signs for no Site Login');
+  }
+  const [tried, tries] = [nodeIn(old, ENTRY_NODE.tryNode), nodeIn(now, ENTRY_NODE.tryNode)];
+  for (const [type, label] of [[CREDENTIALS.siteLogin, 'the Site Login'], [BROWSER.type, 'the RPA Browser'], [CREDENTIALS.redis, 'the RPA Redis']] as const) {
+    const [a, b] = [refOf(tried?.credentials?.[type]), refOf(tries?.credentials?.[type])];
+    if (a?.id !== b?.id) out.push(b ? `${label} "${clean(b.name, b.id)}"` : `no longer ${label} "${clean(a?.name, a?.id)}"`);
+  }
+  const code = (n: any) => {
+    const raw = n?.parameters?.options?.codeWorkflowId;
+    return raw?.__rl === true ? { id: String(raw.value ?? ''), name: String(raw.cachedResultName ?? raw.value ?? '') } : typeof raw === 'string' ? { id: raw, name: raw } : undefined;
+  };
+  const [codeWas, codeIs] = [code(tried), code(tries)];
+  if ((codeWas?.id ?? '') !== (codeIs?.id ?? '')) out.push(codeIs?.id ? `the One-Time Code Workflow "${clean(codeIs.name, codeIs.id)}"` : 'no One-Time Code Workflow');
+  if (tried?.parameters?.options?.allowPrivateNetwork !== true && tries?.parameters?.options?.allowPrivateNetwork === true) out.push('Allow Private Network on');
+  return out.length ? out : ['brought up to this version'];
+}
+
+/**
  * Makes or updates the entry in the project `home` and publishes it. `form` is the import form this run ended with (its
  * Site Login, browser, One-Time Code Workflow, Approve steps and Notify approvers say what the entry gets), `site` the
  * Site Login --site-login named. Returns the entry, or throws Stop: the caller says so and the form stays set up.
@@ -153,7 +198,9 @@ export async function setupEntry(c: {
   signing: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
   /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
   allowPrivateNetwork?: boolean;
-}): Promise<{ id: string; name: string; made: boolean; changed: boolean }> {
+  /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
+  codeWorkflow?: Ref;
+}): Promise<{ id: string; name: string; made: boolean; changed: boolean; changes: string[] }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
   const listed = c.workflows.filter((w) => mine(w) && w?.name === ENTRY_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
@@ -199,12 +246,13 @@ export async function setupEntry(c: {
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
     ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
+    ...(c.codeWorkflow ? { namedCodeWorkflow: c.codeWorkflow } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);
   if (old && holds(old, nodes, template.connections, settings)) {
     detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
-    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false };
+    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [] };
   }
   let w: any;
   if (old) {
@@ -221,7 +269,7 @@ export async function setupEntry(c: {
   const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
   if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${ENTRY_NAME}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
   if (!approvalRef) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
-  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old };
+  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [] };
 }
 
 /** The closing line about the entry: its id, for the person to give the agent. */

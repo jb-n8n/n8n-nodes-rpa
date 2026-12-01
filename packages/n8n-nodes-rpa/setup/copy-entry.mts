@@ -4,12 +4,15 @@
 //
 // The copy differs from the entry only in its name, the address of Agent request (a new random path and webhook id) and
 // the Site Login, bound by id, on Try steps, Import for approval and Check the active version. Every other node,
-// parameter, setting and credential is the entry's. n8n's own json-to-code (@n8n/workflow-sdk 0.38.1) left out the
+// parameter, setting and credential is the entry's, and every credential slot n8n shows on an RPA node is bound by id:
+// create_workflow_from_code fills an empty one with the project's first credential of its type (n8n 2.45 gave Try steps
+// and Import for approval the project's RPA Step Signing), so the copy fills it with the entry's own credential of that
+// type and names any it cannot (`open`). n8n's own json-to-code (@n8n/workflow-sdk 0.38.1) left out the
 // branch on Import for approval's Repaired Steps output, and validate_workflow did not notice; this code declares every
 // node, adds each one, and connects every output by number (`.connect(from, output, to, input)`), so no branch depends on
 // how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
-import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_OPERATIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
 import { ENTRY_NODE } from './entry.mjs';
 import { failure, isObj, parseJson, readArgs, readStdinText, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
@@ -67,8 +70,42 @@ function notAnEntry(w: Workflow): Outcome | undefined {
   return undefined;
 }
 
-/** The copy as workflow JSON: the entry with its new name, address and Site Login. */
-function copyOf(w: Workflow, name: string, siteLogin: { id: string; name: string }): Workflow {
+type Ref = { id: string; name: string };
+/** A credential slot of a node, by the node's name and the credential's type. */
+interface Slot { node: string; credentialType: string }
+const LABEL: Record<string, string> = {
+  [CREDENTIALS.browser]: 'RPA Browser', [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.signing]: 'RPA Step Signing', [CREDENTIALS.redis]: 'RPA Redis',
+  [CREDENTIALS.desktopRunner]: 'RPA Desktop Runner', [CREDENTIALS.secretVariables]: 'RPA Secret Variables',
+};
+const refOf = (c: unknown): Ref | undefined => (isObj(c) && typeof c.name === 'string' && (typeof c.id === 'string' || typeof c.id === 'number') && String(c.id) !== '' ? { id: String(c.id), name: c.name } : undefined);
+
+/**
+ * The credential slots n8n shows on an RPA node (Playwright.node.ts `credentials`, by their displayOptions, with the
+ * parameters' defaults): the ones create_workflow_from_code fills when they hold no id. test/cli-copy-entry.test.ts checks
+ * them against the node's own description, as n8n reads it.
+ */
+function shownSlots(x: WorkflowNode): string[] {
+  const p = x.parameters ?? {};
+  const op = typeof p.operation === 'string' ? p.operation : '';
+  const { browser, siteLogin, signing, redis, desktopRunner, secretVariables } = CREDENTIALS;
+  const slots = op === 'signSteps' ? [siteLogin, signing]
+    : op === 'importSteps' ? [browser, siteLogin, signing, redis, desktopRunner]
+      : op === 'runSteps' ? [browser, siteLogin, signing, redis, desktopRunner, secretVariables] : [browser];
+  if (!RUNS_ON_OPERATIONS.includes(op)) return slots;
+  const runsOn = typeof p.runsOn === 'string' ? p.runsOn : runsOnDefault(x.typeVersion);
+  const hidden: string[] = runsOn === 'browser' || runsOn === 'desktop' ? [...HIDDEN_BY_RUNS_ON[runsOn]] : [];
+  // Version 2 shows RPA Redis only with Share Login Breaker Across Workers on (its default is off).
+  if (x.typeVersion >= 2 && p[SHARE_ACROSS_WORKERS] !== true) hidden.push(redis);
+  return slots.filter((t) => !hidden.includes(t));
+}
+
+/**
+ * The copy as workflow JSON: the entry with its new name, address and Site Login, and every slot n8n shows on an RPA node
+ * bound: an empty one takes the entry's own credential of its type (Check the active version's first, so the signing key
+ * is the one the entry checks with; the Site Login is the copy's). `filled` names the slots it bound so, `open` the ones
+ * the entry has no credential of that type for.
+ */
+function copyOf(w: Workflow, name: string, siteLogin: Ref): { copy: Workflow; filled: (Slot & { credential: Ref })[]; open: Slot[] } {
   const nodes = structuredClone(w.nodes).map((x) => {
     const { id: _id, ...node } = x;
     if (node.name === TRIGGER) {
@@ -78,8 +115,39 @@ function copyOf(w: Workflow, name: string, siteLogin: { id: string; name: string
     if ((SITE_NODES as readonly string[]).includes(node.name)) node.credentials = { ...node.credentials, [CREDENTIALS.siteLogin]: { ...siteLogin } };
     return node as WorkflowNode;
   });
+  const own = new Map<string, Ref>([[CREDENTIALS.siteLogin, siteLogin]]);
+  const check = nodes.filter((x) => x.name === ENTRY_NODE.check);
+  for (const x of [...check, ...nodes]) {
+    for (const [type, c] of Object.entries(x.credentials ?? {})) {
+      const ref = refOf(c);
+      if (ref && !own.has(type)) own.set(type, ref);
+    }
+  }
+  const filled: (Slot & { credential: Ref })[] = [];
+  const open: Slot[] = [];
+  for (const x of nodes) {
+    if (x.type !== RPA_NODE || x.disabled === true) continue;
+    for (const type of shownSlots(x)) {
+      if (refOf(x.credentials?.[type])) continue;
+      const ref = own.get(type);
+      if (!ref) {
+        open.push({ node: x.name, credentialType: type });
+        continue;
+      }
+      x.credentials = { ...x.credentials, [type]: { ...ref } };
+      filled.push({ node: x.name, credentialType: type, credential: { ...ref } });
+    }
+  }
   const settings = isObj(w.settings) ? w.settings : { executionOrder: 'v1' };
-  return { name, nodes, connections: w.connections, settings: { ...settings, availableInMCP: true } };
+  return { copy: { name, nodes, connections: w.connections, settings: { ...settings, availableInMCP: true } }, filled, open };
+}
+
+/** "the RPA Step Signing on Try steps and Import for approval", one phrase per credential type, with what it was set to. */
+function slotsSaid(slots: (Slot & { credential?: Ref })[]): string[] {
+  const byType = new Map<string, { on: string[]; credential?: Ref }>();
+  for (const s of slots) byType.set(s.credentialType, { on: [...(byType.get(s.credentialType)?.on ?? []), s.node], credential: s.credential });
+  const and = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+  return [...byType].map(([type, { on, credential }]) => `the ${LABEL[type] ?? type} on ${and(on)}${credential ? `, empty on the entry: the entry's own "${printable(credential.name).slice(0, 80)}" (id ${credential.id})` : ''}`);
 }
 
 const RESERVED = new Set([
@@ -184,15 +252,25 @@ export async function workflowCopyEntry(argv: string[]): Promise<Outcome> {
   if ('env' in entry) return entry;
   const refused = notAnEntry(entry);
   if (refused) return refused;
-  const copy = copyOf(entry, name, { id, name: siteName });
+  const { copy, filled, open } = copyOf(entry, name, { id, name: siteName });
   const code = sdkCode(copy);
   const nodeNames = copy.nodes.map((x) => x.name);
+  // Each node's credentials as the code binds them: what the copy read back must hold, no more and no fewer.
+  const credentials = Object.fromEntries(copy.nodes.flatMap((x) => {
+    const refs = Object.entries(x.credentials ?? {}).flatMap(([type, c]) => (isObj(c) && typeof c.name === 'string' ? [[type, { id: String(c.id ?? ''), name: c.name }]] : []));
+    return refs.length ? [[x.name, Object.fromEntries(refs)]] : [];
+  }));
   const base = {
-    name, siteLogin: { id, name: siteName }, nodes: nodeNames.length, nodeNames,
-    changed: [`the name`, `the path and webhook id of ${TRIGGER}`, `the RPA Site Login on ${SITE_NODES.join(', ')}`],
+    name, siteLogin: { id, name: siteName }, nodes: nodeNames.length, nodeNames, credentials, filled, open,
+    changed: [
+      `the name`, `the path and webhook id of ${TRIGGER}`, `the RPA Site Login on ${SITE_NODES.join(', ')}`,
+      ...slotsSaid(filled),
+    ],
     next: [
       `Pass the code to create_workflow_from_code with the name ${JSON.stringify(name)}, in the project of the entry.`,
-      `Read the copy back with get_workflow_details: it must have ${nodeNames.length} nodes, named as nodeNames. If one is missing, archive the copy and tell the person.`,
+      `Read the copy back with get_workflow_details: it must have ${nodeNames.length} nodes, named as nodeNames, and each node exactly the credentials in credentials (type and id), no other.`
+      + `${open.length ? ` But n8n fills ${slotsSaid(open).join(', and ')} with the project's first credential of that type, as the entry has none: tell the person which one it took.` : ''}`
+      + ' If a node or a credential is missing or differs, or n8n added one, archive the copy and tell the person.',
       'Then validate_workflow, and publish_workflow when the person agrees. Call the copy as the entry, with its own id.',
     ],
   };
