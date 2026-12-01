@@ -35,7 +35,7 @@ the command picks that one of your project by its name, and never makes one or r
 computer or your own network, `--allow-private-network` turns on **Allow Private Network** on **Import steps**. On a
 workflow there already, the command sets these, and the RPA Browser, only where the form has none, and says so: one
 that is set is never replaced, and the command says what to set on it in n8n. With `--browser-url`, an RPA Browser you
-have keeps its address and token unless you answer `y` at a terminal, after the new ones pass the node's own test (where it cannot run, after a second `y`). After an upgrade, it offers to bring a form it made, or RPA 0.1.0 made, up to date in place, keeping what you set on it. A bot that signs in with many accounts needs only one Site Login: see [One bot, many accounts](many-accounts.md). The
+have keeps its address and token unless, with an API key, you answer `y` at a terminal, after the new ones pass the node's own test (where it cannot run, after a second `y`); only those two change. After an upgrade, it offers to bring a form it made, or RPA 0.1.0 made, up to date in place, keeping what you set on it. A bot that signs in with many accounts needs only one Site Login: see [One bot, many accounts](many-accounts.md). The
 [desktop bot guide](desktop-bot.md#2-set-up-n8n-with-one-command) shows the output, and
 [Templates](../reference/templates.md#set-it-up-by-hand) the way by hand.
 

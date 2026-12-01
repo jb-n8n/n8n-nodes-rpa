@@ -22,9 +22,8 @@ docker compose up --build -d
 credentials with. `test -f .env ||` writes the keys only when there is no `.env` yet: new keys over a stack that runs
 would leave n8n unable to start with the credentials it saved. Keep `.env`: without the same key, n8n cannot read the
 credentials it saved. If you change `BROWSER_TOKEN` later, the **RPA Browser** credential still holds the old one:
-run the command of step 2 again at a terminal and answer `y` when it asks to replace the address and token, or paste
-the new token into that credential in n8n. A stack started before
-`N8N_ENCRYPTION_KEY` existed has its key in the `n8n_data` volume, and n8n then refuses to start with a new one
+paste the new token into that credential in n8n (the command of step 2 says that it kept the old one). A stack
+started before `N8N_ENCRYPTION_KEY` existed has its key in the `n8n_data` volume, and n8n then refuses to start with a new one
 (`Mismatching encryption keys`). Print the old key with
 `docker run --rm -v n8n-rpa_n8n_data:/data:ro --entrypoint cat n8n-rpa/n8n:local /data/config` (with another project
 name, see below, put it in place of both `n8n-rpa`) and put its `encryptionKey` into `.env`, or start fresh with
@@ -114,10 +113,15 @@ on your own network: a bot opens private addresses only with this on. For your o
 Run the command again at any time: it reuses what is there. It uses your project's **RPA Step
 Signing** and **RPA Browser** credentials whatever their names, such as `RPA Step Signing account`; with several, it
 asks which, or takes `--signing-key "<its name>"`. It never changes the address and token of an **RPA Browser** you
-have on its own: with `--browser-url` it says that it kept them, and at a terminal it asks
+have on its own: with `--browser-url` it says that it kept them. With an API key (`--api-key`), at a terminal, it
+says that only the **Endpoint URL** and **Token** would change and that its mode, Connection Line, certificate
+fingerprint and other settings stay, then asks
 `Replace its address and token with <address> and the token in RPA_BROWSER_TOKEN? (y/N)`. `y` tests the new ones
-first with the RPA node's own test and replaces them when it passes; a failed test keeps the old ones, and where the
-test cannot run it asks once more. The token is never shown. On a form
+first with the RPA node's own test and replaces those two fields when it passes; a failed test keeps the old ones, and
+where the test cannot run it asks once more. It never changes the mode: in Local Browser mode, or with a Connection
+Line filled in, the credential does not use those two fields, so change it in n8n. Through n8n's command line, as in
+step 2, it replaces nothing (the command line can only replace all of a credential's settings): change the credential
+in n8n. The token is never shown. On a form
 there already, such as the one the [desktop bot guide](desktop-bot.md) made, it puts the RPA Browser, the Site Login
 and **Allow Private Network** where the form has none, and says what it set: it never replaces one that is set, and
 names what to set by hand instead. If **RPA: 5 Import a bot** differs from this version's template, for

@@ -407,7 +407,8 @@ const asApi = (w: any) => (w ? { ...w, active: w.activeVersionId != null || w.ac
  * n8n's command line behind the few public API calls the setup command makes, so that both ways share one flow. A call
  * the command line cannot do (test a credential, delete or archive, read a user) answers 501 with the reason. Writes:
  * - POST /credentials and POST /workflows: a new random id, checked to be free first, then imported.
- * - PATCH /credentials/{id}: only for a credential that exists (a replacement the person asked for), imported over it.
+ * - PATCH /credentials/{id}: only for a credential that exists (a replacement the person asked for), imported over it;
+ *   never a change of some fields only (isPartialData), which the import cannot do without taking the others away.
  * - PUT /workflows/{id}: only for one that exists (the setup command does this for a workflow it made in this run, or
  *   one the person agreed to bring up to date), imported over it; n8n's import unpublishes it until it is published again.
  * - POST /workflows/{id}/activate: publish:workflow.
@@ -438,7 +439,9 @@ export function cliClient(cli: Cli, own: Ownership, redact: (text: unknown) => s
       }
       if ((m = /^PATCH \/credentials\/([^/]+)$/.exec(route))) {
         const id = decodeURIComponent(m[1]);
-        // Never a new credential under a made-up id: only one that is there is replaced.
+        // Never a new credential under a made-up id: only one that is there is replaced. n8n's import replaces all of its
+        // data, so a change of some fields only (isPartialData) would take the others away: refused.
+        if (body?.isPartialData) return answer(501, { message: "n8n's command line can only replace all of a credential's settings" });
         if (!(await cli.credentialExists(id))) return answer(404, { message: 'Not Found' });
         await cli.importCredential({ id, name: body.name, type: body.type, data: body.data });
         return answer(200, { id, name: body.name, type: body.type });

@@ -175,12 +175,14 @@ With the compose stack, set two lines in `.env` on n8n's computer, with that com
 Windows machine is on, then run `docker compose up -d` and the command of step 2 again (it prints the new address):
 
 ```bash
-RPA_N8N_PUBLIC_URL=http://<n8n's IP address>:5678/
+RPA_N8N_PUBLIC_URL=http://<n8n's IP address>:<RPA_N8N_PORT, default 5678>/
 RPA_N8N_BIND_ADDRESS=<n8n's IP address>
 ```
 
 `RPA_N8N_PUBLIC_URL` becomes n8n's address for its forms, approval links and sign-in (`N8N_WEBHOOK_URL` and
-`N8N_EDITOR_BASE_URL`), and `RPA_N8N_BIND_ADDRESS` publishes n8n on that address instead of `127.0.0.1`. For an n8n
+`N8N_EDITOR_BASE_URL`), and `RPA_N8N_BIND_ADDRESS` publishes n8n on that address instead of `127.0.0.1`. On n8n's
+computer too, `http://localhost:<RPA_N8N_PORT, default 5678>` then no longer answers: open n8n at the
+`RPA_N8N_PUBLIC_URL` address there as well. For an n8n
 installed another way, set `N8N_WEBHOOK_URL` and `N8N_EDITOR_BASE_URL` to the address the Windows machine reaches it
 at. Caution: n8n is then open to everyone who reaches that address, its sign-in page included, and over `http://`
 your n8n password crosses the network unencrypted. Do it only on a network you trust, let only the Windows machine

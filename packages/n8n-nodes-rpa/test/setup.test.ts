@@ -1585,15 +1585,6 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
       `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(RUNNER_UNREACHABLE)}.replace('win-1.example.internal:8765', host) };`,
       `  return { status: 'OK', message: ${JSON.stringify(RUNNER_CONNECTED)} };`,
       '};',
-      // The RPA Browser's own test: the same fake engine, the browser's address (its host only) written to probes.log.
-      'exports.browserTestResult = async (data, engine) => {',
-      "  if (!engine || engine.probeRunner !== 'fake') throw new Error('no engine');",
-      '  const host = new URL(String(data.wsUrl)).host;',
-      `  appendFileSync(${JSON.stringify(join(root, 'probes.log'))}, host + '\\n');`,
-      "  const fail = process.env.FAKE_BROWSER_FAIL;",
-      `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(BROWSER_REFUSED)} };`,
-      `  return { status: 'OK', message: ${JSON.stringify(BROWSER_CONNECTED)} };`,
-      '};',
     ].join('\n'));
     writeFileSync(join(dist, 'engine.js'), "'use strict';\nexports.loadEngine = async () => ({ probeRunner: 'fake' });\n");
   }
@@ -2824,105 +2815,102 @@ describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on 
   });
 });
 
-describe('--browser-url on a project that has an RPA Browser: said, and replaced only when asked and tested (launch review I2)', () => {
+describe('--browser-url on a project that has an RPA Browser: said, and only its address and token replaced, when asked and tested (launch review I2)', () => {
   const NEW_BROWSER_TOKEN = 'new-browser-token-0123456789-abcdefghijklmnop';
-  const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true };
+  // The person's own settings beside the address and token: none of them is ever taken away.
+  const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, fingerprint: 'ab'.repeat(32), privateNetwork: true, slowMo: 250 };
+  const HAND: Cred = { id: 'c-hb', name: 'RPA Browser account', type: 'playwrightBrowserApi', projectId: HOME, data: OLD };
   const NEW_URL = 'wss://browser.example:3000/';
   const NEW_ENV = { ...ENV, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN };
   const QUESTION = /Replace its address and token with wss:\/\/browser\.example:3000\/ and the token in RPA_BROWSER_TOKEN\? \(y\/N\) /;
-  /** A first run that made the form with its RPA Browser. */
-  const first = async (o: Parameters<typeof n8n>[0] = {}) => {
-    const fake = await n8n(o);
-    const r = await run(plain(fake.url, '--browser-url', 'ws://browser:3000/'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
-    expect(r.code, r.out).toBe(0);
-    return fake;
-  };
+  const ONLY = 'Only its Endpoint URL and Token would change: its Mode, Connection Line, Certificate Fingerprint, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use the Endpoint URL and Token: change it in n8n instead.';
+  const KEPT = 'The RPA Browser "RPA Browser account" (id c-hb) was kept as it is: its address and token were not changed.';
   const browsers = (fake: Fake) => credsOf(fake).filter((c) => c.type === 'playwrightBrowserApi');
+  /** The requests that changed the person's RPA Browser: only its address and token, merged into what it has. */
+  const patches = (fake: Fake) => fake.state.requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/credentials/c-hb').map((q) => JSON.parse(q.body));
 
   it('without a terminal: kept as it is, and the normal output says so and how to change it', async () => {
-    const fake = await first();
+    const fake = await n8n({ credentials: [HAND] });
     const r = await run(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV);
     expect(r.code, r.out).toBe(0);
-    const [b] = browsers(fake);
-    expect(browsers(fake)).toHaveLength(1);
-    expect(b.data).toEqual(OLD);
-    expect(lines(r.stdout)).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed. To use ${NEW_URL} and the token in RPA_BROWSER_TOKEN, run this again at a terminal and answer y, or change them in that credential in n8n.`);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(lines(r.stdout)).toContain(`${KEPT} To use ${NEW_URL} and the token in RPA_BROWSER_TOKEN, run this again at a terminal and answer y, or change them in that credential in n8n.`);
     expect(fake.state.requests.some((q) => q.path.endsWith('/test'))).toBe(false);
     expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
   });
 
-  it('at a terminal, y: the new address and token are tested first, in a credential of their own that is removed, then they replace the old ones', async () => {
-    const fake = await first();
-    const [before] = browsers(fake);
+  it('at a terminal, y: tested first in a credential of their own that is removed, then only the address and token are replaced; every other setting stays', async () => {
+    const fake = await n8n({ credentials: [HAND] });
     const r = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain(`Your project has the RPA Browser "RPA Browser" (id ${before.id}).`);
+    expect(r.out).toContain('Your project has the RPA Browser "RPA Browser account" (id c-hb).');
+    expect(r.out).toContain(ONLY);
     expect(browsers(fake)).toHaveLength(1);
-    const [b] = browsers(fake);
-    expect(b.id).toBe(before.id);
-    expect(b.data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
+    expect(browsers(fake)[0].data).toEqual({ ...OLD, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(patches(fake)).toEqual([{ name: 'RPA Browser account', type: 'playwrightBrowserApi', data: { wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN }, isPartialData: true }]);
     const trial = fake.state.requests.find((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && JSON.parse(q.body).name === 'RPA Browser (testing a new address)');
     expect(trial).toBeDefined();
     expect(fake.state.requests.some((q) => q.method === 'DELETE' && q.path.startsWith('/api/v1/credentials/'))).toBe(true);
-    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser" (id ${b.id}): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}).`);
-    expect(r.out).toContain('Changed the address and token of "RPA Browser".');
+    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}). Its other settings stayed as they were.`);
+    expect(r.out).toContain('Changed the address and token of "RPA Browser account".');
     expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
   });
 
+  it('a credential in another mode keeps its mode: the question says it does not use the address and token there, and y changes only those two', async () => {
+    const LOCAL: Cred = { ...HAND, data: { mode: 'local', headless: false, slowMo: 500 } };
+    const fake = await n8n({ credentials: [LOCAL] });
+    const r = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(ONLY);
+    expect(browsers(fake)[0].data).toEqual({ mode: 'local', headless: false, slowMo: 500, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(patches(fake).map((p) => Object.keys(p.data).sort())).toEqual([['token', 'wsUrl']]);
+  });
+
   it('a failed test keeps the old ones; Enter keeps them; no question without --browser-url', async () => {
-    const fake = await first({ browserTest: 'error' });
-    const [b] = browsers(fake);
+    const fake = await n8n({ credentials: [HAND], browserTest: 'error' });
     const failed = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
     expect(failed.code, failed.out).toBe(0);
-    expect(browsers(fake)).toEqual([b]);
-    expect(browsers(fake)[0].data).toEqual(OLD);
+    expect(browsers(fake)).toEqual([HAND]);
     expect(failed.out).toContain(`Not replaced: the new address and token did not pass the test: ${BROWSER_REFUSED}`);
-    expect(failed.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    expect(failed.out).toContain(KEPT);
     const enter = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, '']]);
     expect(enter.code, enter.out).toBe(0);
-    expect(browsers(fake)[0].data).toEqual(OLD);
-    expect(enter.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(enter.out).toContain(KEPT);
     const none = await runAtTerminal(plain(fake.url), ENV, []);
     expect(none.code, none.out).toBe(0);
     expect(none.out).not.toMatch(/Replace its address and token|was kept as it is/);
+    expect(patches(fake)).toEqual([]);
     expectNoSecrets(failed.out + enter.out, [NEW_BROWSER_TOKEN]);
   });
 
-  it('where n8n cannot test them, it asks again, default no: Enter keeps the old ones, y replaces them untested; the test credential is removed', async () => {
-    const fake = await first({ test: 'forbidden' });
-    const [b] = browsers(fake);
+  it('where n8n cannot test them, it asks again, default no: Enter keeps the old ones, y replaces only the address and token untested; the test credential is removed', async () => {
+    const fake = await n8n({ credentials: [HAND], test: 'forbidden' });
     const AGAIN = /Replace them untested\? The old address and token will be gone\. \(y\/N\) /;
     const kept = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, '']]);
     expect(kept.code, kept.out).toBe(0);
     expect(kept.out).toContain('The new address and token could not be tested first (');
     expect(kept.out).toContain('the scope credential:read');
-    expect(browsers(fake)).toHaveLength(1);
-    expect(browsers(fake)[0].data).toEqual(OLD);
-    expect(kept.out).toContain(`The RPA Browser "RPA Browser" (id ${b.id}) was kept as it is: its address and token were not changed.`);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(kept.out).toContain(KEPT);
     const replaced = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, 'y']]);
     expect(replaced.code, replaced.out).toBe(0);
     expect(browsers(fake)).toHaveLength(1);
-    expect(browsers(fake)[0].data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
-    expect(replaced.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser" (id ${b.id}): it now points at ${NEW_URL}, untested.`);
+    expect(browsers(fake)[0].data).toEqual({ ...OLD, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(replaced.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, untested. Its other settings stayed as they were.`);
     expect(credsOf(fake).some((c) => c.name === 'RPA Browser (testing a new address)')).toBe(false);
     expectNoSecrets(kept.out + replaced.out, [NEW_BROWSER_TOKEN]);
   });
 
-  it("through n8n's command line: tested here with the node's own test before it replaces; a failed test keeps the old ones", async () => {
-    const HAND: Cred = { id: 'c-hb', name: 'RPA Browser account', type: 'playwrightBrowserApi', data: OLD };
+  it("through n8n's command line, which can only replace all of a credential's settings: kept, nothing asked, and said how to change it", async () => {
     const f = await cliN8n({ credentials: [HAND] });
     const args = ['setup', '--url', f.url, '--approver', 'ops@example.com', '--browser-url', NEW_URL];
-    const ask = /Replace its address and token with wss:\/\/browser\.example:3000\/ and the token in RPA_BROWSER_TOKEN\? \(y\/N\) /;
-    const failed = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN, FAKE_BROWSER_FAIL: 'browser.example' }, [[ask, 'y']]);
-    expect(failed.code, failed.out).toBe(0);
-    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual(OLD);
-    expect(failed.out).toContain(`Not replaced: the new address and token did not pass the test: ${BROWSER_REFUSED}`);
-    const r = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN }, [[ask, 'y']]);
+    const r = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN }, []);
     expect(r.code, r.out).toBe(0);
-    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual({ mode: 'playwright', wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN, privateNetwork: false });
-    expect(f.probes()).toEqual(['browser.example:3000', 'browser.example:3000']);
-    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}).`);
-    expectNoSecrets(failed.out + r.out, [NEW_BROWSER_TOKEN]);
+    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual(OLD);
+    expect(r.out).not.toMatch(/Replace its address and token/);
+    expect(r.out).toContain(`${KEPT} n8n's command line can only replace all of a credential's settings at once, which would take the others away: change its Endpoint URL and Token in that credential in n8n, or run this with --api-key at a terminal.`);
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
   });
 });
 

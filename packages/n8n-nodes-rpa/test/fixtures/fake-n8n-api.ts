@@ -154,7 +154,9 @@ export async function fakeN8n(o: Options = {}) {
         if (o.patch === false) return send(405, { message: 'Method not allowed' });
         const c = state.credentials.find((x) => x.id === m![1]);
         if (!c) return send(404, { message: 'Not Found' });
-        c.data = JSON.parse(body).data;
+        // isPartialData (n8n 2.45's public API): the data given is merged into what the credential has.
+        const patch = JSON.parse(body);
+        c.data = patch.isPartialData === true ? { ...c.data, ...patch.data } : patch.data;
         return send(200, { id: c.id, name: c.name, type: c.type });
       }
       if (route === 'GET /api/v1/workflows') return send(200, page(state.workflows.map((w) => wfItem(w))));

@@ -98,10 +98,12 @@ Runner and the RPA Browser on **Import steps**, the Site Login that `--site-logi
 **Import steps** and **Sign steps** (not beside another Site Login), and **Allow Private Network** on **Import steps**
 when `--allow-private-network` or `--sample-site` asks for it and the form has no value for it. A credential that is
 set, or Allow Private Network turned off by hand, stays as it is, and the command says what was set and what was not.
-With `--browser-url`, the address and token of an RPA Browser the project has change only when the person answers `y`
-at a terminal and the new ones pass the RPA node's own test, run in a credential made for it and deleted right after
-(through n8n's command line, the test runs where n8n runs). Where the test cannot run, they change only after a second
-`y`; a failed test keeps the old ones. The token is never printed.
+With `--browser-url`, the address and token of an RPA Browser the project has change only on the API key way, when the
+person answers `y` at a terminal and the new ones pass the RPA node's own test, run in a credential made for it and
+deleted right after. Where the test cannot run, they change only after a second `y`; a failed test keeps the old ones.
+Only the Endpoint URL and Token change: n8n merges them into the credential, and its mode, Connection Line,
+certificate fingerprint and other settings stay as they are. Through n8n's command line nothing is replaced, because
+its import replaces all of a credential's settings. The token is never printed.
 
 **n8n on the compose stack.** The compose stack publishes n8n on `127.0.0.1` only, and n8n names itself
 `http://localhost:<port>/`. `RPA_N8N_BIND_ADDRESS` and `RPA_N8N_PUBLIC_URL` in `.env` (both unset by default) publish

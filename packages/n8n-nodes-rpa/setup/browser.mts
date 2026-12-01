@@ -1,14 +1,12 @@
 // The RPA Browser a run is given (--browser-url, with the token in RPA_BROWSER_TOKEN) when the project has one already:
-// its address and token are replaced only when the person says so at a terminal, and only after the new ones passed the
-// node's own test, as offerLine does for a Connection Line (runner.mts). The token is never printed.
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+// only its address and token are replaced, and only when the person says so at a terminal, after the new ones passed the
+// node's own test, as offerLine does for a Connection Line (runner.mts). Every other setting of the credential stays: n8n
+// merges the two fields into it (isPartialData), which only its public API can do. The token is never printed.
 import { browserCredentialData, clean, type Client } from './n8n-api.mjs';
 import { ask, detail, interactive, say, warn } from './io.mjs';
 import { BROWSER, type Inputs } from './options.mjs';
 import { type Ref, replaceData } from './ownership.mjs';
 import { oneLine, type RunnerTest } from './runner.mjs';
-
 
 /** The name of the short-lived credential new browser values are tested in (the API key way). */
 const TRIAL = 'RPA Browser (testing a new address)';
@@ -16,38 +14,11 @@ const TRIAL = 'RPA Browser (testing a new address)';
 let trial: { client: Client; id: string } | undefined;
 
 /**
- * The installed RPA node's own test of an RPA Browser (credential-tests browserTestResult with the engine), loaded from
- * n8n's folder: the code n8n runs when it tests the credential, on the same machine and network path. Its messages never
- * repeat the token. Throws when that node has no such test.
- */
-async function nodeBrowserTest(folder: string, data: Record<string, unknown>): Promise<{ status: string; message: string }> {
-  const dir = join(folder, 'nodes', 'node_modules', 'n8n-nodes-rpa', 'dist', 'nodes', 'Playwright');
-  const load = async (file: string) => {
-    const m: any = await import(/* @vite-ignore */ pathToFileURL(join(dir, file)).href);
-    return { ...(m.default && typeof m.default === 'object' ? m.default : {}), ...m };
-  };
-  const tests = await load('credential-tests.js');
-  const { loadEngine } = await load('engine.js');
-  if (typeof tests.browserTestResult !== 'function' || typeof loadEngine !== 'function') throw new Error('the RPA node installed in n8n has no test of a browser');
-  return tests.browserTestResult(data, await loadEngine());
-}
-
-/**
- * Tests browser values before they replace a credential's: on n8n's command line way the node's own test runs here; on
- * the API key way n8n tests them in a credential of their own that is removed right after. The credential is not touched.
+ * Tests browser values before they replace a credential's: n8n tests them in a credential of their own (Browser Server
+ * mode) that is removed right after. The credential is not touched.
  */
 async function tryBrowser(inputs: Inputs, data: Record<string, unknown>, projectId: string | undefined): Promise<RunnerTest> {
   const { client } = inputs;
-  if (inputs.cli) {
-    detail("testing  the new browser address and token: this computer connects with the RPA node's own test");
-    try {
-      const r = await nodeBrowserTest(inputs.cli.folder, data);
-      const message = oneLine(r?.message, 600) || (r?.status === 'OK' ? 'OK' : 'the test gave no reason');
-      return { result: r?.status === 'OK' ? 'connected' : 'failed', message };
-    } catch (err) {
-      return { result: 'untested', message: `the RPA node's own test could not run here (${oneLine(clean((err as Error)?.message), 200)})` };
-    }
-  }
   const made = await client.api('POST', '/credentials', { name: TRIAL, type: BROWSER.type, data, ...(projectId ? { projectId } : {}) });
   if ((made.status !== 200 && made.status !== 201) || !made.json?.id) return { result: 'untested', message: `n8n did not make a credential to test them in: ${client.reason(made)}` };
   trial = { client, id: String(made.json.id) };
@@ -78,28 +49,35 @@ export async function removeBrowserTrial() {
 
 /**
  * --browser-url, and the project's RPA Browser was not made by this run: it is kept as it is, said in the normal output,
- * unless the person says yes at a terminal to a question that names the new address (never the token). The new values are
- * tested first and replace the old ones only when the test passes; where they cannot be tested, the person is asked
- * again, told that the old ones will be gone, default no.
+ * unless the person says yes at a terminal to a question that names the new address (never the token) and says that only
+ * the address and token change. The new values are tested first and replace the old ones only when the test passes;
+ * where they cannot be tested, the person is asked again, told that the old ones will be gone, default no. Neither the
+ * public API nor n8n's command line gives a credential's settings back, so its mode is not known here: the question says
+ * when the address and token are not used, and the mode is never changed. Through n8n's command line nothing is
+ * replaced: its import replaces all of a credential's settings at once.
  */
 export async function offerBrowser(inputs: Inputs, ref: Ref, browser: { href: string; token: string }, projectId: string | undefined): Promise<void> {
   const what = `the RPA Browser "${clean(ref.name, ref.id)}" (id ${clean(ref.id)})`;
   const kept = `${what[0].toUpperCase()}${what.slice(1)} was kept as it is: its address and token were not changed.`;
   const yes = (answer: string) => /^y(es)?$/i.test(answer);
+  if (inputs.cli) {
+    say(`${kept} n8n's command line can only replace all of a credential's settings at once, which would take the others away: change its Endpoint URL and Token in that credential in n8n, or run this with --api-key at a terminal.`);
+    return;
+  }
   if (!interactive()) {
     say(`${kept} To use ${browser.href} and the token in RPA_BROWSER_TOKEN, run this again at a terminal and answer y, or change them in that credential in n8n.`);
     return;
   }
   say(`Your project has ${what}.`);
+  say('Only its Endpoint URL and Token would change: its Mode, Connection Line, Certificate Fingerprint, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use the Endpoint URL and Token: change it in n8n instead.');
   if (!yes(await ask(`Replace its address and token with ${browser.href} and the token in RPA_BROWSER_TOKEN? (y/N) `))) {
     say(kept);
     return;
   }
-  const data = browserCredentialData(browser.href, browser.token);
-  const tried = await tryBrowser(inputs, data, projectId);
+  const tried = await tryBrowser(inputs, browserCredentialData(browser.href, browser.token), projectId);
   const replace = async (how: string) => {
-    await replaceData(inputs.client, ref, BROWSER.type, data);
-    say(`Replaced the address and token of ${what}: it now points at ${browser.href}, ${how}.`);
+    await replaceData(inputs.client, ref, BROWSER.type, { wsUrl: browser.href, token: browser.token }, { partial: true });
+    say(`Replaced the address and token of ${what}: it now points at ${browser.href}, ${how}. Its other settings stayed as they were.`);
   };
   if (tried.result === 'connected') return replace(`after they passed the test (${tried.message})`);
   if (tried.result === 'failed') {

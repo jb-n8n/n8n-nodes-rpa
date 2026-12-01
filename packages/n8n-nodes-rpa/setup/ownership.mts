@@ -244,9 +244,12 @@ export async function credential(client: Client, found: { mine?: any; others: an
   return { ref: { id: String(r.json.id), name: spec.name }, created: true };
 }
 
-/** Replaces the data of a credential made earlier (n8n keeps its id, so every node that uses it keeps it). */
-export async function replaceData(client: Client, ref: Ref, type: string, data: Record<string, unknown>) {
-  const r = await client.api('PATCH', `/credentials/${encodeURIComponent(ref.id)}`, { name: ref.name, type, data });
+/**
+ * Replaces the data of a credential made earlier (n8n keeps its id, so every node that uses it keeps it). With partial,
+ * only the fields given change: n8n merges them into what the credential has (isPartialData), and keeps the others.
+ */
+export async function replaceData(client: Client, ref: Ref, type: string, data: Record<string, unknown>, { partial = false } = {}) {
+  const r = await client.api('PATCH', `/credentials/${encodeURIComponent(ref.id)}`, { name: ref.name, type, data, ...(partial ? { isPartialData: true } : {}) });
   if (r.status !== 200) throw new Stop(`Could not change the credential "${ref.name}" (${client.reason(r)}). Nothing else was changed.`);
   const what = type === CREDENTIALS.signing ? 'the key in' : type === CREDENTIALS.desktopRunner ? 'the Connection Line of' : type === CREDENTIALS.browser ? 'the address and token of' : 'the password of';
   record.changed.push(`${what} "${clean(ref.name, ref.id)}"`);
