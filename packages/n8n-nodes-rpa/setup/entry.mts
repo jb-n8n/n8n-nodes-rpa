@@ -192,14 +192,15 @@ export async function setupEntry(c: {
   }
   const { ref: approvalRef, facts } = approvalFacts(c.form, approval);
   const formImport = nodeIn(c.form, NODE.importSteps);
+  const formRedis = refOf(formImport?.credentials?.[CREDENTIALS.redis]);
+  // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
+  const formSharesRedis = formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2;
   const nodes = entryNodes(old, {
     header, signing: c.signing, browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin: refOf(formImport?.credentials?.[CREDENTIALS.siteLogin]),
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
-    // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
-    ...(refOf(formImport?.credentials?.[CREDENTIALS.redis]) && (formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2)
-      ? { redis: refOf(formImport.credentials[CREDENTIALS.redis]) } : {}),
+    ...(formRedis && formSharesRedis ? { redis: formRedis } : {}),
   });
   const template = loadEntryTemplate();
   const settings = entrySettings(old?.settings ?? template.settings);

@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { ENTRY_NODE } from './entry.mjs';
 import { failure, isObj, parseJson, readArgs, readTextFile, toolAnswer, usageAnswer, writeNewFile, type Obj } from './command.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_COPY_ENTRY_USAGE } from './options.mjs';
@@ -19,9 +20,9 @@ const COMMAND = 'workflow copy-entry';
 /** An entry's JSON is a few hundred kilobytes at most. */
 const MAX_BYTES = 4 * 1024 * 1024;
 const RPA_NODE = 'n8n-nodes-rpa.playwright';
-/** The entry's nodes the copy changes: by name, as the template names them (setup/entry.mts ENTRY_NODE). */
-const TRIGGER = 'Agent request';
-const SITE_NODES = ['Try steps', 'Import for approval', 'Check the active version'] as const;
+/** The entry's nodes the copy changes: by name, as the template names them. */
+const TRIGGER = ENTRY_NODE.trigger;
+const SITE_NODES = [ENTRY_NODE.tryNode, ENTRY_NODE.importNode, ENTRY_NODE.check] as const;
 
 interface WorkflowNode extends Obj { name: string; type: string; typeVersion: number; parameters?: Obj; credentials?: Record<string, unknown> }
 interface Workflow { name?: unknown; nodes: WorkflowNode[]; connections: Obj; settings?: unknown }

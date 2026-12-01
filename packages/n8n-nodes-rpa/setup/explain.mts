@@ -109,6 +109,12 @@ function valuesIn(v: unknown, depth = 0, out: string[] = []): string[] {
   return out;
 }
 
+/** The items of a task's main outputs (a node's run in the run data). */
+function outputItems(task: Obj): unknown[] {
+  const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
+  return outputs.flatMap((items) => (Array.isArray(items) ? items : []));
+}
+
 /** The fields of a details object (or a thrown error's context) explain reads: the bot, the step and the missing control. */
 function stepFields(d: Obj): Pick<Found, 'bot' | 'version' | 'step' | 'stepIntent' | 'expected' | 'pageShows'> {
   const control = Array.isArray(d.missingControls) && isObj(d.missingControls[0]) ? d.missingControls[0] : undefined;
@@ -180,8 +186,7 @@ function fromRunData(runData: Obj, resultError: unknown, lastNode: string | unde
       if (!isObj(task)) continue;
       const at = typeof task.executionIndex === 'number' ? task.executionIndex : typeof task.startTime === 'number' ? task.startTime : position;
       const thrown = fromError(node, task.error);
-      const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
-      const items = outputs.flatMap((items) => (Array.isArray(items) ? items : [])).map((item) => (isObj(item) && isObj(item.json) ? fromItem(node, item.json) : undefined));
+      const items = outputItems(task).map((item) => (isObj(item) && isObj(item.json) ? fromItem(node, item.json) : undefined));
       for (const found of [thrown, ...items]) {
         if (!found) continue;
         failures++;
@@ -321,8 +326,7 @@ function redactionOf(data: Obj, result: Obj): string | undefined {
     for (const task of Array.isArray(tasks) ? tasks : []) {
       if (!isObj(task)) continue;
       if (task.redactedError !== undefined) return 'redacted';
-      const outputs = isObj(task.data) && Array.isArray(task.data.main) ? task.data.main : [];
-      for (const item of outputs.flatMap((items) => (Array.isArray(items) ? items : []))) {
+      for (const item of outputItems(task)) {
         if (!isObj(item)) continue;
         if (isObj(item.redaction) && item.redaction.redacted === true) return str(item.redaction.reason) ?? 'redacted';
         if (isObj(item.json) && Object.values(item.json).some((v) => isObj(v) && v.__redacted === true)) return 'node_defined_field';
