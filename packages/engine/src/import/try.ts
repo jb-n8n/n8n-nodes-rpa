@@ -13,6 +13,7 @@ import { tryableUpTo, type NotTried } from '../steps/tryable.js';
 import type { FoundRequest, PortalPolicy, Script, Step } from '../types.js';
 import { laneMasker } from '../lane/script-lane.js';
 import { tryRun, type TriedFile } from '../lane/draft.js';
+import { scrubTrace } from '../trace/trace.js';
 import type { AdoptInput } from './adopt.js';
 
 export interface TryInput extends Omit<AdoptInput, 'repair'> {
@@ -62,11 +63,22 @@ export interface TryResult {
 
 /**
  * A try's outcome. `traceFile`: the run's Playwright trace (a zip) when the caller's saveTrace asked for one (Debug Trace), scrubbed
- * by the lane with the run's masker and policy; beside the result, never in it.
+ * by the lane with the run's masker and policy and again as a try's (no download body, no write's response body); beside
+ * the result, never in it.
  */
 export type TryOutcome = { ok: true; result: TryResult; traceFile?: Buffer } | { ok: false; code: 'policy_violation'; message: string };
 
 const unique = (list: string[]) => [...new Set(list)];
+
+/** The run's trace, scrubbed again as a try's (scrubTrace asTry); none when it cannot be read. */
+function tryTrace(raw: Buffer | undefined, opts: { masker: Parameters<typeof scrubTrace>[1]['masker']; policy: PortalPolicy }): Buffer | undefined {
+  if (!raw) return undefined;
+  try {
+    return scrubTrace(raw, { ...opts, asTry: true });
+  } catch {
+    return undefined;
+  }
+}
 
 /** Every string in a plain value through `mask` (defence in depth behind the lane's own masking). */
 function maskDeep<T>(value: T, mask: (s: string) => string): T {
@@ -141,7 +153,8 @@ export async function tryDraft(input: TryInput): Promise<TryOutcome> {
     return { ok: true, result: maskDeep({ ...empty, stopped, ...(declaredNeeds ? { siteLoginNeeds: declaredNeeds } : {}) }, (t) => masker.mask(t)) };
   }
   const { result: r, files } = await tryRun({ ...rest, policy, script: tried });
-  const traceFile = (r as { trace?: Buffer }).trace;
+  // A try delivers nothing, its trace included: no download body, no response of a write (the sign-in's included).
+  const traceFile = tryTrace((r as { trace?: Buffer }).trace, { masker, policy });
   const trace: TriedStep[] = r.log.map((e) => ({
     step: e.index + 1, intent: e.intent, status: e.status,
     ...(e.status === 'failed' && !r.ok ? { note: `${r.code}: ${r.message}` } : e.note ? { note: e.note } : {}),

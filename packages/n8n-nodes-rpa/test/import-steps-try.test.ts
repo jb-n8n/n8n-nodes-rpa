@@ -107,6 +107,29 @@ describe('Import Steps with Try Only', () => {
     expect(none[0][0].json).not.toHaveProperty('traceRef');
   });
 
+  it("a try's trace on the item holds no downloaded file and no write's response, whatever the engine returned", async () => {
+    const snap = (method: string, path: string, headers: { name: string; value: string }[], sha1: string) => JSON.stringify({ type: 'resource-snapshot', snapshot: {
+      request: { url: `${SITE.url}${path}`, method, headers: [] }, response: { status: 200, headers, content: { mimeType: 'text/plain', _sha1: sha1 } } } });
+    const traceFile = Buffer.from(zipSync({
+      'trace.network': strToU8([
+        snap('GET', '/acme/orders', [{ name: 'Content-Type', value: 'text/html' }], 'page.html'),
+        snap('GET', '/acme/export', [{ name: 'Content-Disposition', value: 'attachment; filename="orders.csv"' }], 'orders.csv'),
+        snap('POST', '/acme/session', [{ name: 'Content-Type', value: 'text/html' }], 'signed-in.html'),
+      ].join('\n')),
+      'resources/page.html': strToU8('page-body'),
+      'resources/orders.csv': strToU8('downloaded-orders'),
+      'resources/signed-in.html': strToU8('sign-in-answer'),
+    }));
+    const { engine } = tryEngine(() => ({ ...tried(), traceFile }));
+    const { out } = await run(params(DOC, { saveTrace: 'always' }), engine);
+    const zip = unzipSync(new Uint8Array(Buffer.from(out[0][0].binary?.trace?.data ?? '', 'base64')));
+    const all = Object.values(zip).map((b) => strFromU8(b)).join('\n');
+    expect(all).toContain('orders.csv');
+    expect(all).toContain('page-body');
+    expect(all).not.toContain('downloaded-orders');
+    expect(all).not.toContain('sign-in-answer');
+  });
+
   it('with no step document it runs nothing and says what the node has', async () => {
     const { engine, tries } = tryEngine();
     const { out } = await run(params(undefined), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });

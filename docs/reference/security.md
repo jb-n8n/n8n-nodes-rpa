@@ -249,7 +249,10 @@ self-approval, by accident or on purpose, harder and visible:
   connection the Site Login's sites are the limit you set, and the options are what you let the agent decide.
   `--allow-private-network` turns the option on on **Try steps** and **Import for approval**. A try also follows
   **Options → Debug Trace** as the person set it (Never in the template): with a trace, the try's item carries it as
-  binary `trace` (scrubbed as above; values typed into forms stay in it), and an execution n8n saves keeps it. Each run
+  binary `trace`, and an execution n8n saves keeps it. A try delivers nothing, and its trace follows that: it holds no
+  downloaded file (only its request, name and size) and no response body of a write, whether the try blocked it,
+  learned it or sent it to sign in. Page snapshots and the other responses stay, scrubbed as above, and values typed
+  into forms stay in it. Each run
   of the setup command brings the entry up to this version's template and keeps what the person set on **Try steps**
   and **Import for approval**: their credentials, options and switches. Only the template's own wiring is put back:
   the operation, the source and the expressions that read the agent's request, **Try Only** on **Try steps**, and

@@ -618,8 +618,9 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   const r = ran.result;
   if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, SIGN_IN_BUDGET_FIX, 'person');
   if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
-  // Options → Debug Trace: the engine's trace (scrubbed there), scrubbed again here, as binary `trace`.
-  const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy })?.trace : undefined;
+  // Options → Debug Trace: the engine's trace (scrubbed there as a try's), scrubbed again here as a try's (no download
+  // body, no write's response body), as binary `trace`.
+  const traced = p.common.saveTrace !== 'never' && r.traceFile ? checkedCaptures(engine, { trace: r.traceFile }, { masker, textMasker: masker, policy, asTry: true })?.trace : undefined;
   const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
   return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
 }
@@ -655,11 +656,11 @@ function forApproval(
  * does not match random bytes) only drops bytes that carry a value as plain text, never a real PNG: a harmless last
  * check, not a scrub.
  */
-function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy }): Captures | undefined {
+function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffer }, o: { masker: Masker; textMasker: Masker; policy: PortalPolicy; asTry?: boolean }): Captures | undefined {
   let trace: Buffer | undefined;
   if (r.trace) {
     try {
-      trace = engine.scrubTrace(r.trace, o);
+      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy, ...(o.asTry ? { asTry: true } : {}) });
     } catch {
       trace = undefined;
     }

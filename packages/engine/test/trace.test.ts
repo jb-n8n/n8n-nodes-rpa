@@ -71,6 +71,35 @@ describe('scrubTrace', () => {
     for (const needle of ['Kept+out+of+traces', 'body-of-put', 'body-of-delete', 'postData']) expect(all).not.toContain(needle);
     expect(all).toContain('/public/table');
   });
+  it("a try's trace (asTry): no download body, no write's or sign-in's response body; pages and read-only posts stay", () => {
+    const policy: PortalPolicy = { ...policyFor({ url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' }), readPosts: [{ host: '127.0.0.1:9999', path: '/erp/read' }] };
+    const snap = (method: string, path: string, response: Record<string, unknown>) => JSON.stringify({ type: 'resource-snapshot', snapshot: {
+      request: { url: `http://127.0.0.1:9999${path}`, method, headers: [] }, response: { status: 200, ...response } } });
+    const header = (name: string, value: string) => ({ headers: [{ name, value }] });
+    const network = [
+      snap('GET', '/public/table', { ...header('Content-Type', 'text/html'), content: { mimeType: 'text/html', _sha1: 'page.html' } }),
+      snap('GET', '/erp/export', { ...header('Content-Disposition', 'attachment; filename="items.csv"'), content: { mimeType: 'text/csv', _sha1: 'download.csv' } }),
+      snap('GET', '/erp/plain.csv', { ...header('Content-Type', 'text/csv'), content: { mimeType: 'text/csv', _sha1: 'inline.csv' } }),
+      snap('GET', '/erp/blob', { ...header('Content-Type', 'application/octet-stream'), content: { mimeType: 'application/octet-stream', text: 'blob-inline-body' } }),
+      snap('POST', '/acme/session', { ...header('Content-Type', 'text/html'), content: { mimeType: 'text/html', _sha1: 'signin-response.html' } }),
+      snap('POST', '/acme/reports/export', { ...header('Content-Type', 'text/html'), content: { mimeType: 'text/html', text: 'write-inline-body' } }),
+      snap('POST', '/erp/read', { ...header('Content-Type', 'application/json'), content: { mimeType: 'application/json', _sha1: 'read.json' } }),
+    ].join('\n');
+    const raw = zipSync({
+      'trace.network': strToU8(network),
+      'resources/page.html': strToU8('<p>page-body</p>'),
+      'resources/download.csv': strToU8('download-body'),
+      'resources/inline.csv': strToU8('inline-csv-body'),
+      'resources/signin-response.html': strToU8('signin-response-body'),
+      'resources/read.json': strToU8('{"read":"read-body"}'),
+    });
+    const asTry = textOf(scrubTrace(Buffer.from(raw), { masker, policy, asTry: true }));
+    for (const gone of ['download-body', 'inline-csv-body', 'blob-inline-body', 'signin-response-body', 'write-inline-body']) expect(asTry, gone).not.toContain(gone);
+    for (const kept of ['page-body', 'read-body', '/erp/export', 'items.csv', '/acme/session']) expect(asTry, kept).toContain(kept);
+    // A run's own trace (not a try) keeps them, as before.
+    const run = textOf(scrubTrace(Buffer.from(raw), { masker, policy }));
+    for (const kept of ['download-body', 'signin-response-body', 'write-inline-body']) expect(run, kept).toContain(kept);
+  });
   it('wantTrace follows the saveTrace mode', () => {
     expect([wantTrace(undefined, false), wantTrace(undefined, true)]).toEqual([true, false]);
     expect([wantTrace('always', true), wantTrace('never', false), wantTrace('onFailure', false)]).toEqual([true, false, true]);

@@ -1,6 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import type { Session } from '../browser/session.js';
 import type { Masker } from '../secrets/mask.js';
+import { matchingReadPost } from '../policy/read-posts.js';
 import { isLoginPage } from '../steps/urls.js';
 import type { PortalPolicy } from '../types.js';
 
@@ -22,10 +23,33 @@ const RAW_JSON_PAIR = /\{"name":"(cookie|set-cookie|authorization|proxy-authoriz
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-interface BodyRef { _file?: string; _sha1?: string }
+interface BodyRef { _file?: string; _sha1?: string; text?: unknown }
 interface NetworkSnapshot {
   request?: { url?: string; method?: string; postData?: BodyRef & Record<string, unknown> };
-  response?: { content?: BodyRef };
+  response?: { headers?: { name?: unknown; value?: unknown }[]; content?: BodyRef & Record<string, unknown> };
+}
+
+/** What a browser saves as a file rather than shows: an attachment, or a type it does not render as a page. */
+const DOWNLOAD_TYPE = /^\s*(text\/csv|application\/(octet-stream|pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|vnd\.[\w.+-]+|msword|x-msdownload|x-ms[\w-]*))\b/i;
+function header(snap: NetworkSnapshot, name: string): string {
+  const h = (snap.response?.headers ?? []).find((x) => typeof x?.name === 'string' && x.name.toLowerCase() === name);
+  return typeof h?.value === 'string' ? h.value : '';
+}
+function isDownload(snap: NetworkSnapshot): boolean {
+  const type = header(snap, 'content-type') || (typeof snap.response?.content?.mimeType === 'string' ? snap.response.content.mimeType : '');
+  return /^\s*attachment\b/i.test(header(snap, 'content-disposition')) || DOWNLOAD_TYPE.test(type);
+}
+/**
+ * A try's trace (asTry): the response bodies it keeps none of, as a try delivers nothing. A download (the run's file
+ * rule: names and sizes only), and any write: one the try blocked or learned, and the sign-in's. A POST the policy lists
+ * as read-only (readPosts) is a read and keeps its body, as the page it feeds does.
+ */
+function tryDropsResponse(snap: NetworkSnapshot, policy: PortalPolicy): boolean {
+  const req = snap.request;
+  if (!req) return false;
+  if (isDownload(snap)) return true;
+  if (!isWrite(req.method)) return false;
+  return !(req.url && typeof req.method === 'string' && matchingReadPost(policy, req.url, req.method));
 }
 
 /** Any method other than GET/HEAD/OPTIONS, or a missing one (the bodies of all writes are removed). */
@@ -61,21 +85,29 @@ function scrubRaw(text: string): string {
     .replace(RAW_JSON_PAIR, (_m, header: string) => `{"name":"${header}","value":"${REMOVED}"}`);
 }
 
-function scrubEventLine(line: string, policy: PortalPolicy): string {
+function scrubEventLine(line: string, policy: PortalPolicy, asTry: boolean): string {
   if (!line.trim()) return line;
   const event = parse(line);
   if (event === undefined) return scrubRaw(line);
-  const req = (event as { snapshot?: NetworkSnapshot }).snapshot?.request;
+  const snap = (event as { snapshot?: NetworkSnapshot }).snapshot;
+  const req = snap?.request;
   if (req?.url && isLoginPage(policy, req.url) && req.postData) req.postData = { text: REMOVED };
   else if (req && isWrite(req.method) && req.postData !== undefined) delete req.postData;
+  // A try keeps the response's size and type, never its body (inline or by reference).
+  if (asTry && snap?.response?.content && tryDropsResponse(snap, policy)) {
+    const { mimeType, size } = snap.response.content;
+    snap.response.content = { ...(mimeType !== undefined ? { mimeType } : {}), ...(size !== undefined ? { size } : {}) };
+  }
   return JSON.stringify(scrubValue(event));
 }
 
 /**
  * Removes credentials, cookies, auth headers, login bodies, the request bodies of all writes and binary entries from a
- * Playwright trace zip, and masks the rest.
+ * Playwright trace zip, and masks the rest. `asTry` (a try's trace, import/try.ts): also the response bodies a try
+ * delivers none of (tryDropsResponse): downloads, and the responses of writes, the sign-in's included.
  */
-export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; policy: PortalPolicy }): Buffer {
+export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; policy: PortalPolicy; asTry?: boolean }): Buffer {
+  const asTry = opts.asTry === true;
   const files = unzipSync(new Uint8Array(raw));
   const isEvents = (name: string) => name.endsWith('.network') || name.endsWith('.trace');
   // Login pages lose their request and response bodies; every other write loses its request body.
@@ -88,6 +120,7 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
       if (!req) continue;
       const login = !!req.url && isLoginPage(opts.policy, req.url);
       const refs = login ? [req.postData, snap?.response?.content] : isWrite(req.method) ? [req.postData] : [];
+      if (asTry && snap && tryDropsResponse(snap, opts.policy)) refs.push(snap.response?.content);
       for (const ref of refs) {
         if (ref?._file) drop.add(ref._file);
         if (ref?._sha1) drop.add(`resources/${ref._sha1}`);
@@ -100,7 +133,7 @@ export function scrubTrace(raw: Buffer | Uint8Array, opts: { masker: Masker; pol
     if (drop.has(name) || BINARY_NAME.test(name)) continue;
     let text: string;
     try { text = decoder.decode(bytes); } catch { continue; } // binary: dropped
-    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy)).join('\n') : scrubRaw(text);
+    text = isEvents(name) ? text.split('\n').map((l) => scrubEventLine(l, opts.policy, asTry)).join('\n') : scrubRaw(text);
     out[name] = strToU8(opts.masker.mask(text));
   }
   return Buffer.from(zipSync(out));

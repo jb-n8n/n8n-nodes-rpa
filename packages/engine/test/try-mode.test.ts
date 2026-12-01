@@ -2,6 +2,7 @@
 // once, with every write blocked, AI repair off, Allow Private Network as the person set it (a private address only for
 // the hosts the person named), and what comes back masked.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { strFromU8, unzipSync } from 'fflate';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatModel } from '../src/agent/model.js';
 import { tryDraft, type TryInput, type TryOutcome, type TryResult } from '../src/import/try.js';
@@ -151,6 +152,28 @@ describe('try mode', () => {
     if (!stopped.ok) throw new Error(stopped.message);
     expect(stopped.result.stopped?.code).toBe('drift_detected');
     expect(stopped.traceFile?.length).toBeGreaterThan(1000);
+  });
+
+  it("a try's trace holds no downloaded file and no write's response, though Debug Trace is Always", async () => {
+    const doc = erpScript(portal.url);
+    const o = await tryIt(doc, { policy: sapPolicy(portal), vars: SAP_VARS, saveTrace: 'always' });
+    if (!o.ok) throw new Error(o.message);
+    expect(o.result.files).toHaveLength(1);
+    const files = unzipSync(new Uint8Array(o.traceFile as Buffer));
+    const text = Object.values(files).map((b) => strFromU8(b)).join('\n');
+    let downloads = 0;
+    for (const line of text.split('\n').filter((l) => l.includes('"resource-snapshot"'))) {
+      const { request, response } = JSON.parse(line).snapshot;
+      const disposition = (response?.headers ?? []).find((h: { name: string }) => h.name.toLowerCase() === 'content-disposition')?.value ?? '';
+      const write = !['GET', 'HEAD', 'OPTIONS'].includes(String(request.method).toUpperCase());
+      if (/attachment/i.test(disposition)) downloads++;
+      if (/attachment/i.test(disposition) || write) {
+        expect(response?.content?._sha1, request.url).toBeUndefined();
+        expect(response?.content?.text, request.url).toBeUndefined();
+      }
+    }
+    // The download's request is in the trace, by its address and headers: only its body is not.
+    expect(downloads).toBeGreaterThan(0);
   });
 
   it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {
