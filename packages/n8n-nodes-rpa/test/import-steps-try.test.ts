@@ -190,10 +190,11 @@ describe('Import Steps with Try Only', () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const { engine, tries } = tryEngine(async () => { await gate; return tried(); });
-    const both = Promise.all([run(params(DOC, { signInsPerHour: 1 }), engine), run(params(DOC, { signInsPerHour: 1 }), engine)]);
-    await new Promise((r) => setTimeout(r, 50));
+    const runs = [run(params(DOC, { signInsPerHour: 1 }), engine), run(params(DOC, { signInsPerHour: 1 }), engine)];
+    // The one turned away by the lock answers while the other still holds it, waiting at the gate.
+    await Promise.race(runs);
     release();
-    const answers = (await both).map((r) => r.out[0][0].json);
+    const answers = (await Promise.all(runs)).map((r) => r.out[0][0].json);
     expect(tries).toHaveLength(1);
     expect(answers.filter((a) => a.try)).toHaveLength(1);
     expect(answers.find((a) => !a.try)?.refused).toMatchObject({ code: 'BUSY' });
