@@ -1,6 +1,6 @@
 import type { Locator as PwLocator } from 'playwright-core';
 import { describeForUser, locatorNotUnique, tooManyRows } from '../../messages.js';
-import type { Masker } from '../../secrets/mask.js';
+import { AS_DATA, type Masker } from '../../secrets/mask.js';
 import { MAX_ROWS, type FieldSpec, type Locator, type Row, type Step } from '../../types.js';
 import { build, firstPresent, resolveUnique } from '../locator.js';
 import { poll } from '../poll.js';
@@ -10,8 +10,6 @@ import { DETECTED_PREFIX } from '../../classify/classify.js';
 import { assertRowTextRoom, regexMatches, regexSubject } from '../limits.js';
 
 const DEFAULT_NEXT_WAIT_MS = 1500;
-/** Rows and their evidence are data: the user name is masked there only when it is not short (Masker.mask). */
-const DATA = { data: true } as const;
 /** Nested failures whose prefix drives classification keep their message unchanged. */
 const VERBATIM = [DETECTED_PREFIX, 'download ', 'paginate:', 'limit: ', 'capture: '];
 
@@ -54,10 +52,10 @@ async function readField(item: PwLocator, f: FieldSpec, mode: 'text' | 'textCont
   if (n === 0) return '';
   if (n > 1) throw new Error(locatorNotUnique(describeForUser(loc), n));
   const attribute = f.attribute ?? 'text';
-  if (attribute === 'text') return masker.mask(await readText(fl, mode), DATA);
+  if (attribute === 'text') return masker.mask(await readText(fl, mode), AS_DATA);
   const value = squash((await fl.getAttribute(attribute)) ?? '');
-  if ((attribute === 'href' || attribute === 'src') && value && URL.canParse(value, pageUrl)) return masker.mask(new URL(value, pageUrl).href, DATA);
-  return masker.mask(value, DATA);
+  if ((attribute === 'href' || attribute === 'src') && value && URL.canParse(value, pageUrl)) return masker.mask(new URL(value, pageUrl).href, AS_DATA);
+  return masker.mask(value, AS_DATA);
 }
 
 const emptyRegex = (pattern: string | undefined): RegExp | undefined => {
@@ -87,7 +85,7 @@ const extract: Handler = async (ctx, step, state, timeout) => {
   let lastErr: unknown;
   await poll(async () => {
     try {
-      text = ctx.masker.mask(await readText(scope, mode, Math.max(1, end - Date.now())), DATA);
+      text = ctx.masker.mask(await readText(scope, mode, Math.max(1, end - Date.now())), AS_DATA);
       readOk = true;
       lastErr = undefined;
       // Page-controlled subjects are capped for every regex (ReDoS bound, steps/limits.ts).
@@ -129,7 +127,7 @@ const extract: Handler = async (ctx, step, state, timeout) => {
   }
   const pageUrl = ctx.page.url();
   for (let k = 0; k < texts.length; k++) {
-    const itemText = ctx.masker.mask(texts[k], DATA);
+    const itemText = ctx.masker.mask(texts[k], AS_DATA);
     const row: Row = {};
     if (idRe) {
       const idMatch = idRe.exec(regexSubject(itemText));

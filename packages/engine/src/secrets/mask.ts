@@ -5,6 +5,8 @@ export interface MaskOptions {
   /** Data: a user name of USERNAME_DATA_MIN_LENGTH - 1 characters or fewer is left as it is (it would cut rows apart). */
   data?: boolean;
 }
+/** mask() options for data: rows, read values, downloaded file names and their evidence. */
+export const AS_DATA: Readonly<MaskOptions> = { data: true };
 /** How containsSecret() treats the Site Login user name: `capture` is a screenshot or PDF check, which it never refuses. */
 export interface ContainsOptions {
   capture?: boolean;
