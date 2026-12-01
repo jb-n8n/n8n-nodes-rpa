@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { build, fold, LONG, longParameters, parameterAt, readSnippets, readSources, SOURCES, TEMPLATES, type Workflow } from '../scripts/build-templates.mjs';
+import { build, fold, LONG, longParameters, parameterAt, readShapes, readSnippets, readSources, SOURCES, TEMPLATES, type Shape, type Workflow } from '../scripts/build-templates.mjs';
 
 const FIX = 'edit the source file in template-src/ (not the template JSON), then run `pnpm --filter n8n-nodes-rpa templates`';
 const sources = readSources();
@@ -20,6 +20,18 @@ describe('the fold rule', () => {
   it('puts a piece of snippets.js in place of its name, inside {{ … }} only', () => {
     const pieces = new Map([['ESCAPE', '(s) => s'], ['TWICE', '[ESCAPE, ESCAPE]']]);
     expect(fold('ESCAPE {{ (ESCAPE)(x) + TWICE }}', pieces)).toBe('ESCAPE {{ ((s) => s)(x) + [(s) => s, (s) => s] }}');
+  });
+
+  it('writes out a piece with parameters in place of its call: each argument, split outside brackets and quotes', () => {
+    const pieces = new Map([['ESCAPE', '(s) => s']]);
+    const shapes = new Map<string, Shape>([['PAIR', { params: ['first', 'second'], text: '{ a: first, b: second, e: ESCAPE }' }]]);
+    expect(fold("{{ PAIR(f(x, [y, z]), 'p, q)') }}", pieces, shapes)).toBe("{{ { a: f(x, [y, z]), b: 'p, q)', e: (s) => s } }}");
+    expect(fold('{{ PAIR(PAIR(1, 2), { k: 3, l: 4 }) }}', pieces, shapes)).toBe('{{ { a: { a: 1, b: 2, e: (s) => s }, b: { k: 3, l: 4 }, e: (s) => s } }}');
+    // Outside {{ … }} it is text.
+    expect(fold('PAIR(1, 2) {{ 0 }}', pieces, shapes)).toBe('PAIR(1, 2) {{ 0 }}');
+    expect(() => fold('{{ PAIR(1) }}', pieces, shapes)).toThrow(/takes 2 arguments/);
+    expect(() => fold('{{ (PAIR)(1, 2) }}', pieces, shapes)).toThrow(/has parameters/);
+    expect(() => fold('{{ PAIR(1, (2) }}', pieces, shapes)).toThrow(/does not close/);
   });
 });
 
@@ -54,5 +66,10 @@ describe('template-src: the long expressions of the templates', () => {
     const code = (file: string) => readFileSync(file, 'utf8').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
     const texts = [...sources.map((s) => code(s.file)), ...pieces.values()];
     expect([...pieces.keys()].filter((name) => !texts.some((t) => new RegExp(`\\b${name}\\b`).test(t)))).toEqual([]);
+  });
+
+  it('every piece of snippets.js with parameters is used, as a call in a source file', () => {
+    const code = sources.map((s) => readFileSync(s.file, 'utf8').split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n'));
+    expect([...readShapes().keys()].filter((name) => !code.some((t) => new RegExp(`\\b${name}\\(`).test(t)))).toEqual([]);
   });
 });
