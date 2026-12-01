@@ -395,9 +395,12 @@ addresses, the sign-in mode, the address given to the installer (it asks nothing
 absence, so the n8n credentials stay as they are. For an install with the browser, `Get-Rpa.ps1` gets the browser zip
 too (with `-Zip`, give `-BrowserZip`). `-WithBrowser` adds the browser to an install without it, also with the
 `Get-Rpa.ps1` of the installed version (see [Install](#2-install)). `-NoBrowser` removes it with its task, firewall
-rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the package zip it unpacks: when
-`C:\Program Files\RPA package\<version>` holds another build of that version (one you built before the release, say),
-it stops and says so. Remove that folder, then run it again.
+rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the package zip it unpacks, in
+`rpa-windows-x64.zip.sha256` in `C:\Program Files\RPA package\<version>`. Run again for the same version, it leaves that
+folder as it is and stops. When the folder holds the same build, it says to run the `Install-Rpa.ps1` in it (only
+`-WithBrowser` adds to that folder: the browser, when it has none yet). When it holds another build of that version (one
+you built before the release, say), or has no record of its zip (you unpacked it by hand, say), it says so, also with
+`-WithBrowser`: remove that folder, then run it again.
 
 **Another bot user.** Uninstall with `-RemoveData`, then install for the new user. That is a first install: a new
 policy, new tokens and certificates, and new Connection Lines in n8n.
@@ -463,6 +466,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `Port 3000 is in use by <process>. Choose another with -RunnerPort or -BrowserPort.` | Another program holds the port. | Stop it, or install with another port. |
 | `The browser files are not in ...` or `This install has the browser, and its files are not in ...` | The browser zip was not unpacked into the package folder. | Run `Get-Rpa.ps1 -WithBrowser`, or unpack `rpa-browser-windows-x64.zip` there with the `Expand-Archive` command the message gives, and run `Install-Rpa.ps1` again. To remove the browser instead, add `-NoBrowser`. |
 | `... exists already. To install from it, run ...\Install-Rpa.ps1 with the same parameters` | `Get-Rpa.ps1` found the package folder of its version, for example after an uninstall. | Run that `Install-Rpa.ps1` with the same parameters. |
+| `... holds another build of version ...` or `... holds a package of version ... with no record of the zip it was unpacked from ...` | The package folder of that version was unpacked from another zip, or by hand. `Get-Rpa.ps1` changed nothing. | Remove that folder, then run `Get-Rpa.ps1` again. |
 | `rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it ...` | An install with no sign-in mode, for the bot user an unattended install had, after `Uninstall-Rpa.ps1` without `-RemoveData`. Nobody knows the password the installer made. | Set a new password and add `-Unattended -UserPassword <it>`, then change the runner's certificate (section 10). Or uninstall with `-RemoveData`, remove the user and install again (new tokens and Connection Lines). Or add `-Unattended:$false` to have a person sign the user in. |
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
 | The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process Bypass -Force` in that window first. |

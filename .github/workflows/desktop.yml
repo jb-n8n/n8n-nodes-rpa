@@ -779,7 +779,9 @@ jobs:
       # already, as an earlier Get-Rpa.ps1 leaves it, without the browser. It checks only the browser zip, unpacks it
       # into that folder and starts the installer from there, which installs the same version with the browser. The
       # GitHub CLI of this machine is not signed in, so the attestation is not checked (these zips have none); the
-      # SHA-256 is. Without -WithBrowser, and once the folder has the browser, it leaves the folder as it is.
+      # SHA-256 is. Without -WithBrowser, and once the folder has the browser, it leaves the folder as it is. Before
+      # the folder holds the record of the zip it came from (rpa-windows-x64.zip.sha256, which Get-Rpa.ps1 writes), it
+      # may hold another build of the version, and Get-Rpa.ps1 leaves it as it is and says so.
       - name: Add the browser with Get-Rpa.ps1 to a package folder that is there already
         timeout-minutes: 10
         shell: powershell
@@ -797,10 +799,32 @@ jobs:
             $said | ForEach-Object { Write-Host "  | $_" }
             @{ Code = $LASTEXITCODE; Said = $said }
           }
+          $recordFile = Join-Path $folder 'rpa-windows-x64.zip.sha256'
+          $unpacked = @(Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.FullName }) -join "`n"
+          # The install above has the browser, but a folder there already stops it before any zip is checked.
+          $checked = 'This install has the browser, so its zip is checked and unpacked too (-NoBrowser removes the browser instead).'
+
+          # Unpacked by hand, the folder holds no record of the zip it came from: it may be another build of the version
+          # (one built before the release), so Get-Rpa.ps1 says so and leaves it as it is, with or without -WithBrowser.
+          $noRecord = "$folder holds a package of version $version with no record of the zip it was unpacked from ($recordFile), so it may be another build than the zip this Get-Rpa.ps1 of release $version names: remove $folder first, then run this again. Nothing was unpacked."
+          foreach ($with in $false, $true) {
+            $more = @()
+            $how = 'without -WithBrowser'
+            if ($with) { $more = @('-WithBrowser'); $how = 'with -WithBrowser' }
+            $run = Invoke-GetRpa $more
+            Assert ($run.Code -eq 1 -and $run.Said -contains $noRecord -and $run.Said -notcontains $checked) "$how, Get-Rpa.ps1 says that a folder with no record of its zip may hold another build"
+            Assert ((@(Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.FullName }) -join "`n") -eq $unpacked) "$how, Get-Rpa.ps1 leaves that folder as it is"
+          }
+
+          # As an earlier Get-Rpa.ps1 of this release leaves it: the SHA-256 of the zip it unpacked, beside the package.
+          $packageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:OUT\package\rpa-windows-x64.zip").Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($recordFile, "$packageHash  rpa-windows-x64.zip")
+          $unpacked = @(Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.FullName }) -join "`n"
           $exists = "$folder exists already. To install from it, run $package\Install-Rpa.ps1 with the same parameters; to unpack again, remove $folder first."
 
           $run = Invoke-GetRpa @()
-          Assert ($run.Code -eq 1 -and $run.Said -contains $exists -and -not (Test-Path -LiteralPath "$package\browser")) 'without -WithBrowser, Get-Rpa.ps1 leaves the folder that is there already as it is'
+          Assert ($run.Code -eq 1 -and $run.Said -contains $exists -and $run.Said -notcontains $checked -and -not (Test-Path -LiteralPath "$package\browser")) 'without -WithBrowser, Get-Rpa.ps1 leaves the folder of the same build that is there already as it is, and says how to install from it'
+          Assert ((@(Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.FullName }) -join "`n") -eq $unpacked) 'nothing in that folder changed'
 
           $run = Invoke-GetRpa @('-WithBrowser')
           Assert ($run.Code -eq 0 -and $run.Said -contains 'RPA is installed.') "Get-Rpa.ps1 -WithBrowser exits 0 after the installer it started says that RPA is installed (it was $($run.Code))"
