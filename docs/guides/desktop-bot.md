@@ -125,8 +125,10 @@ your n8n login: choose **Allow access**. Someone who may not run the form's work
 
 ### No shell on n8n's machine: with an API key
 
-Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa setup --url <n8n address>`
-(Node.js 22 or later) anywhere: it uses n8n's public API and asks for an API key. `--api-key` takes this way also
+Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa@<version> setup --url <n8n address>`
+(Node.js 22 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
+of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
+API key. `--api-key` takes this way also
 where the other would work, and `--no-api-key` refuses it.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set

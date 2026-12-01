@@ -15,7 +15,7 @@ Only the latest published version of `n8n-nodes-rpa` (on npm, and the same tarba
 ## Scope
 
 In scope:
-- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the setup command (`npx n8n-nodes-rpa setup`, the package's bin, `packages/n8n-nodes-rpa/setup`).
+- The npm package `n8n-nodes-rpa` (`packages/n8n-nodes-rpa`, with the engine `packages/engine` built into it): the node, the credentials, the templates, and the setup command (`n8n-nodes-rpa setup`, the package's bin, `packages/n8n-nodes-rpa/setup`).
 - The `rpa-browser` image (`images/browser`): the token gate in front of the browser server, its supervisor and its Dockerfile.
 - The compose stack and images: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.queue.yml`, `docker/`.
 - The deployment files in `deploy/`: the Helm chart, the Terraform modules and `deploy/scripts/configure-n8n.mjs`.

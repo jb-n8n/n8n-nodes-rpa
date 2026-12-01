@@ -19,7 +19,8 @@ docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup
 ```
 
 There it works through n8n's own command line and needs no API key. Where you cannot run a command on n8n's machine,
-`npx n8n-nodes-rpa setup --url <n8n address>` (Node.js 22 or later) asks for an API key instead
+`npx n8n-nodes-rpa@<version> setup --url <n8n address>` (Node.js 22 or later, `<version>` the RPA node's version in
+your n8n) asks for an API key instead
 ([how](desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)).
 
 It creates the **RPA Step Signing** key and the workflow, and publishes it. The form opens with your n8n sign-in: it

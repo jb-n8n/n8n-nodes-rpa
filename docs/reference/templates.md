@@ -190,7 +190,7 @@ first, before anything reads or writes them.
 
 ### Set it up by hand
 
-`npx n8n-nodes-rpa setup` does this in one command ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
+The setup command, `n8n-nodes-rpa setup`, does this in one command ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
 By hand:
 
 1. Import `packages/n8n-nodes-rpa/templates/5-import-a-bot.json` and follow its green **Set once** note.
