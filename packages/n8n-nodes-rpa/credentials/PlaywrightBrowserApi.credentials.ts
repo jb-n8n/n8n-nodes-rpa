@@ -22,6 +22,7 @@ export class PlaywrightBrowserApi implements ICredentialType {
       name: 'mode',
       type: 'options',
       default: 'playwright',
+      noDataExpression: true,
       options: [
         { name: 'Browser Server', value: 'playwright', description: 'A browser server container, or a hosted browser endpoint that speaks the Playwright protocol, such as Browserless' },
         { name: 'Chrome DevTools Protocol (CDP)', value: 'cdp', description: 'Browser vendors that only speak CDP; downloads are refused' },
@@ -69,6 +70,7 @@ export class PlaywrightBrowserApi implements ICredentialType {
       name: 'wsUrl',
       type: 'string',
       default: 'ws://browser:3000/',
+      noDataExpression: true,
       placeholder: 'wss://browser.example.com/',
       description:
         'The WebSocket address of the browser. Use wss:// (https:// for CDP), except for localhost, or for a private-network host with Private Network Endpoint on and a Token.',
@@ -80,6 +82,7 @@ export class PlaywrightBrowserApi implements ICredentialType {
       type: 'string',
       typeOptions: { password: true },
       default: '',
+      noDataExpression: true,
       hint: 'Never put the token in the URL',
       description: 'Sent as a Bearer header and removed from every message',
       displayOptions: { show: { mode: ['playwright', 'cdp'] } },
@@ -99,6 +102,7 @@ export class PlaywrightBrowserApi implements ICredentialType {
       name: 'privateNetwork',
       type: 'boolean',
       default: false,
+      noDataExpression: true,
       description: 'Whether the endpoint is on a private network, such as the compose network. Plain ws:// to a private address is allowed only with this on and a Token.',
       displayOptions: { show: { mode: ['playwright', 'cdp'] } },
     },

@@ -73,7 +73,9 @@ cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow
 Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key**, **AI Repair Reset Key** and **Show the Model
 Screenshots**, **One-Time Code Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults: off, except **Show the Model Screenshots**, which is on. To keep screenshots off, set
-Options field by field. Type the RPA Browser credential's Endpoint URL, Token and Certificate Fingerprint directly too.
+Options field by field. The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
+and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
+contacted, so item data cannot choose where the token goes.
 
 ## Signing and approval
 

@@ -325,8 +325,22 @@ export function parseConnectionLine(kind: LineKind, line: string): { url: string
   return { url, token, fingerprint };
 }
 
+/**
+ * The RPA Browser fields that decide where the browser runs and where the token goes. They take no expression
+ * (noDataExpression): n8n drops the "=" of such a field on a run, so an expression arrives as its own text, which is
+ * refused here by name. Item data never chooses the endpoint. (Connection Line and Certificate Fingerprint are checked
+ * by their own formats.)
+ */
+const BROWSER_TYPED_FIELDS = [['mode', 'Mode'], ['wsUrl', 'Endpoint URL'], ['token', 'Token'], ['privateNetwork', 'Private Network Endpoint']] as const;
+const browserExpression = (label: string) => `${label} in the RPA Browser credential must be typed in, not set with an expression.`;
+
 /** RPA Browser credential (playwrightBrowserApi) → endpoint. Empty fields fall back to the reference compose stack. */
 export function browserConfig(data: CredentialData): BrowserEndpoint {
+  for (const [key, label] of BROWSER_TYPED_FIELDS) {
+    const v = data[key];
+    // A boolean field (Private Network Endpoint) holds text only when it came from an expression.
+    if (typeof v === 'string' && (v.trimStart().startsWith('=') || v.includes('{{') || key === 'privateNetwork')) throw new ConfigError(browserExpression(label));
+  }
   const mode = text(data, 'mode') || 'playwright';
   // Slow Motion (ms): only a positive number counts, at most MAX_SLOW_MO.
   const slow = typeof data.slowMo === 'number' && Number.isFinite(data.slowMo) && data.slowMo >= 1 ? { slowMo: Math.min(MAX_SLOW_MO, Math.floor(data.slowMo)) } : {};
