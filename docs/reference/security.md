@@ -393,7 +393,11 @@ the gated keys and the export folder. n8n cannot switch it off.
   - repair mode opens menus and selects tabs, list and tree items (never a combo box item), reads text, and presses
     Escape only while a menu is open; it never moves the focus;
   - probe mode clicks a control the repair chose, once: only a button, menu item, link, tab, list or tree item, in a
-    window whose title and text have no write word, at most 12 times a run.
+    window whose title and text have no write word, at most 12 times a run. It reads the controls' structure too,
+    whatever the app's language. A command is a link, a split button, or a button or menu item that does not open a
+    submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
+    Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
+    at least one write control of the app, it clicks no command anywhere.
   A step that would type, choose, check or press another key on a new control is never run before approval, nor is a
   declared write step, a step the review page flags as a candidate write (a click on a control with a write word, or
   any key that is not plain navigation: Tab, arrows, Home, End, PageUp, PageDown, Escape), or anything after one. The exception is signing in, right after a step that types a
@@ -402,7 +406,11 @@ the gated keys and the export folder. n8n cannot switch it off.
   like a write or a destructive action. Enter with no target, OK and Submit are never exempt. AI repair never
   changes a declared write step and never moves a step that types a secret variable. The proof starts the app again
   and replays the steps up to that point. Its claims are the runner's, as for browser evidence (accepted risks below).
-  Until an app's write controls are in the policy, these word rules are what stands between a repair and a write.
+  The write words are English: in an app in another language, or with buttons named otherwise ("Process",
+  "Finalize"), they catch nothing. Then the structure is what is left. Repair mode only opens menus and selects, and
+  probe mode clicks a command only outside a dialog, in an app whose policy lists write controls. List all of an
+  app's write controls in the runner's policy before you turn on AI repair: a command outside a dialog that the
+  policy does not list and whose name has no English write word is clicked once before approval.
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
   runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports

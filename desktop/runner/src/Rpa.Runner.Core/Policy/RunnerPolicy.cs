@@ -237,6 +237,11 @@ public sealed class RunnerPolicy
         path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal) ||
         path.StartsWith(@"\/", StringComparison.Ordinal) || path.StartsWith(@"/\", StringComparison.Ordinal);
 
+    /// <summary>Whether the policy lists at least one write control of the app (its exe name, case-insensitive): until it
+    /// does, probe mode clicks no control that runs a command.</summary>
+    public bool ListsWriteControlsOf(string? exeName) =>
+        exeName is not null && WriteControls.Any(w => string.Equals(w.Exe, exeName, StringComparison.OrdinalIgnoreCase));
+
     public bool IsWriteControl(string? exeName, string automationId) =>
         exeName is not null && automationId.Length > 0 && WriteControls.Any(w =>
             string.Equals(w.Exe, exeName, StringComparison.OrdinalIgnoreCase) &&

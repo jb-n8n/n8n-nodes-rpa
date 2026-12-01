@@ -20,6 +20,10 @@ public interface IUiNode
     bool IsOffscreen { get; }
     bool IsPassword { get; }
 
+    /// <summary>Whether the element opens a submenu or a drop-down rather than running a command: UI Automation's
+    /// ExpandCollapse pattern, in a state other than LeafNode. False when it has none or it cannot be read.</summary>
+    bool Expandable { get; }
+
     /// <summary>The id of the process that owns the element.</summary>
     int ProcessId { get; }
 

@@ -1894,6 +1894,192 @@ Describe 'Protect-RpaDataDirectory' {
   }
 }
 
+# The bot user can put a link, a junction or a second name for another file into the data directory and logs\ at any
+# time, also between the installer's last look and the moment it sets their access rules, which pass on to what is in
+# them. Set-RpaAccessRules changes nothing when the rules are in place already, and otherwise works through handles:
+# the folder is held open without delete sharing, each entry is opened by its name inside the held folder without
+# following a link, a link is never entered or changed, and a file with a second name is not changed.
+Describe 'Set-RpaAccessRules' {
+  BeforeAll {
+    $script:Cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+    $script:Icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
+    # Users (S-1-5-32-545) stands for the bot user of this install, Guests (S-1-5-32-546) for the one before it.
+    $script:Bot = 'S-1-5-32-545'
+    $script:EarlierBot = 'S-1-5-32-546'
+    function Invoke-SetRules([string]$Path, [string]$Kind, [string]$Sid, [switch]$File, [scriptblock]$BeforeOpen) {
+      InModuleScope RpaInstall -Parameters @{ Path = $Path; Kind = $Kind; Sid = $Sid; File = [bool]$File; BeforeOpen = $BeforeOpen } {
+        Set-RpaAccessRules $Path (Get-RpaAccessRules $Kind $Sid) -File:$File -BeforeOpen $BeforeOpen
+      }
+    }
+    function New-Folder([string]$Path) { [void][IO.Directory]::CreateDirectory($Path); $Path }
+    function New-TestBase([string]$Name) { New-Folder (Join-Path $TestDrive ($Name + '-' + [guid]::NewGuid().ToString('N'))) }
+    # logs\ as an install for another -User finds it: the earlier bot user's rules, and a file and a folder with a file
+    # in it that inherit them.
+    function New-Logs([string]$Base) {
+      $logs = Join-Path $Base 'logs'
+      InModuleScope RpaInstall -Parameters @{ Path = $logs; Sid = $script:EarlierBot } { New-RpaProtectedFolder $Path (Get-RpaAccessRules 'logs' $Sid) }
+      New-Folder (Join-Path $logs 'sub') | Out-Null
+      Set-Content -LiteralPath (Join-Path $logs 'a.log') -Value 'a'
+      Set-Content -LiteralPath (Join-Path $logs 'sub\b.log') -Value 'b'
+      $logs
+    }
+    # A folder outside the tree with a file in it, both inheriting their rules from where they are.
+    function New-Victim([string]$Path) {
+      New-Folder $Path | Out-Null
+      Set-Content -LiteralPath (Join-Path $Path 'a.txt') -Value 'a'
+      $Path
+    }
+    function Get-Sddl([string]$Path) { (Get-Acl -LiteralPath $Path).Sddl }
+    # The SIDs an entry's rules name, each with whether the rule is inherited, in one text.
+    function Get-Granted([string]$Path) {
+      @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}:{1}' -f $_.IdentityReference.Value, $_.IsInherited } | Sort-Object -Unique) -join ' '
+    }
+    function Get-Failure([scriptblock]$Script) { try { & $Script; $null } catch { $_.Exception.Message } }
+    $script:Admin = ($env:OS -eq 'Windows_NT') -and (Test-RpaAdministrator)
+  }
+
+  It 'sets access rules through handles and never with icacls, which works by path and passes rules on through links' {
+    $script:ModuleSource | Should -Not -Match 'icacls'
+  }
+
+  It 'on Windows: leaves a folder whose owner and rules are in place as they are, and opens nothing in it' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'unchanged'
+    $logs = Join-Path $base 'logs'
+    InModuleScope RpaInstall -Parameters @{ Path = $logs; Sid = $script:Bot } { New-RpaProtectedFolder $Path (Get-RpaAccessRules 'logs' $Sid) }
+    Set-Content -LiteralPath (Join-Path $logs 'a.log') -Value 'a'
+    $before = Get-Sddl $logs
+    $opened = New-Object Collections.Generic.List[string]
+    Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen { param($entry) $opened.Add($entry) }.GetNewClosure()
+    $opened.Count | Should -Be 0
+    Get-Sddl $logs | Should -BeExactly $before
+  }
+
+  It 'on Windows: gives a folder its owner and the new rules whole, and what inherits in it the new rules (another bot user)' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'changed')
+    Get-Granted (Join-Path $logs 'sub\b.log') | Should -Match ([regex]::Escape("$($script:EarlierBot):True"))
+    Invoke-SetRules $logs 'logs' $script:Bot
+    $acl = Get-Acl -LiteralPath $logs
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly 'S-1-5-32-544'
+    $acl.AreAccessRulesProtected | Should -BeTrue
+    $wanted = New-Object Security.AccessControl.RawSecurityDescriptor ('O:BA' + (InModuleScope RpaInstall -Parameters @{ Sid = $script:Bot } { Get-RpaAccessRules 'logs' $Sid }))
+    $acl.GetSecurityDescriptorSddlForm('Access') -replace '^D:[A-Z]*', 'D:' | Should -BeExactly ($wanted.GetSddlForm('Access') -replace '^D:[A-Z]*', 'D:')
+    foreach ($entry in 'a.log', 'sub', 'sub\b.log') {
+      $granted = Get-Granted (Join-Path $logs $entry)
+      $granted | Should -Match ([regex]::Escape("$($script:Bot):True"))
+      $granted | Should -Not -Match ([regex]::Escape($script:EarlierBot))
+    }
+  }
+
+  It 'on Windows: leaves an entry in it whose rules are protected from inheriting, and what is below that entry, as they are' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'protected')
+    $sub = Join-Path $logs 'sub'
+    & $script:Icacls $sub /inheritance:d | Out-Null
+    $before = @((Get-Sddl $sub), (Get-Sddl (Join-Path $sub 'b.log')))
+    Invoke-SetRules $logs 'logs' $script:Bot
+    @((Get-Sddl $sub), (Get-Sddl (Join-Path $sub 'b.log'))) | Should -BeExactly $before
+    Get-Granted (Join-Path $logs 'a.log') | Should -Match ([regex]::Escape("$($script:Bot):True"))
+  }
+
+  It 'on Windows: refuses a folder that is a junction, and changes nothing where it points' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'junction'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $logs = Join-Path $base 'logs'
+    & $script:Cmd /d /c ('mklink /J "{0}" "{1}"' -f $logs, $victim) | Out-Null
+    $before = @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt')))
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot } | Should -BeExactly "$logs is a link or junction. Remove it and run the installer again."
+    @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt'))) | Should -BeExactly $before
+  }
+
+  It 'on Windows: a folder swapped for a junction during the reset is not entered or changed, what it points at keeps its rules, and the run is refused' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'swap-junction'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $logs = New-Logs $base
+    $before = @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt')))
+    $cmd = $script:Cmd
+    $swapped = @{}
+    # Runs between the listing of logs\ and the opening of each entry, as the bot user would: sub\ goes and a junction
+    # to the victim takes its name. (What cmd writes to its error stream must not end the hook.)
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'sub') { return }
+      & $cmd /d /c ('rd /s /q "{0}" && mklink /J "{0}" "{1}"' -f $entry, $victim) 2>&1 | Out-Null
+      $swapped['sub'] = $LASTEXITCODE
+    }.GetNewClosure()
+    $sub = Join-Path $logs 'sub'
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook } | Should -BeExactly "$sub is a link or junction. Remove it and run the installer again."
+    $swapped['sub'] | Should -Be 0
+    @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt'))) | Should -BeExactly $before
+  }
+
+  It 'on Windows: a file swapped for a second name of a file outside during the reset is not changed, and the run is refused' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'swap-hardlink'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $outside = Join-Path $victim 'a.txt'
+    $logs = New-Logs $base
+    $before = Get-Sddl $outside
+    $cmd = $script:Cmd
+    $swapped = @{}
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'a.log') { return }
+      & $cmd /d /c ('del /f /q "{0}" && mklink /H "{0}" "{1}"' -f $entry, $outside) 2>&1 | Out-Null
+      $swapped['a.log'] = $LASTEXITCODE
+    }.GetNewClosure()
+    $planted = Join-Path $logs 'a.log'
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook } | Should -BeExactly "$planted has more than one name (a hard link). Check what it is, remove it, and run the installer again."
+    $swapped['a.log'] | Should -Be 0
+    Get-Sddl $outside | Should -BeExactly $before
+  }
+
+  It 'on Windows: while it works, another process can rename neither the folder nor a folder in it that it is in' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'held')
+    $cmd = $script:Cmd
+    $renames = [ordered]@{}
+    # Runs before b.log is opened, while logs\ and sub\ are held.
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'b.log') { return }
+      foreach ($folder in (Split-Path $entry), $logs) {
+        $said = (& $cmd /d /c ('ren "{0}" renamed' -f $folder) 2>&1 | ForEach-Object { "$_" }) -join ' '
+        $renames[$folder] = 'exit {0}: {1}' -f $LASTEXITCODE, $said.Trim()
+      }
+    }.GetNewClosure()
+    Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook
+    $renames.Count | Should -Be 2
+    foreach ($folder in @($renames.Keys)) { $renames[$folder] | Should -BeExactly 'exit 1: The process cannot access the file because it is being used by another process.' }
+  }
+
+  It 'on Windows: gives a file its owner and rules, and refuses a file with a second name without changing it' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the file needs an administrator'; return }
+    $base = New-TestBase 'file'
+    $file = Join-Path $base 'policy.json'
+    Set-Content -LiteralPath $file -Value '{}'
+    Invoke-SetRules $file 'file' $script:Bot -File
+    $acl = Get-Acl -LiteralPath $file
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly 'S-1-5-32-544'
+    $acl.AreAccessRulesProtected | Should -BeTrue
+    Get-Granted $file | Should -BeExactly "S-1-5-18:False S-1-5-32-544:False $($script:Bot):False"
+
+    $victim = New-Victim (Join-Path $base 'victim')
+    $outside = Join-Path $victim 'a.txt'
+    $token = Join-Path $base 'token'
+    & $script:Cmd /d /c ('mklink /H "{0}" "{1}"' -f $token, $outside) | Out-Null
+    $before = Get-Sddl $outside
+    Get-Failure { Invoke-SetRules $token 'file' $script:Bot -File } | Should -BeExactly "$token has more than one name (a hard link). Check what it is, remove it, and run the installer again."
+    Get-Sddl $outside | Should -BeExactly $before
+  }
+}
+
 Describe 'Invoke-RpaInstallPlan' {
   It 'checks every step name before it runs the first step' {
     $plan = @{ Refusals = @(); Warnings = @(); Steps = @('copy program files', 'make coffee') }
