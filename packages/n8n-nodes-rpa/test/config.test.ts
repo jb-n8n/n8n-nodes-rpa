@@ -114,8 +114,8 @@ describe('config errors never echo a query string or a fragment', () => {
   });
 });
 
-describe('v2 credential names', () => {
-  it('names the v2 credential types and the Redis credential', () => {
+describe('credential names', () => {
+  it('names the credential types and the Redis credential', () => {
     expect(CREDENTIALS).toEqual({
       browser: 'playwrightBrowserApi', siteLogin: 'playwrightSiteLoginApi', signing: 'playwrightScriptSigningApi', redis: 'playwrightRedisApi', desktopRunner: 'rpaDesktopRunnerApi',
       secretVariables: 'rpaSecretVariablesApi',
@@ -233,7 +233,7 @@ describe('siteLoginConfig (RPA Site Login credential)', () => {
     // The message never quotes the key.
     try { totp('otpauth://totp/x?secret=SECRETKEYABC&digits=8'); } catch (e) { expect(String(e)).not.toContain('SECRETKEYABC'); }
   });
-  it('names the v2 fields in its errors', () => {
+  it('names the fields in its errors', () => {
     expect(() => siteLoginConfig({ ...base, loginUrl: 'example.com' })).toThrow('Login Page URL must be a full URL such as https://example.com/login');
     expect(() => siteLoginConfig({ ...base, loginUrl: 'ftp://example.com/' })).toThrow('Login Page URL must use http or https');
     expect(() => siteLoginConfig({ ...base, loginUrl: 'https://example.com./' })).toThrow('Login Page URL host must not end with a dot');

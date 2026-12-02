@@ -1,7 +1,7 @@
 /**
  * The check that every Data Table a workflow reads or writes was made (create if missing) before, on every path that
  * leads there. On a new n8n there is no table yet: a Data Table node on a missing table fails, or with "continue" gives an
- * error item that n8n 2.45 cannot read in an expression (round 13, Z1). Used for the templates and the generated workflow.
+ * error item that n8n 2.45 cannot read in an expression. Used for the templates and the generated workflow.
  *
  * It walks the connections from every node without an input (the triggers) as n8n's v1 order runs them: a node's
  * children on one output run top first (then left first), each branch to its end before the next. So a table counts

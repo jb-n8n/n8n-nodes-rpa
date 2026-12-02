@@ -5,7 +5,7 @@ import { describeInterrupt, describeStep, proposalDigest, scriptHash, verifyScri
 import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
 import { CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED } from '../nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson, repairedStepsItem, repairedStepsJson } from '../nodes/Playwright/output.js';
-import { rejectedRecord, signedRecord, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
 
@@ -62,20 +62,6 @@ async function sign(item: IDataObject, over: Partial<HarnessOptions> = {}): Prom
 const only = (out: INodeExecutionData[][]) => out[0][0];
 
 describe('steps table records', () => {
-  it('has the nine v2 columns', () => {
-    expect(STEPS_TABLE_COLUMNS).toEqual([
-      { name: 'name', type: 'string' }, { name: 'version', type: 'number' }, { name: 'steps', type: 'string' }, { name: 'hash', type: 'string' },
-      { name: 'signature', type: 'string' }, { name: 'approvedBy', type: 'string' }, { name: 'approvedAt', type: 'string' },
-      { name: 'status', type: 'string' }, { name: 'expiresAt', type: 'string' },
-    ]);
-  });
-  it('builds signed and rejected records shaped as steps-table rows', () => {
-    const row = { name: 'items', version: 2, steps: STEPS, hash: 'h2', signature: 's2', approvedBy: APPROVER, approvedAt: NOW.toISOString(), status: 'active' as const };
-    expect(signedRecord(row)).toEqual({ name: 'items', version: 2, steps: JSON.stringify(STEPS), hash: 'h2', signature: 's2', approvedBy: APPROVER, approvedAt: NOW.toISOString(), status: 'active' });
-    expect(rejectedRecord({ name: 'items', version: 2, hash: 'h2' }, APPROVER, NOW)).toEqual({
-      name: 'items', version: 2, steps: '', hash: 'h2', signature: '', approvedBy: APPROVER, approvedAt: NOW.toISOString(), status: 'rejected',
-    });
-  });
   it('parseRepairedSteps reads the item; steps as JSON text are parsed once; missing fields become null or empty', () => {
     const item = repairedItem(STEPS);
     expect(parseRepairedSteps({ ...item, steps: JSON.stringify(STEPS), version: '2' })).toMatchObject({
@@ -1147,7 +1133,7 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(only(await sign(partlyItem(), login({ approversMayAllowRequests: false, allowedSubmits: 'POST example.com/report/export' }))).json.status).toBe('active');
   });
 
-  it('R4: a group that holds a check before a write is refused with its sentence', async () => {
+  it('a group that holds a check before a write is refused with its sentence', async () => {
     const guarded: Script = { ...EXPORTS, steps: [...EXPORTS.steps.slice(0, 3), { intent: 'Wait for the list', waitFor: { target: { text: 'Sales CSV' } } }, ...EXPORTS.steps.slice(3)] };
     const e = only(await sign(partlyItem(guarded, { found: [{ ...FOUND[0], step: 7 }], stoppedAt: 7 }), choose('3-4 exportSales', '7 POST example.com/report/export'))).json;
     expect(e.message).toContain('steps 3 to 4 include a check that guards the write at step 7: it cannot be skipped');
@@ -1172,7 +1158,7 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(await tamper({ stoppedAt: 9 })).toContain(PARTLY_BAD);
     expect(await tamper({ stoppedAt: 2 })).toContain(PARTLY_BAD);
     expect(await tamper({ count: 4 })).toContain(PARTLY_BAD);
-    // H1, H2: the stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
+    // The stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
     const restamp = async (blocked: IDataObject[], stoppedAt = 6) => {
       const item = repairedStepsJson(engine, engine.partlyReplayedProposal(EXPORTS, (x) => x, { found: blocked as never, stoppedAt }));
       return only(await sign(item)).json;

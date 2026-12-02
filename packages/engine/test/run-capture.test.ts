@@ -667,14 +667,14 @@ describe('capture edge cases', () => {
   const DEFINE = (body: string) => `<script>customElements.define('x-card', class extends HTMLElement { constructor() { super(); `
     + `this.attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(body)}; } });</script>`;
 
-  it('S1: a username typed into an input inside an open shadow root refuses pdf', async () => {
+  it('a username typed into an input inside an open shadow root refuses pdf', async () => {
     const { r } = await refusal(`<main><x-card></x-card></main>${DEFINE('<label>User <input id="u" type="text"></label>')}`, async (ctx) => {
       await ctx.page.locator('x-card input').fill(u);
     });
     if (r.ok) throw new Error('expected failure');
     expect(r.failure.message).toBe(PAGE_SHOWS_CREDENTIAL);
   });
-  it('S1: text inside an open shadow root (nested twice) refuses pdf', async () => {
+  it('text inside an open shadow root (nested twice) refuses pdf', async () => {
     const inner = `<script>customElements.define('x-inner', class extends HTMLElement { constructor() { super(); `
       + `this.attachShadow({ mode: 'open' }).innerHTML = '<p>${u}</p>'; } });</script>`;
     const { r } = await refusal(`<main><x-card></x-card></main>${inner}${DEFINE('<x-inner></x-inner>')}`);
@@ -682,7 +682,7 @@ describe('capture edge cases', () => {
     expect(r.failure.message).toBe(PAGE_SHOWS_CREDENTIAL);
   });
 
-  it('S2: an attached child frame that cannot be read refuses the capture as incomplete, not as a secret violation', async () => {
+  it('an attached child frame that cannot be read refuses the capture as incomplete, not as a secret violation', async () => {
     const { r, violations } = await refusal('<main><iframe srcdoc="<p>hello</p>"></iframe></main>', async (ctx) => {
       const child = ctx.page.frames().find((f) => f !== ctx.page.mainFrame());
       if (!child) throw new Error('no child frame');
@@ -694,7 +694,7 @@ describe('capture edge cases', () => {
     expect(classifyFailure({ violations, failure: r.failure })).toBe('incomplete');
     expect(violations.filter((v) => v.kind === 'secret')).toEqual([]);
   });
-  it('S2: a child frame whose check never answers refuses at the step timeout', async () => {
+  it('a child frame whose check never answers refuses at the step timeout', async () => {
     const { r } = await refusal('<main><iframe srcdoc="<p>hello</p>"></iframe></main>', async (ctx) => {
       const child = ctx.page.frames().find((f) => f !== ctx.page.mainFrame());
       Object.assign(child as object, { evaluate: () => new Promise(() => {}) });
@@ -702,14 +702,14 @@ describe('capture edge cases', () => {
     if (r.ok) throw new Error('expected failure');
     expect(r.failure.message).toBe(FRAME_NOT_CHECKED);
   });
-  it('S2: a detached child frame is skipped', async () => {
+  it('a detached child frame is skipped', async () => {
     const { r } = await refusal('<main><iframe srcdoc="<p>hello</p>"></iframe></main>', async (ctx) => {
       const child = ctx.page.frames().find((f) => f !== ctx.page.mainFrame());
       Object.assign(child as object, { evaluate: async () => { throw new Error('Frame was detached'); }, isDetached: () => true });
     });
     expect(r.ok).toBe(true);
   });
-  it('S2: a main frame that cannot be read refuses with the capture: message', async () => {
+  it('a main frame that cannot be read refuses with the capture: message', async () => {
     const { r } = await refusal('<main><p>hello</p></main>', async (ctx) => {
       Object.assign(ctx.page.mainFrame(), { evaluate: async () => { throw new Error('Execution context was destroyed'); } });
     });

@@ -266,7 +266,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       .toBe('feed: changed from the approved version 4: step 4: several fields.');
     expect(compare(ran, edit((d) => { for (const i of [2, 4, 6, 8, 10]) d.steps[i].goto = `/n${i}`; })))
       .toBe('feed: changed from the approved version 4: step 3: address "/p3" → "/n2"; step 5: address "/p5" → "/n4"; step 7: address "/p7" → "/n6"; and more changed: steps 9, 11.');
-    // The two lists are lined up first (IW-7): a step taken out or put in moves no later step. Removed steps by their old
+    // The two lists are lined up first: a step taken out or put in moves no later step. Removed steps by their old
     // number and description, added ones by their new number, changed ones old → new, a step moved as such.
     expect(compare(ran, edit((d) => { d.steps.push({ intent: 'Open more', goto: '/more' }); }))).toBe('feed: changed from the approved version 4: added: step 26. 26 steps now, 25 in the approved version.');
     expect(compare(ran, edit((d) => { d.steps.splice(22, 1); })))
@@ -279,7 +279,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       .toBe('feed: changed from the approved version 4: added: steps 10, 11. 27 steps now, 25 in the approved version.');
     expect(compare(ran, edit((d) => { d.steps.splice(7, 0, ...d.steps.splice(2, 1)); })))
       .toBe('feed: changed from the approved version 4: moved: step 3 ("Open page 3") is now step 8.');
-    // B6-3: a step taken out, two swapped and one added. The step lined up as moved keeps its number (5 is now 5), so
+    // A step taken out, two swapped and one added. The step lined up as moved keeps its number (5 is now 5), so
     // that move is not printed: the step it crossed is named instead, by its old number, its words and its new number.
     expect(compare(ran, edit((d) => { const [to] = d.steps.splice(5, 1); d.steps.splice(3, 1, to); d.steps.splice(5, 0, { intent: 'Wait for the list', goto: '/wait' }); })))
       .toBe('feed: changed from the approved version 4: removed: step 4 ("Open page 4"); added: step 6; moved: step 6 ("Open page 6") is now step 4.');
@@ -378,7 +378,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(compare(changePath('gone', []).ran, box)).toBe('gone: could not be compared with the approved version: read every step.');
   });
 
-  it('the choice and the box must fit: sign again or change values with an empty box or the approved steps pasted unchanged, change as JSON with text; otherwise the page comes back with both kept (IB-15)', () => {
+  it('the choice and the box must fit: sign again or change values with an empty box or the approved steps pasted unchanged, change as JSON with text; otherwise the page comes back with both kept', () => {
     const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 4, steps: [{ intent: 'Open the report', goto: '/report' }] };
     const { ran } = changePath('feed <b>', [{ id: 1, name: 'feed <b>', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
     const answered = (choice: string | null, changedSteps: string | null) => nodesRan({ ...ran, 'Change or sign again': [[{ json: { choice, changedSteps } }]] });
@@ -515,7 +515,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const VARIABLE = "a run variable, so it is not changed here: change it on the bot's workflow, in the RPA node's Options → Variables (a secret one in the RPA Secret Variables credential that node uses)";
     const CANNOT = 'a field cannot hold it as it is';
     // A browser step's control, by a plain name (a role's name, a field's label, a visible text) in the comparison's
-    // words, before the step's value; a control found otherwise is listed without a field, with the reason (entry 6).
+    // words, before the step's value; a control found otherwise is listed without a field, with the reason.
     const c = (step: number, at: string, inner: string, key: string, word: string, value: string, why = '') => ({ step, name: `name_${step}`, at, inner, key, label: `${step}. ${word}`, value, offered: why === '', why });
     const AS_JSON = ', so it is changed with Change the steps as JSON';
     expect(bot.values).toEqual([
@@ -671,7 +671,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const more = valuesAnswered(ran, { value_1: `${SITE.url}/acme/reports?year=2026`, value_5: 'Open' });
     expect(more.applied.changed).toEqual([1, 5]);
     expect(more.line?.compared).toBe(`line-items: changed from the approved version 1: step 1: description "Open ${SITE.url}/acme/reports" → "Open ${SITE.url}/acme/reports?year=2026", address "${SITE.url}/acme/reports" → "${SITE.url}/acme/reports?year=2026"; step 5: description "Choose "Posted" in Status" → "Choose "Open" in Status", chosen option "Posted" → "Open".`);
-    // A renamed control (entry 6): the name is put in where the step finds its control, the description follows, and
+    // A renamed control: the name is put in where the step finds its control, the description follows, and
     // the review page's line names it in the comparison's own words, old → new. Role and exact match stay as they were.
     const renamed = valuesAnswered(ran, { name_2: 'G/L Line Items', name_4: 'Date to', value_4: '2026-09-30', name_6: 'Export' });
     expect(renamed.applied.changed).toEqual([2, 4]);
@@ -733,7 +733,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(targets(t, 'Value not taken')).toEqual([]);
   });
 
-  it('a description that quotes the old value verbatim gets the new one and reads quietly; one that does not is left as it is and the review page marks it (IB-6)', () => {
+  it('a description that quotes the old value verbatim gets the new one and reads quietly; one that does not is left as it is and the review page marks it', () => {
     const doc = { ...LINE_ITEMS, steps: [
       { intent: 'Type into To: "2026-09-15"', fill: { field: { label: 'To' }, value: '2026-09-15' } },
       { intent: 'Type "ACME CORP" into Company', fill: { field: { label: 'Company' }, value: 'Acme Corp' } },
@@ -876,7 +876,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { error: 'The Data Table playwright_steps does not exist' }, {},
     ];
     // next: one more than the highest version any row of the name has (an active row without steps counts too).
-    // active: how many active rows with steps the name has (IB-5).
+    // active: how many active rows with steps the name has.
     const found = { name: 'erp', found: true, active: 2, version: 3, steps: JSON.stringify(doc), signature: '', approvedBy: '', names: ['erp', 'other<b>'], next: 10, values: [] };
     expect(changePath('erp', rows).bot).toEqual(found);
     expect(changePath('  erp ', rows).bot).toEqual(found);
@@ -915,7 +915,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(on('on this form').approvedBeforeHandOver).toBe(true);
     // By email the form hands the file over before anyone approved (the approval-by-email workflow approves later).
     expect(on('by email').approvedBeforeHandOver).toBe(false);
-    // The notes name the form that made the file (IB-4): this workflow's name, and its address when its form has a path
+    // The notes name the form that made the file: this workflow's name, and its address when its form has a path
     // (the setup command sets one). The address is n8n's own base, from the execution's form-waiting address (whose
     // token, if any, is dropped with everything after the base).
     expect(on('on this form')).toMatchObject({ importFormName: 'RPA: Import and approve a bot (Sample accounts)', importFormAddress: '' });
@@ -1077,7 +1077,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
         ? `${name}: these are the steps of the stored version 1, whose signature does not fit this form (the warning says what that can mean).`
         : line.compared.replace('the approved version 1:', 'the stored version 1, whose signature does not fit this form:');
       expect(told).not.toMatch(/approved version|unchanged/);
-      // Desktop steps whose approved version marks writes: the line says that the marks are not compared (IW-8). The
+      // Desktop steps whose approved version marks writes: the line says that the marks are not compared. The
       // same steps: the marks are what the reviewer ticks below (W6-8).
       const marks = line.unchanged ? ' Which of them save, send or submit is what you tick below.' : ' Which steps are writes is not compared: it is chosen again on this page.';
       expect(all[0]).toEqual({
@@ -1109,7 +1109,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       return { title: render(completion('Imported').completionTitle, { $ }), text: render(completion('Imported').completionMessage, { $ }) };
     };
     // It says what happened to the bot, in those words: never "Imported: 17 steps.", never a report to look for.
-    // The page is titled by what happened (B6-10). Version 1 does not fit the new key, so its write marks are not read:
+    // The page is titled by what happened. Version 1 does not fit the new key, so its write marks are not read:
     // the steps are unchanged, and the marks are the ones just ticked (W6-8).
     expect(lastPage(again)).toEqual({ title: 'Signed again', text: `Signed again: ${String(old.name)} version 2, steps unchanged. Signed as writes: step 16 (Click Save).` });
     // Signed again with unchanged steps: a new approval, so the next version, and the steps as they were apart from it.
@@ -1135,7 +1135,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(matches(newRow)).toBe(false);
     expect(matches({ ...oldRow, id: 3, name: 'other' })).toBe(false);
     // Another approval of the same version saved just before this one is superseded by it; one saved just after it is
-    // not (its own supersede marks this one): of two approvals at the same moment, the last saved stays active (IB-5).
+    // not (its own supersede marks this one): of two approvals at the same moment, the last saved stays active.
     expect(matches({ ...newRow, id: 7 })).toBe(true);
     expect(matches({ ...newRow, id: 9 })).toBe(false);
     // The last page gives no workflow file: the bot's workflow exists already.
@@ -1156,7 +1156,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(changed.signed[0]).toMatchObject({ status: 'active', name: old.name });
     expect(String(changed.signed[0].steps)).toContain('"3000"');
     expect(trust(changed.signed[0].steps, changed.signed[0].signature, NEW_KEY)).toEqual({ ok: true, signed: true });
-    // W5: a change approved on the form is version 2 everywhere: the review page's title, Sign steps' record, the steps it
+    // A change approved on the form is version 2 everywhere: the review page's title, Sign steps' record, the steps it
     // signed, the row Save signed steps writes, and the last page.
     expect(evaluate(String((byName(t, REVIEW).parameters.options as IDataObject).formTitle), { $: nodesRan(changed.after) })).toBe(`${String(old.name)}, version 2, replacing version 1`);
     expect(changed.signed[0].version).toBe(2);
@@ -1235,7 +1235,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(changed.find((f) => f.fieldName === 'groups_0')).not.toHaveProperty('defaultValue');
     expect(changed.find((f) => f.fieldName === 'allow_0')?.defaultValue).toBe(`Step 4 sends POST ${host}/export`);
     // What the boxes leave out is named above them, as the boxes take it, so nothing the approved version allowed or held
-    // back is dropped without a word (launch review I4). Taken from a row whose signature fits, it starts filled in.
+    // back is dropped without a word. Taken from a row whose signature fits, it starts filled in.
     const note = (fields: typeof fits) => /<p><em>Optional groups: [\s\S]*?<\/em><\/p>/.exec(String(fields[1].html))?.[0] ?? '';
     expect(note(fits)).toContain('A group may not hold a check (a wait, a detect or an expected page) when a later step sends a form or an allowed request. The boxes start as the approved version had them, for the steps that did not change. </em></p>');
     expect(note(fits)).not.toContain('Not filled in');
@@ -1266,7 +1266,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const SHOP = { id: 'site-a', name: 'Shop <login>' };
     const UNCHANGED = '<p><b>feed: unchanged from the approved version 4.</b></p>';
     // The name in quotes: n8n's default credential name, "RPA Site Login account", does not read doubled. These steps
-    // never sign in, and the signature binds the Site Login all the same (B6-6): the line says both.
+    // never sign in, and the signature binds the Site Login all the same: the line says both.
     const NAMED = '<p>These steps do not sign in, and are signed for the Site Login named "<b>Shop &lt;login&gt;</b>" all the same. The workflow that runs the bot must use this Site Login.</p>';
     // Signed with this key for this Site Login: the line names it, and nothing more is said.
     expect(await head(row(KEY, SHOP.id), KEY, SHOP)).toBe(UNCHANGED + NAMED);
@@ -1274,12 +1274,12 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // form's Site Login, not with keys; then the two causes' advice, shortest first. Its first sentence stands again
     // directly above the Decision.
     const FIT = '⚠ Version 4 does not fit this form: it was signed for another Site Login than "Shop &lt;login&gt;", or with another signing key, or its row was changed after it was approved.';
-    // A bot of another Site Login's form opened here (IB-4): the first advice is to change it on that form; the page does
+    // A bot of another Site Login's form opened here: the first advice is to change it on that form; the page does
     // not tell the person to switch this form's Site Login.
     const READ = "every step before you approve: approving signs the steps shown here with this form's key, which is the way back after a new signing key.";
     const WARNING = `<p><strong>${FIT} This page cannot tell which. If the bot was approved on the import form of another Site Login, change it on that form: approved here, it would run only with the Site Login "Shop &lt;login&gt;". Otherwise read ${READ}</strong></p>`;
     expect(WARNING).not.toContain('Import steps and Sign steps');
-    // The comparison is with the stored row, whose signature does not fit: it is not called approved, nor unchanged (IB-3).
+    // The comparison is with the stored row, whose signature does not fit: it is not called approved, nor unchanged.
     const STORED = '<p><b>feed: these are the steps of the stored version 4, whose signature does not fit this form (the warning says what that can mean).</b></p>';
     expect(await head(row(KEY, 'site-b'), KEY, SHOP)).toBe(STORED + NAMED + WARNING);
     expect((await fieldsOf(row(KEY, 'site-b'), KEY, SHOP)).map((f) => f.fieldName ?? f.fieldType)).toEqual(['html', 'html', 'moreAllow_0', 'groups_0', 'html', 'decision_0']);
@@ -1331,7 +1331,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(last).not.toContain('Rejected');
   });
 
-  describe('an upload under running names: every list\'s stored row is checked (F1)', () => {
+  describe('an upload under running names: every list\'s stored row is checked', () => {
     const KEY = 'k'.repeat(32);
     const SHOP = { id: 'site-a', name: 'Shop <login>' };
     const docOf = (name: string, version: number, steps: object[], more: object = {}) => ({ startUrl: `${SITE.url}/list`, name, version, steps, ...more });
@@ -1352,7 +1352,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     const OPEN = [{ intent: 'Open the list', goto: `${SITE.url}/list` }];
     const OTHER = [{ intent: 'Open the list', goto: `${SITE.url}/other` }];
 
-    it('a file of several step lists under running names: a list whose row was not checked is never called approved or unchanged (IB-3)', async () => {
+    it('a file of several step lists under running names: a list whose row was not checked is never called approved or unchanged', async () => {
       const one = docOf('feed-1', 2, OPEN);
       const two = docOf('feed-2', 3, OPEN);
       // feed-1's row fits; feed-2's row was edited in the Data Table after it was approved, its signature kept. The file
@@ -1396,7 +1396,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     });
   });
 
-  it('a bot whose approved version does not fit this form: before any step is shown, the person says why, and only a new key or a changed row goes on (IB-4)', async () => {
+  it('a bot whose approved version does not fit this form: before any step is shown, the person says why, and only a new key or a changed row goes on', async () => {
     const KEY = 'k'.repeat(32);
     const doc = { startUrl: `${SITE.url}/list`, name: 'feed', version: 4, steps: [{ intent: 'Open the list', goto: `${SITE.url}/list` }] };
     const row = (key: string, siteLoginId?: string): IDataObject => ({
@@ -1469,7 +1469,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(into('Change or sign again')).toEqual([['Page answered?', 0], ['Fits this form?', 0], ['Sign it again here?', 0]]);
   });
 
-  it('nothing on the form writes to the steps table before an approver signed: the change path, the question, the values page and the review page write nothing (IB-5)', () => {
+  it('nothing on the form writes to the steps table before an approver signed: the change path, the question, the values page and the review page write nothing', () => {
     // Every way from the form's first page, not going past Signed? (which only an approval and Sign steps' signature
     // reach): no Data Table row write is on it. Making a missing table is not a row write.
     const writes = (n: TemplateNode) => n.type === DATA_TABLE && table(n).resource === 'row' && table(n).operation !== 'get';
@@ -1489,7 +1489,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Notify approvers']]);
   });
 
-  it('two active rows of one name (IB-5): the change page says so and writes nothing; runs use the newest, the first saved of one version; an approval marks every older one superseded', () => {
+  it('two active rows of one name: the change page says so and writes nothing; runs use the newest, the first saved of one version; an approval marks every older one superseded', () => {
     const doc = (to: string) => JSON.stringify({ startUrl: `${SITE.url}/a`, name: 'erp', version: 7, steps: [{ intent: 'Type the To date', fill: { field: { label: 'To' }, value: to } }] });
     // As n8n's Data Table gives them (by id): version 6, then two of version 7 saved at the same moment.
     const rows: IDataObject[] = [
@@ -1523,7 +1523,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect([...rows, saved].filter((r) => matches(r, 7)).map((r) => r.id)).toEqual([2, 3, 4]);
   });
 
-  it('the write ticks start from the approved version\'s marks only when its signature fits; otherwise, and for a changed step, from the rule (IW-8)', async () => {
+  it('the write ticks start from the approved version\'s marks only when its signature fits; otherwise, and for a changed step, from the rule', async () => {
     const KEY = 'k'.repeat(32);
     const { ran: first } = await importedRecording();
     // Approved with Save (step 16) not ticked, and step 7 typed as a write in the box.
@@ -1618,7 +1618,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(fresh.some((f) => /The ticks start/.test(String(f.html ?? '')))).toBe(false);
   });
 
-  it('two review pages of one bot open at once: the first answer signs, the second signs and rejects nothing and says to start again (IB-5)', () => {
+  it('two review pages of one bot open at once: the first answer signs, the second signs and rejects nothing and says to start again', () => {
     // Nothing on the way to Sign steps, Save signed steps or Record rejection bypasses the check: it is the only way from
     // the review page, and Step lists (the only way to Sign steps after the page) follows it.
     expect(targets(t, REVIEW)).toEqual([['Versions now']]);

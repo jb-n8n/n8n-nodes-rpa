@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startPortal, type SandboxPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatMessage, ChatModel, ChatResponse } from 'n8n-rpa-engine';
-import { baselineWithoutTotp, countingModel, evalReport, NAME, runEval, runStepsInput, type SeedResult } from '../src/run.js';
+import { baselineWithoutTotp, countingModel, evalReport, runEval, type SeedResult } from '../src/run.js';
 
 /** The Step Timeout of a first run the release is meant to break: the drift is reported after 5 s, not the 30 s default. */
 const DRIFT_STEP_TIMEOUT_MS = 5_000;
@@ -117,23 +117,5 @@ describe('evalReport', () => {
       releasesNeedingHeal: 1, healRate: 1, cycleRate: 1, medianTokens: 51, medianDurationMs: 3_001, pass: true,
     });
     expect(evalReport('scripted', [unbroken])).toMatchObject({ releasesNeedingHeal: 0, healRate: 1, proveRate: 1, cycleRate: 1, pass: true });
-  });
-});
-
-describe('runStepsInput', () => {
-  it('builds the TaskInput executeRunSteps builds for the data feed: signed and bound, Site Login policy, repair without unconfirmed rows', () => {
-    const model: ChatModel = { bindTools: () => ({ invoke: async () => ({ content: '' }) }) };
-    const input = runStepsInput(portal, { steps: { name: NAME, version: 3, steps: [] }, version: 3, signature: 'sig', approvedBy: 'eval@example.com' }, model);
-    expect(input.trust).toEqual({
-      required: true, signature: 'sig', approvedBy: 'eval@example.com', key: 'eval-signing-key', allowUnsignedWrites: false,
-      expect: { name: 'example-feed', version: 3, siteLoginId: 'eval-site-login' },
-    });
-    expect(input.policy).toMatchObject({ navHosts: [portal.host], writeMode: 'fatal', allowPrivateNetwork: true });
-    expect(input.repair).toMatchObject({ model, name: 'example-feed', deliverUnconfirmed: false, alreadyRan: false, agentBudget: { maxActions: 40, maxTokens: 200_000 } });
-    expect(input).toMatchObject({
-      budgetMs: 180_000, defaultStepTimeoutMs: 30_000, viewport: { width: 1280, height: 800 }, vars: {}, saveTrace: 'onFailure',
-      output: { idPattern: 'N26-\\d{4}', totalPattern: 'Showing \\d+-\\d+ of (\\d+)' },
-    });
-    expect(input).not.toHaveProperty('startStatus');
   });
 });

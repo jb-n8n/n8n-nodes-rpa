@@ -64,16 +64,3 @@ export function baselineScript(url: string, version = 1): Script {
     ],
   };
 }
-
-export function reportScript(url: string, version = 1): Script {
-  return {
-    name: 'demo-sandbox-report', version, startUrl: `${url}/acme/login`, interrupts: INTERRUPTS,
-    steps: [
-      ...SIGN_IN_STEPS,
-      { intent: 'Open Reports', click: { role: 'link', name: 'Reports', exact: true, within: { role: 'navigation' } } },
-      { intent: 'Set the start date', fill: { field: { label: 'From' }, value: '{{var.from}}' } },
-      { intent: 'Export the report', download: { trigger: { role: 'button', name: 'Export CSV' }, via: { path: '/acme/reports/export' }, mime: ['text/csv'] } },
-    ],
-  };
-}
-
