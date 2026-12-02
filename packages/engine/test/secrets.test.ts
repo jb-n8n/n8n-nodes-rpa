@@ -5,7 +5,7 @@ import { MAX_RENDERED, renderVars } from '../src/secrets/render.js';
 import { inputTooLong, renderedTooLong, TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT } from '../src/messages.js';
 import { runScriptLane } from '../src/lane/script-lane.js';
 import type { PortalPolicy } from '../src/types.js';
-import { bound } from './timing.js';
+import { growth, linearCeiling } from './timing.js';
 
 describe('totp', () => {
   // RFC 6238 appendix B, SHA-1 secret "12345678901234567890" in base32.
@@ -273,11 +273,10 @@ describe('masker encoding gaps', () => {
   it('stays fast on 5 MB of text (linear-ish), also once a TOTP step added its codes', () => {
     const m = createMasker(['summit-ops', 'P&ss\'w0rd! x', 'JBSWY3DPEHPK3PXP', 'tok-5d8e3a71', 'test-signing-key']);
     const chunk = '<p class="x">Lorem ipsum &amp; dolor %20 sit &#39;amet&#39; \\u0041 P&amp;ss   +++ %%% &&& </p>\n';
-    const text = chunk.repeat(Math.ceil((5 * 1024 * 1024) / chunk.length));
-    const t0 = performance.now();
-    m.mask(text);
-    m.containsSecret(text);
-    expect(performance.now() - t0).toBeLessThan(bound(5000));
+    const texts = new Map([5 * 1024 * 1024, (5 * 1024 * 1024) / 8].map((n) => [n, chunk.repeat(Math.ceil(n / chunk.length))]));
+    // Linear: 5 MB takes at most linearCeiling(8) times as long as 640 KB, timed back to back (the same machine load).
+    const ratio = growth((n) => { const text = texts.get(n)!; m.mask(text); m.containsSecret(text); }, (5 * 1024 * 1024) / 8, 5 * 1024 * 1024);
+    expect(ratio).toBeLessThan(linearCeiling(8));
     // A run that typed a TOTP code adds three whole-number codes. In one alternation with the secrets
     // their lookbehinds took V8 off its fast path: 5 MB of trace text went from 10 ms to 380 ms per TOTP step.
     const piece = (k: number) => `{"type":"after","callId":"call@${k}","endTime":${1700000000 + k}.123,"url":"https://portal.example.com/a%20b?x=${k}&amp;y=\\u0041","snapshot":"<div id=\\"r${k}\\">Order 1234${k % 10} 482910 &#160; 111111x</div>"}\n`;

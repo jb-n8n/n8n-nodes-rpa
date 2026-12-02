@@ -9,7 +9,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData, type INodeProperties, type INodePropertyOptions } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { AdoptInput, AdoptResult, Draft, ImportResult, Script } from 'n8n-rpa-engine';
-import { bound } from '../../engine/test/timing.js';
+import { linearCeiling } from '../../engine/test/timing.js';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import { OPERATIONS } from '../nodes/Playwright/description/index.js';
 import { nodeInputs, nodeOutputs } from '../nodes/Playwright/description/io.js';
@@ -448,12 +448,22 @@ describe('Import Steps: execution', () => {
       return { data, repaired, ms, jsonBytes: Buffer.byteLength(json, 'utf8'), workflowBytes: workflow.length, workflow: JSON.parse(workflow.toString('utf8')) as { nodes: { name: string; parameters: { content?: string } }[] } };
     }
 
-    it('8 workflows of 24,000 untranslated activities: a Data item and a workflow file each under 1 MiB, a clear report, in under 2 s', async () => {
-      const PER = 24_000;
+    /** 8 workflows of `per` untranslated activities each, invoked from Main.xaml. */
+    const project = (per: number) => {
       const files = Array.from({ length: 8 }, (_, w) =>
-        entry(`P${w}.xaml`, xaml(`P${w}`, Array.from({ length: PER }, (_, i) => `<ui:MysteryActivity DisplayName="Mystery ${w}-${i}" />`).join(''))));
+        entry(`P${w}.xaml`, xaml(`P${w}`, Array.from({ length: per }, (_, i) => `<ui:MysteryActivity DisplayName="Mystery ${w}-${i}" />`).join(''))));
       const main = entry('Main.xaml', xaml('Main', Array.from({ length: 8 }, (_, w) => `<ui:InvokeWorkflowFile DisplayName="Invoke P${w}" WorkflowFileName="P${w}.xaml" />`).join('')));
-      const { data, repaired, ms, jsonBytes, workflowBytes, workflow } = await importBig(zip([main, ...files]), 'big.zip');
+      return zip([main, ...files]);
+    };
+
+    it('8 workflows of 24,000 untranslated activities: a Data item and a workflow file each under 1 MiB, a clear report, in time linear in the size', async () => {
+      const PER = 24_000;
+      // The time check compares sizes run back to back (linearCeiling), never the wall clock alone: a loaded machine slows both.
+      // Each size runs twice and the faster run counts, so a burst of load during one run alone does not decide it.
+      const small = { ms: Math.min((await importBig(project(PER / 8), 'small.zip')).ms, (await importBig(project(PER / 8), 'small.zip')).ms) };
+      const first = await importBig(project(PER), 'big.zip');
+      const { data, repaired, jsonBytes, workflowBytes, workflow, ms: again } = await importBig(project(PER), 'big.zip');
+      const ms = Math.min(first.ms, again);
       expect(data[0].json.error).toBeUndefined();
       expect(repaired).toEqual([]);
       const items = (data[0].json.report as { items: { at: string; kind: string; what: string; reason: string }[] }).items;
@@ -466,21 +476,24 @@ describe('Import Steps: execution', () => {
       expect(workflow.nodes.length).toBeLessThanOrEqual(510);
       const more = workflow.nodes.find((n) => / more activities$/.test(n.name));
       expect(more?.parameters.content).toContain('more activities: see the report.');
-      expect(ms).toBeLessThan(bound(2000));
-      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms\n`);
+      expect(ms / small.ms).toBeLessThan(linearCeiling(8));
+      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms (8x3k: ${Math.round(small.ms)} ms)\n`);
     });
 
     it('one XAML with 20,000 Ifs stays bounded', async () => {
-      const ifs = Array.from({ length: 20_000 }, (_, i) => `<If Condition="[n &gt; ${i}]" DisplayName="If ${i}"><If.Then><ui:MysteryActivity DisplayName="Inside ${i}" /></If.Then></If>`).join('');
-      const { data, ms, jsonBytes, workflowBytes, workflow } = await importBig(Buffer.from(xaml('Main', ifs)), 'Main.xaml');
+      const ifs = (n: number) => Buffer.from(xaml('Main', Array.from({ length: n }, (_, i) => `<If Condition="[n &gt; ${i}]" DisplayName="If ${i}"><If.Then><ui:MysteryActivity DisplayName="Inside ${i}" /></If.Then></If>`).join('')));
+      const small = { ms: Math.min((await importBig(ifs(2500), 'Main.xaml')).ms, (await importBig(ifs(2500), 'Main.xaml')).ms) };
+      const first = await importBig(ifs(20_000), 'Main.xaml');
+      const { data, jsonBytes, workflowBytes, workflow, ms: again } = await importBig(ifs(20_000), 'Main.xaml');
+      const ms = Math.min(first.ms, again);
       expect(data[0].json.error).toBeUndefined();
       expect((data[0].json.report as { items: unknown[] }).items).toHaveLength(501);
       expect(jsonBytes).toBeLessThan(MIB);
       expect(workflowBytes).toBeLessThan(MIB);
       expect(workflow.nodes.length).toBeLessThanOrEqual(510);
       expect(workflow.nodes.some((n) => / more activities$/.test(n.name))).toBe(true);
-      expect(ms).toBeLessThan(bound(2000));
-      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms\n`);
+      expect(ms / small.ms).toBeLessThan(linearCeiling(8));
+      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms (2.5k: ${Math.round(small.ms)} ms)\n`);
     });
   });
 
