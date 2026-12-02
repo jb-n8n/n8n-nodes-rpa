@@ -1463,6 +1463,8 @@ jobs:
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $said -contains "$($package[0])\runner\added.json is in no list of the package's files: it was added after the package was built. $again") 'the installer refuses a file that no signed list names'
+          # The refusals above leave exit code 1, which would fail this step.
+          exit 0
 
   # The signing path without a signing account, for pull requests and pushes of this workflow only: never in a run of
   # desktop-release.yml (which passes the input signing, so inputs.signing is not empty there) and never for a tag. It
@@ -1580,6 +1582,8 @@ jobs:
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $said -contains "$($package[0])\runner\added.json is in no list of the package's files: it was added after the package was built. $again") 'the installer refuses a file that no signed list names'
+          # The refusals above leave exit code 1, which would fail this step.
+          exit 0
       - name: Remove the test certificate
         if: always()
         run: |
