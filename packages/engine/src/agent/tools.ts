@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Page } from 'playwright-core';
-import { AGENT_EMPTY_FILE, LOOKS_DESTRUCTIVE, NO_TOTP_SECRET } from '../messages.js';
+import { AGENT_EMPTY_FILE, LOOKS_DESTRUCTIVE, NO_TOTP_SECRET, PAGE_CLOSED } from '../messages.js';
 import type { Masker } from '../secrets/mask.js';
 import { beginSignIn, findUsernamePage, submitPasswordPage, submitTotp, submitUsername } from '../steps/handlers/auth.js';
 import { DETECTED_PREFIX } from '../classify/classify.js';
@@ -9,12 +9,12 @@ import { poll } from '../steps/poll.js';
 import { isLoginPage } from '../steps/urls.js';
 import { FILE_CHECK_FAILED_PREFIX, isEmptyFile, type DownloadTemplate } from '../steps/file-check.js';
 import { runSteps, type StepContext } from '../steps/run.js';
+import { pageText } from '../steps/page-evaluate.js';
 import { surfaceOf } from '../surface/browser.js';
 import type { Interrupt, Locator, OutputSpec, RunState, Step } from '../types.js';
 import { candidatesFor } from './candidates.js';
 import { DENYLIST, fold, INVISIBLE, isDestructive, isDestructiveUrl, normalizeForDenylist } from '../policy/destructive.js';
 import { currentIdentity, type Snapshot, type SnapshotElement } from './snapshot.js';
-import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 export { DENYLIST, isDestructive, normalizeForDenylist };
 
@@ -638,7 +638,7 @@ export class AgentTools {
 
   /** The page text, or '' while it cannot be read. A closed page throws, so a poll never reads '' as "the page changed". */
   private bodyText(): Promise<string> {
-    return evaluateWhileOpen(this.page, (p) => p.evaluate(() => document.body?.innerText ?? '')).catch((err: unknown) => {
+    return pageText(this.page).catch((err: unknown) => {
       if (this.page.isClosed()) throw err;
       return '';
     });
@@ -654,7 +654,7 @@ export class AgentTools {
     const r = await this.exec(step);
     if (!r.ok) return this.refuse('next_page', url, `clicking ${el.ref} failed`, r.message, step);
     const changed = await poll(async () => (await this.bodyText()) !== before, this.ctx.defaultTimeoutMs);
-    if (this.page.isClosed()) return this.refuse('next_page', url, 'the page was closed', undefined, step);
+    if (this.page.isClosed()) return this.refuse('next_page', url, PAGE_CLOSED, undefined, step);
     if (!changed) return this.refuse('next_page', url, 'the page did not change after clicking next', undefined, step);
     return this.success({ tool: 'next_page', ok: true, url, step }, `moved to the next page with ${el.ref}`);
   }

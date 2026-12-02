@@ -20,6 +20,7 @@ import { installInterrupts } from '../steps/interrupts.js';
 import { lookAtPage, withPageLook } from '../steps/page-offers.js';
 import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, groupValue, optionalGroups, parseScript } from '../steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 import { stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
 import type {
   BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, FoundRequest, MissingControl, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, RunState,
@@ -28,7 +29,6 @@ import type {
 import { verifyRows } from '../verify/verify.js';
 import { maskedPageText, openStartPage, pageInfo, START_TIMEOUT_MS, startPageFailure, startPlan, startProceeds } from './start-page.js';
 import { checkTrust, type TrustInput } from './trust.js';
-import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 export const DEFAULT_BUDGET_MS = 180_000;
 export const MAX_BUDGET_MS = 600_000;
