@@ -19,7 +19,7 @@ import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, re
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
-  literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
+  literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, siteLoginData, slotNote, type CommonOptions,
 } from './common.js';
 import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
@@ -289,7 +289,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
       // their own checks and a recording runs no browser: Expected File is not used, so neither refuses one.
       refuseCdpDownload(engine, endpoint, !NO_EXPECTED_FILE.includes(source) && expectedDownload(engine, p.expectedFile) !== undefined);
     }
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     if (siteLogin && !redisAttached(node) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(node));
     // With a Site Login or a Start URL the policy is known now; otherwise each draft's first page decides it.
     if (siteLogin || p.startUrl) fixedPolicy = policyOf(p, siteLogin, p.startUrl);
@@ -568,7 +568,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   try {
     if (credentialId(ctx, CREDENTIALS.browser) === undefined) return refused('BROWSER_MISSING', `${BROWSER_CREDENTIAL_NEEDED}${slotNote(ctx, CREDENTIALS.browser)}`, FIX.browser, 'person');
     endpoint = browserConfig(await browserCredentials(ctx, i));
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     if (siteLogin && !redisAttached(ctx.getNode()) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(ctx.getNode()));
   } catch (error) {
     return refused('SETTING', errorMessage(error), FIX.setting, 'person');
