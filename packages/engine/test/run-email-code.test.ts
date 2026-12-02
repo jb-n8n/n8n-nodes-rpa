@@ -15,7 +15,7 @@ import { LOCAL } from './helpers.js';
 
 const SAMPLE = JSON.parse(readFileSync(new URL('../../../docs/samples/sandbox-email-code.steps.json', import.meta.url), 'utf8')) as { steps: Step[] };
 const SIGN_IN = SAMPLE.steps[0];
-const LANDED: Step = { intent: 'Check sign-in worked', waitFor: { target: { text: 'Lakeside Auto' } } };
+const LANDED: Step = { intent: 'Check sign-in worked', waitFor: { target: { text: 'Lakeside Trading' } } };
 const LAKESIDE: PortalSecrets = { username: SANDBOX.accounts.lakeside.username, password: SANDBOX.accounts.lakeside.password };
 const TO = SANDBOX.codeMail.to['lakeside-ops'];
 

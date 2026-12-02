@@ -391,7 +391,7 @@ describe('signIn / detect / interrupts', () => {
           if (document.getElementById('promo')) return;
           const d = document.createElement('div');
           d.id = 'promo';
-          d.textContent = 'Save your dealer user ID?';
+          d.textContent = 'Save your partner user ID?';
           document.body.append(d);
         });
       });
@@ -418,7 +418,7 @@ describe('signIn / detect / interrupts', () => {
 // went through, by looking at its own password field once the submit has settled.
 const HAND_SIGN_IN: Step = {
   intent: 'Sign in',
-  signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } },
+  signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } },
 };
 const WRONG = 'wrong-pass-123';
 
@@ -456,7 +456,7 @@ describe('signIn reports a rejected password itself', () => {
           e.preventDefault();
           setTimeout(() => {
             form.innerHTML = '<p id="login-error">Invalid username or password.</p>'
-              + '<label for="username">Dealer user ID</label><input id="username">'
+              + '<label for="username">Partner user ID</label><input id="username">'
               + '<label for="password">Password</label><input id="password" type="password">'
               + '<button id="sign-in" type="submit">Sign in</button>';
           }, 300);
@@ -509,7 +509,7 @@ describe('signIn reports a rejected password itself', () => {
           const next = document.createElement('form');
           next.method = 'post';
           next.action = form.action;
-          next.innerHTML = '<p>Signing you in...</p><label for="username">Dealer user ID</label><input id="username" name="username">'
+          next.innerHTML = '<p>Signing you in...</p><label for="username">Partner user ID</label><input id="username" name="username">'
             + '<label for="password">Password</label><input id="password" name="password" type="password">';
           form.replaceWith(next);
           (next.querySelector('#username') as HTMLInputElement).value = user;
@@ -539,7 +539,7 @@ describe('signIn reports a rejected password itself', () => {
       name: 'hand-written', version: 1, startUrl: `${portal.url}/acme/login`,
       steps: [
         HAND_SIGN_IN,
-        { intent: 'Open the notices', goto: `${portal.url}/acme/service/recalls-and-stop-sales` },
+        { intent: 'Open the notices', goto: `${portal.url}/acme/service/notices-and-holds` },
         { intent: 'Read notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
       ],
     } as Script;

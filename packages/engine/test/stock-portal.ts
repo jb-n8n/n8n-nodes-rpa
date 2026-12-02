@@ -8,10 +8,10 @@ import type { PortalPolicy, Script, Step } from '../src/types.js';
 
 export interface StockLogin { username: string; password: string; account: string; code: string }
 export const STOCK_LOGINS: StockLogin[] = [
-  { username: 'north-ops', password: 'north-pass-1', account: 'Northfield Cars', code: 'NF-4101' },
+  { username: 'north-ops', password: 'north-pass-1', account: 'Northfield Trading', code: 'NF-4101' },
   { username: 'south-ops', password: 'south-pass-2', account: 'Southgate Autos', code: 'SG-4202' },
 ];
-const ROWS = [['S-1', 'Roadster', 'New'], ['S-2', 'Tourer', 'Demo'], ['S-3', 'Wagon', 'Used'], ['S-4', 'Coupe', 'New']];
+const ROWS = [['S-1', 'Strider', 'New'], ['S-2', 'Hauler', 'Demo'], ['S-3', 'Mesa', 'Used'], ['S-4', 'Pioneer', 'New']];
 const HEADER = 'Stock No,Model,Type';
 
 export interface StockState { exportButton: 'Export file' | 'Download report'; exportsNav: 'top' | 'menu' }
@@ -66,7 +66,7 @@ export async function startStockPortal(): Promise<StockPortal> {
     const nav = state.exportsNav === 'top'
       ? `<nav><a href="/account/${code}">Dashboard</a><a href="/account/${code}/exports">Exports</a></nav>`
       : `<nav><a href="/account/${code}">Dashboard</a><details><summary>Reports</summary><a href="/account/${code}/sales">Sales summary</a><a href="/account/${code}/exports">Stock exports</a></details></nav>`;
-    if (rest === '') return send(res, 200, page('Dashboard', `<h1>${who.account}</h1><p>${ROWS.length} vehicles in stock.</p>`, nav));
+    if (rest === '') return send(res, 200, page('Dashboard', `<h1>${who.account}</h1><p>${ROWS.length} units in stock.</p>`, nav));
     if (rest === '/sales') return send(res, 200, page('Sales summary', '<h1>Sales summary</h1><p>Nothing to export here.</p>', nav));
     if (rest === '/exports') {
       return send(res, 200, page('Exports', `<h1>Exports</h1><form method="get" action="/account/${code}/export">

@@ -82,10 +82,10 @@ const ROW: IDataObject = { name: FEED_NAME, version: 1, steps: JSON.stringify(V1
 const INPUT: INodeExecutionData[] = [{ json: ROW }];
 /** A connected chat model, so a drift message carries no "no chat model" text. */
 const STUB_MODEL = { bindTools: () => ({ invoke: async () => ({ content: 'done', tool_calls: [] }) }) };
-const DRIFT_MESSAGE = 'Open Recalls & Stop-Sales: Visible Text "Recalls" matches 3 elements. Use a more specific locator; it must match exactly one.';
+const DRIFT_MESSAGE = 'Open Notices & Holds: Visible Text "Holds" matches 3 elements. Use a more specific locator; it must match exactly one.';
 const DRIFT = {
   ok: false, code: 'drift_detected', message: DRIFT_MESSAGE, violations: [], log: [], durationMs: 900, lane: 'script', version: 1, hash: HASH,
-  failure: { index: 4, intent: 'Open Recalls & Stop-Sales', message: 'Visible Text "Recalls" matches 3 elements. Use a more specific locator; it must match exactly one.' },
+  failure: { index: 4, intent: 'Open Notices & Holds', message: 'Visible Text "Holds" matches 3 elements. Use a more specific locator; it must match exactly one.' },
   trace: Buffer.from('zip'),
 } as unknown as TaskFailure;
 
@@ -113,8 +113,8 @@ describe('v2 error items keep their structured fields through n8n', () => {
     expect(errors[0].binary?.trace?.mimeType).toBe('application/zip');
   });
   it('a control that is not there: the message says what the page shows, and details.missingControls carries it as data', async () => {
-    const message = 'Open Recalls & Stop-Sales: No element found for Role and Name link "Recalls & Stop-Sales" on http://sandbox:8080/acme/home after 30 s. The page shows these links and buttons: "Recalls", "Service". The page no longer has that control.';
-    const missingControls = [{ step: 5, intent: 'Open Recalls & Stop-Sales', lookedFor: 'Role and Name link "Recalls & Stop-Sales"', kind: 'buttons', offered: ['Recalls', 'Service'], more: 0 }];
+    const message = 'Open Notices & Holds: No element found for Role and Name link "Notices & Holds" on http://sandbox:8080/acme/home after 30 s. The page shows these links and buttons: "Holds", "Service". The page no longer has that control.';
+    const missingControls = [{ step: 5, intent: 'Open Notices & Holds', lookedFor: 'Role and Name link "Notices & Holds"', kind: 'buttons', offered: ['Holds', 'Service'], more: 0 }];
     const out = await runSteps({}, {}, () => ({ ...DRIFT, message, missingControls } as unknown as TaskFailure));
     const [, errors] = throughN8n(out, INPUT);
     expect(errors[0].json.message).toBe(message);

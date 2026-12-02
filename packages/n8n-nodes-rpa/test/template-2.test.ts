@@ -84,7 +84,7 @@ describe('2-data-feed.json', () => {
       signature: "={{ $('Get active steps').item.json.signature }}",
       approvedBy: "={{ $('Get active steps').item.json.approvedBy }}",
       aiRepair: AI_REPAIR,
-      goal: 'Read every current stop-sale and safety campaign bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.',
+      goal: 'Read every current notice and hold bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.',
       options: {
         name: `={{ ${SETTINGS_NAME} }}`,
         expectedVersion: "={{ $('Get active steps').item.json.version }}",

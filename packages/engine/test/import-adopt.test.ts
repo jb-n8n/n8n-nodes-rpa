@@ -76,7 +76,7 @@ const URL0 = 'http://portal.test';
 const POLICY: PortalPolicy = { ...policyFor({ url: URL0, host: 'portal.test' }), allowedSubmits: [{ host: 'portal.test', path: '/acme/reports/export', method: 'POST' }] };
 const SIGN_IN: Step = {
   intent: 'Sign in',
-  signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } },
+  signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } },
 };
 const DOWNLOAD: Step = { intent: 'Download with Export', download: { trigger: { role: 'button', name: 'Export' }, mime: ['text/csv'], check: ERP_CHECK } };
 const EXTRACT: Step = { intent: 'Read the notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}' } };

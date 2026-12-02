@@ -19,7 +19,7 @@ import { LOCAL, signedLaneInput } from './helpers.js';
 const OLD_PW = 'Old-Pass-2025';
 const NEW_PW = 'Fresh-Pass-4471';
 const SEED = 'JBSWY3DPEHPK3PXP';
-const SECRETS: PortalSecrets = { username: 'dealer-07', password: OLD_PW, totpSecret: SEED };
+const SECRETS: PortalSecrets = { username: 'partner-07', password: OLD_PW, totpSecret: SEED };
 
 interface SiteState {
   password: string; expired: boolean; mfa: boolean;
@@ -99,7 +99,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     s.stage = 'in';
     return redirect(res, '/p/home');
   }
-  if (path === '/p/home' && s?.stage === 'in') return serve(req, res, html('Home', `<h1>Dealer home</h1><button type="button">Sign out</button>`));
+  if (path === '/p/home' && s?.stage === 'in') return serve(req, res, html('Home', `<h1>Partner home</h1><button type="button">Sign out</button>`));
   return redirect(res, '/p/login');
 }
 
@@ -138,8 +138,8 @@ const signIn = (change: Partial<ChangePasswordSpec> | undefined = {}): Step => (
     ...(change ? { changePassword: { ...CHANGE, ...change } } : {}),
   },
 } as Step);
-const LANDED: Step = { intent: 'Check sign-in worked', detect: { name: 'afterLogin', checks: { logged_in: { role: 'heading', name: 'Dealer home' } }, require: 'logged_in' } };
-const script = (step: Step = signIn(), ...more: Step[]): Script => ({ name: 'dealer-sign-in', version: 1, startUrl: `${base}/p/login`, steps: [step, LANDED, ...more] });
+const LANDED: Step = { intent: 'Check sign-in worked', detect: { name: 'afterLogin', checks: { logged_in: { role: 'heading', name: 'Partner home' } }, require: 'logged_in' } };
+const script = (step: Step = signIn(), ...more: Step[]): Script => ({ name: 'partner-sign-in', version: 1, startUrl: `${base}/p/login`, steps: [step, LANDED, ...more] });
 const input = (s: Script, over: Partial<ScriptLaneInput> = {}): ScriptLaneInput =>
   signedLaneInput(s, { policy: policy(), secrets: SECRETS, vars: { newPassword: NEW_PW }, endpoint: LOCAL, defaultStepTimeoutMs: 4000, ...over });
 

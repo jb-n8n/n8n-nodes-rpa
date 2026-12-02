@@ -48,10 +48,10 @@ const LEAK_SECRETS: Secrets = { username: SECRETS.username, password: SECRETS.pa
 const BULLETINS = [...SANDBOX.bulletins].sort();
 const HEAL = (): FakeTurn[] => [clickNamed('Field Actions'), use('extract'), done('found', 'all bulletins')];
 const SIGN_IN: FakeTurn = (t) => ({
-  name: 'sign_in', args: { username_ref: refByName(t, 'Dealer user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') },
+  name: 'sign_in', args: { username_ref: refByName(t, 'Partner user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') },
 });
 /** A first run from the login page of the baseline release: sign in, open the list, extract. */
-const FIRST_RUN = (): FakeTurn[] => [SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')];
+const FIRST_RUN = (): FakeTurn[] => [SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')];
 
 // ---- templates ----
 interface TemplateNode { name: string; type: string; parameters: Record<string, unknown>; alwaysOutputData?: boolean }

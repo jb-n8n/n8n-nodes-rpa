@@ -14,7 +14,7 @@ export const SITE_LOGIN_ID = 'site-login-1';
 export const ID_PATTERN = 'N26-\\d{4}';
 /** Template 2's Stated Total Pattern: the engine checks a stated total only when one is set. */
 export const TOTAL_PATTERN = 'Showing \\d+-\\d+ of (\\d+)';
-export const GOAL = 'Read every current bulletin on the Service pages, safety campaigns and stop-sales included, across all pages. Bulletin IDs look like N26-0417.';
+export const GOAL = 'Read every current bulletin on the Service pages, notices and holds included, across all pages. Bulletin IDs look like N26-0417.';
 
 export function siteLoginData(site: Site, password: string = SECRETS.password): ICredentialDataDecryptedObject {
   return {

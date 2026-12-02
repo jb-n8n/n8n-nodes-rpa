@@ -11,16 +11,16 @@ export const SANDBOX = {
   username: 'summit-ops',
   password: 'demo-password',
   totpSecret: 'JBSWY3DPEHPK3PXP',
-  // The two other dealer accounts (server.js ACCOUNTS): each home page names its own dealer. Only lakeside-ops asks for a code.
+  // The two other partner accounts (server.js ACCOUNTS): each home page names its own partner. Only lakeside-ops asks for a code.
   accounts: {
-    lakeside: { username: 'lakeside-ops', password: 'lakeside-password', totpSecret: 'LAKESIDE2345ABCD', name: 'Lakeside Auto', dealer: 'LA-4410' },
-    harbor: { username: 'harbor-ops', password: 'harbor-password', name: 'Harbor Cars', dealer: 'HB-2290' },
+    lakeside: { username: 'lakeside-ops', password: 'lakeside-password', totpSecret: 'LAKESIDE2345ABCD', name: 'Lakeside Trading', partner: 'LA-4410' },
+    harbor: { username: 'harbor-ops', password: 'harbor-password', name: 'Harbor Goods', partner: 'HB-2290' },
   },
   // Sign-in MFA "Code by email" (mfa 'email'): every account's code mail, from one sender, to its own address.
   codeMail: {
     from: 'no-reply@acme-portal.example',
     subject: 'Your Acme Partner Portal sign-in code',
-    to: { 'summit-ops': 'ops@summit-motors.example', 'lakeside-ops': 'ops@lakeside-auto.example', 'harbor-ops': 'ops@harbor-cars.example' },
+    to: { 'summit-ops': 'ops@summit-supply.example', 'lakeside-ops': 'ops@lakeside-trading.example', 'harbor-ops': 'ops@harbor-goods.example' },
     page: '/acme/verify-email',
   },
   bulletins: BULLETINS,

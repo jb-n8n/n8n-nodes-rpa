@@ -19,7 +19,7 @@ async function login() {
 
 test('baseline notices page lists all seven bulletins', async () => {
   const cookie = await login();
-  const html = await (await fetch(`${portal.url}/acme/service/recalls-and-stop-sales`, { headers: { cookie } })).text();
+  const html = await (await fetch(`${portal.url}/acme/service/notices-and-holds`, { headers: { cookie } })).text();
   for (const b of SANDBOX.bulletins) assert.ok(html.includes(b), `missing ${b}`);
   assert.equal(SANDBOX.bulletins.length, 7);
 });
@@ -103,7 +103,7 @@ test('frame page embeds the widget from localhost; the widget accepts a POST', a
 test('reset restores the baseline after a release change', () => {
   portal.setState({ label: 'Field Actions', paginate: true });
   const s = portal.reset();
-  assert.equal(s.label, 'Recalls & Stop-Sales');
+  assert.equal(s.label, 'Notices & Holds');
   assert.equal(s.paginate, false);
 });
 test('status pages answer with the requested HTTP status', async () => {
@@ -125,14 +125,14 @@ const post = (path, body, cookie) => fetch(`${portal.url}${path}`, {
 });
 const homeOf = async (cookie) => (await fetch(`${portal.url}/acme/home`, { headers: { cookie } })).text();
 
-test('each dealer account signs in with its own password and sees its own home page', async () => {
+test('each partner account signs in with its own password and sees its own home page', async () => {
   const { harbor, lakeside } = SANDBOX.accounts;
   const summit = await homeOf(await login());
-  assert.match(summit, /Welcome, Summit Motors<\/h2><p>Dealer code SM-7702\./);
+  assert.match(summit, /Welcome, Summit Supply<\/h2><p>Partner code SM-7702\./);
   const res = await post('/acme/login', { username: harbor.username, password: harbor.password });
   assert.equal(res.headers.get('location'), '/acme/home');
   const home = await homeOf(res.headers.get('set-cookie').split(';')[0]);
-  assert.match(home, /Welcome, Harbor Cars<\/h2><p>Dealer code HB-2290\./);
+  assert.match(home, /Welcome, Harbor Goods<\/h2><p>Partner code HB-2290\./);
   assert.match(home, /22 units allocated/);
   // One account's password never signs in another.
   for (const [username, password] of [[harbor.username, SANDBOX.password], [SANDBOX.username, harbor.password], [lakeside.username, harbor.password], ['toString', 'x']]) {
@@ -148,7 +148,7 @@ test('lakeside-ops always asks for a code from its own authenticator secret', as
   const cookie = res.headers.get('set-cookie').split(';')[0];
   assert.equal((await post('/acme/mfa', { code: totp(SANDBOX.totpSecret) }, cookie)).headers.get('location'), '/acme/mfa?error=1');
   assert.equal((await post('/acme/mfa', { code: totp(lakeside.totpSecret) }, cookie)).headers.get('location'), '/acme/home');
-  assert.match(await homeOf(cookie), /Welcome, Lakeside Auto<\/h2><p>Dealer code LA-4410\./);
+  assert.match(await homeOf(cookie), /Welcome, Lakeside Trading<\/h2><p>Partner code LA-4410\./);
 });
 
 test("the release's MFA and an expired password apply to summit-ops only", async () => {

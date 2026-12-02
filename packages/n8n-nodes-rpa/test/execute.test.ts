@@ -208,7 +208,7 @@ describe('runOne', () => {
 
 // The breaker's tests on both stores (same login, another login, two runs at once) are in guard-store.contract.ts.
 describe('a corrected login after login_failed', () => {
-  const LOGIN: SiteLoginSecrets = { username: 'dealer-7', password: 'first-pass-1' };
+  const LOGIN: SiteLoginSecrets = { username: 'partner-7', password: 'first-pass-1' };
   const withLogin = (login: SiteLoginSecrets, resetKey = ''): GuardSpec => ({ ...GUARD, resetKey, fingerprints: loginFingerprints(login) });
   /** One run in a new execution; the engine answers `result`. */
   const run = async (guard: GuardSpec, result: TaskResult = SCRIPT_OK, h = harness({ params: {} })) => {
@@ -222,7 +222,7 @@ describe('a corrected login after login_failed', () => {
 
   it('correcting only the username also gives one try', async () => {
     const { h } = await run(withLogin(LOGIN), failed('login_failed'));
-    const corrected = withLogin({ ...LOGIN, username: 'dealer-8' });
+    const corrected = withLogin({ ...LOGIN, username: 'partner-8' });
     // The execution that tripped the breaker stays blocked whatever the credential.
     expect(await run(corrected, SCRIPT_OK, h)).toMatchObject({ r: { kind: 'blocked', code: 'locked_out' }, logins: 0 });
     // A later execution tries once; the login is accepted, so the record is cleared.

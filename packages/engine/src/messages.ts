@@ -4,7 +4,7 @@ import type { Locator } from './types.js';
 // next to its code. Tests assert them verbatim, and test/wording.test.ts checks that none of these contains a use-case word.
 
 /** Words no user-facing text may contain. */
-export const USE_CASE_WORDS = /\b(portal|recall|notice|dealer)s?\b/i;
+export const USE_CASE_WORDS = /\b(portal|notice|partner)s?\b/i;
 
 // signSteps refusal reasons.
 export const STEPS_HASH_MISMATCH = 'the steps do not match the hash that was reviewed';

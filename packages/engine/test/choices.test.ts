@@ -118,8 +118,8 @@ describe('allowed requests in the steps (allow)', () => {
 
 describe('the approver\'s answers', () => {
   it('Optional Groups: first-last variable per line, a single step, separators, and anything else refused', () => {
-    expect(parseOptionalGroups('9-14 exportSales\n16 to 18 exportRecall; 20 one')).toEqual([
-      { name: 'exportSales', from: 9, to: 14 }, { name: 'exportRecall', from: 16, to: 18 }, { name: 'one', from: 20, to: 20 },
+    expect(parseOptionalGroups('9-14 exportSales\n16 to 18 exportHolds; 20 one')).toEqual([
+      { name: 'exportSales', from: 9, to: 14 }, { name: 'exportHolds', from: 16, to: 18 }, { name: 'one', from: 20, to: 20 },
     ]);
     expect(parseOptionalGroups('  ')).toEqual([]);
     expect(parseOptionalGroups('9-14')).toEqual({ error: GROUPS_INVALID });
