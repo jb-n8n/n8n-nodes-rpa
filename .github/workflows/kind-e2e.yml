@@ -10,7 +10,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "images/**"
+      - "images/browser/**"
       - "deploy/**"
       - ".github/workflows/kind-e2e.yml"
       - "packages/engine/package.json"

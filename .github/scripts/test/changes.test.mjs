@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../changes.sh', import.meta.url));
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const KEYS = ['engine', 'acceptance', 'packages', 'deploy', 'browser_image', 'images', 'n8n_image'];
+const KEYS = ['engine', 'acceptance', 'packages', 'deploy', 'browser_image', 'images', 'n8n_image', 'control_db'];
 
 const parse = (out) => Object.fromEntries(out.trim().split('\n').map((l) => l.split('=')));
 const classify = (paths) => parse(execFileSync('bash', [SCRIPT, '--stdin'], { input: paths.join('\n'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }));
@@ -46,7 +46,8 @@ const CASES = [
   ["the browser image's Dockerfile", ['images/browser/Dockerfile'], only('packages', 'browser_image', 'images')],
   ['the gate', ['images/browser/gate/gate.mjs'], only('engine', 'acceptance', 'packages', 'browser_image', 'images', 'n8n_image')],
   ["the browser server's package.json (the engine pins the same playwright)", ['images/browser/server/package.json'], only('engine', 'packages', 'browser_image', 'images')],
-  ['the control service (its Node tests are a clause of the root test script)', ['images/control/server.js'], only('packages', 'images')],
+  ['the control service (its database tests; its Node tests also run in packages)', ['images/control/src/db.mjs'], only('packages', 'control_db')],
+  ['a control migration', ['images/control/migrations/0003_next.sql'], only('packages', 'control_db')],
   ['the compose file (the image tests read it)', ['docker-compose.yml'], only('packages', 'browser_image')],
   ['the n8n Dockerfile', ['docker/n8n.Dockerfile'], only('packages', 'n8n_image')],
   ['another workflow', ['.github/workflows/codeql.yml'], only('packages')],

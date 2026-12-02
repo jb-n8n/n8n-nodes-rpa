@@ -1,13 +1,13 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
-# rpa-browser image build and its docker tests (plus a native arm64 build when images/ changed), a check that every
+# rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), a check that every
 # action is pinned by a full commit SHA, and a secret scan. The chart's end-to-end drain check on a kind cluster is
 # kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
 # Actions are pinned by full commit SHA; downloaded tools by version and SHA-256.
 #
 # The tests run in parallel jobs (packages, the engine in two shards, acceptance); the job `test` is the one required
 # check over them (.github/scripts/ci-result.mjs). On a pull request, `changes` (.github/scripts/changes.sh) says which
-# jobs the change needs; a job it does not need is skipped: at job level, or, for a required matrix job (deploy), step
-# by step, so its expanded check names still report. The nightly run tests main with every job.
+# jobs the change needs; a job it does not need is skipped: at job level, or, for a required matrix job (deploy,
+# control-db), step by step, so its expanded check names still report. The nightly run tests main with every job.
 name: CI
 
 on:
@@ -318,6 +318,7 @@ jobs:
       browser_image: ${{ steps.diff.outputs.browser_image }}
       images: ${{ steps.diff.outputs.images }}
       n8n_image: ${{ steps.diff.outputs.n8n_image }}
+      control_db: ${{ steps.diff.outputs.control_db }}
     steps:
       # Depth 2: the pull request's merge commit and both its parents.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -331,7 +332,7 @@ jobs:
           set -euo pipefail
           .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
 
-  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/ changed: the
+  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/browser/ changed: the
   # published image is multi-arch (browser-image.yml builds arm64 under QEMU), so an arm64-only break shows up here
   # first. ubuntu-24.04-arm runners are free for public repositories and billed per minute for private ones.
   browser-image-arm64:
@@ -345,6 +346,92 @@ jobs:
           persist-credentials: false
       - name: Build the image (linux/arm64, not pushed)
         run: docker build --platform linux/arm64 -t rpa-browser:ci-arm64 images/browser
+
+  # RPA Control's database tests (images/control): the schema and migrations against a real Postgres, directly and
+  # through PgBouncer in transaction mode, which is how production runs, on the Postgres majors we support (17 is the
+  # one docker-compose.queue.yml pins). The tests run as the documented owner role (not a superuser) and one test
+  # uses the runtime role; the superuser only creates both roles in the setup step. RPA_CONTROL_REQUIRE_DB=1 makes a
+  # missing database fail the run instead of skipping the tests, which is why this job is a required check: the
+  # packages job runs these tests without a database, so they skip there. A required matrix job, like deploy: when the
+  # change filter does not need it, each step is skipped (the legs still report under their names and pass); a job-level
+  # skip would report one unexpanded name and never the two required ones.
+  control-db:
+    name: control-db (postgres ${{ matrix.postgres }})
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: 17
+            postgres_image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          - postgres: 16
+            postgres_image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    services:
+      postgres:
+        image: ${{ matrix.postgres_image }}
+        env:
+          POSTGRES_PASSWORD: ci-only-superuser-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+      # auth_dbname keeps the pooler's own lookup connection on rpa_control, so tests can create and drop databases.
+      pgbouncer:
+        image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
+        env:
+          DB_HOST: postgres
+          DB_USER: postgres
+          DB_PASSWORD: ci-only-superuser-password
+          AUTH_DBNAME: rpa_control
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+          MAX_CLIENT_CONN: "200"
+          DEFAULT_POOL_SIZE: "10"
+        ports:
+          - 6432:5432
+    env:
+      RPA_CONTROL_REQUIRE_DB: "1"
+      RPA_CONTROL_OWNER_PASSWORD: ci-only-owner-password
+      RPA_CONTROL_APP_PASSWORD: ci-only-app-password
+      # "true" unless `changes` succeeded and said control_db=false: a failed `changes`, or a missing or empty output, runs.
+      CONTROL_DB_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.control_db != 'false' }}
+    steps:
+      - name: Not needed by this change
+        if: env.CONTROL_DB_NEEDED != 'true'
+        run: echo "Nothing the control database tests read changed (changes says control_db=false), so every step is skipped."
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Create the owner and runtime roles and the database
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql
+        env:
+          PGPASSWORD: ci-only-superuser-password
+      - name: Tests, direct to Postgres
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:5432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:5432/rpa_control
+      - name: Tests, through PgBouncer (transaction mode)
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:6432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:6432/rpa_control
 
   # Every action is pinned by a full commit SHA: a tag or a branch can be moved to other code. The repository's Actions
   # settings can require the same ("Require actions to be pinned to a full-length commit SHA"); this check holds in
@@ -412,7 +499,7 @@ jobs:
   # notifies only whoever last edited its cron line. When any of its jobs did not succeed, open the issue "Nightly CI
   # failed on main", or comment on the open one, with the run's link and those jobs.
   nightly-failed:
-    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, actions-pinned, gitleaks]
+    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, control-db, actions-pinned, gitleaks]
     if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

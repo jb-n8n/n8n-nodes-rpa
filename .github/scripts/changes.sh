@@ -15,7 +15,7 @@ set -euo pipefail
 # Byte-wise globs: in a UTF-8 locale, bash 5.3's `*` does not match a path holding a byte that is not UTF-8.
 export LC_ALL=C
 
-KEYS="engine acceptance packages deploy browser_image images n8n_image"
+KEYS="engine acceptance packages deploy browser_image images n8n_image control_db"
 
 # input_of KEY PATH: is PATH an input of KEY's job?
 input_of() {
@@ -61,15 +61,21 @@ input_of() {
       case "$path" in
         images/browser/* | packages/engine/package.json | docker-compose.yml | docker-compose.dev.yml | .env.example) return 0 ;;
       esac ;;
-    # The native arm64 build of the same image: images/ only, as before.
+    # The native arm64 build of the same image: images/browser/ only.
     images)
       case "$path" in
-        images/*) return 0 ;;
+        images/browser/*) return 0 ;;
       esac ;;
     # docker/n8n.Dockerfile, build context the repository root: what it copies (and .dockerignore, which decides that).
     n8n_image)
       case "$path" in
         docker/* | packages/* | sandbox/* | images/browser/gate/* | AGENTS.md | skills/* | docs/reference/steps.md | .dockerignore) return 0 ;;
+      esac ;;
+    # RPA Control's database tests (images/control): its schema, migrations, migration runner and their tests read
+    # nothing outside images/control; the install and this workflow are in the list above.
+    control_db)
+      case "$path" in
+        images/control/*) return 0 ;;
       esac ;;
     *)
       echo "changes.sh: unknown class $key" >&2
