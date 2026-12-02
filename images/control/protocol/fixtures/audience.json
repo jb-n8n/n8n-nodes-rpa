@@ -1,0 +1,382 @@
+{
+  "description": "The audience a machine signs, from RPA Control's public URL in its connection settings: the host as written (lowercase, one trailing dot removed), \":\" and the port, always written. Read as text, not with a runtime's URL parser. audienceOf(url).",
+  "cases": [
+    {
+      "name": "https without a port",
+      "url": "https://rpa.example.com",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "wss with a path",
+      "url": "wss://rpa.example.com/v1/machine",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "upper case host and scheme",
+      "url": "HTTPS://RPA.Example.COM/",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "another port",
+      "url": "https://rpa.example.com:8443",
+      "expect": {
+        "value": "rpa.example.com:8443"
+      }
+    },
+    {
+      "name": "port 443 written",
+      "url": "https://rpa.example.com:443/",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "a trailing dot",
+      "url": "https://rpa.example.com./",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "a query and a fragment",
+      "url": "https://rpa.example.com?x=1#y",
+      "expect": {
+        "value": "rpa.example.com:443"
+      }
+    },
+    {
+      "name": "an IPv4 address",
+      "url": "https://10.0.0.7:8443",
+      "expect": {
+        "value": "10.0.0.7:8443"
+      }
+    },
+    {
+      "name": "a punycode host",
+      "url": "https://xn--bcher-kva.example",
+      "expect": {
+        "value": "xn--bcher-kva.example:443"
+      }
+    },
+    {
+      "name": "http on localhost",
+      "url": "http://localhost:5678",
+      "expect": {
+        "value": "localhost:5678"
+      }
+    },
+    {
+      "name": "ws on 127.0.0.1 without a port",
+      "url": "ws://127.0.0.1",
+      "expect": {
+        "value": "127.0.0.1:80"
+      }
+    },
+    {
+      "name": "http on another host",
+      "url": "http://rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "ws on another host",
+      "url": "ws://rpa.example.com:8080",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "ftp",
+      "url": "ftp://rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "two trailing dots",
+      "url": "https://rpa.example.com..",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an empty label",
+      "url": "https://rpa..example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an IPv6 literal",
+      "url": "https://[2001:db8::1]:443/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a link-local IPv6 literal",
+      "url": "https://[fe80::1]/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an IPv6 literal with a zone",
+      "url": "https://[fe80::1%25eth0]/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a user name before the host",
+      "url": "https://evil.example\\@rpa.example.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a user name and password",
+      "url": "https://user:pw@rpa.example.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a backslash after the host",
+      "url": "https://rpa.example.com\\evil/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a percent-encoded dot",
+      "url": "https://rpa%2Eexample.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "no slashes after the scheme",
+      "url": "https:rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "one slash after the scheme",
+      "url": "https:/rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "three slashes after the scheme",
+      "url": "https:///rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a line break in the host",
+      "url": "https://rpa.\nexample.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a tab after the host",
+      "url": "https://rpa.example.com\t/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a space in the path",
+      "url": "https://rpa.example.com/a b",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a wildcard host",
+      "url": "https://*.example.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an underscore in the host",
+      "url": "https://rpa_1.example.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "no scheme",
+      "url": "//rpa.example.com",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "no host",
+      "url": "https://",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an empty port",
+      "url": "https://rpa.example.com:/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "port 0",
+      "url": "https://rpa.example.com:0",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "port 65536",
+      "url": "https://rpa.example.com:65536",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a port with a leading zero",
+      "url": "https://rpa.example.com:0443",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a numeric host that is not four numbers",
+      "url": "https://1.2.3/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an IPv4 address in hex",
+      "url": "https://0x7f.0.0.1/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an international host not in punycode",
+      "url": "https://bücher.example/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a label starting with a hyphen",
+      "url": "https://-rpa.example.com/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    }
+  ]
+}
