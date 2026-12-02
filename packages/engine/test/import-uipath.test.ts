@@ -12,7 +12,7 @@ import { loginBlockEnd } from '../src/policy/validate.js';
 import { parseScript } from '../src/steps/parse.js';
 import type { Step } from '../src/types.js';
 import { ERP_CHECK, SAP_VARS, SECRETS } from './helpers.js';
-import { bound } from './timing.js';
+import { bound, expectLinear, fastestCpuMs } from './timing.js';
 import { timed, zeros, zip } from './zip-fixtures.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
@@ -377,6 +377,7 @@ describe('UiPath projects', () => {
     for (let i = 1; i <= 10; i++) fan[`F${i}.xaml`] = strToU8(xaml(i < 10 ? invoke(`F${i + 1}.xaml`).repeat(40) : '<Delay Duration="00:00:01" />', `F${i}`));
     const { out, ms } = timed(() => importSource('uipath', Buffer.from(zipSync(fan)), { name: 'fan', hasSiteLogin: false }));
     expect(errors(out)).toEqual([expect.objectContaining({ reason: expect.stringContaining(MAX_UIPATH_ACTIVITIES.toLocaleString('en-US')) })]);
+    // Wall clock: the activity cap ends it whatever the fan-out, so there is no size to vary; more than 8 times below its bound (checked at an eighth of it).
     expect(ms).toBeLessThan(bound(3000));
   });
 
@@ -413,35 +414,49 @@ describe('UiPath projects', () => {
     expect(JSON.stringify(importSource('uipath', leaky, { ...OPTS, hasSiteLogin: false, secrets: undefined }))).not.toContain('secPin');
   });
 
-  it('a workflow invoked many times over a large file is bounded', () => {
-    const run = (files: Record<string, string>) => timed(() => importSource('uipath', Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])))), { name: 'w', hasSiteLogin: false }));
+  /** CPU ms of each import below at its full size: about 100, 70, 30 and 220 today. */
+  const INVOKED_CPU_MS = { big: 1000, flow: 700, sel: 300, repo: 2200 };
+  it('a workflow invoked many times over a large file is bounded', async () => {
+    const project = (files: Record<string, string>) => Buffer.from(zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))));
+    const load = (data: Buffer | string) => importSource('uipath', data, { name: 'w', hasSiteLogin: false });
+    const TOO_MUCH = [expect.objectContaining({ reason: expect.stringContaining('more work than an import does') })];
+    // The time checks vary what the cost depends on, the size of the invoked file (the work limit makes the number of
+    // invokes cost nothing more); the limit itself is checked by its report item.
     // Main invokes F 20,000 times; F holds 150,000 elements that are not activities.
-    const big = run({ 'Main.xaml': xaml(invoke('F.xaml').repeat(20_000)), 'F.xaml': xaml(`${'<Sequence.Variables />'.repeat(150_000)}<Delay />`, 'F') });
-    expect(errors(big.out)).toEqual([expect.objectContaining({ reason: expect.stringContaining('more work than an import does') })]);
-    expect(big.ms).toBeLessThan(bound(1000));
+    const big = (n: number) => project({ 'Main.xaml': xaml(invoke('F.xaml').repeat(20_000)), 'F.xaml': xaml(`${'<Sequence.Variables />'.repeat(n)}<Delay />`, 'F') });
+    expect(errors(load(big(150_000)))).toEqual(TOO_MUCH);
+    await expectLinear(big, load, 150_000, INVOKED_CPU_MS.big);
     // Nested Flowcharts over a large subtree, invoked many times.
-    let chart = `<Sequence>${'<Sequence.Variables />'.repeat(100_000)}<Delay DisplayName="Bottom" /></Sequence>`;
-    for (let i = 0; i < 60; i++) chart = `<Flowchart DisplayName="F${i}"><Flowchart.StartNode><FlowStep x:Name="__R${i}">${chart}</FlowStep></Flowchart.StartNode></Flowchart>`;
-    const flow = run({ 'Main.xaml': xaml(invoke('C.xaml').repeat(5_000)), 'C.xaml': xaml(chart, 'C') });
-    expect(errors(flow.out)).toEqual([expect.objectContaining({ reason: expect.stringContaining('more work than an import does') })]);
-    expect(flow.ms).toBeLessThan(bound(1000));
-    const once = timed(() => importSource('uipath', xaml(chart), { name: 'c', hasSiteLogin: false }));
+    const chart = (n: number) => {
+      let c = `<Sequence>${'<Sequence.Variables />'.repeat(n)}<Delay DisplayName="Bottom" /></Sequence>`;
+      for (let i = 0; i < 60; i++) c = `<Flowchart DisplayName="F${i}"><Flowchart.StartNode><FlowStep x:Name="__R${i}">${c}</FlowStep></Flowchart.StartNode></Flowchart>`;
+      return c;
+    };
+    const flow = (n: number) => project({ 'Main.xaml': xaml(invoke('C.xaml').repeat(5_000)), 'C.xaml': xaml(chart(n), 'C') });
+    expect(errors(load(flow(100_000)))).toEqual(TOO_MUCH);
+    await expectLinear(flow, load, 100_000, INVOKED_CPU_MS.flow);
+    // Once, without the invokes: no limit is reached.
+    const once = timed(() => load(xaml(chart(100_000))));
     expect(errors(once.out).map((e) => e.reason)).toEqual([]);
     expect(once.out.flow?.nodes).toEqual([{ kind: 'wait', displayName: 'Bottom' }]);
+    // Wall clock: about 20 ms, too little to time at two sizes, and 50 times below its bound.
     expect(once.ms).toBeLessThan(bound(1000));
     // A 60 KiB selector invoked 20,000 times, and referenced 20,000 times through the Object Repository.
-    const longSelector = `<html app='chrome.exe' title='${'t'.repeat(60_000)}' /><webctrl tag='BUTTON' aaname='Go' />`;
-    const sel = run({ 'Main.xaml': xaml(invoke('S.xaml').repeat(20_000)), 'S.xaml': xaml(card(click('Go', longSelector)), 'S') });
-    expect(errors(sel.out)).toEqual([expect.objectContaining({ reason: expect.stringContaining('more work than an import does') })]);
-    expect(sel.ms).toBeLessThan(bound(1000));
+    const selector = (n: number) => `<html app='chrome.exe' title='${'t'.repeat(n)}' /><webctrl tag='BUTTON' aaname='Go' />`;
+    const sel = (n: number) => project({ 'Main.xaml': xaml(invoke('S.xaml').repeat(20_000)), 'S.xaml': xaml(card(click('Go', selector(n))), 'S') });
+    expect(errors(load(sel(60_000)))).toEqual(TOO_MUCH);
+    // The work limit, not the selector's length, decides this one's time (a shorter selector does more before it stops):
+    // no ratio, a CPU ceiling.
+    const selProject = sel(60_000);
+    expect(await fastestCpuMs(() => load(selProject))).toBeLessThan(INVOKED_CPU_MS.sel);
     const refClick = '<uix:NClick DisplayName="Click \'Go\'"><uix:NClick.Target><uix:TargetAnchorable Reference="L/E1" /></uix:NClick.Target></uix:NClick>';
-    const repo = run({
+    const repo = (n: number) => project({
       'project.json': JSON.stringify({ main: 'Main.xaml' }),
-      'Main.xaml': xaml(card(refClick.repeat(20_000))),
-      '.objects/L/A/S/E1/.content': `<ObjectRepositoryTargetData Reference="L/E1"><TargetAnchorable FullSelectorArgument="${esc(longSelector)}" /></ObjectRepositoryTargetData>`,
+      'Main.xaml': xaml(card(refClick.repeat(n))),
+      '.objects/L/A/S/E1/.content': `<ObjectRepositoryTargetData Reference="L/E1"><TargetAnchorable FullSelectorArgument="${esc(selector(60_000))}" /></ObjectRepositoryTargetData>`,
     });
-    expect(repo.ms).toBeLessThan(bound(1000));
-    expect(repo.out.report.items.length).toBeLessThan(5);
+    expect(load(repo(20_000)).report.items.length).toBeLessThan(5);
+    await expectLinear(repo, load, 20_000, INVOKED_CPU_MS.repo);
   });
 
   it('the report keeps at most 500 items, errors and project-wide items first, then one summary item', () => {
@@ -466,16 +481,25 @@ describe('UiPath projects', () => {
     expect(r.flow?.nodes.filter((n) => n.kind === 'untranslated').length).toBeGreaterThanOrEqual(600);
   });
 
-  it('the project as a whole holds at most 1,000,000 parsed elements', () => {
+  /** CPU ms of the import of 8 files of 150,000 elements: about 500 today. */
+  const MILLION_CPU_MS = 5000;
+  it('the project as a whole holds at most 1,000,000 parsed elements', async () => {
     const files: Record<string, Uint8Array> = { 'Main.xaml': strToU8(xaml(Array.from({ length: 8 }, (_, i) => invoke(`P${i}.xaml`)).join(''))) };
     for (let i = 0; i < 8; i++) files[`P${i}.xaml`] = strToU8(xaml(`<Delay DisplayName="P${i}" />${'<Sequence.Variables />'.repeat(150_000)}`, `P${i}`));
-    const { out, ms } = timed(() => importSource('uipath', Buffer.from(zipSync(files)), { name: 'p', hasSiteLogin: false }));
+    const out = importSource('uipath', Buffer.from(zipSync(files)), { name: 'p', hasSiteLogin: false });
     const errs = errors(out);
     expect(errs.length).toBeGreaterThan(0);
     for (const e of errs) expect(e.reason).toContain('1,000,000 elements');
     // The first six files fit; the rest are reported, not parsed.
     expect(out.flow?.nodes.filter((n) => n.kind === 'wait').map((n) => n.displayName)).toEqual(['P0', 'P1', 'P2', 'P3', 'P4', 'P5']);
-    expect(ms).toBeLessThan(bound(3000));
+    const elements = (n: number) => {
+      const f: Record<string, Uint8Array> = { 'Main.xaml': files['Main.xaml'] };
+      for (let i = 0; i < 8; i++) f[`P${i}.xaml`] = strToU8(xaml(`<Delay DisplayName="P${i}" />${'<Sequence.Variables />'.repeat(n)}`, `P${i}`));
+      return Buffer.from(zipSync(f));
+    };
+    // A step of 8: from 150,000 / 16 elements a file the smaller import fits in the CPU cache and its ratio swings from
+    // 20 to 46; from 150,000 / 8 it stays near linear (8.5 to 11, ceiling 22.6).
+    await expectLinear(elements, (data) => importSource('uipath', data, { name: 'p', hasSiteLogin: false }), 150_000, MILLION_CPU_MS, 8);
     // The Object Repository counts too.
     const objects: Record<string, Uint8Array> = { 'project.json': strToU8('{"main":"Main.xaml"}'), 'Main.xaml': strToU8(xaml('<Delay />')) };
     for (let i = 0; i < 6; i++) objects[`.objects/L/A/S/E${i}/.content`] = strToU8(`<ObjectRepositoryTargetData Reference="L/E${i}">${'<x />'.repeat(199_000)}</ObjectRepositoryTargetData>`);
@@ -521,6 +545,7 @@ describe('UiPath projects', () => {
     // A DOCTYPE (entity expansion) is refused.
     const doctype = run(`<!DOCTYPE a [<!ENTITY x "y">]>${xaml('')}`);
     expect(errors(doctype.out)).toEqual([expect.objectContaining({ reason: expect.stringContaining('DOCTYPE') })]);
+    // Wall clock: each is refused at a limit before its work grows, so there is no size to vary; more than 8 times below its bound (checked at an eighth of it).
     for (const t of [bomb, many, big, deep, wide, doctype]) expect(t.ms).toBeLessThan(bound(1000));
 
     // A malformed invoked workflow is reported and the rest imports.
