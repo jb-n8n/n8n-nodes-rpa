@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { reviewSteps } from '../nodes/Playwright/format.js';
 import { signScript } from 'n8n-rpa-engine';
 import { APPROVER } from './fixtures.js';
-import { type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { checkDesktopTrust } from 'n8n-rpa-engine';
+import { readFileSync } from 'node:fs';
+import { Expression, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
+import { checkDesktopTrust, DESKTOP_VERBS, STEP_VERBS } from 'n8n-rpa-engine';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_TABLE } from '../nodes/Playwright/rows.js';
 import { siteLoginData } from './feed-fixtures.js';
@@ -90,39 +91,144 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       .toBe(head + 'added: step 8; step 8 (now step 9): control name "File" → "Files". 13 steps now, 12 in the approved version.');
   });
 
-  it('Compared with the approved version: the line-up of leftover steps has a budget; above it the leftovers are paired by position, in a small time', () => {
-    const many = (prefix: string, count: number, extra = 0) => Array.from({ length: count }, (_, i) => ({
-      intent: `Open ${prefix} ${i + 1}`, goto: `/${prefix}${i + 1}`,
-      ...Object.fromEntries(Array.from({ length: extra }, (_, k) => [`f${k}`, `${prefix}${i}-${k}`])),
-    })) as IDataObject[];
-    const run = (was: IDataObject[], now: IDataObject[]) => {
-      const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: was };
-      const { ran } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
-      const started = Date.now();
-      const line = compare(ran, JSON.stringify({ ...doc, steps: now }));
-      return { line, ms: Date.now() - started };
-    };
-    // Over 40,000 pairs of leftover steps (300 against 301): by position, so the step put in first shifts every one.
-    const cells = run(many('p', 300), [{ intent: 'New', goto: '/new' }, ...many('q', 300)]);
-    expect(cells.line).toContain('step 1: description "Open p 1" → "New", address "/p1" → "/new"; step 2: ');
-    expect(cells.line).not.toContain('added: step 1');
-    expect(cells.ms).toBeLessThan(3000);
-    // The most the engine lets a document have (200 steps) with a step of 199 fields each: too much work (7.9 million
-    // fields): by position, and quick.
-    const wide = run(many('p', 200, 197), [{ intent: 'New', goto: '/new' }, ...many('q', 199, 197)]);
-    expect(wide.line).toContain('step 1: ');
-    expect(wide.line).not.toContain('added: step 1');
-    expect(wide.ms).toBeLessThan(3000);
-    // A step of more than 200 fields, or nested deeper than 12 levels, is also over the budget.
-    let deep: IDataObject = { x: 1 };
-    for (let k = 0; k < 400; k++) deep = { n: deep };
-    const nested = run([{ intent: 'A', goto: '/a' }, { intent: 'B', goto: '/b', deep }], [{ intent: 'A', goto: '/a' }, { intent: 'New', goto: '/new' }, { intent: 'B', goto: '/c', deep }]);
-    expect(nested.line).toContain('step 2: ');
-    expect(nested.ms).toBeLessThan(3000);
-    // Inside the budget (200 against 200 with a few fields each) the steps are lined up, and a step put in is added.
-    const okay = run(many('p', 200, 8).slice(0, 199), [{ intent: 'New', goto: '/new' }, ...many('p', 200, 8).slice(0, 199).map((x) => ({ ...x, f0: 'changed' }))]);
-    expect(okay.line).toContain('added: step 1; step 1 (now step 2)');
-    expect(okay.ms).toBeLessThan(3000);
+  // Steps for the line-up tests: a click on a button (the fields every click shares), a description of its own.
+  const click = (name: string, intent = `Click ${name}`) => ({ intent, click: { role: 'button', name } }) as IDataObject;
+  const head = 'feed: changed from the approved version 4: ';
+  const SAID = 'some steps were compared in place, because there are too many steps or fields to line them up: after a step added or taken out, the steps after it there read as changed';
+  /** The line for `now` against `was`, and its place: the compare line of both step lists. */
+  const lineOf = (was: IDataObject[], now: IDataObject[]) => {
+    const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: was };
+    const { ran } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
+    return compare(ran, JSON.stringify({ ...doc, steps: now }));
+  };
+  const many = (prefix: string, count: number, extra = 0) => Array.from({ length: count }, (_, i) => ({
+    intent: `Open ${prefix} ${i + 1}`, goto: `/${prefix}${i + 1}`,
+    ...Object.fromEntries(Array.from({ length: extra }, (_, k) => [`f${k}`, `${prefix}${i}-${k}`])),
+  })) as IDataObject[];
+
+  it('Compared with the approved version: the line-up has a budget; a gap over it is paired by position and the line says so, the other gaps are lined up', () => {
+    const edge = { intent: 'Edge', goto: '/edge' };
+    // More than 40,000 pairs of leftover steps (300 against 301): by position, so the step put in first shifts every one.
+    const cells = lineOf(many('p', 300), [{ intent: 'New', goto: '/new' }, ...many('q', 300)]);
+    expect(cells).toContain('step 1: description "Open p 1" → "New", address "/p1" → "/new"; step 2: ');
+    expect(cells).not.toContain('added: step 1');
+    expect(cells).toContain(SAID);
+    // Inside the budget (200 against 200, a few fields each): lined up, and nothing is said.
+    const inside = lineOf(many('p', 200, 8).slice(0, 199), [{ intent: 'New', goto: '/new' }, ...many('p', 200, 8).slice(0, 199).map((x) => ({ ...x, f0: 'changed' }))]);
+    expect(inside).toContain('added: step 1; step 1 (now step 2)');
+    expect(inside).not.toContain('in place');
+    // A step of 2,000 values is lined up (the limit); one of 2,001 is not (a flat step: every value is a field). The
+    // copy after the step put in differs in its description, so that it is a leftover and not a common step.
+    const flat = (n: number, tag: string) => ({ intent: 'Many', goto: '/many', ...Object.fromEntries(Array.from({ length: n - 2 }, (_, k) => [`f${k}`, `${tag}${k}`])) }) as IDataObject;
+    const tweak = (x: IDataObject) => ({ ...x, intent: `${String(x.intent)}2` }) as IDataObject;
+    const put = { intent: 'New', goto: '/new' };
+    const LINED = head + 'added: step 2; step 2 (now step 3): description "Many" → "Many2". 3 steps now, 2 in the approved version.';
+    expect(lineOf([edge, flat(2000, 'a')], [edge, put, tweak(flat(2000, 'a'))])).toBe(LINED);
+    const over = lineOf([edge, flat(2001, 'a')], [edge, put, tweak(flat(2001, 'a'))]);
+    expect(over).toBe(head + 'added: step 3; step 2: several fields; ' + SAID + '. 3 steps now, 2 in the approved version.');
+    // Nested 64 levels deep (counted from the step) is lined up; 65 is not.
+    const nest = (d: number) => { let x: IDataObject = { x: 1 }; for (let k = 1; k < d; k++) x = { n: x }; return { intent: 'Many', goto: '/many', deep: x } as IDataObject; };
+    expect(lineOf([edge, nest(63)], [edge, put, tweak(nest(63))])).toBe(LINED);
+    expect(lineOf([edge, nest(64)], [edge, put, tweak(nest(64))])).toContain(SAID);
+    // One gap over a per-step limit is by position; another gap in the same document is lined up.
+    const mixed = lineOf(
+      [click('A'), flat(2001, 'a'), click('B'), click('C')],
+      [click('A'), tweak(flat(2001, 'a')), click('B'), { intent: 'Added', goto: '/added' }, click('C2', 'Click C')],
+    );
+    expect(mixed).toBe(head + 'added: step 4; step 2: several fields; step 4 (now step 5): control name "C" → "C2"; ' + SAID + '. 5 steps now, 4 in the approved version.');
+    // The largest step the schema bounds (a desktop fill: a field, when and expect locators, each of 6 targets of a
+    // window and 20 conditions of 4 values and an index: 1,896 values) is lined up.
+    const target = (tag: string) => ({ window: { exe: 'a.exe', title: `w${tag}`, automationId: 'w', className: 'c', titlePattern: 'p' }, path: Array.from({ length: 20 }, (_, k) => ({ controlType: 'Button', automationId: `id${k}${tag}`, name: `n${k}`, className: 'k', index: k })) });
+    const locator = (tag: string) => ({ uia: target(`${tag}0`), fallbacks: Array.from({ length: 5 }, (_, k) => ({ uia: target(`${tag}${k + 1}`) })) });
+    const biggest = (tag: string) => ({ intent: 'Fill', optional: true, checkpoint: true, timeoutMs: 1000, write: false, fill: { field: locator(`${tag}f`), value: 'x' }, when: { visible: locator(`${tag}w`) }, expect: { visible: locator(`${tag}e`) } }) as IDataObject;
+    const bigger = (x: IDataObject) => ({ ...x, intent: 'Fill 2' }) as IDataObject;
+    expect(lineOf([edge, biggest('a')], [edge, put, bigger(biggest('a'))])).toBe(head + 'added: step 2; step 2 (now step 3): description "Fill" → "Fill 2". 3 steps now, 2 in the approved version.');
+  });
+
+  it('Compared with the approved version: a step of enormous keys or values is not walked, so the line comes back with the fallback (never memory or time out of proportion)', () => {
+    const started = Date.now();
+    const edge = { intent: 'Edge', goto: '/edge' };
+    // 1,999 steps added after a step that changed, each {"<8,000 characters>": [0 x 199]}: 16.8 MB of text.
+    const key = 'k'.repeat(8000);
+    const wide = Array.from({ length: 1999 }, () => ({ [key]: Array.from({ length: 199 }, () => 0) })) as IDataObject[];
+    const first = lineOf([edge], [{ intent: 'Edge', goto: '/other' }, ...wide]);
+    expect(first).toContain(SAID);
+    // 160 steps with 100,000-character keys.
+    const long = Array.from({ length: 160 }, (_, i) => ({ ['k'.repeat(100000) + i]: Array.from({ length: 199 }, () => 0) })) as IDataObject[];
+    expect(lineOf([edge], [{ intent: 'Edge', goto: '/other' }, ...long])).toContain(SAID);
+    // Added steps only (nothing to line up against): no step is walked, and nothing is said.
+    const onlyAdded = lineOf([edge], [edge, ...wide]);
+    expect(onlyAdded).toMatch(/^feed: changed from the approved version 4: added: steps 2, 3, 4, .*, 2000\. 2000 steps now, 1 in the approved version\.$/);
+    expect(onlyAdded).not.toContain('in place');
+    // One generous guard against a hang: a body of 17 MB takes a fraction of this.
+    expect(Date.now() - started).toBeLessThan(60000);
+  });
+
+  it('Compared with the approved version: the values of a changed step are read with limits too: a step over them says "several fields" (a 1 MB key, 2,000 values)', () => {
+    const started = Date.now();
+    const edge = { intent: 'Edge', goto: '/edge' };
+    const huge = { ['k'.repeat(1000000)]: Array.from({ length: 2000 }, () => 0) } as IDataObject;
+    expect(lineOf([edge, { intent: 'B', goto: '/b' }], [edge, huge])).toBe(head + 'step 2: several fields; ' + SAID + '.');
+    expect(Date.now() - started).toBeLessThan(60000);
+  });
+
+  it('Compared with the approved version: a step is paired by what it does, then by position where nothing else pairs it', () => {
+    // a) The weak pairs do not beat the real one: B → B2 is the changed step, A is removed, C is added.
+    expect(lineOf([click('Start'), click('A'), click('B'), click('End')], [click('Start'), click('B2', 'Click B'), click('C'), click('End')]))
+      .toBe(head + 'removed: step 2 ("Click A"); added: step 3; step 3 (now step 2): control name "B" → "B2".');
+    // b) A step whose description and target both changed is still paired with its successor, not with the one put in.
+    const link = (name: string, intent: string) => ({ intent, click: { role: 'link', name } }) as IDataObject;
+    expect(lineOf([click('Start'), link('Service', 'Open Service'), click('End')], [click('Start'), click('Remind me later', 'Dismiss it'), link('Resources', 'Open Resources'), click('End')]))
+      .toBe(head + 'added: step 2; step 2 (now step 3): description "Open Service" → "Open Resources", control name "Service" → "Resources". 4 steps now, 3 in the approved version.');
+    // c) A step replaced in place by a step of another kind reads as a change with its fields.
+    const cancel = { intent: 'Edit', click: { name: 'Cancel' } } as IDataObject;
+    const amount = { intent: 'Edit', fill: { label: 'Amount', value: '9999' } } as IDataObject;
+    expect(lineOf([click('Start'), cancel, click('End')], [click('Start'), amount, click('End')]))
+      .toBe(head + 'step 2: control name "Cancel" → (none), field label (none) → "Amount", typed value (none) → "9999".');
+  });
+
+  it('Compared with the approved version: the desktop verbs pair like the others', () => {
+    // The verbs the line-up knows are the engine\'s: a new verb fails here until the snippet\'s list has it.
+    const source = readFileSync(new URL('../template-src/snippets.js', import.meta.url), 'utf8');
+    const list = /const verbs = \[([^\]]*)\]/.exec(source)![1].match(/'([A-Za-z]+)'/g)!.map((x) => x.slice(1, -1));
+    expect([...list].sort()).toEqual([...new Set([...STEP_VERBS, ...DESKTOP_VERBS])].sort());
+    const row = (name: string, intent = 'Open the row') => ({ intent, doubleClick: { uia: { window: { title: 'App' }, path: [{ controlType: 'DataItem', name }] } } }) as IDataObject;
+    const open = { intent: 'Open the app', click: { uia: { window: { title: 'App' }, path: [{ controlType: 'Button', name: 'Open' }] } } } as IDataObject;
+    const done = { intent: 'Done', click: { uia: { window: { title: 'App' }, path: [{ controlType: 'Button', name: 'Done' }] } } } as IDataObject;
+    const f5 = { intent: 'Refresh', key: { key: 'F5' } } as IDataObject;
+    expect(lineOf([open, row('A'), done], [open, f5, row('B'), done])).toBe(head + 'added: step 2; step 2 (now step 3): control name "A" → "B". 4 steps now, 3 in the approved version.');
+    // key replaced by expectFile, doubleClick replaced by click on the same target: each a change with its fields.
+    const file = { intent: 'Get the file', expectFile: { pattern: 'a.csv' } } as IDataObject;
+    expect(lineOf([open, f5, done], [open, file, done])).toBe(head + 'step 2: description "Refresh" → "Get the file", key "F5" → (none), pattern (none) → "a.csv".');
+    const target = { window: { title: 'App' }, path: [{ controlType: 'DataItem', name: 'A' }] };
+    const asClick = { intent: 'Open the row', click: { uia: target } } as IDataObject;
+    expect(lineOf([open, row('A'), done], [open, asClick, done])).toBe(head + 'step 2: several fields.');
+  });
+
+  it('Compared with the approved version: steps with no verb, a click with waitFor, and a verbless step beside a click', () => {
+    const bare = (n: number) => ({ intent: `Note ${n}`, note: `n${n}` }) as IDataObject;
+    // Two steps with no verb pair with each other, so an insert beside them is added.
+    expect(lineOf([click('A'), bare(1), bare(2)], [click('A'), bare(0), bare(1), bare(2)])).toBe(head + 'added: step 2. 4 steps now, 3 in the approved version.');
+    // A click that also waits is the same kind as a click, not as a step that only waits.
+    const both = { intent: 'Click A', click: { role: 'button', name: 'A' }, waitFor: { role: 'status' } } as IDataObject;
+    const wait = { intent: 'Wait', waitFor: { role: 'status' } } as IDataObject;
+    expect(lineOf([click('Start'), both, click('End')], [click('Start'), wait, both, click('End')])).toBe(head + 'added: step 2. 4 steps now, 3 in the approved version.');
+    expect(lineOf([click('Start'), wait, click('End')], [click('Start'), { ...wait, intent: 'Waits' }, click('End')])).toContain('step 2: description "Wait" → "Waits"');
+    // A verbless step against a click is a change in place (by position).
+    expect(lineOf([click('Start'), bare(1), click('End')], [click('Start'), click('X'), click('End')])).toContain('step 2: ');
+    expect(lineOf([click('Start'), bare(1), click('End')], [click('Start'), click('X'), click('End')])).not.toContain('removed');
+  });
+
+  it('Compared with the approved version: a step key such as constructor or caller does not break the line in n8n\'s own expression evaluator', () => {
+    const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: [{ intent: 'A', goto: '/a', constructor: 1, caller: { arguments: 2, prototype: [3] } }, { intent: 'B', goto: '/b' }] as IDataObject[], constructor: 'x' };
+    const { ran } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
+    const text = JSON.stringify({ ...doc, steps: [{ intent: 'A', goto: '/a', constructor: 2, caller: { arguments: 3, prototype: [3] } }, { intent: 'Added', goto: '/added' }, { intent: 'B', goto: '/b' }], constructor: 'y' });
+    const code = String(byName(t, COMPARED).parameters.jsonOutput);
+    const scope = { $: nodesRan({ ...ran, 'Change or sign again': [[{ json: { changedSteps: text } }]] }) };
+    // n8n's evaluator (the one that refuses `v["caller"]`), not new Function.
+    const real = new Expression('UTC').resolveSimpleParameterValue(code as never, scope as never) as unknown as { compared: string };
+    expect(real.compared).toBe(head + 'added: step 2; step 1: constructor 1 → 2, arguments 2 → 3; the field constructor. 3 steps now, 2 in the approved version.');
+    expect(compare(ran, text)).toBe(real.compared);
   });
 
   it('Compared with the approved version: unchanged, each changed step (at most three) with its values old → new, added and missing steps, the other signed fields, or no comparison', () => {
@@ -230,14 +336,15 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     // The same long bot with one step taken out: the steps around it are the same, so only the middle is lined up.
     expect(compare(bigRan, JSON.stringify({ ...big, steps: big.steps.filter((_, i) => i !== 250) })))
       .toBe('feed: changed from the approved version 4: removed: step 251 ("Open p 251"). 500 steps now, 501 in the approved version.');
-    // A bot of 200 steps, every one changed, and one of 500 against 500: lined up, quickly.
+    // A bot of 200 steps, every one changed: lined up. One of 500 against 500 is over the budget (40,000 pairs of steps): by position, and it says so.
     const started = Date.now();
     const twoHundred = { ...doc, steps: many('p', 200) };
     const twoRan = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(twoHundred), status: 'active' }]).ran;
     expect(compare(twoRan, JSON.stringify({ ...twoHundred, steps: many('q', 200) }))).toMatch(/^feed: changed from the approved version 4: step 1: .*; and more changed: steps 4, .*, 199, 200\.$/);
     const fiveHundred = { ...doc, steps: many('p', 500) };
     const fiveRan = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(fiveHundred), status: 'active' }]).ran;
-    expect(compare(fiveRan, JSON.stringify({ ...fiveHundred, steps: many('q', 500) }))).not.toContain('in place');
+    expect(compare(fiveRan, JSON.stringify({ ...fiveHundred, steps: many('q', 500) }))).toContain('some steps were compared in place');
+    expect(compare(twoRan, JSON.stringify({ ...twoHundred, steps: many('q', 200) }))).not.toContain('in place');
     expect(Date.now() - started).toBeLessThan(5000);
     // A value is shown on one line, cut at 60 characters; markup stays text (the page escapes the line, as everything
     // else); a secret variable is shown as written, by its name: no secret is in the steps.
