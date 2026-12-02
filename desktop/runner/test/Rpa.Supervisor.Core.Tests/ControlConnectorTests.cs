@@ -31,7 +31,7 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     private readonly CancellationTokenSource _stop = new();
     private readonly List<string> _signatures = [];
     private readonly Queue<double> _randoms = new();
-    private Task<string>? _run;
+    private Task? _run;
     // When set, the machine key fails to sign with it.
     private Exception? _signFailure;
 
@@ -97,8 +97,6 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     }
 
     private static string Type(JsonObject message) => message["type"]!.GetValue<string>();
-
-    private async Task<string> Stopped() => await _run!.WaitAsync(Patience.Limit);
 
     // ---- the order of messages
 
@@ -269,14 +267,14 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Equal([4096, 4096, 1024 * 1024, 1024 * 1024], socket.Limits);
     }
 
-    // ---- stopping
+    // ---- parked: nothing RPA Control sends stops the machine for good
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Revoked_after_the_auth_closes_the_leg_and_stops_the_connector(bool afterWelcome)
+    public async Task Revoked_after_the_auth_closes_the_leg_with_1000_and_parks_the_machine_until_the_next_welcome(bool afterWelcome)
     {
-        Start();
+        var connector = Start();
         FakeControlSocket socket;
         if (afterWelcome)
         {
@@ -291,10 +289,23 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
         socket.Push(new Revoked().ToJsonNode());
 
-        Assert.Equal(ControlErrors.MachineRevoked, await Stopped());
+        // 60 minutes plus half of the random part at the default random 0.5.
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Parked, retry.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(4_500_000), retry.Delay);
         Assert.Equal((1000, ""), socket.Close);
+        var told = _time.GetUtcNow();
+        Assert.Equal(new ConnectorParked(ControlErrors.MachineRevoked, told, told + retry.Delay), connector.Parked);
+        Assert.Contains(_log.Failures, f => f.Message.Contains("says this machine is revoked") && f.Message.Contains("parked: it keeps its key and asks again in 4500000 ms"));
+        Assert.False(_run!.IsCompleted);
+
+        _time.Advance(TimeSpan.FromMilliseconds(4_499_999));
         Assert.Equal(1, _sockets.Attempts);
-        Assert.Contains(_log.Failures, f => f.Message.Contains("says this machine is revoked"));
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        await Welcomed();
+
+        Assert.Null(connector.Parked);
+        Assert.Contains(_log.Infos, i => i.Contains("no longer parked (machine_revoked)"));
     }
 
     [Theory]
@@ -303,32 +314,49 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     [InlineData(4404, "machine_released", "machine_released")]
     [InlineData(4404, "", "machine_released")]
     [InlineData(1000, "machine_revoked", "machine_revoked")]
-    public async Task A_close_that_says_revoked_or_released_after_the_auth_stops_the_connector(int closeCode, string reason, string stoppedWith)
+    public async Task A_close_that_says_revoked_or_released_after_the_auth_parks_the_machine(int closeCode, string reason, string parkedWith)
     {
-        Start();
+        var connector = Start();
         var socket = _sockets.Accept();
         socket.Push(new Challenge(Nonce).ToJsonNode());
         await socket.NextSent();
 
         socket.Push(ControlReceive.Closed(closeCode, reason));
 
-        Assert.Equal(stoppedWith, await Stopped());
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Parked, retry.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(4_500_000), retry.Delay);
+        Assert.Equal(parkedWith, connector.Parked?.Code);
         Assert.Equal(1, _sockets.Attempts);
+
+        // Told again on the next leg, it stays parked and waits as long again.
+        _time.Advance(retry.Delay);
+        socket = _sockets.Accept();
+        await _sockets.NextAttempt();
+        socket.Push(new Challenge(Nonce).ToJsonNode());
+        await socket.NextSent();
+        socket.Push(ControlReceive.Closed(closeCode, reason));
+        retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Parked, retry.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(4_500_000), retry.Delay);
+        Assert.Equal(parkedWith, connector.Parked?.Code);
+        Assert.False(_run!.IsCompleted);
     }
 
     [Theory]
     [InlineData(4410, "machine_revoked")]
     [InlineData(4404, "machine_released")]
-    public async Task A_close_that_says_revoked_or_released_before_the_auth_tries_again_in_60_s(int closeCode, string reason)
+    public async Task A_close_that_says_revoked_or_released_before_the_auth_is_pending_and_does_not_park(int closeCode, string reason)
     {
-        Start();
+        var connector = Start();
         var socket = _sockets.Accept();
 
         socket.Push(ControlReceive.Closed(closeCode, reason));
 
         var retry = await NextRetry();
         Assert.Equal(ControlReconnect.Pending, retry.Action);
-        Assert.Equal(TimeSpan.FromSeconds(60), retry.Delay);
+        Assert.Equal(TimeSpan.FromMilliseconds(75_000), retry.Delay);
+        Assert.Null(connector.Parked);
         _time.Advance(retry.Delay);
         await _sockets.NextAttempt();
         await _sockets.NextAttempt();
@@ -336,14 +364,15 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     }
 
     [Theory]
-    // RPA Control's own error body decides.
-    [InlineData(410, "machine_revoked", "stop")]
+    // RPA Control's own error body decides, but never more than pending: the upgrade carries no credential.
+    [InlineData(410, "machine_revoked", "pending")]
+    [InlineData(404, "machine_released", "pending")]
     [InlineData(401, "unauthorized", "retry")]
     [InlineData(400, "invalid_message", "retry")]
     [InlineData(403, "forbidden", "pending")]
     [InlineData(503, "not_leader", "retry")]
     [InlineData(409, "a_later_code", "pending")]
-    // Without one (a proxy's page) the status does: never stop.
+    // Without one (a proxy's page) the status does.
     [InlineData(410, null, "pending")]
     [InlineData(401, null, "pending")]
     [InlineData(403, null, "pending")]
@@ -351,25 +380,21 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     [InlineData(407, null, "pending")]
     [InlineData(429, null, "retry")]
     [InlineData(502, null, "retry")]
-    public async Task A_refusal_over_HTTP_stops_only_when_RPA_Control_s_body_says_revoked(int status, string? code, string action)
+    public async Task A_refusal_over_HTTP_is_at_most_pending_whatever_its_body_says(int status, string? code, string action)
     {
-        Start();
+        var connector = Start();
         await _sockets.NextAttempt();
 
         _sockets.Refuse(status, code);
 
-        if (action == ControlReconnect.Stop)
-        {
-            Assert.Equal(code, await Stopped());
-            return;
-        }
         var retry = await NextRetry();
         Assert.Equal(action, retry.Action);
-        Assert.Equal(action == ControlReconnect.Pending ? TimeSpan.FromSeconds(60) : TimeSpan.FromMilliseconds(500), retry.Delay);
+        Assert.Equal(action == ControlReconnect.Pending ? TimeSpan.FromMilliseconds(75_000) : TimeSpan.FromMilliseconds(500), retry.Delay);
+        Assert.Null(connector.Parked);
     }
 
     [Fact]
-    public async Task A_pending_machine_tries_again_every_60_s()
+    public async Task A_pending_machine_tries_again_after_60_s_plus_a_random_part()
     {
         Start();
         var socket = _sockets.Accept();
@@ -382,8 +407,8 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         {
             var retry = await NextRetry();
             Assert.Equal(ControlReconnect.Pending, retry.Action);
-            Assert.Equal(TimeSpan.FromSeconds(60), retry.Delay);
-            _time.Advance(TimeSpan.FromMilliseconds(59_999));
+            Assert.Equal(TimeSpan.FromMilliseconds(75_000), retry.Delay);
+            _time.Advance(TimeSpan.FromMilliseconds(74_999));
             Assert.Equal(1 + i, _sockets.Attempts);
             _time.Advance(TimeSpan.FromMilliseconds(1));
             await _sockets.NextAttempt();
@@ -414,11 +439,11 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
     [Theory]
     [InlineData(503, "not_leader", 7L, 0.0, 7_000L)]
-    [InlineData(429, "rate_limited", 2L, 0.5, 2_000L)]
-    [InlineData(429, null, 7200L, 0.5, 3_600_000L)]
+    [InlineData(429, "rate_limited", 2L, 0.5, 2_500L)]
+    [InlineData(429, null, 7200L, 0.5, 4_500_000L)]
     [InlineData(503, null, 0L, 0.5, 500L)]
-    [InlineData(403, "forbidden", 120L, 0.5, 120_000L)]
-    public async Task No_wait_is_shorter_than_the_refusal_s_Retry_After(int status, string? code, long retryAfter, double random, long waitMs)
+    [InlineData(403, "forbidden", 120L, 0.5, 150_000L)]
+    public async Task A_longer_Retry_After_decides_the_wait_with_the_same_random_part(int status, string? code, long retryAfter, double random, long waitMs)
     {
         _randoms.Enqueue(random);
         Start();
@@ -528,7 +553,7 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_send_that_fails_ends_the_leg_with_1001_and_retries()
+    public async Task A_send_that_fails_drops_the_leg_without_a_close_frame_and_retries()
     {
         Start();
         var (socket, _) = await Welcomed();
@@ -536,8 +561,9 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
         _time.Advance(TimeSpan.FromSeconds(20));
 
-        Assert.Equal((1001, ""), await socket.Closed());
         var retry = await NextRetry();
+        Assert.Null(socket.Close);
+        Assert.True(socket.Disposed);
         Assert.Equal(ControlReconnect.Retry, retry.Action);
         Assert.Contains("sending to RPA Control failed (IOException)", retry.Reason);
         _time.Advance(retry.Delay);

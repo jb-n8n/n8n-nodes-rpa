@@ -40,9 +40,14 @@ public interface IDataChannels
     Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct);
 }
 
-/// <summary>The connector waits Delay before attempt Attempt (counting from 0): Action is retry or pending
+/// <summary>The connector waits Delay before attempt Attempt (counting from 0): Action is retry, pending or parked
 /// (ControlReconnect), Reason says why the last connection ended, without anything the service or a proxy wrote.</summary>
 public sealed record ConnectorRetry(string Action, TimeSpan Delay, int Attempt, string Reason);
+
+/// <summary>The machine is parked (rpa-control/1, Reconnecting): RPA Control said, after the machine's auth, that it is
+/// revoked or released. Code is machine_revoked or machine_released, Since when it was told, NextAttempt when it asks
+/// again. The machine keeps its key and its enrollment; the state ends by itself on the next welcome.</summary>
+public sealed record ConnectorParked(string Code, DateTimeOffset Since, DateTimeOffset NextAttempt);
 
 /// <summary>
 /// The machine leg of rpa-control/1 (docs/reference/rpa-control-protocol.md, Machine leg): the RPA Supervisor dials out to
@@ -52,12 +57,16 @@ public sealed record ConnectorRetry(string Action, TimeSpan Delay, int Attempt, 
 /// A second challenge, a challenge after welcome, a welcome for another machine id or a message that does not parse
 /// closes the connection with invalid_message; a message of a type it does not know, a resume, and a second welcome
 /// are ignored. It acts on open only when welcomed and holding no channel and none being opened, once per channel id
-/// and at most 10 a minute. revoked, or a close that says revoked or released, counts only after its auth on that
-/// connection. Messages up to MaxPreAuthMessageBytes are taken before welcome and MaxControlMessageBytes after.
-/// A connection on which nothing arrived (a ping, a pong or a message) for SilenceTimeoutMs, one not welcomed within
-/// WelcomeDeadline of the upgrade, and one on which a send failed are closed with 1001. A heartbeat is skipped while the
-/// last one is still being sent. After every end it decides by ControlReconnect what RPA Control sent and waits as
-/// Backoff says; it stops only when RPA Control said the machine is revoked or released. Every data channel closes
+/// and at most MaxChannelAttemptsPerMinute a minute, never for one of the last RememberedChannelIds it acted on.
+/// revoked, or a close that says revoked or released, counts only after its auth on that connection. Messages up to
+/// MaxPreAuthMessageBytes are taken before welcome and MaxControlMessageBytes after.
+/// A connection on which nothing arrived (a ping, a pong or a message) for SilenceTimeoutMs, and one not welcomed within
+/// WelcomeTimeoutMs of the upgrade, are closed with 1001 (MachineCloses); one on which a send failed is dropped without
+/// a close frame (the connection is broken). A heartbeat is skipped while the last one is still being sent. After every
+/// end it decides by ControlReconnect what RPA Control sent and waits as Backoff says. Nothing RPA Control sends stops
+/// it for good (in version 1 RPA Control's answers are authenticated by TLS only): told after its auth that the
+/// machine is revoked or released, it is parked (Parked, and a failure log line) and asks again after ParkedRetryMs
+/// plus a random part, for as long as the answer repeats; the next welcome ends that state. Every data channel closes
 /// with the machine leg.
 /// Its log lines name codes, statuses and close codes, never a body, a close reason that is not an error code, an
 /// exception's message, a signature or a nonce.
@@ -68,28 +77,13 @@ public sealed class ControlConnector
     private static readonly TimeSpan Silence = TimeSpan.FromMilliseconds(ControlProtocol.SilenceTimeoutMs);
     private static readonly TimeSpan OneMinute = TimeSpan.FromMinutes(1);
 
-    /// <summary>How long dialling and the upgrade may take. Restates no rule of its own: it reuses the protocol's
-    /// silence timeout (SilenceTimeoutMs), the longest the machine waits for anything from RPA Control.</summary>
-    internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromMilliseconds(ControlProtocol.SilenceTimeoutMs);
+    /// <summary>How long dialling and the upgrade may take, from the dial to a 101 or to the end of a refusal's body
+    /// (ConnectTimeoutMs).</summary>
+    internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromMilliseconds(ControlProtocol.ConnectTimeoutMs);
 
     /// <summary>A connection that is not welcomed this long after the upgrade ends and is dialled again through the
     /// backoff; pings do not extend it, so a service that never authenticates the machine cannot hold it.</summary>
-    internal static readonly TimeSpan WelcomeDeadline = TimeSpan.FromSeconds(30);
-
-    /// <summary>Restates the protocol's machine-leg rule "tries at most 10 data channels a minute" (Order of messages on
-    /// the machine leg).</summary>
-    internal const int MaxChannelsPerMinute = 10;
-
-    /// <summary>The channel ids it remembers having tried, for the protocol's rule that a channel id the machine has
-    /// tried before is ignored. The protocol sets no number; 1,024 is far above what MaxChannelsPerMinute lets in while
-    /// RPA Control's ids could repeat.</summary>
-    internal const int RememberedChannels = 1024;
-
-    /// <summary>RFC 6455 7.4.1 close codes the machine sends: done (after revoked), going away (a stop, silence, a
-    /// deadline or a broken send) and an error of its own (the machine key did not sign).</summary>
-    private const int NormalClosure = 1000;
-    private const int GoingAway = 1001;
-    private const int InternalError = 1011;
+    internal static readonly TimeSpan WelcomeDeadline = TimeSpan.FromMilliseconds(ControlProtocol.WelcomeTimeoutMs);
 
     private readonly ControlConnectorOptions _options;
     private readonly IControlSocketFactory _sockets;
@@ -105,6 +99,7 @@ public sealed class ControlConnector
     private readonly Queue<string> _triedInOrder = new();
     private readonly Queue<long> _triedAt = new();
     private Leg? _leg;
+    private ConnectorParked? _parked;
     private int _running;
 
     /// <param name="channels">Serves data channels; without it every open is ignored.</param>
@@ -132,6 +127,13 @@ public sealed class ControlConnector
     /// (the exception's type) and does not stop the connector or the other handlers.</summary>
     public event Action<ConnectorRetry>? Reconnecting;
 
+    /// <summary>Set while the machine is parked: what RPA Control said, when, and when the connector asks again; null
+    /// otherwise (also once a welcome came after it).</summary>
+    public ConnectorParked? Parked
+    {
+        get { lock (_gate) return _parked; }
+    }
+
     /// <summary>The machine's state (IMachineStatus) changed: a heartbeat goes soon.</summary>
     public void StatusChanged()
     {
@@ -140,14 +142,14 @@ public sealed class ControlConnector
         leg?.Schedule.Changed();
     }
 
-    /// <summary>Keeps the machine leg up. Returns the code (machine_revoked or machine_released) when RPA Control says
-    /// the machine is revoked or released; throws OperationCanceledException when ct is cancelled, after closing the
-    /// leg with 1001. The first dial waits Backoff.FirstDial. It runs once per connector: a second call throws
+    /// <summary>Keeps the machine leg up until ct is cancelled, then throws OperationCanceledException, after closing the
+    /// leg with 1001. Nothing RPA Control sends ends it: told the machine is revoked or released, it is parked and asks
+    /// again later. The first dial waits Backoff.FirstDial. It runs once per connector: a second call throws
     /// InvalidOperationException.
     /// A stop (ct) ends it at once while it dials or waits; on a connection it cancels the receive and every send at
     /// once, and then waits for the close frame only as long as the socket's close limit
     /// (ControlWebSocket.CloseWriteLimit).</summary>
-    public async Task<string> RunAsync(CancellationToken ct)
+    public async Task RunAsync(CancellationToken ct)
     {
         if (Interlocked.Exchange(ref _running, 1) == 1) throw new InvalidOperationException("the connector already ran");
         var firstDial = _backoff.FirstDial();
@@ -157,23 +159,39 @@ public sealed class ControlConnector
             ct.ThrowIfCancellationRequested();
             var end = await LegAsync(ct);
             _backoff.LegEnded();
-            if (end.Action == ControlReconnect.Stop)
-            {
-                var code = end.StopCode ?? ControlErrors.MachineRevoked;
-                _log.Failure(null, code == ControlErrors.MachineReleased
-                    ? $"RPA Control at {_audience} says an administrator released this machine's name ({end.Reason}). The RPA Supervisor stops connecting; enroll the machine again to use it."
-                    : $"RPA Control at {_audience} says this machine is revoked ({end.Reason}). The RPA Supervisor stops connecting.");
-                return code;
-            }
             var delay = _backoff.Next(end.Action, end.RetryAfterSeconds);
             var wait = Task.Delay(delay, _time, ct);
             var next = $"{delay.TotalMilliseconds:0} ms";
-            _log.Failure(null, end.Action == ControlReconnect.Pending
-                ? $"RPA Control at {_audience} did not take this machine: {end.Reason}. It tries again in {next}."
-                : $"The connection to RPA Control at {_audience} ended: {end.Reason}. It connects again in {next}.");
+            if (end.Action == ControlReconnect.Parked)
+            {
+                var code = end.ParkedCode ?? ControlErrors.MachineRevoked;
+                var now = _time.GetUtcNow();
+                lock (_gate) _parked = new ConnectorParked(code, now, now + delay);
+                _log.Failure(null, code == ControlErrors.MachineReleased
+                    ? $"RPA Control at {_audience} says an administrator released this machine's name ({end.Reason}). The machine is parked: it keeps its key and asks again in {next}; enroll the machine again to use it."
+                    : $"RPA Control at {_audience} says this machine is revoked ({end.Reason}). The machine is parked: it keeps its key and asks again in {next}.");
+            }
+            else
+            {
+                _log.Failure(null, end.Action == ControlReconnect.Pending
+                    ? $"RPA Control at {_audience} did not take this machine: {end.Reason}. It tries again in {next}."
+                    : $"The connection to RPA Control at {_audience} ended: {end.Reason}. It connects again in {next}.");
+            }
             RaiseReconnecting(new ConnectorRetry(end.Action, delay, _backoff.Attempt - 1, end.Reason));
             await wait;
         }
+    }
+
+    /// <summary>A welcome ends a parked state.</summary>
+    private void OnWelcomed()
+    {
+        ConnectorParked? was;
+        lock (_gate)
+        {
+            was = _parked;
+            _parked = null;
+        }
+        if (was is not null) _log.Info($"RPA Control at {_audience} welcomed the machine again: it is no longer parked ({was.Code}).");
     }
 
     private void RaiseReconnecting(ConnectorRetry retry)
@@ -204,10 +222,11 @@ public sealed class ControlConnector
             }
             catch (ControlRefusedException r)
             {
-                // Refused before any auth: only RPA Control's own error body can say revoked or released.
+                // Refused before any auth: the upgrade carries no credential, so whatever the body says, an HTTP refusal
+                // is at most pending (ControlReconnect).
                 var action = ControlReconnect.Action("machine", r.Code, status: r.Status);
                 var reason = r.Code is null ? $"HTTP {r.Status} without an RPA Control error (a proxy's answer?)" : $"HTTP {r.Status} {r.Code}";
-                return new LegEnd(action, reason, StopCode(action, r.Code, null), r.RetryAfterSeconds);
+                return new LegEnd(action, reason, RetryAfterSeconds: r.RetryAfterSeconds);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -235,25 +254,28 @@ public sealed class ControlConnector
         }
     }
 
-    /// <summary>Whether an open for this channel id may be acted on: an id not tried before, and fewer than
-    /// MaxChannelsPerMinute tried in the last minute. Counts it when it may.</summary>
+    /// <summary>Whether an open for this channel id may be acted on: not one of the last RememberedChannelIds acted on,
+    /// and fewer than MaxChannelAttemptsPerMinute in the last minute (on the monotonic timestamp). Counts it when it
+    /// may.</summary>
     private bool MayTry(string channel)
     {
         lock (_gate)
         {
             var now = _time.GetTimestamp();
             while (_triedAt.Count > 0 && _time.GetElapsedTime(_triedAt.Peek(), now) >= OneMinute) _triedAt.Dequeue();
-            if (_tried.Contains(channel) || _triedAt.Count >= MaxChannelsPerMinute) return false;
+            if (_tried.Contains(channel) || _triedAt.Count >= ControlProtocol.MaxChannelAttemptsPerMinute) return false;
             _triedAt.Enqueue(now);
             _tried.Add(channel);
             _triedInOrder.Enqueue(channel);
-            if (_triedInOrder.Count > RememberedChannels) _tried.Remove(_triedInOrder.Dequeue());
+            if (_triedInOrder.Count > ControlProtocol.RememberedChannelIds) _tried.Remove(_triedInOrder.Dequeue());
             return true;
         }
     }
 
-    private static string? StopCode(string action, string? code, int? closeCode) =>
-        action != ControlReconnect.Stop ? null
+    /// <summary>For parked: what RPA Control said, machine_revoked or machine_released (a close 4404 without a reason
+    /// the table knows is released).</summary>
+    private static string? ParkedCode(string action, string? code, int? closeCode) =>
+        action != ControlReconnect.Parked ? null
         : code is ControlErrors.MachineRevoked or ControlErrors.MachineReleased ? code
         : closeCode == ControlMessages.CloseFor(ControlErrors.MachineReleased).Code ? ControlErrors.MachineReleased
         : ControlErrors.MachineRevoked;
@@ -268,8 +290,8 @@ public sealed class ControlConnector
         _ => e.GetType().Name,
     };
 
-    /// <param name="StopCode">For stop: machine_revoked or machine_released.</param>
-    private sealed record LegEnd(string Action, string Reason, string? StopCode = null, long? RetryAfterSeconds = null);
+    /// <param name="ParkedCode">For parked: machine_revoked or machine_released.</param>
+    private sealed record LegEnd(string Action, string Reason, string? ParkedCode = null, long? RetryAfterSeconds = null);
 
     private enum LegState
     {
@@ -308,9 +330,9 @@ public sealed class ControlConnector
             _closedToken = _closed.Token;
             Schedule = new HeartbeatSchedule(connector._time, SendHeartbeat);
             _silence = connector._time.CreateTimer(
-                _ => EndLeg($"nothing came from RPA Control for {Silence.TotalSeconds:0} s"), null, Silence, Timeout.InfiniteTimeSpan);
+                _ => EndLeg($"nothing came from RPA Control for {Silence.TotalSeconds:0} s", MachineCloses.Silence), null, Silence, Timeout.InfiniteTimeSpan);
             _welcomeDeadline = connector._time.CreateTimer(
-                _ => EndLeg($"RPA Control did not welcome the machine within {WelcomeDeadline.TotalSeconds:0} s", unlessWelcomed: true),
+                _ => EndLeg($"RPA Control did not welcome the machine within {WelcomeDeadline.TotalSeconds:0} s", MachineCloses.WelcomeTimeout, unlessWelcomed: true),
                 null, WelcomeDeadline, Timeout.InfiniteTimeSpan);
         }
 
@@ -341,7 +363,7 @@ public sealed class ControlConnector
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
-                    await CloseAsync(GoingAway, "");
+                    await CloseAsync(MachineCloses.Shutdown, "");
                     ct.ThrowIfCancellationRequested();
                     throw;
                 }
@@ -384,7 +406,7 @@ public sealed class ControlConnector
             var code = ControlFormats.Matches("errorCode", close.CloseReason) ? close.CloseReason : null;
             var action = ControlReconnect.Action("machine", code, closeCode: close.CloseCode, authSent: authSent);
             return new LegEnd(action, $"RPA Control closed the connection with {close.CloseCode}{(code is null ? "" : $" {code}")}",
-                StopCode(action, code, close.CloseCode));
+                ParkedCode(action, code, close.CloseCode));
         }
 
         /// <summary>Acts on one message; returns how the leg ends, or null when it goes on.</summary>
@@ -423,7 +445,7 @@ public sealed class ControlConnector
                     }
                     catch (Exception e)
                     {
-                        await CloseAsync(InternalError, "");
+                        await CloseAsync(MachineCloses.SigningFailed, "");
                         return new LegEnd(ControlReconnect.Retry, $"the machine key did not sign the challenge ({Describe(e)})");
                     }
                     await SendAsync(auth);
@@ -441,6 +463,7 @@ public sealed class ControlConnector
                     if (!ours) return await RefuseAsync(ControlErrors.InvalidMessage, "a welcome for another machine id");
                     _welcomeDeadline.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                     _c._backoff.Welcomed();
+                    _c.OnWelcomed();
                     _c._log.Info($"The RPA Supervisor is connected to RPA Control at {_c._audience} as {welcome.Name} in pool {welcome.Pool}.");
                     Schedule.Start();
                     return null;
@@ -455,8 +478,8 @@ public sealed class ControlConnector
                         // Before the auth anyone on the path could say so.
                         if (_state == LegState.Connecting) return null;
                     }
-                    await CloseAsync(NormalClosure, "");
-                    return new LegEnd(ControlReconnect.Stop, "it sent revoked", ControlErrors.MachineRevoked);
+                    await CloseAsync(MachineCloses.AfterRevoked, "");
+                    return new LegEnd(ControlReconnect.Parked, "it sent revoked", ControlErrors.MachineRevoked);
 
                 default:
                     // resume: not in version 1.
@@ -568,7 +591,7 @@ public sealed class ControlConnector
         }
 
         // Never throws. A send that fails (not one a stop or the leg's end cancelled) means the connection broke: the leg
-        // ends and is dialled again.
+        // ends without a close frame (nothing more can go out on it) and is dialled again.
         private async Task SendAsync(string text)
         {
             try
@@ -580,7 +603,7 @@ public sealed class ControlConnector
             }
             catch (Exception e)
             {
-                EndLeg($"sending to RPA Control failed ({Describe(e)})");
+                EndLeg($"sending to RPA Control failed ({Describe(e)})", closeCode: null);
             }
         }
 
@@ -608,9 +631,10 @@ public sealed class ControlConnector
             }
         }
 
-        // Ends the leg from outside the receive (silence, the welcome deadline, a send that failed): closes with 1001 and
-        // cancels the receive, which returns a retry with reason. unlessWelcomed: not when the leg is welcomed by now.
-        private void EndLeg(string reason, bool unlessWelcomed = false)
+        // Ends the leg from outside the receive (silence, the welcome deadline, a send that failed): closes with closeCode
+        // (MachineCloses; none after a failed send) and cancels the receive, which returns a retry with reason.
+        // unlessWelcomed: not when the leg is welcomed by now.
+        private void EndLeg(string reason, int? closeCode, bool unlessWelcomed = false)
         {
             lock (_gate)
             {
@@ -618,7 +642,7 @@ public sealed class ControlConnector
                 _ending = true;
                 _endReason = reason;
             }
-            _ = CloseQuietlyAsync(GoingAway);
+            if (closeCode is { } code) _ = CloseQuietlyAsync(code);
             _closed.Cancel();
         }
 

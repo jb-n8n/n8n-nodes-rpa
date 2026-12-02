@@ -52,8 +52,17 @@ export const CONTROL_BYTES = Object.freeze({ nonce: 32, channel: 16, signature: 
 export const CONTROL_LIMITS = Object.freeze({
   /** A machine has this long to authenticate, from the moment the challenge is sent. */
   authTimeoutMs: 10_000,
+  /** A machine closes a connection on which no `welcome` arrived this long after the upgrade (pings do not extend it). */
+  welcomeTimeoutMs: 30_000,
   /** A machine has this long to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
+  /** A machine tries at most this many data channels in any minute; it ignores an `open` beyond that. */
+  maxChannelAttemptsPerMinute: 10,
+  /**
+   * A machine remembers at least this many channel ids it acted on (across machine legs and minutes) and ignores an
+   * `open` for any of them.
+   */
+  rememberedChannelIds: 1024,
   /** Connections from one client address (IPv6: its /64) that have not authenticated; the next is refused (429). */
   maxUnauthenticatedPerAddress: 64,
   /** Connections that have not authenticated, from all addresses together (the default of a setting). */
@@ -75,6 +84,13 @@ export const CONTROL_LIMITS = Object.freeze({
   pingIntervalMs: 20_000,
   /** A machine that received nothing (ping or message) for this long closes the leg and connects again. */
   silenceTimeoutMs: 60_000,
+  /** A machine gives up a connection attempt whose upgrade got no answer within this long, and backs off. */
+  connectTimeoutMs: 60_000,
+  /**
+   * After a close frame was sent or received, an end waits at most this long for the peer to end the TCP connection,
+   * then ends it itself.
+   */
+  closeHandshakeTimeoutMs: 1000,
   /** A second leg for a machine id: the first gets a ping and this long to answer. */
   duplicateProbeMs: 5000,
   /** After authentication, a machine sends at most maxMachineMessages control messages in any machineMessageWindowMs. */
@@ -85,15 +101,34 @@ export const CONTROL_LIMITS = Object.freeze({
   maxWaitMs: 3_600_000,
   /** The Retry-After of a 503 from the replica that does not lead, and of a 429. */
   retryAfterSeconds: 1,
-  /** A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored. */
+  /**
+   * A client reads a larger Retry-After as this; one that is not a whole number of seconds, or given in two or more
+   * headers, is ignored.
+   */
   maxRetryAfterSeconds: 3600,
   /** Reconnecting: exponential backoff from backoffInitialMs to backoffMaxMs, with full jitter. */
   backoffInitialMs: 1000,
   backoffMaxMs: 60_000,
-  /** A machine waiting for approval, or refused by something that is not RPA Control, connects again this often. */
+  /**
+   * A machine waiting for approval, or refused by something that is not RPA Control, connects again after this long,
+   * plus a random part of it (retryJitterPercent).
+   */
   pendingRetryMs: 60_000,
+  /**
+   * A machine told it is revoked or released connects again after this long, plus a random part of it
+   * (retryJitterPercent), for as long as the answer repeats: no answer stops a machine for good in version 1.
+   */
+  parkedRetryMs: 3_600_000,
+  /**
+   * The pending and parked waits, and a Retry-After that decides a wait, are lengthened by a random 0 to this percent
+   * of themselves (one random number in [0, 1) per wait, so never by the whole percent), so a fleet refused together
+   * does not come back together.
+   */
+  retryJitterPercent: 50,
   /** The backoff starts again only after the machine leg stayed authenticated (after welcome) this long. */
   stableAfterMs: 60_000,
+  /** A machine's first connection attempt after its process starts waits a random time up to this long. */
+  maxStartDelayMs: 5000,
   /** The X-RPA-Run header's value. */
   maxRunHeaderChars: 4096,
   /** JSON nesting: the message's object counts as 1. */
@@ -101,6 +136,11 @@ export const CONTROL_LIMITS = Object.freeze({
   /** UTF-16 code units, as JavaScript and .NET count a string's length. */
   maxBotNameChars: 200,
   maxErrorMessageChars: 2000,
+  /**
+   * A client reads at most this much of a refusal's body; a longer body is not an error body of this protocol, and the
+   * status alone decides.
+   */
+  maxRefusalBodyBytes: 65_536,
   /** The run metadata's version: 1 up to this. */
   maxRunVersion: 2_147_483_647,
   /** Tokens in a `features` list. */
@@ -182,7 +222,9 @@ export const CONTROL_PURPOSES = Object.freeze({
  * Every error code: the HTTP status it is answered with before or instead of an upgrade, the WebSocket close code it
  * ends a connection with (null where the code is never sent that way), who sends it, and what a machine and a worker
  * do when they get it (see reconnectAction in messages.mjs): "retry" (back off and connect again), "pending" (connect
- * again every pendingRetryMs) or "stop"; null where that side never gets the code. unknown_type is a parser's result
+ * again after pendingRetryMs plus up to retryJitterPercent of it), "parked" (a machine only: connect again after
+ * parkedRetryMs plus up to retryJitterPercent of it) or "stop" (a worker only); null where that side never gets the
+ * code. unknown_type is a parser's result
  * only: a receiver ignores a message of a type it does not know, and no peer closes a connection over it.
  */
 export const CONTROL_ERRORS = Object.freeze({
@@ -197,9 +239,9 @@ export const CONTROL_ERRORS = Object.freeze({
   name_taken: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
   no_free_machine: { http: 409, close: 4503, sender: 'service', machine: 'pending', worker: 'stop' },
   lock_lost: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
-  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'parked', worker: 'stop' },
   machine_pending: { http: null, close: 4403, sender: 'service', machine: 'pending', worker: 'stop' },
-  machine_released: { http: null, close: 4404, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_released: { http: null, close: 4404, sender: 'service', machine: 'parked', worker: 'stop' },
   auth_timeout: { http: null, close: 4408, sender: 'service', machine: 'retry', worker: 'retry' },
   machine_duplicate: { http: null, close: 4409, sender: 'service', machine: 'retry', worker: 'retry' },
   runner_busy: { http: null, close: 4423, sender: 'worker', machine: null, worker: 'retry' },
@@ -209,6 +251,25 @@ export const CONTROL_ERRORS = Object.freeze({
   internal_error: { http: 500, close: 1011, sender: 'service', machine: 'retry', worker: 'retry' },
 });
 for (const v of Object.values(CONTROL_ERRORS)) Object.freeze(v);
+
+/**
+ * The close codes a machine sends on its machine leg for reasons of its own, besides an error code's close code
+ * (invalid_message, too_large) and the WebSocket frame rules' 1002 and 1007. RPA Control never decides anything on
+ * them, and a machine never decides on a close it sent itself: after each it backs off and connects again, except after
+ * a `revoked` message, when it is parked.
+ */
+export const MACHINE_CLOSES = Object.freeze({
+  /** Nothing (ping or message) received for silenceTimeoutMs. */
+  silence: 1001,
+  /** No `welcome` within welcomeTimeoutMs of the upgrade. */
+  welcomeTimeout: 1001,
+  /** The machine's service stops. */
+  shutdown: 1001,
+  /** The machine could not sign the challenge (its key is not usable). */
+  signingFailed: 1011,
+  /** After a `revoked` message on a connection where it had sent its `auth`. */
+  afterRevoked: 1000,
+});
 
 /** The statuses of a work queue item, as stored. deferred: its "not before" time is in the future. */
 export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned']);
