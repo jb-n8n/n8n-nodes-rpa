@@ -8,9 +8,9 @@ import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONTROL_AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FAILURE_KINDS, CONTROL_FORMATS,
-  CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_QUEUE_ITEM_STATUSES, CONTROL_QUEUE_LIMITS,
-  CONTROL_QUEUE_NEXT, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey, controlPublicKeyObject,
-  controlReconnectAction, controlReconnectDelayMs, controlSecretHash, controlSignedText, ControlProtocolError, encodeRunMetadata,
+  CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_MACHINE_CLOSES, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_QUEUE_ITEM_STATUSES,
+  CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey,
+  controlPublicKeyObject, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, controlSecretHash, controlSignedText, ControlProtocolError, encodeRunMetadata,
   matchesControlFormat, parseConnectRequest, parseControlErrorAnswer, parseControlSecret, parseControlWorkerMessage, parseDataRequest,
   parseEnrollAnswer, parseEnrollRequest, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
   parseServiceMessage, queuePath, verifyControlSignature, type ControlConnectOptions, type ControlFormat, type ControlReconnectInput,
@@ -60,9 +60,11 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
     if (text.error) return text;
     return { text: text.value, valid: verifyControlSignature(c.publicKey as string, text.value!, c.signature as string) };
   },
-  'reconnect.json': (c) => outcome(() => (c.op === 'delay'
-    ? controlReconnectDelayMs(c.input as Parameters<typeof controlReconnectDelayMs>[0])
-    : controlReconnectAction(c.input as ControlReconnectInput))),
+  'reconnect.json': (c) => outcome(() => {
+    if (c.op === 'delay') return controlReconnectDelayMs(c.input as Parameters<typeof controlReconnectDelayMs>[0]);
+    if (c.op === 'retryAfter') return controlRetryAfterSeconds((c.input as { values: string[] }).values);
+    return controlReconnectAction(c.input as ControlReconnectInput);
+  }),
 };
 
 const KEY = `rpa_ck_${'A'.repeat(43)}`;
@@ -94,6 +96,7 @@ describe('rpa-control/1 constants and builders', () => {
     expect(CONTROL_BYTES).toEqual(k.bytes);
     expect(CONTROL_LIMITS).toEqual(k.limits);
     expect(CONTROL_ERRORS).toEqual(k.errors);
+    expect(CONTROL_MACHINE_CLOSES).toEqual(k.machineCloses);
     expect(CONTROL_BOT_NAME_REFUSED).toEqual(k.botNameRefused);
     expect(CONTROL_ENUMS).toEqual(k.enums);
     expect(CONTROL_PURPOSES).toEqual(k.purposes);
@@ -168,13 +171,13 @@ describe('rpa-control/1 constants and builders', () => {
   it('has no section of constants.json it does not read, and samples both ways for every format', () => {
     expect(Object.keys(k).sort()).toEqual([
       'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
-      'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+      'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
     ]);
     for (const [name, f] of Object.entries(k.formats)) {
       expect(f.accept.length, `${name} accept`).toBeGreaterThan(0);
       expect(f.refuse.length, `${name} refuse`).toBeGreaterThan(0);
     }
-    for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes']) {
+    for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes', 'machineCloses']) {
       for (const [name, v] of Object.entries(k[section] as Record<string, unknown>)) expect(Number.isInteger(v) && (v as number) > 0, `${section}.${name}`).toBe(true);
     }
   });
