@@ -1,0 +1,55 @@
+<Window x:Class="WpfDemo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WPF Demo - Customers" Width="900" Height="640" WindowStartupLocation="CenterScreen">
+  <Grid Margin="12">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+      <Label Content="Search" Target="{Binding ElementName=txtSearch}"/>
+      <TextBox x:Name="txtSearch" Width="220" Margin="4,0"/>
+      <Button x:Name="btnSearch" Content="Search" Padding="10,2" Click="Search_Click"/>
+      <TextBlock x:Name="lblCount" VerticalAlignment="Center" Margin="12,0" Text="500 customers"/>
+    </StackPanel>
+    <!-- A fixed height, so only the rows in view are realized (row virtualization is on). -->
+    <DataGrid x:Name="gridCustomers" Grid.Row="1" Height="240" VerticalAlignment="Top" AutoGenerateColumns="False" IsReadOnly="True"
+              SelectionMode="Single" SelectionUnit="FullRow" CanUserAddRows="False"
+              EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+              SelectionChanged="Grid_SelectionChanged">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Id" Binding="{Binding Id}" Width="60"/>
+        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="160"/>
+        <DataGridTextColumn Header="Company" Binding="{Binding Company}" Width="180"/>
+        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="90"/>
+        <DataGridTextColumn Header="Balance" Binding="{Binding Balance}" Width="100"/>
+      </DataGrid.Columns>
+    </DataGrid>
+    <GroupBox Grid.Row="2" Header="Customer" Margin="0,10,0,0" Padding="8">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Label Grid.Row="0" Content="Name" Target="{Binding ElementName=txtName}"/>
+        <TextBox x:Name="txtName" Grid.Row="0" Grid.Column="1" Margin="0,2"/>
+        <Label Grid.Row="1" Content="Email" Target="{Binding ElementName=txtEmail}"/>
+        <TextBox x:Name="txtEmail" Grid.Row="1" Grid.Column="1" Margin="0,2"/>
+        <Label Grid.Row="2" Content="Status" Target="{Binding ElementName=cmbStatus}"/>
+        <ComboBox x:Name="cmbStatus" Grid.Row="2" Grid.Column="1" Margin="0,2" Width="160" HorizontalAlignment="Left">
+          <ComboBoxItem Content="Active"/><ComboBoxItem Content="Paused"/><ComboBoxItem Content="Closed"/>
+        </ComboBox>
+        <CheckBox x:Name="chkVip" Grid.Row="3" Grid.Column="1" Content="VIP customer" Margin="0,6"/>
+        <Label Grid.Row="4" Content="Renewal date" Target="{Binding ElementName=dpRenewal}"/>
+        <DatePicker x:Name="dpRenewal" Grid.Row="4" Grid.Column="1" Margin="0,2" Width="160" HorizontalAlignment="Left"/>
+        <Label Grid.Row="5" Content="Save to" Target="{Binding ElementName=txtOutDir}"/>
+        <TextBox x:Name="txtOutDir" Grid.Row="5" Grid.Column="1" Margin="0,2"/>
+        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal" Margin="0,8,0,0">
+          <Button x:Name="btnSave" Content="Save" Padding="14,3" Click="Save_Click"/>
+          <TextBlock x:Name="lblSaved" VerticalAlignment="Center" Margin="12,0"/>
+        </StackPanel>
+      </Grid>
+    </GroupBox>
+  </Grid>
+</Window>

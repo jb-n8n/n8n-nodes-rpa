@@ -389,6 +389,7 @@ A change only adds. To remove an entry, edit `C:\ProgramData\RPA Runner\policy.j
 `RpaRunner.exe` if it runs (`Stop-Process -Name RpaRunner -Force -ErrorAction SilentlyContinue`: it starts again within
 10 seconds; in unattended mode with nobody signed in it does not run, and the next sign-in reads the new policy) and
 check with `RpaPolicy.exe show`. [`desktop/README.md`](../../desktop/README.md#changing-the-policy) describes every field.
+What the runner can do with WPF and WebView2 apps: [Desktop support](../reference/desktop-support.md).
 
 ## 9. Upgrade and uninstall
 
