@@ -258,16 +258,16 @@ describe('6-one-time-code.json: one mailbox for many logins', () => {
   });
 
   it('mailFor may be the address the mail goes to: compared whole with each recipient, in every mail shape', async () => {
-    const over = { mailFor: 'Dealer-A@Example.com' };
-    expect(await find([outlook({ subject: 'Your code', body: '151515', to: 'dealer-b@example.com', seconds: 1 }), outlook({ subject: 'Your code', body: '161616', to: 'dealer-a@example.com', seconds: 2 })], over))
+    const over = { mailFor: 'Partner-A@Example.com' };
+    expect(await find([outlook({ subject: 'Your code', body: '151515', to: 'partner-b@example.com', seconds: 1 }), outlook({ subject: 'Your code', body: '161616', to: 'partner-a@example.com', seconds: 2 })], over))
       .toEqual(found('161616', 0, 1));
     // A mail API's list (To: [{ Address }]), Gmail's To line and to.value.
-    const api = { ID: 'p-1', Subject: 'Your code', Snippet: '171717', From: { Address: 'no-reply@example.com' }, To: [{ Name: 'A', Address: 'dealer-a@example.com' }], Created: at(1) };
-    expect(await find([{ messages: [api, { ...api, ID: 'p-2', Snippet: '181818', To: [{ Address: 'dealer-b@example.com' }] }] }], over)).toEqual(found('171717', 0, 1));
-    expect(await find([{ Subject: 'Your code', snippet: '191919', From: 'no-reply@example.com', To: '"Dealer, A" <dealer-a@example.com>, other@example.com', internalDate: String(Date.parse(at(1))) }], over)).toEqual(found('191919'));
-    expect(await find([{ subject: 'Your code', text: '202020', from: { value: [{ address: 'no-reply@example.com' }] }, to: { value: [{ address: 'dealer-a@example.com' }] }, date: at(1) }], over)).toEqual(found('202020'));
+    const api = { ID: 'p-1', Subject: 'Your code', Snippet: '171717', From: { Address: 'no-reply@example.com' }, To: [{ Name: 'A', Address: 'partner-a@example.com' }], Created: at(1) };
+    expect(await find([{ messages: [api, { ...api, ID: 'p-2', Snippet: '181818', To: [{ Address: 'partner-b@example.com' }] }] }], over)).toEqual(found('171717', 0, 1));
+    expect(await find([{ Subject: 'Your code', snippet: '191919', From: 'no-reply@example.com', To: '"Partner, A" <partner-a@example.com>, other@example.com', internalDate: String(Date.parse(at(1))) }], over)).toEqual(found('191919'));
+    expect(await find([{ subject: 'Your code', text: '202020', from: { value: [{ address: 'no-reply@example.com' }] }, to: { value: [{ address: 'partner-a@example.com' }] }, date: at(1) }], over)).toEqual(found('202020'));
     // An address that only contains it is another address.
-    expect(await find([outlook({ subject: 'Your code', body: '212121', to: 'x.dealer-a@example.com', seconds: 1 })], over)).toEqual(found('', 0, 1));
+    expect(await find([outlook({ subject: 'Your code', body: '212121', to: 'x.partner-a@example.com', seconds: 1 })], over)).toEqual(found('', 0, 1));
   });
 
   it('mailFor empty: any mail from sender fits, as before', async () => {

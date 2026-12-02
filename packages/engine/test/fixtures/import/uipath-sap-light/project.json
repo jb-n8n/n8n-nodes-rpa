@@ -1,7 +1,7 @@
 {
   "name": "SAP Line Item Export (web GUI)",
   "projectId": "3c8e2b14-5d6f-4a70-8b91-a2b3c4d5e6f7",
-  "description": "Signs in to the dealer portal, opens the SAP web GUI and exports the line item report as CSV",
+  "description": "Signs in to the partner portal, opens the SAP web GUI and exports the line item report as CSV",
   "main": "Main.xaml",
   "dependencies": {
     "UiPath.System.Activities": "[23.10.4]",

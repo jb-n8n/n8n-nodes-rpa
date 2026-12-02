@@ -70,7 +70,7 @@ describe('Run Steps and Sign Steps against the sandbox (real engine)', () => {
     expect(repaired).toHaveLength(1);
     expect(repaired[0].json).toMatchObject({ name: FEED_NAME, baseVersion: 1, version: 2 });
     expect(repaired[0].json.digest).toMatch(/^[0-9a-f]{64}$/);
-    expect(String(repaired[0].json.changeList)).toContain('Changed: Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales") -> Open Field Actions (click role "link" name "Field Actions" exact');
+    expect(String(repaired[0].json.changeList)).toContain('Changed: Open Notices & Holds (click role "link" name "Notices & Holds") -> Open Field Actions (click role "link" name "Field Actions" exact');
     expect(repaired[0].binary?.before?.mimeType).toBe('image/png');
     // The user name is on the Data item as `account` (which account the run was), and nowhere else; the password nowhere.
     expect(data[0].json.account).toBe(SECRETS.username);
@@ -115,8 +115,8 @@ describe('Run Steps and Sign Steps against the sandbox (real engine)', () => {
     const handWritten: Script = {
       name: FEED_NAME, version: 1, startUrl: `${portal.url}/acme/login`,
       steps: [
-        { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
-        { intent: 'Open the notices', goto: `${portal.url}/acme/service/recalls-and-stop-sales` },
+        { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
+        { intent: 'Open the notices', goto: `${portal.url}/acme/service/notices-and-holds` },
         { intent: 'Read notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
       ],
     };
@@ -151,8 +151,8 @@ describe('Run Steps and Sign Steps against the sandbox (real engine)', () => {
     const handWritten: Script = {
       name: FEED_NAME, version: 1, startUrl: `${portal.url}/acme/login`,
       steps: [
-        { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
-        { intent: 'Open the notices', goto: `${portal.url}/acme/service/recalls-and-stop-sales` },
+        { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
+        { intent: 'Open the notices', goto: `${portal.url}/acme/service/notices-and-holds` },
         { intent: 'Read notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
       ],
     };

@@ -9,7 +9,7 @@ export const LOCAL: BrowserEndpoint = { mode: 'local', headless: true };
 export const TOTAL_PATTERN = 'Showing \\d+-\\d+ of (\\d+)';
 export const OUTPUT: OutputSpec = { idPattern: 'N26-\\d{4}', totalPattern: TOTAL_PATTERN };
 /** The data-feed template's Run steps → Goal (the acceptance suite checks they agree). */
-export const GOAL = 'Read every current stop-sale and safety campaign bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.';
+export const GOAL = 'Read every current notice and hold bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.';
 
 export function policyFor(portal: { url: string; host: string }): PortalPolicy {
   return {
@@ -28,7 +28,7 @@ const SIGN_IN_STEPS: Step[] = [
   {
     intent: 'Sign in',
     signIn: {
-      username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
+      username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
       totp: { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } },
     },
   },
@@ -70,7 +70,7 @@ export function baselineScript(url: string, version = 1): Script & { name: strin
     steps: [
       ...SIGN_IN_STEPS,
       { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' }, fallbacks: [{ css: '#nav-service' }] } },
-      { intent: 'Open Recalls & Stop-Sales', click: { role: 'link', name: 'Recalls & Stop-Sales' }, expect: { heading: 'Recalls & Stop-Sales' }, checkpoint: true },
+      { intent: 'Open Notices & Holds', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds' }, checkpoint: true },
       {
         intent: 'Read every page of notices',
         paginate: {

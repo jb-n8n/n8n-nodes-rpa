@@ -183,8 +183,8 @@ This try also writes each account's report into the stack's exports folder.
 
 1. Open the sample site's admin page, http://localhost:8080/admin (user `admin`, password `change-me`), and set
    **Sign-in MFA** to **Code by email**. Every account now gets a page after its password where **Send me the code**
-   mails a 6-digit code to the account's own address: `ops@summit-motors.example`, `ops@lakeside-auto.example` and
-   `ops@harbor-cars.example`, from `no-reply@acme-portal.example`, with the subject `Your Acme Partner Portal sign-in
+   mails a 6-digit code to the account's own address: `ops@summit-supply.example`, `ops@lakeside-trading.example` and
+   `ops@harbor-goods.example`, from `no-reply@acme-portal.example`, with the subject `Your Acme Partner Portal sign-in
    code` and the text `Hello <user name>,`. Only the newest code works. The mails show in Mailpit, http://localhost:8025.
 2. On the **Sample accounts** Site Login, add `sandbox:8080/acme/verify-email` to **Pages Where the Password May Be
    Typed**: the code is typed there, and **Send me the code** posts there.

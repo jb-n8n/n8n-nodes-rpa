@@ -31,7 +31,7 @@ const SIGN_IN_STEPS: Step[] = [
   {
     intent: 'Sign in',
     signIn: {
-      username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
+      username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
       totp: { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } },
     },
   },
@@ -53,7 +53,7 @@ export function baselineScript(url: string, version = 1): Script {
     steps: [
       ...SIGN_IN_STEPS,
       { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' }, fallbacks: [{ css: '#nav-service' }] } },
-      { intent: 'Open Recalls & Stop-Sales', click: { role: 'link', name: 'Recalls & Stop-Sales' }, expect: { heading: 'Recalls & Stop-Sales' }, checkpoint: true },
+      { intent: 'Open Notices & Holds', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds' }, checkpoint: true },
       {
         intent: 'Read every page of notices',
         paginate: {

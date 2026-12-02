@@ -21,7 +21,7 @@ const doneA = (at: string): AgentAction => ({ tool: 'done', ok: true, url: U(at)
 const PASSWORD: Locator = { label: 'Password', exact: true, fallbacks: [{ css: '#password' }] };
 const SIGN_IN: AgentAction = {
   tool: 'sign_in', ok: true, url: U('/acme/login'),
-  step: { intent: 'Sign in', signIn: { username: { role: 'textbox', name: 'Dealer user ID', exact: true }, password: PASSWORD, submit: { role: 'button', name: 'Sign in', exact: true } } },
+  step: { intent: 'Sign in', signIn: { username: { role: 'textbox', name: 'Partner user ID', exact: true }, password: PASSWORD, submit: { role: 'button', name: 'Sign in', exact: true } } },
 };
 const TOTP = { field: { role: 'textbox', name: 'Authentication code', exact: true }, submit: { role: 'button', name: 'Verify', exact: true } };
 const LATER: Locator = { role: 'link', name: 'Remind me later', exact: true };
@@ -86,9 +86,9 @@ describe('compileProposal', () => {
       { tool: 'dismiss', ok: true, url: U('/acme/home'), interrupt: COOKIE },
       { tool: 'dismiss', ok: true, url: U('/acme/service'), interrupt: COOKIE },
       click('Service', '/acme/home', 'navigation'),
-      click('Recalls & Stop-Sales', '/acme/service'),
-      extract('/acme/service/recalls-and-stop-sales'),
-      doneA('/acme/service/recalls-and-stop-sales'),
+      click('Notices & Holds', '/acme/service'),
+      extract('/acme/service/notices-and-holds'),
+      doneA('/acme/service/notices-and-holds'),
     ];
     const r = compileProposal(repair(actions, { base: undefined, resumeFrom: -1, version: 1 }));
     expect(r.suffixFrom).toBe(0);
@@ -98,7 +98,7 @@ describe('compileProposal', () => {
       { intent: 'Dismiss Remind me later', when: { visible: LATER }, click: LATER },
       { intent: 'Check sign-in worked', detect: { name: 'afterLogin', checks: { logged_in: link('Service', 'navigation'), login_failed: PASSWORD }, require: 'logged_in' } },
       { intent: 'Open Service', click: link('Service', 'navigation') },
-      { intent: 'Open Recalls & Stop-Sales', click: link('Recalls & Stop-Sales', 'main'), checkpoint: true, expect: { url: '/acme/service/recalls-and-stop-sales' } },
+      { intent: 'Open Notices & Holds', click: link('Notices & Holds', 'main'), checkpoint: true, expect: { url: '/acme/service/notices-and-holds' } },
       READ,
     ]);
     expect(r.safetyFlags).toEqual([`new host: ${portal.host}`, 'new interrupt: when css "#cookie-overlay" shows, click role "button" name "Accept all" exact']);
@@ -241,7 +241,7 @@ describe('compileProposal', () => {
       const base = noTotpBase();
       // The script lane failed at the detect (index 2): the MFA page showed instead of the home page.
       const r = compileProposal(repair([
-        CODE, SURVEY, click('Service', '/acme/home', 'navigation'), click('Recalls & Stop-Sales', '/acme/service'), extract('/acme/service/recalls'),
+        CODE, SURVEY, click('Service', '/acme/home', 'navigation'), click('Notices & Holds', '/acme/service'), extract('/acme/service/notices'),
       ], { base, resumeFrom: 1 }));
       const baseSignIn = base.steps[0] as Extract<Step, { signIn: unknown }>;
       const baseDetect = base.steps[2] as Extract<Step, { detect: unknown }>;
@@ -254,7 +254,7 @@ describe('compileProposal', () => {
           detect: { ...baseDetect.detect, checks: { ...baseDetect.detect.checks, logged_in: link('Service', 'navigation') } },
         },
         { intent: 'Open Service', click: link('Service', 'navigation') },
-        { intent: 'Open Recalls & Stop-Sales', click: link('Recalls & Stop-Sales', 'main'), checkpoint: true, expect: { url: '/acme/service/recalls' } },
+        { intent: 'Open Notices & Holds', click: link('Notices & Holds', 'main'), checkpoint: true, expect: { url: '/acme/service/notices' } },
         READ,
       ]);
       // The agent changed the login block: prove replays it in full (it cannot reuse the healing session's state).
@@ -268,7 +268,7 @@ describe('compileProposal', () => {
       expect(changes.map((c) => c.now)).toEqual(expect.arrayContaining([shown(r.script, 'Check sign-in worked (after the code)'), shown(r.script, 'Dismiss Remind me later')]));
       // The intents the release wrote (those the base does not have) name no portal words.
       const baseIntents = new Set(flattenSteps(base.steps).map((x) => x.intent));
-      for (const { intent } of flattenSteps(r.script.steps)) if (!baseIntents.has(intent)) expect(intent).not.toMatch(/\b(portal|recall|notice|dealer)s?\b/i);
+      for (const { intent } of flattenSteps(r.script.steps)) if (!baseIntents.has(intent)) expect(intent).not.toMatch(/\b(portal|notice|partner)s?\b/i);
       // The code stays a generated value: no secret, no literal code anywhere in the script.
       const text = JSON.stringify(r.script);
       expect(text).not.toContain(SECRETS.totpSecret as string);
@@ -346,34 +346,34 @@ describe('compileProposal', () => {
     const FIRST_RUN = { base: undefined, resumeFrom: -1, version: 1 } as const;
     const signedIn: AgentAction = { ...SIGN_IN, pageState: '/acme/login' };
 
-    it('cuts the 15-step bootstrap shape (Vehicles, Sales, Reports three times) down to the path that reaches the rows', () => {
-      const loop = [nav('Vehicles', '/acme/home')];
-      for (let n = 0; n < 3; n++) loop.push(nav('Sales', '/acme/vehicles'), nav('Reports', '/acme/sales'), nav('Vehicles', '/acme/reports'));
-      const actions = [signedIn, ...loop, nav('Service', '/acme/vehicles'), nav('Recalls & Stop-Sales', '/acme/service', 'main'), { ...extract('/acme/service/recalls'), pageState: '/acme/service/recalls' }];
+    it('cuts the 15-step bootstrap shape (Products, Sales, Reports three times) down to the path that reaches the rows', () => {
+      const loop = [nav('Products', '/acme/home')];
+      for (let n = 0; n < 3; n++) loop.push(nav('Sales', '/acme/products'), nav('Reports', '/acme/sales'), nav('Products', '/acme/reports'));
+      const actions = [signedIn, ...loop, nav('Service', '/acme/products'), nav('Notices & Holds', '/acme/service', 'main'), { ...extract('/acme/service/notices'), pageState: '/acme/service/notices' }];
       const r = compileProposal(repair(actions, FIRST_RUN));
       expect(r.script.steps.map((s) => s.intent)).toEqual([
-        'Sign in', 'Check sign-in worked', 'Open Vehicles', 'Open Service', 'Open Recalls & Stop-Sales', 'Read the rows on this page',
+        'Sign in', 'Check sign-in worked', 'Open Products', 'Open Service', 'Open Notices & Holds', 'Read the rows on this page',
       ]);
-      expect(r.script.steps[1]).toMatchObject({ detect: { checks: { logged_in: link('Vehicles', 'navigation') } } });
-      expect(r.script.steps[4]).toMatchObject({ checkpoint: true, expect: { url: '/acme/service/recalls' } });
+      expect(r.script.steps[1]).toMatchObject({ detect: { checks: { logged_in: link('Products', 'navigation') } } });
+      expect(r.script.steps[4]).toMatchObject({ checkpoint: true, expect: { url: '/acme/service/notices' } });
     });
     it('never cuts across a fill, select, dismiss or code, nor when the page state differs on return', () => {
       const fill: AgentAction = { tool: 'fill', ok: true, url: U('/acme/sales'), pageState: '/acme/sales', step: { intent: 'Fill Search', fill: { field: { css: '#q' }, value: 'x' } } };
       const withFill = compileProposal(repair([
-        nav('Sales', '/acme/vehicles'), fill, nav('Reports', '/acme/sales'), nav('Vehicles', '/acme/reports'), nav('Service', '/acme/vehicles'), extract('/acme/service'),
+        nav('Sales', '/acme/products'), fill, nav('Reports', '/acme/sales'), nav('Products', '/acme/reports'), nav('Service', '/acme/products'), extract('/acme/service'),
       ]));
-      expect(withFill.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Sales', 'Fill Search', 'Open Reports', 'Open Vehicles', 'Open Service', 'Read the rows on this page']);
+      expect(withFill.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Sales', 'Fill Search', 'Open Reports', 'Open Products', 'Open Service', 'Read the rows on this page']);
       const survey: AgentAction = { tool: 'dismiss', ok: true, url: U('/acme/sales'), pageState: '/acme/sales#survey', step: { intent: 'Dismiss Remind me later', when: { visible: LATER }, click: LATER } };
       const withDismiss = compileProposal(repair([
-        nav('Sales', '/acme/vehicles'), survey, nav('Reports', '/acme/sales'), nav('Vehicles', '/acme/reports'), nav('Service', '/acme/vehicles'), extract('/acme/service'),
+        nav('Sales', '/acme/products'), survey, nav('Reports', '/acme/sales'), nav('Products', '/acme/reports'), nav('Service', '/acme/products'), extract('/acme/service'),
       ]));
       expect(withDismiss.script.steps.slice(4).map((s) => s.intent)).toContain('Dismiss Remind me later');
       expect(withDismiss.script.steps.slice(4).map((s) => s.intent)).toContain('Open Sales');
       // Same URL, different page state (a tab opened, a menu expanded): the return is not the same page.
       const changed = compileProposal(repair([
-        nav('Sales', '/acme/vehicles'), nav('Vehicles', '/acme/sales'), nav('Service', '/acme/vehicles', 'navigation', '/acme/vehicles#menu-open'), extract('/acme/service'),
+        nav('Sales', '/acme/products'), nav('Products', '/acme/sales'), nav('Service', '/acme/products', 'navigation', '/acme/products#menu-open'), extract('/acme/service'),
       ]));
-      expect(changed.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Sales', 'Open Vehicles', 'Open Service', 'Read the rows on this page']);
+      expect(changed.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Sales', 'Open Products', 'Open Service', 'Read the rows on this page']);
       // A single click whose start and end states match is never cut (its effect may not show in the fingerprint).
       const single = compileProposal(repair([nav('Closed', '/acme/service', 'main', 'S'), { ...extract('/acme/service'), pageState: 'S' }]));
       expect(single.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open Closed', 'Read the rows on this page']);
@@ -382,7 +382,7 @@ describe('compileProposal', () => {
       expect(flat.script.steps.slice(4).map((s) => s.intent)).toEqual(['Open A', 'Open B', 'Read the rows on this page']);
       // Without a recorded page state nothing is cut.
       const unknown = compileProposal(repair([
-        click('Sales', '/acme/vehicles'), click('Vehicles', '/acme/sales'), click('Service', '/acme/vehicles'), extract('/acme/service'),
+        click('Sales', '/acme/products'), click('Products', '/acme/sales'), click('Service', '/acme/products'), extract('/acme/service'),
       ]));
       expect(unknown.script.steps.slice(4)).toHaveLength(4);
     });
@@ -440,7 +440,7 @@ describe('compile never drops, changes or adds a form submission (defence in dep
   };
 
   it('refuses a repair that resumes before a base submit (the submit would be dropped or rebuilt)', () => {
-    // baseline: 0 signIn, 1 survey, 2 detect, 3 Service, 4 Recalls, 5 paginate; the submit lands at 6; resumeFrom 3 keeps 0-3.
+    // baseline: 0 signIn, 1 survey, 2 detect, 3 Service, 4 Notices & Holds, 5 paginate; the submit lands at 6; resumeFrom 3 keeps 0-3.
     expect(issuesOf(() => compileProposal(repair(HEALED, { base: withStepAt(6, SUBMIT) })))).toEqual([COMPILE_TOUCHES_SUBMIT]);
   });
   it('treats a submit nested in paginate and a download through a form the same way', () => {
@@ -620,8 +620,8 @@ describe('conditions other than when.visible', () => {
       const gate = (a: AgentAction): AgentAction => ({ ...a, step: { ...a.step!, when } as Step });
       // 1. A gated click is no plain navigation click: an exploration loop is never cut across it.
       const nav = (name: string, at: string): AgentAction => ({ ...click(name, at, 'navigation'), pageState: at });
-      const loop = compileProposal(repair([nav('Sales', '/acme/vehicles'), gate(nav('Vehicles', '/acme/sales')), nav('Service', '/acme/vehicles'), extract('/acme/service')]));
-      expect(loop.script.steps.slice(4).map((s) => s.intent), label).toEqual(['Open Sales', 'Open Vehicles', 'Open Service', 'Read the rows on this page']);
+      const loop = compileProposal(repair([nav('Sales', '/acme/products'), gate(nav('Products', '/acme/sales')), nav('Service', '/acme/products'), extract('/acme/service')]));
+      expect(loop.script.steps.slice(4).map((s) => s.intent), label).toEqual(['Open Sales', 'Open Products', 'Open Service', 'Read the rows on this page']);
       // 2. A gated fill ends a run of repeated fills: none is collapsed across it.
       const fill = (value: string): AgentAction => ({ tool: 'fill', ok: true, url: U('/acme/reports'), step: { intent: 'Set A', fill: { field: F, value } } });
       const fills = compileProposal(repair([click('Reports', '/acme/service'), fill('1'), gate(fill('g')), fill('2'), doneA('/acme/reports')])).script.steps.slice(5);
@@ -635,8 +635,8 @@ describe('conditions other than when.visible', () => {
 });
 
 describe('repaired steps keep no value of the run that wrote them', () => {
-  // A bot that runs once per login: this run's login works as account NF-4101 ("Northfield Cars", the variable account).
-  const VARS = { account: 'Northfield Cars' };
+  // A bot that runs once per login: this run's login works as account NF-4101 ("Northfield Trading", the variable account).
+  const VARS = { account: 'Northfield Trading' };
   const navs = [U('/acme/account/NF-4101'), U('/acme/account/NF-4101/exports'), U('/acme/account/NF-4101/export')];
   const TEMPLATE = { mime: ['text/csv'], check: { name: '^stock-.*\\.csv$', minBytes: 10 } };
   const act = (tool: string, at: string, step: Step): AgentAction => ({ tool, ok: true, url: U(at), step });
@@ -660,7 +660,7 @@ describe('repaired steps keep no value of the run that wrote them', () => {
     expect(rows('/NF-4101')).toMatchObject({ checkpoint: true });
     expect(rows('/NF-4101')).not.toHaveProperty('expect');
     // A variable's value in the address counts too; a version marker does not.
-    expect(rows('/v2/northfield cars/orders')).toMatchObject({ expect: { url: '/orders' } });
+    expect(rows('/v2/northfield trading/orders')).toMatchObject({ expect: { url: '/orders' } });
     expect(rows('/api/v2/orders')).toMatchObject({ expect: { url: '/api/v2/orders' } });
   });
 
@@ -672,8 +672,8 @@ describe('repaired steps keep no value of the run that wrote them', () => {
 
   it("a variable's value in a control's name becomes the variable, so the step follows the login", () => {
     const open = act('click', '/acme/home', {
-      intent: 'Open Login as Northfield Cars',
-      click: { role: 'link', name: 'Login as Northfield Cars', exact: true, fallbacks: [{ text: 'Login as NORTHFIELD CARS', exact: true }, { label: 'Northfield Cars' }] },
+      intent: 'Open Login as Northfield Trading',
+      click: { role: 'link', name: 'Login as Northfield Trading', exact: true, fallbacks: [{ text: 'Login as NORTHFIELD TRADING', exact: true }, { label: 'Northfield Trading' }] },
     });
     const r = run([open, exportClick, download({ role: 'link', name: 'Click here to download', exact: true })]);
     expect(r.script.steps[4]).toMatchObject({

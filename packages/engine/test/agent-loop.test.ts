@@ -19,7 +19,7 @@ beforeAll(async () => { portal = await startPortal(); });
 afterAll(async () => { await portal.close(); });
 beforeEach(() => { portal.reset(); });
 
-const GOAL = 'Read every current recall and stop-sale notice.';
+const GOAL = 'Read every current notice and hold.';
 const OUTPUT: OutputSpec = { idPattern: 'N26-\\d{4}' };
 
 async function signedIn(): Promise<{ ctx: StepContext; state: RunState }> {
@@ -88,7 +88,7 @@ describe('runAgentLoop', () => {
   it('executes one tool call per turn until done, with untrusted page content and the goal in the prompt', async () => {
     const { ctx, state } = await signedIn();
     try {
-      const model = fakeModel([clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all notices')]);
+      const model = fakeModel([clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all notices')]);
       const res = await loop(ctx, state, model);
       expect(res.outcome).toBe('found');
       expect(res.note).toBe('all notices');
@@ -112,8 +112,8 @@ describe('runAgentLoop', () => {
     const { ctx, state } = await signedIn();
     try {
       const model = fakeModel([done('not_found', 'gone')]);
-      await loop(ctx, state, model, { failure: { intent: 'Open Recalls & Stop-Sales', message: 'no unique visible element' } });
-      expect(model.texts[0].startsWith('The approved script stopped at the step "Open Recalls & Stop-Sales": no unique visible element.')).toBe(true);
+      await loop(ctx, state, model, { failure: { intent: 'Open Notices & Holds', message: 'no unique visible element' } });
+      expect(model.texts[0].startsWith('The approved script stopped at the step "Open Notices & Holds": no unique visible element.')).toBe(true);
     } finally { await session.close(); }
   });
   it('gives the model the approved route after the failing step as a hint, masked', async () => {
@@ -328,8 +328,8 @@ describe('the circle guard', () => {
     portal.setState({ parent: 'resources', render: 'table' });
     const { ctx, state } = await signedIn();
     try {
-      const five = ['Vehicles', 'Sales', 'Service', 'Parts', 'Compliance'];
-      const turns = [...Array.from({ length: 18 }, (_, i) => clickNamed(five[i % 5])), clickNamed('Resources'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all')];
+      const five = ['Products', 'Sales', 'Service', 'Parts', 'Compliance'];
+      const turns = [...Array.from({ length: 18 }, (_, i) => clickNamed(five[i % 5])), clickNamed('Resources'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all')];
       const model = fakeModel(turns);
       const res = await loop(ctx, state, model);
       expect(res).toMatchObject({ outcome: 'found', llmCalls: 22 });

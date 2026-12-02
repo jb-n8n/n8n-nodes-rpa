@@ -1559,8 +1559,8 @@ describe("a Site Login's own form is found by the Site Login's id (IB-11)", () =
     const fake = await n8n({ credentials: [SITE] });
     const first = await run(setup(fake.url, '--new-workflow', '--site-login', 'Sample accounts'), ENV);
     expect(first.code, first.out).toBe(0);
-    credsOf(fake).find((c) => c.id === 'c-acme')!.name = 'Dealer accounts';
-    const r = await run(setup(fake.url, '--new-workflow', '--site-login', 'Dealer accounts'), ENV);
+    credsOf(fake).find((c) => c.id === 'c-acme')!.name = 'Partner accounts';
+    const r = await run(setup(fake.url, '--new-workflow', '--site-login', 'Partner accounts'), ENV);
     expect(r.code, r.out).toBe(0);
     expect(formsOf(fake)).toHaveLength(1);
     expect(r.out).toMatch(/reused +workflow "RPA: 5 Import a bot \(Sample accounts\)"/);

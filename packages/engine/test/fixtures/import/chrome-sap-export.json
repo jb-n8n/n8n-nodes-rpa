@@ -17,14 +17,14 @@
     {
       "type": "click",
       "target": "main",
-      "selectors": [["aria/Dealer user ID"], ["#username"], ["xpath///*[@id=\"username\"]"], ["pierce/#username"]],
+      "selectors": [["aria/Partner user ID"], ["#username"], ["xpath///*[@id=\"username\"]"], ["pierce/#username"]],
       "offsetX": 120,
       "offsetY": 14
     },
     {
       "type": "change",
       "value": "summit-ops",
-      "selectors": [["aria/Dealer user ID"], ["#username"], ["xpath///*[@id=\"username\"]"], ["pierce/#username"]],
+      "selectors": [["aria/Partner user ID"], ["#username"], ["xpath///*[@id=\"username\"]"], ["pierce/#username"]],
       "target": "main"
     },
     {

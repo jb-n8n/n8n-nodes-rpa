@@ -12,7 +12,7 @@
       }
     },
     { "intent": "Click Service", "click": { "role": "link", "name": "Service", "exact": true, "within": { "role": "navigation" } } },
-    { "intent": "Click Recalls & Stop-Sales", "click": { "role": "link", "name": "Recalls & Stop-Sales" }, "expect": { "heading": "Recalls & Stop-Sales" } },
+    { "intent": "Click Notices & Holds", "click": { "role": "link", "name": "Notices & Holds" }, "expect": { "heading": "Notices & Holds" } },
     {
       "intent": "Page through with Next page, at most 10 pages, 1 step on each",
       "paginate": {

@@ -11,8 +11,8 @@ declare module 'n8n-rpa-sandbox/testing.js' {
   export const SANDBOX: {
     username: string; password: string; totpSecret: string; bulletins: string[];
     accounts: {
-      lakeside: { username: string; password: string; totpSecret: string; name: string; dealer: string };
-      harbor: { username: string; password: string; name: string; dealer: string };
+      lakeside: { username: string; password: string; totpSecret: string; name: string; partner: string };
+      harbor: { username: string; password: string; name: string; partner: string };
     };
     codeMail: { from: string; subject: string; to: Record<'summit-ops' | 'lakeside-ops' | 'harbor-ops', string>; page: string };
     erp: {
