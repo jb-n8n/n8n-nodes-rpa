@@ -9,11 +9,14 @@ class FakeCdp extends EventEmitter {
   detached = false;
   /** Answers for Target.getTargetInfo by target id: a promise the test settles, or none (rejects: not a target). */
   readonly targetInfo = new Map<string, Promise<unknown>>();
+  /** The answer to Target.disposeBrowserContext. */
+  disposeAnswer: () => Promise<unknown> = () => Promise.resolve({});
   send(method: string, params?: Record<string, unknown>): Promise<unknown> {
     this.sent.push({ method, params });
     if (method === 'Target.getTargetInfo') {
       return this.targetInfo.get(String(params?.targetId)) ?? Promise.reject(new Error('no such target'));
     }
+    if (method === 'Target.disposeBrowserContext') return this.disposeAnswer();
     return Promise.resolve({});
   }
   detach(): Promise<void> {
@@ -22,6 +25,10 @@ class FakeCdp extends EventEmitter {
   }
   methods(): string[] {
     return this.sent.map((s) => s.method);
+  }
+  /** Where a call stands among those sent; -1 when it was not sent. */
+  at(method: string): number {
+    return this.methods().indexOf(method);
   }
   answered(method: 'Fetch.failRequest' | 'Fetch.continueRequest'): string[] {
     return this.sent.filter((s) => s.method === method).map((s) => String(s.params?.requestId));
@@ -49,7 +56,7 @@ const info = {
   unknown: { targetInfo: undefined },
 } as const;
 
-async function guardOn(shared: boolean, onPolicy: () => Promise<boolean>, more: { pagesThrow?: boolean; sealedLookupMs?: number } = {}) {
+async function guardOn(shared: boolean, onPolicy: () => Promise<boolean>, more: { pagesThrow?: boolean; sealedLookupMs?: number; adopt?: false } = {}) {
   const cdp = new FakeCdp();
   const browser = { newBrowserCDPSession: async () => cdp } as unknown as Browser;
   // The page session adopt() opens to learn which browser context is this session's.
@@ -63,7 +70,7 @@ async function guardOn(shared: boolean, onPolicy: () => Promise<boolean>, more: 
     shared, onPolicy, decide: async () => 'continue', closed: () => false, onLost: () => undefined,
     sealedLookupMs: more.sealedLookupMs,
   });
-  await guard.adopt({} as never);
+  if (more.adopt !== false) await guard.adopt({} as never);
   return { cdp, guard };
 }
 
@@ -192,5 +199,72 @@ describe('the guard sealed, for a context that did not close (shared browser)', 
 
     expect(cdp.answered('Fetch.failRequest')).toEqual(['r1', 'r2']);
     expect(cdp.answered('Fetch.continueRequest')).toEqual([]);
+  });
+});
+
+describe('the guard ending for a context that did not close (sealAndEnd)', () => {
+  it('shared browser: the context is disposed from the browser side before Fetch is turned off and the guard detaches; confirmed', async () => {
+    const { cdp, guard } = await guardOn(true, async () => true);
+    expect(await guard.sealAndEnd(1000)).toBe(true);
+
+    const dispose = cdp.sent.find((s) => s.method === 'Target.disposeBrowserContext');
+    expect(dispose?.params).toEqual({ browserContextId: 'ours' });
+    expect(cdp.at('Target.disposeBrowserContext')).toBeLessThan(cdp.at('Fetch.disable'));
+    expect(cdp.detached).toBe(true);
+  });
+
+  it('shared browser: a dispose the browser refuses is not confirmed, and Fetch is turned off and the guard detaches all the same', async () => {
+    const { cdp, guard } = await guardOn(true, async () => true);
+    cdp.disposeAnswer = () => Promise.reject(new Error('Failed to find context'));
+    expect(await guard.sealAndEnd(1000)).toBe(false);
+
+    expect(cdp.at('Target.disposeBrowserContext')).toBeGreaterThanOrEqual(0);
+    expect(cdp.at('Target.disposeBrowserContext')).toBeLessThan(cdp.at('Fetch.disable'));
+    expect(cdp.detached).toBe(true);
+  });
+
+  it('shared browser: a dispose that never answers is given up after its bound, not confirmed, and the guard ends all the same', async () => {
+    const { cdp, guard } = await guardOn(true, async () => true);
+    cdp.disposeAnswer = () => new Promise(() => undefined);
+    const t0 = Date.now();
+    expect(await guard.sealAndEnd(100)).toBe(false);
+
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(cdp.at('Target.disposeBrowserContext')).toBeLessThan(cdp.at('Fetch.disable'));
+    expect(cdp.detached).toBe(true);
+  });
+
+  it('shared browser: a guard that never learned its context sends no dispose, is not confirmed, and ends all the same', async () => {
+    const { cdp, guard } = await guardOn(true, async () => true, { adopt: false });
+    expect(await guard.sealAndEnd(1000)).toBe(false);
+
+    expect(cdp.at('Target.disposeBrowserContext')).toBe(-1);
+    expect(cdp.at('Fetch.disable')).toBeGreaterThanOrEqual(0);
+    expect(cdp.detached).toBe(true);
+  });
+
+  it('shared browser: a request paused while the dispose is out is answered by the sealed rule before Fetch is turned off', async () => {
+    const { cdp, guard } = await guardOn(true, async () => true, { sealedLookupMs: 50 });
+    const disposed = deferred<unknown>();
+    cdp.disposeAnswer = () => disposed.promise;
+    cdp.targetInfo.set('f-silent', new Promise(() => undefined));
+    const ending = guard.sealAndEnd(1000);
+    await settle();
+    cdp.emit('Fetch.requestPaused', paused('r1', 'f-silent'));
+    disposed.resolve({});
+    expect(await ending).toBe(true);
+
+    expect(cdp.answered('Fetch.failRequest')).toEqual(['r1']);
+    expect(cdp.answered('Fetch.continueRequest')).toEqual([]);
+    expect(cdp.sent.findIndex((s) => s.method === 'Fetch.failRequest')).toBeLessThan(cdp.at('Fetch.disable'));
+  });
+
+  it('Local Browser: sealed only; no dispose, no Fetch.disable and no detach, and nothing is confirmed', async () => {
+    const { cdp, guard } = await guardOn(false, async () => true);
+    expect(await guard.sealAndEnd(1000)).toBe(false);
+
+    expect(cdp.at('Target.disposeBrowserContext')).toBe(-1);
+    expect(cdp.at('Fetch.disable')).toBe(-1);
+    expect(cdp.detached).toBe(false);
   });
 });

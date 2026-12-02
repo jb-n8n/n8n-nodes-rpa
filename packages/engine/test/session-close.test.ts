@@ -77,7 +77,7 @@ describe('session close and the redirect guard', () => {
   const loggedSession = async (log: string[]) => {
     const session = await openSession({
       endpoint: { mode: 'playwright', wsUrl: server.wsEndpoint() }, policy: publicPolicy(portal), masker: createMasker([]),
-      closeStepMs: 300,
+      closeStepMs: 2000,
       connectServer: async (url, options) => {
         const browser = await chromium.connect(url, options);
         const newSession = browser.newBrowserCDPSession.bind(browser);
@@ -96,41 +96,53 @@ describe('session close and the redirect guard', () => {
     return session;
   };
   /** What the guard sent before the browser part began. */
-  const beforeBrowserClose = (log: string[]) => log.slice(0, log.indexOf('browser.close'));
+  /** Where a call stands in the log; -1 when it was not made. */
+  const at = (log: string[], call: string) => log.indexOf(call);
+  /** A later session on the same Browser Server loads its page: nothing the closed session left behind holds its requests. */
+  const nextSessionLoads = async () => {
+    const next = await loggedSession([]);
+    await next.close();
+  };
 
-  it('a context close that runs out of time: the guard keeps intercepting until the browser part, which runs, and close ends', async () => {
+  it('a context close that runs out of time: the context is disposed from the browser side, the guard ends before the browser part, close ends, and a later session loads its page', async () => {
     const log: string[] = [];
     const session = await loggedSession(log);
     session.context.close = () => new Promise<void>(() => undefined);
     const t0 = Date.now();
-    expect(await outcome(session.close('budget'), 5000)).toBe('resolved');
-    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    // The context part ran out of time; the dispose from the browser side was confirmed and adds nothing.
     expect(session.closeUnfinished).toEqual(['the browser context']);
-    expect(log).toContain('browser.close');
-    expect(log).toContain('Fetch.enable');
-    expect(beforeBrowserClose(log)).not.toContain('Fetch.disable');
-  });
+    expect(at(log, 'Target.disposeBrowserContext')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Target.disposeBrowserContext')).toBeLessThan(at(log, 'Fetch.disable'));
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
 
-  it('a context close that fails: the guard keeps intercepting until the browser part, which runs, and close ends', async () => {
+  it('a context close that fails: the context is disposed from the browser side, the guard ends before the browser part, close ends, and a later session loads its page', async () => {
     const log: string[] = [];
     const session = await loggedSession(log);
     session.context.close = () => Promise.reject(new Error('the context could not be closed'));
     const t0 = Date.now();
-    expect(await outcome(session.close('budget'), 5000)).toBe('resolved');
-    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
+    expect(Date.now() - t0).toBeLessThan(15_000);
     expect(session.closeUnfinished).toEqual([]);
-    expect(log).toContain('browser.close');
-    expect(beforeBrowserClose(log)).not.toContain('Fetch.disable');
-  });
+    expect(at(log, 'Target.disposeBrowserContext')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Target.disposeBrowserContext')).toBeLessThan(at(log, 'Fetch.disable'));
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
 
-  it('a context that closes in time: the guard turns interception off and detaches before the browser part, and close ends', async () => {
+  it('a context that closes in time: the guard turns interception off and detaches before the browser part, with no dispose, and close ends', async () => {
     const log: string[] = [];
     const session = await loggedSession(log);
     const t0 = Date.now();
-    expect(await outcome(session.close('caller'), 5000)).toBe('resolved');
-    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(await outcome(session.close('caller'), 15_000)).toBe('resolved');
+    expect(Date.now() - t0).toBeLessThan(15_000);
     expect(session.closeUnfinished).toEqual([]);
-    expect(log).toContain('browser.close');
-    expect(beforeBrowserClose(log)).toContain('Fetch.disable');
-  });
+    expect(at(log, 'Target.disposeBrowserContext')).toBe(-1);
+    expect(at(log, 'Fetch.disable')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
 });

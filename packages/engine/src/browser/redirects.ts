@@ -78,8 +78,10 @@ export interface RedirectGuard {
   whenDecided(method: string, url: string, done: Promise<void>, waitMs: number): Promise<boolean>;
   /**
    * Stops intercepting: answers every request still paused (fails this session's and unattributed hops, lets another
-   * context's requests and unattributed first URLs go on; Local Browser: fails all), then detaches. Call it once the
-   * context is closed. Never throws.
+   * context's requests and unattributed first URLs go on; Local Browser: fails all), then turns Fetch off and detaches.
+   * Call it once the context is closed. After seal(): Local Browser, does nothing (the guard ends with the browser
+   * process); shared browser, answers what is still paused, or being answered, by seal()'s rule, then ends the same way.
+   * Never throws.
    */
   detach(): Promise<void>;
   /**
@@ -88,10 +90,20 @@ export interface RedirectGuard {
    * on. Local Browser: every request is failed. Shared browser: a request (first URL or hop) known for sure to be another
    * browser context's goes on (its chain is known as another context's, or its frame is found to be); any other, also one
    * whose owner cannot be found, whose lookup fails or does not answer within sealedLookupMs, is failed. Resolves once
-   * every request paused before it is answered. Interception stays on, so the guard ends only with the browser
-   * (browser.close(), or the connection's end); detach() does nothing after it. Never throws.
+   * every request paused before it is answered. Interception stays on until detach() (shared browser) or the browser
+   * process ends (Local Browser). Never throws.
    */
   seal(): Promise<void>;
+  /**
+   * The guard's ending when the context did not close (in time, or its close failed). Local Browser: seal() only; the
+   * guard stays on until browser.close() ends the browser process, and nothing else is sent. Shared browser: interception
+   * must not outlive this client (a Playwright Browser Server keeps a client's browser-level DevTools session after the
+   * client disconnects, and every later request in that browser would hang on it), so: seal(), then close this session's
+   * context from the browser side (Target.disposeBrowserContext, given up after `disposeMs`; skipped when the guard never
+   * learned its context), then detach() whatever that answered. Resolves true only when the browser confirmed the
+   * context's disposal. Never throws.
+   */
+  sealAndEnd(disposeMs: number): Promise<boolean>;
 }
 
 /** Sealed, shared browser: the longest a request's owner is looked up before the request is failed. */
@@ -301,8 +313,14 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     return fail(requestId, verdict === 'unresolved' ? 'NameNotResolved' : 'BlockedByClient');
   };
 
+  /** Sealed answers still looking up an owner: detach() waits for them, so Fetch goes off with none of them unanswered. */
+  const answering = new Set<Promise<unknown>>();
   cdp.on('Fetch.requestPaused', (e) => {
-    if (sealed) return void onSealed(e.requestId, e.frameId, e.networkId);
+    if (sealed) {
+      const answer = onSealed(e.requestId, e.frameId, e.networkId);
+      answering.add(answer);
+      return void answer.finally(() => answering.delete(answer));
+    }
     if (detached) {
       // Paused while detaching: answered by the same rule as detach(), from what is known without a lookup.
       const chain = e.networkId !== undefined ? chains.get(e.networkId) : undefined;
@@ -323,7 +341,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   }
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
 
-  return {
+  const guard: RedirectGuard = {
     async adopt(page) {
       if (!opts.shared) return;
       const s = await context.newCDPSession(page);
@@ -362,14 +380,20 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
       });
     },
     async detach() {
-      if (detached || sealed) return;
+      // Local Browser, sealed: the guard stays on until the browser process ends.
+      if (detached || (sealed && !opts.shared)) return;
       detached = true;
-      // Chromium lets a paused request go when the session detaches: answer each first.
+      // Chromium lets a paused request go when the session detaches: answer each first (sealed: by seal()'s rule, and
+      // those seal() is still answering too; new ones keep being answered by it until Fetch is off).
       const held = [...pending];
       pending.clear();
-      await Promise.all(held.map(([id, { hop, owner }]) => onStop(id, hop, owner)));
+      await Promise.all([
+        ...held.map(([id, { hop, owner, frameId, networkId }]) => (sealed ? onSealed(id, frameId, networkId, owner) : onStop(id, hop, owner))),
+        ...answering,
+      ]);
       // Detaching with Fetch on can leave a request that pauses at that instant hanging (seen with Playwright 1.63's Chromium): turn Fetch
-      // off first. Chromium lets go of anything paused since the answers above; this session's context is closed by then.
+      // off first. Chromium lets go of anything paused since the answers above; this session's context is closed by then
+      // (sealed: unless its disposal was not confirmed, which sealAndEnd() reports).
       await cdp.send('Fetch.disable').catch(() => undefined);
       await cdp.detach().catch(() => undefined);
       await Promise.all([...sessions.values()].map(async (s) => (await s)?.detach().catch(() => undefined)));
@@ -381,5 +405,20 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
       pending.clear();
       await Promise.all(held.map(([id, { owner, frameId, networkId }]) => onSealed(id, frameId, networkId, owner)));
     },
+    async sealAndEnd(disposeMs) {
+      await guard.seal();
+      if (!opts.shared) return false;
+      let disposed = false;
+      if (contextId !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), disposeMs); });
+        const dispose = cdp.send('Target.disposeBrowserContext', { browserContextId: contextId }).then(() => true, () => false);
+        disposed = await Promise.race([dispose, late]);
+        clearTimeout(timer);
+      }
+      await guard.detach();
+      return disposed;
+    },
   };
+  return guard;
 }

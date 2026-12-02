@@ -262,15 +262,18 @@ export interface Session {
   readonly closeReason: CloseReason | null;
   /**
    * Closes the context and browser. The reason defaults to 'caller'; a later call never overwrites the first reason. It
-   * always ends: saving the trace, closing the context, detaching the redirect guard (or, when the context did not close,
-   * leaving it on until the browser goes, to fail every request not known to be another browser context's) and closing
-   * the browser get CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even
-   * when an earlier part failed or ran out of time.
+   * always ends: saving the trace, closing the context, ending the redirect guard and closing the browser get
+   * CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even when an earlier
+   * part failed or ran out of time. When the context did not close, the guard fails every request not known to be
+   * another browser context's: Local Browser, until the browser process ends; a shared browser, until it has closed
+   * the context from the browser side and turned interception off, before the browser part.
    */
   close(reason?: CloseReason): Promise<void>;
   /**
    * The parts of close() that ran out of time, in order ('the trace', 'the browser context', 'the redirect guard', 'the
-   * browser'): what may be left behind (a browser process or a remote browser context). Empty while open or when all ended.
+   * browser'): what may be left behind (a browser process or a remote browser context). 'the browser context' is also
+   * named when a shared browser's context close failed and its close from the browser side was not confirmed. Empty
+   * while open or when all ended.
    */
   readonly closeUnfinished: readonly string[];
   /** The raw Playwright trace zip when tracing was on: stops tracing if the session is open, else returns what close() saved. */
@@ -671,6 +674,7 @@ async function setup(
   let closing: Promise<void> | null = null;
   let redirects: RedirectGuard | null = null;
   const closeUnfinished: string[] = [];
+  const unfinished = (what: string) => { if (!closeUnfinished.includes(what)) closeUnfinished.push(what); };
   /**
    * One part of close(), given closeStepMs: over a remote connection that went silent without closing (a dead network
    * path), Playwright's calls never return. Returns how the part ended: one that runs out of time is also noted in
@@ -681,7 +685,7 @@ async function setup(
     const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), options.closeStepMs); });
     const done = Promise.resolve().then(part).then(() => 'done' as const, () => 'failed' as const);
     const ended = await Promise.race([done, late]);
-    if (ended === 'late') closeUnfinished.push(what);
+    if (ended === 'late') unfinished(what);
     clearTimeout(timer);
     return ended;
   };
@@ -694,13 +698,22 @@ async function setup(
     closing = (async () => {
       await closePart('the trace', saveTrace);
       // The guard lets go of any paused request when it detaches: only once the context can send nothing more. A context
-      // close that ran out of time or failed leaves the context's pages possibly alive, so the guard is sealed instead: it
-      // fails every request but those known for sure to be another browser context's (shared browser), keeps
-      // intercepting, and ends only with the browser below.
+      // close that ran out of time or failed leaves the context's pages possibly alive, so the guard is sealed instead
+      // (sealAndEnd): it fails every request but those known for sure to be another browser context's. Local Browser:
+      // it stays on until the browser part below ends the browser process. Shared browser: it must not outlive this
+      // client, so it closes the context from the browser side and then ends, before the browser part; when that close
+      // is not confirmed, the context may outlive the session for a moment and is named among the unfinished parts. On a
+      // Browser Server the disconnect below then closes this client's contexts too; a CDP endpoint has no such second net.
       const contextClosed = (await closePart('the browser context', () => context.close())) === 'done';
       if (redirects) {
         const guard = redirects;
-        await closePart('the redirect guard', () => (contextClosed ? guard.detach() : guard.seal()));
+        if (contextClosed) await closePart('the redirect guard', () => guard.detach());
+        else {
+          let disposed = false;
+          // Within the guard part's own time: the dispose gets half of it, the rest is for detaching.
+          await closePart('the redirect guard', async () => { disposed = await guard.sealAndEnd(options.closeStepMs / 2); });
+          if (!disposed && options.redirectGuard === 'shared') unfinished('the browser context');
+        }
       }
       // Always, also when the parts above failed or ran out of time: it ends the browser process, or for a remote
       // endpoint drops the connection, and with it every page (their evaluates settle on the page's close).
