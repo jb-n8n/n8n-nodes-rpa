@@ -191,6 +191,7 @@ async function tickChecks(ctx: StepContext, check: DslLocator[] | undefined, tim
 /** The 30-second window of the last code a run typed from the TOTP secret: a second code in a run never reuses it. */
 const lastCodeWindow = new WeakMap<StepContext, number>();
 const codeWindow = (ms: number): number => Math.floor(ms / 30_000);
+export const lastCodeWindowOf = (ctx: StepContext): number | undefined => lastCodeWindow.get(ctx);
 
 /**
  * Types the TOTP code into a declared login page's code field and submits it. Shared by signIn and the agent's

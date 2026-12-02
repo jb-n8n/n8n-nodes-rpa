@@ -11,7 +11,7 @@ import { allowableFound, foundTogether, partlyReplayedProposal } from '../propos
 import { parseScript } from '../steps/parse.js';
 import { DEFAULT_MIME, sanitizeFileName } from '../steps/handlers/files.js';
 import { shownMessage } from '../steps/urls.js';
-import type { ErrorCode, FoundRequest, OutputSpec, Script, Step } from '../types.js';
+import type { CodeProvider, ErrorCode, FoundRequest, OutputSpec, Script, Step } from '../types.js';
 import { CANCELLED, clampBudget, codeSettings, laneFailure, laneMasker, traceOn } from '../lane/script-lane.js';
 import { draftWrites, runDraft } from '../lane/draft.js';
 import { repairPrecondition, type TaskFailure, type TaskInput, type TaskResult } from '../lane/task.js';
@@ -260,7 +260,15 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   // A file is never delivered without a passing proof; rows from an unproven repair are not delivered either.
   const repair = input.repair && !refusedRepair ? { ...input.repair, deliverUnconfirmed: false } : undefined;
   const { repair: _repair, ...withoutRepair } = rest;
-  const r = await runDraft({ ...withoutRepair, ...(output ? { output } : {}), ...(repair ? { repair } : {}), script: draft });
+  // When the One-Time Code Workflow last answered in the run, for the proof's wait below.
+  let codeAnsweredAt: number | undefined;
+  const provider = input.codeProvider;
+  const codeProvider: CodeProvider | undefined = provider
+    ? async (req) => { try { return await provider(req); } finally { codeAnsweredAt = Date.now(); } }
+    : undefined;
+  const r = await runDraft({
+    ...withoutRepair, ...(codeProvider ? { codeProvider } : {}), ...(output ? { output } : {}), ...(repair ? { repair } : {}), script: draft,
+  });
   const llmCalls = (r as { llmCalls?: number }).llmCalls ?? 0;
   if (!r.ok) {
     const failed = withoutPages(r);
@@ -284,16 +292,19 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   if (input.signal?.aborted) return fail('incomplete', CANCELLED);
   // The draft's own version: 1, or the one the import gave (ImportOptions.version).
   const script: Script = { ...draft, version: draft.version ?? 1 };
-  // The run may have typed a sign-in code just now (from the TOTP secret or the code provider): the proof's full replay
-  // never types the same code again (a site may refuse a code used twice), so it waits for the next 30 s window when the
-  // sign-in has a code step. The proof asks the same code provider as the run.
-  const mayHaveTypedCode = (!!input.secrets?.totpSecret || !!input.codeProvider) && script.steps.some((s) => 'signIn' in s && s.signIn.totp);
+  // The proof's full replay never types a code the run typed (a site may refuse a code used twice): when the sign-in has a
+  // code step, it waits for the 30 s window after the run's last code. A code from the TOTP Secret: the run reports when
+  // (codeTypedAt), or null when the site asked for none; a run that does not report it counts as having typed one just
+  // now. A code from the workflow: when the code provider last answered. The proof asks the same code provider as the run.
+  const fromSecret = r.codeTypedAt === undefined ? (input.secrets?.totpSecret ? Date.now() : undefined) : r.codeTypedAt ?? undefined;
+  const typedAt = Math.max(fromSecret ?? -Infinity, codeAnsweredAt ?? -Infinity);
+  const freshTotpAfter = Number.isFinite(typedAt) && script.steps.some((s) => 'signIn' in s && s.signIn.totp) ? typedAt : undefined;
   const prove = await proveScript({
     script, policy, secrets: input.secrets, ...codeSettings(input), ...(input.vars ? { vars: input.vars } : {}), output: output ?? {},
     endpoint: input.endpoint, masker, budgetMs: clampBudget(input.budgetMs), agentRows: [],
     ...(input.defaultStepTimeoutMs ? { defaultStepTimeoutMs: input.defaultStepTimeoutMs } : {}),
     ...(input.signal ? { signal: input.signal } : {}), ...(input.viewport ? { viewport: input.viewport } : {}),
-    ...(kind === 'file' ? { expectFile: true } : kind === 'files' ? { expectFiles: true } : {}), ...(mayHaveTypedCode ? { freshTotpAfter: Date.now() } : {}), trace: traceOn(input.saveTrace),
+    ...(kind === 'file' ? { expectFile: true } : kind === 'files' ? { expectFiles: true } : {}), ...(freshTotpAfter !== undefined ? { freshTotpAfter } : {}), trace: traceOn(input.saveTrace),
   });
   if (prove.policyViolation) {
     return fail('policy_violation', 'the imported steps attempted a blocked request during the proof', {
