@@ -86,41 +86,51 @@ export interface DesktopRepairHandoff {
  */
 export const REPAIR_STOP_REASONS = ['declared_write', 'looks_like_write', 'held_for_approval', 'no_write_control'] as const;
 export type RepairStopReason = (typeof REPAIR_STOP_REASONS)[number];
-export interface RepairStop { index: number; reason: RepairStopReason; why: string }
+/** `exe` is the app's exe, set for a no_write_control stop (already masked). */
+export interface RepairStop { index: number; reason: RepairStopReason; why: string; exe?: string }
 
 /**
  * The runner's refusal of a probe click on a command while the policy lists no write control of the app
- * (RunnerService.CheckProbe): the app's exe is in its words.
+ * (RunnerService.CheckProbe; a test reads the runner's source for the words): `policy_refused: ` first, then the app's
+ * exe, which may hold spaces and parentheses, or "this app" when the runner does not know it.
  */
-const NO_WRITE_CONTROL = /the policy lists no write control of (\S+?),? so probe mode/;
+export const NO_WRITE_CONTROL_REFUSAL = /^(?:policy_refused: )?the policy lists no write control of (.+?), so probe mode /;
 
-/** The stop a runner's refusal of a probe click makes: no_write_control for that refusal, else held for approval. */
-function refusedStop(index: number, message: string, mask: (t: string) => string): RepairStop {
-  const m = NO_WRITE_CONTROL.exec(message);
-  if (m) return { index, reason: 'no_write_control', why: `the policy of ${mask(m[1]!)} lists no write control, so the runner does not click a command of the app before approval` };
-  return { index, reason: 'held_for_approval', why: `the runner did not run it before approval (${mask(message).slice(0, 200)})` };
+/**
+ * The stop a runner's refusal of a probe click makes: no_write_control for that refusal, else held for approval.
+ * `didNot` is what the runner did not do ("run" a retargeted step, "click" an added one, which was never clicked).
+ */
+export function refusedStop(index: number, message: string, o: { mask: (t: string) => string; appExe: string; didNot: 'run' | 'click' }): RepairStop {
+  const m = NO_WRITE_CONTROL_REFUSAL.exec(message);
+  if (m) {
+    const exe = o.mask(m[1] === 'this app' ? o.appExe : m[1]!);
+    return { index, reason: 'no_write_control', why: `the policy of ${exe} lists no write control, so the runner does not click a command of the app before approval`, exe };
+  }
+  return { index, reason: 'held_for_approval', why: `the runner did not ${o.didNot} it before approval (${o.mask(message).slice(0, 200)})` };
 }
 
-/** The app named in a no_write_control stop's `why`, for the sentence below. */
-const exeOfWhy = (why: string): string | undefined => /^the policy of (.+?) lists no write control/.exec(why)?.[1];
+const WAITS = 'the steps after it are repaired once this version is approved and the bot runs again.';
 
 /**
  * The stop as one plain sentence for the person (the approval mail and the node's output): where the repair stopped and
- * why, and, for the reason an owner can remove, which policy entry to add. `exe` is the app's exe when the stop does
- * not carry it.
+ * why. For no_write_control it says, in this order, why; that listing the app's write controls in the machine policy
+ * lets the repair go further; that the list must hold every control that changes data (once one is listed the repair
+ * may click any unlisted command before approval); and where to do it.
  */
-export function repairStopSentence(stop: RepairStop, exe?: string): string {
+export function repairStopSentence(stop: RepairStop): string {
   const head = `The repair stopped at step ${stop.index + 1} because `;
   switch (stop.reason) {
     case 'no_write_control':
-      return `${head}the policy of ${exeOfWhy(stop.why) ?? exe ?? 'the app'} lists no write control, so no command of the app is clicked before approval; `
-        + "add the app's write controls (the buttons that save, post or submit) to its policy entry (in the recorder: Allow this app...), then run the repair again to fix the rest.";
+      return `${head}the policy of ${stop.exe ?? 'the app'} lists no write control, so the runner clicks no command of the app before approval. `
+        + "To let the repair go further, list the app's write controls in the runner's machine policy. "
+        + 'List EVERY control that changes data, whatever its label, including those the recording never clicked: once one is listed, AI repair may click any unlisted command before approval. '
+        + 'Do it with a writeControls change file applied with rpa policy apply (Allow this app... in the recorder adds only the buttons it recorded).';
     case 'declared_write':
-      return `${head}it is a declared write step, which was found and not run; the steps after it are repaired once this version is approved and the bot runs again.`;
+      return `${head}it is a declared write step, which was found and not run; ${WAITS}`;
     case 'looks_like_write':
-      return `${head}it looks like a write (the review page flags it), so it was found and not run; the steps after it are repaired once this version is approved and the bot runs again.`;
+      return `${head}it looks like a write (the review page flags it), so it was found and not run; ${WAITS}`;
     case 'held_for_approval':
-      return `${head}${stop.why}; the steps after it are repaired once this version is approved and the bot runs again.`;
+      return `${head}${stop.why}; ${WAITS}`;
   }
 }
 
@@ -571,7 +581,7 @@ export class DesktopRepairSession {
       if (cause instanceof PolicyRefusedError) {
         // The runner's own probe rule held it: the step waits for approval.
         this.commit(p);
-        this.finish(refusedStop(p.retargetedIndex, cause.message, (t) => this.masker.mask(t)));
+        this.finish(refusedStop(p.retargetedIndex, cause.message, { mask: (t) => this.masker.mask(t), appExe: this.h.base.app.exe, didNot: 'run' }));
         return `Step ${p.retargetedIndex + 1} now targets ${ref}; the runner holds it for approval. The repair stops here.`;
       }
       throw new ToolError(`the step still failed on that control: ${this.masker.mask(res.failure.message).slice(0, 300)}; look again and choose another control, or give_up`);
@@ -609,7 +619,7 @@ export class DesktopRepairSession {
     try {
       await this.surface.client.callWithin('act', { runId: this.surface.runId, target: runnerTarget(loc), action: 'click', mode: 'probe', timeoutMs: this.timeout });
     } catch (err) {
-      if (err instanceof PolicyRefusedError) return hold(refusedStop(0, err.message, (t) => this.masker.mask(t)));
+      if (err instanceof PolicyRefusedError) return hold(refusedStop(0, err.message, { mask: (t) => this.masker.mask(t), appExe: this.h.base.app.exe, didNot: 'click' }));
       throw err;
     }
     this.added++;

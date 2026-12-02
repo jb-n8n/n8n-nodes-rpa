@@ -367,7 +367,7 @@ buttons (ids 1 to 11, and `CommandButton_1` to `CommandButton_11` in a task dial
 proposes no keys. By hand, list such buttons (`writeControls`, by `automationId`) and the keys that save (`gatedKeys`)
 in a change file like the sample's, and apply it with `rpa policy apply`. A step may then press them, or any key but
 Tab, arrows, Home, End, PageUp, PageDown and Escape while a window that holds such a button is open, only when it was
-marked as a write on approval. For an app the policy allowed already, the question says that its bots approved earlier
+marked as a write on approval. If you use AI repair, list every control that changes data, whatever its label and including those the recording never clicked: once one control is listed, repair may click any command that is not listed before approval, and a partial list takes away the rule that guarded the rest. For an app the policy allowed already, the question says that its bots approved earlier
 stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
 
 **A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper

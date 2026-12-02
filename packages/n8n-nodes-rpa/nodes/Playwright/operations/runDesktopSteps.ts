@@ -1,5 +1,5 @@
 import { NodeConnectionTypes, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
-import type { DesktopRepairInput, DesktopTaskResult, RunnerEndpoint } from 'n8n-rpa-engine';
+import type { DesktopRepairInput, DesktopTaskResult, RepairStopReason, RunnerEndpoint } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, desktopRunnerConfig, signingKey } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
@@ -30,11 +30,12 @@ export function repairCost(engine: Engine, llmCalls: number, tokens: number, pic
 
 /**
  * Why a desktop repair stopped before the end of the steps, on its Repaired Steps item: a closed `stopReason` (for a
- * workflow to branch on), the `stoppedAtStep` and one plain sentence `stopLine` that says what to change. Shown only,
+ * workflow to branch on; the repair's own stop, else the proof's), the `stoppedAtStep` of that stop and one plain
+ * sentence `stopLine` that says what to change. Shown only,
  * like the cost: neither the digest nor the signature covers them, and Sign Steps reads none of them. Nothing when the
  * repair did not stop.
  */
-export function repairStopFields(r: { stopReason: string | null; stoppedAtStep: number | null; stopLine: string }): IDataObject {
+export function repairStopFields(r: { stopReason: RepairStopReason | null; stoppedAtStep: number | null; stopLine: string }): IDataObject {
   return r.stopReason === null ? {} : { stopReason: r.stopReason, stoppedAtStep: r.stoppedAtStep, stopLine: r.stopLine };
 }
 

@@ -444,8 +444,10 @@ screenshot of the app's windows too, and fixes the steps from there:
   reads the structure, in any language. A command (a link, a split button, or a button or menu item that does not
   open a submenu and whose label does not end in `...`) is never clicked in a dialog, and nowhere at all while the
   runner's policy lists no write control of the app. A command outside a dialog that the policy does not list and
-  whose name has no English write word is clicked once before approval: list all of the app's write controls in the
-  policy before you turn on AI repair ([Security](security.md#desktop-runs)). Anything else is added for the approver
+  whose name has no English write word is clicked once before approval: list every control of the app that
+  changes data, whatever its label and including ones the recording never clicked, in the policy before you turn on AI
+  repair: a partial list is not enough, because once one control is listed, any command that is not listed may be
+  clicked once before approval ([Security](security.md#desktop-runs)). Anything else is added for the approver
   without being run.
 - The steps go on after a fix up to the first step that is a declared write or looks like one (what the review page
   flags as a candidate write): that step's control is found and not run. Only the failed step waits its full timeout
@@ -465,12 +467,16 @@ screenshot of the app's windows too, and fixes the steps from there:
   values and file only when the proof ran every step. The Repaired Steps item always says what the repair used:
   `llmCalls`, `llmTokens` and `costLine` (`It used 4 chat model calls and 27,321 tokens.`, with screenshots
   `It used 4 chat model calls and 31,040 tokens, about 5,464 of them for 4 screenshots.`: the provider counts
-  pictures inside its input tokens, so their share is an estimate from their size). When the repair stopped before
-  the last step, the item also says why: `stopReason` (one of `declared_write`, `looks_like_write`,
-  `held_for_approval`, `no_write_control`), `stoppedAtStep` and `stopLine`, one sentence that says what to change; the
-  approval email repeats it. `no_write_control` means the runner's policy lists no write control of the app, so a
-  changed command could not be clicked before approval and the repair stopped there instead of fixing later changes:
-  list the app's write controls in its policy entry (in the recorder, Allow this app...) and run the repair again.
+  pictures inside its input tokens, so their share is an estimate from their size). When the repair or its proof stopped
+  before the last step, the item also says why: `stopReason` (one of `declared_write`, `looks_like_write`,
+  `held_for_approval`, `no_write_control`), `stoppedAtStep` and `stopLine`, one plain sentence; the approval email
+  repeats it. They describe the repair's own stop when it has one, else the proof's (when the repair ran every step and
+  only the proof stopped); when the proof stopped earlier, or for another reason at the same step, `stopLine` says so
+  too, the earlier stop first. Nothing is added when no step stopped. `no_write_control` means the runner's policy
+  lists no write control of the app, so a changed command could not be clicked before approval and the repair stopped
+  there instead of fixing later changes. To let it go further, list every control of the app that changes data in the
+  runner's policy (a `writeControls` change file, applied with `rpa policy apply`; **Allow this app...** adds only the
+  recorded buttons) and run the repair again; a partial list is not enough, as above.
   These are shown only: Sign Steps does not read them, and the signature does not cover them.
 - Not tried: a run that failed after a write step ran, a control that was found but did not respond, a file whose
   checks failed, unsigned steps. Once per execution, the cost sentence, the hold after a failed repair and **AI Repair

@@ -22,8 +22,10 @@
       proof
         ? [
           'Repaired by AI (as reported by the run): ' + e($('Repaired steps received').item.json.evidenceLine),
-          $('Repaired steps received').item.json.stopLine
-            ? 'Where the repair stopped (as reported by the run): ' + e($('Repaired steps received').item.json.stopLine)
+          typeof $('Repaired steps received').item.json.stopLine === 'string'
+            && $('Repaired steps received').item.json.stopLine.trim() !== ''
+            ? 'Where the repair stopped (as reported by the run): '
+              + e($('Repaired steps received').item.json.stopLine.replace(/\s+/g, ' ').trim().slice(0, 1500))
             : '',
           (
             (inUse) => (

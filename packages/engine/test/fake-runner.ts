@@ -19,6 +19,7 @@ import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, WindowSel } from '../src/types.js';
+import { noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
 
 export const RUNNER_TOKEN = 'tok-5d8e3a71';
@@ -354,6 +355,8 @@ export class FakeRunner {
   foregroundElsewhere = false;
   /** Answers every request of a method with this error (a test's copy of a text the real runner sends). */
   errorFor: Record<string, { code: number; message: string } | undefined> = {};
+  /** The exe the no-write-control refusal names (null: the runner's "this app" fallback); default the window's own. */
+  refusalExe: string | null | undefined;
   readonly erpUi: 'v1' | 'v2';
   readonly erpChanges: ErpChange[];
   readonly noWindowsMethod: boolean;
@@ -667,7 +670,7 @@ export class FakeRunner {
     const opens = (e.controlType === 'MenuItem' || e.controlType === 'Button') && (e.children.length > 0 || /(\.\.\.|\u2026)$/.test(label));
     const command = ['Button', 'SplitButton', 'Hyperlink', 'MenuItem'].includes(e.controlType) && !opens;
     if (command && !this.policy.writeControls.some((w) => w.exe.toLowerCase() === win.exe.toLowerCase())) {
-      throw new RpcError(E.policy_refused, `policy_refused: the policy lists no write control of ${win.exe}, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy`);
+      throw new RpcError(E.policy_refused, noWriteControlRefusal(this.refusalExe === undefined ? win.exe : this.refusalExe));
     }
   }
 
