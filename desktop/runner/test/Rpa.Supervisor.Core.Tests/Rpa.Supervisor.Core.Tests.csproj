@@ -14,6 +14,11 @@
     <ProjectReference Include="..\..\src\Rpa.Supervisor.Core\Rpa.Supervisor.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The rpa-control/1 fixtures, shared with RPA Control (Node) and the engine (TypeScript): every implementation must
+         read each the same way. -->
+    <None Include="..\..\..\..\images\control\protocol\fixtures\*.json" Link="control-fixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
