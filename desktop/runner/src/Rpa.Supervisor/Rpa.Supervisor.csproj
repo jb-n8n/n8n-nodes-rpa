@@ -16,7 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- ServiceBase, for running as a Windows service. -->
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Rpa.Supervisor.Core\Rpa.Supervisor.Core.csproj" />
