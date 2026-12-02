@@ -4864,11 +4864,28 @@ public static class Program {
       [IO.File]::WriteAllText($script:PolicyTool, "#!/bin/sh`nfor a in `"`$@`"; do printf '[%s]\n' `"`$a`"; done`nexit 3`n")
       & chmod +x $script:PolicyTool
     }
+    # A stand-in for RpaSupervisor.exe enroll: prints each argument in brackets and whether its input was the token
+    # (never the token itself); it refuses (exit 1) a URL with "refused" in it, as the program does when RPA Control
+    # refuses.
+    $script:Token = 'rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM'
+    if ($env:OS -eq 'Windows_NT') {
+      Add-Type -OutputType ConsoleApplication -OutputAssembly (Join-Path $runner 'RpaSupervisor.exe') -TypeDefinition (@'
+public static class Program {
+  public static int Main(string[] args) {
+    foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
+    System.Console.WriteLine(System.Console.In.ReadLine() == "TOKEN" ? "token on the input" : "no token on the input");
+    foreach (string arg in args) if (arg.Contains("refused")) return 1;
+    return 0;
+  }
+}
+'@).Replace('TOKEN', $script:Token)
+    }
     $script:Usage = @(
       'Usage:'
       '  rpa connection [-ShowTokens] [-Address <name or address>]   the lines and values for the n8n credentials'
-      '  rpa status                                                 the programs, the mode and the sessions'
+      '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
       '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
+      '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
     )
   }
   AfterAll { Remove-Item -LiteralPath $script:RpaRoot -Recurse -Force -ErrorAction SilentlyContinue }
@@ -4892,6 +4909,9 @@ public static class Program {
     @{ Why = 'connection with more words'; Arguments = @('connection', 'now') }
     @{ Why = 'status with -ShowTokens'; Arguments = @('status', '-ShowTokens') }
     @{ Why = 'policy with -Address'; Arguments = @('policy', 'apply', 'x.json', '-Address', 'h') }
+    @{ Why = 'enroll without -ControlUrl'; Arguments = @('enroll') }
+    @{ Why = 'enroll with -ShowTokens'; Arguments = @('enroll', '-ControlUrl', 'https://rpa.example.com', '-ShowTokens') }
+    @{ Why = 'status with -ControlUrl'; Arguments = @('status', '-ControlUrl', 'https://rpa.example.com') }
   ) {
     $output = @(& $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments)
     $output | Should -BeExactly $script:Usage
@@ -4914,6 +4934,41 @@ public static class Program {
     $output = @(& (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') /d /c ('"{0}" connection -ShowTokens' -f $script:RpaCmd))
     $output | Should -BeExactly @('Show-RpaConnection.ps1', '-ShowTokens True')
     $LASTEXITCODE | Should -Be 4
+  }
+
+  # rpa enroll removes the installer's inbound rules RPA-Runner-In and RPA-Browser-In. These tests make stand-in rules
+  # of those names (disabled, for port 1), so they run only on Windows, as an administrator, on a machine without an
+  # install's rules (the windows job runs them before it installs).
+  Context 'rpa enroll' -Skip:($env:OS -ne 'Windows_NT' -or [bool](Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue | ForEach-Object { Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue })) {
+    BeforeEach {
+      foreach ($rule in 'RPA-Runner-In', 'RPA-Browser-In') {
+        Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+        New-NetFirewallRule -Name $rule -DisplayName "$rule (rpa enroll test)" -Direction Inbound -Protocol TCP -LocalPort 1 -Action Allow -Enabled False | Out-Null
+      }
+    }
+    AfterAll { Remove-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue }
+
+    It 'hands the token to RpaSupervisor.exe on its input only and removes the inbound rules' {
+      $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -Name 'BOTPC-01')
+      $LASTEXITCODE | Should -Be 0
+      $output[0..4] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--name]', '[BOTPC-01]')
+      $output | Should -Contain 'token on the input'
+      ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 0
+    }
+
+    It 'keeps the inbound rules with -KeepInbound' {
+      $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -KeepInbound)
+      $LASTEXITCODE | Should -Be 0
+      $output | Should -Contain 'token on the input'
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+    }
+
+    It 'keeps the inbound rules when the enrollment is refused, and says so by its exit code' {
+      $null = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://refused.example.com')
+      $LASTEXITCODE | Should -Be 1
+      @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
+    }
   }
 }
 
