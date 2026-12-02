@@ -66,21 +66,23 @@ tries steps for a coding agent. **Sign Steps** signs them once a person approved
 [Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/steps.md),
 [Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/errors.md).
 
-## Templates
+## The workflows that come with the package
 
-The package's `templates/` folder (also in the repository's
-[`packages/n8n-nodes-rpa/templates`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/v0.2.0/packages/n8n-nodes-rpa/templates)):
+RPA is a node plus a few n8n workflows, shipped in the package's `templates/` folder (also in the repository's
+[`packages/n8n-nodes-rpa/templates`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/v0.2.0/packages/n8n-nodes-rpa/templates)).
+A community node cannot add forms, emails that wait for a person, or schedules, so these parts are workflows, and the
+node depends on them. The setup command installs and updates the ones it needs; import the others yourself.
 
-| Template | What it does |
-|---|---|
-| RPA: Hello world | A first screenshot and a table from the sample site |
-| RPA: 0 Connection check | One screenshot of your site, to show the browser reaches it |
-| RPA: 2 Data feed | Runs approved steps on a schedule, and repairs them with AI when the site changes |
-| RPA: 3 Approve steps | Approval by email: emails the evidence, waits for a person, signs the steps |
-| RPA: 5 Import a bot | A form: upload a bot, review and approve it, download the workflow that runs it |
-| RPA: 6 One-time code | Gives a sign-in its one-time code: from an email, an authenticator app on Windows, or typed by a person |
-| RPA: 7 Agent entry | What a coding agent calls through the n8n MCP: try steps, send them for approval, see what is approved. The setup command makes it |
+| Workflow | Role | What it does |
+|---|---|---|
+| RPA: 5 Import a bot | **Required.** Installed by setup | A form: upload a bot, review and approve it, download the workflow that runs it |
+| RPA: 3 Approve steps | **Required for approval by email** (self-repair and coding agents use it) | Emails the evidence, waits for a person, signs the steps |
+| RPA: 7 Agent entry | Installed by setup; used only by coding agents | What a coding agent calls through the n8n MCP: try steps, send them for approval, see what is approved |
+| RPA: 6 One-time code | Only for sites that send a one-time code | Gives a sign-in its code: from an email, an authenticator app on Windows, or typed by a person |
+| RPA: 2 Data feed | Example | Runs approved steps on a schedule, and repairs them with AI when the site changes |
+| RPA: 0 Connection check, RPA: Hello world | Examples | A first screenshot of your site, or of the sample site |
 
+Keep the required workflows in place and up to date: run the setup command again after you upgrade the node.
 Templates 2 and 3 work together: after an upgrade from 0.1.0, import both again
 ([Upgrading from 0.1.0](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/CHANGELOG.md#upgrading-from-010)).
 

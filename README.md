@@ -47,6 +47,22 @@ graph LR
 
 Every component and how they talk to each other: [Architecture](docs/architecture.md).
 
+### The workflows that come with the package
+
+RPA is a node plus a few n8n workflows. A community node cannot add forms, emails that wait for a person, or
+schedules, so the package ships those parts as workflows, and the node depends on them. The setup command installs and
+updates the ones it needs; you import the others from the package's `templates/` folder.
+
+| Workflow | Role | What depends on it |
+|---|---|---|
+| **RPA: 5 Import a bot** | **Required.** Installed by setup | The review page where a person approves and signs a bot |
+| **RPA: 3 Approve steps** | **Required for approval by email**, which self-repair and coding agents use | Repaired steps and an agent's `approve` wait here for a person |
+| **RPA: 7 Agent entry** | Installed by setup; used only by coding agents | The one workflow an agent may call through the n8n MCP |
+| **RPA: 6 One-time code** | Needed only for sites that send a one-time code | Sign-ins that read a code from email or an authenticator |
+| **RPA: 2 Data feed**, **RPA: 0 Connection check**, **RPA: Hello world** | Examples | Nothing: starting points to copy |
+
+Keep the required workflows in place and up to date: run the setup command again after you upgrade the node.
+
 ## Requirements
 
 - A **self-hosted n8n** (tested with 2.45) that allows community packages. n8n Cloud runs only verified community
