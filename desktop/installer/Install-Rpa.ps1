@@ -5,7 +5,7 @@
 #   .\Install-Rpa.ps1 [-User <name>] [-UserPassword <SecureString>] [-RunnerPort 8765] [-BrowserPort 3000]
 #                     [-AllowFrom <IP address>[,<IP address>...] | -AllowFromAnyAddress [-IncludePublicNetwork] | -NoFirewall]
 #                     [-Address <name or address>] [-WithBrowser | -NoBrowser] [-AutoSignIn | -Unattended [-IdleSeconds 15]]
-#                     [-Force]
+#                     [-Publisher <signer subject>] [-Force]
 #
 # The programs run inside the signed-in session of one Windows user, the bot user, started by scheduled tasks at that
 # user's logon. Someone signs the bot user in (by hand, or Windows with -AutoSignIn), or, with -Unattended, the service
@@ -71,6 +71,19 @@
 #                  -UserPassword, is refused and says the ways out (a new password, -RemoveData, or -Unattended:$false).
 #   -Force         Do not ask (about -AutoSignIn, -Unattended, the browser added or removed, or another -User than the
 #                  one of the install), and upgrade even while the runner is running (a run in progress fails).
+#   -Publisher     The subject of the certificate the package must be signed with, as Windows shows it (for example
+#                  'CN=Example, O=Example, L=City, S=State, C=US'). With it, every program and script of the package must
+#                  carry a valid signature of that publisher, whatever the package's release.json says. The Get-Rpa.ps1
+#                  of a signed release gives it.
+#
+# Code signing. The package's release.json says whether the release was code-signed (Authenticode), and by whom.
+# Before it loads anything from the package, the installer decides which publisher the package must be signed by:
+# the one -Publisher names, else the one this script itself is signed by, else the one release.json names when it
+# says the package is signed. With such a publisher, every .exe, .dll, .ps1, .psd1 and .psm1 of the package (not the
+# browser's own files under browser\, Node.js and Chromium, which keep their makers' signatures) must carry a valid
+# signature of it, and release.json must say the same; otherwise the installer refuses and changes nothing. A
+# release.json that says signed: false cannot turn the check off when -Publisher is given or this script is signed.
+# Without any of them the package is not code-signed: the installer says so and installs it.
 #
 # Unpack the package on a local drive where only you or administrators can change it, for example under your own
 # profile or under C:\Program Files: when it starts, the installer finds the real location of the package and reads
@@ -116,6 +129,7 @@ param(
   [switch]$AutoSignIn,
   [switch]$Unattended,
   [ValidateRange(0, 86400)][int]$IdleSeconds = 15,
+  [string]$Publisher,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -283,6 +297,121 @@ if ($check.Refusal) {
   exit 1
 }
 $package = $check.Package
+
+# ---- signature check: begin ----
+# Whether the package must be code-signed, by whom, and whether it is (see "Code signing" at the top). It runs before
+# anything is loaded from the package, so it is in this file.
+
+# The programs and scripts below -Package that must be signed: every .exe, .dll, .ps1, .psd1 and .psm1 (any letter
+# case), except those below browser\, sorted. Full paths.
+function Get-RpaCodeFiles([string]$Package) {
+  $extensions = @('.exe', '.dll', '.ps1', '.psd1', '.psm1')
+  $files = @(foreach ($entry in @(Get-ChildItem -LiteralPath $Package -Force)) {
+      if ($entry.PSIsContainer) {
+        if ($entry.Name -eq 'browser') { continue }
+        Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force
+      } else { $entry }
+    })
+  $paths = [string[]]@($files | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | ForEach-Object { $_.FullName })
+  [Array]::Sort($paths, [StringComparer]::Ordinal)
+  $paths
+}
+
+# The package's release.json (Release), read: version, signed (true or false) and publisher (the signer's subject when
+# signed), or why it cannot be used (Refusal).
+function Read-RpaRelease([string]$Package) {
+  $file = Join-Path $Package 'release.json'
+  $result = @{ Release = $null; Refusal = ('{0} is missing or does not say whether the package is code-signed (signed: true and its publisher, or signed: false). Unpack the package again from its zip, after you check the zip (docs/install/windows.md).' -f $file) }
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $result }
+  try { $release = [IO.File]::ReadAllText($file) | ConvertFrom-Json } catch { return $result }
+  if (-not $release -or -not ($release.signed -is [bool])) { return $result }
+  if ($release.signed -and -not ($release.publisher -is [string] -and $release.publisher)) { return $result }
+  $result.Release = $release
+  $result.Refusal = $null
+  $result
+}
+
+# Which publisher the package must be signed by (Expected), or why it is refused (Refusal), or, when it is not signed
+# and nothing asks for a signature, what to say (Notice). -Release is release.json as Read-RpaRelease read it,
+# -Publisher the publisher -Publisher names (or nothing), -Self the signature of this script (Status, and Subject when
+# it has a signer). Subjects are compared as they are written, letter case included.
+function Get-RpaSignatureCheck($Release, [string]$Publisher, $Self) {
+  $again = 'Unpack the package again from its zip, after you check the zip (docs/install/windows.md).'
+  $result = @{ Expected = $null; Refusal = $null; Notice = $null }
+  if ($Self.Status -ne 'Valid' -and $Self.Status -ne 'NotSigned') {
+    $result.Refusal = 'Install-Rpa.ps1 has a signature that is not valid ({0}): it was changed after it was signed, or the certificate it was signed with is not trusted on this machine. {1}' -f $Self.Status, $again
+    return $result
+  }
+  $signer = $null
+  if ($Self.Status -eq 'Valid') { $signer = [string]$Self.Subject }
+  if ($Publisher -and $signer -and $Publisher -cne $signer) {
+    $result.Refusal = 'Install-Rpa.ps1 is signed by {0}, not by {1}, the publisher -Publisher names. {2}' -f $signer, $Publisher, $again
+    return $result
+  }
+  # A publisher from outside release.json comes first: whoever can change the package can change release.json.
+  $why = $null
+  if ($Publisher) { $expected = $Publisher; $why = '-Publisher names {0}' -f $Publisher }
+  elseif ($signer) { $expected = $signer; $why = 'Install-Rpa.ps1 is signed by {0}' -f $signer }
+  elseif ($Release.signed) { $expected = [string]$Release.publisher }
+  else {
+    $result.Notice = @(
+      'This package is not code-signed: no signature shows who made its programs and scripts. Install it only from a zip'
+      'whose SHA-256 and build attestation were checked (Get-Rpa.ps1 checks them; docs/install/windows.md says how).'
+    )
+    return $result
+  }
+  if (-not $Release.signed) {
+    $result.Refusal = 'release.json says this package is not code-signed, but {0}: the package was changed after it was built. {1}' -f $why, $again
+    return $result
+  }
+  if ([string]$Release.publisher -cne $expected) {
+    $result.Refusal = 'release.json says the package is signed by {0}, but {1}. {2}' -f $Release.publisher, $why, $again
+    return $result
+  }
+  $result.Expected = $expected
+  $result
+}
+
+# Why the files -Files cannot be installed, or nothing: the first that is not signed, whose signature is not valid, or
+# that is signed by another publisher than -Expected. -Read gives a file's signature (Status, and Subject).
+function Get-RpaSignatureRefusal([string[]]$Files, [string]$Expected, [scriptblock]$Read) {
+  $again = 'Unpack the package again from its zip, after you check the zip (docs/install/windows.md).'
+  foreach ($file in $Files) {
+    $signature = & $Read $file
+    if ($signature.Status -eq 'NotSigned') { return ('{0} is not code-signed, and every program and script of this package must be signed by {1}. {2}' -f $file, $Expected, $again) }
+    if ($signature.Status -ne 'Valid') { return ('{0} has a signature that is not valid ({1}): it was changed after it was signed, or the certificate it was signed with is not trusted on this machine. {2}' -f $file, $signature.Status, $again) }
+    if ([string]$signature.Subject -cne $Expected) { return ('{0} is signed by {1}, not by {2}. {3}' -f $file, $signature.Subject, $Expected, $again) }
+  }
+  $null
+}
+# ---- signature check: end ----
+function Stop-RpaUnsigned([string]$Refusal) {
+  Write-Host $Refusal
+  Write-Host 'Nothing was changed.'
+  exit 1
+}
+$release = Read-RpaRelease $package
+if ($release.Refusal) { Stop-RpaUnsigned $release.Refusal }
+# The signature of the script that is running: a signed installer requires a signed package, whatever release.json says.
+$readSignature = {
+  param($Path)
+  $signature = Get-AuthenticodeSignature -LiteralPath $Path
+  $subject = $null
+  if ($signature.SignerCertificate) { $subject = $signature.SignerCertificate.Subject }
+  @{ Status = [string]$signature.Status; Subject = $subject }
+}
+$self = & $readSignature $PSCommandPath
+$signing = Get-RpaSignatureCheck $release.Release $Publisher $self
+if ($signing.Refusal) { Stop-RpaUnsigned $signing.Refusal }
+if ($signing.Expected) {
+  Write-Host "Checking the package's signatures..."
+  $codeFiles = @(Get-RpaCodeFiles $package)
+  $refusal = Get-RpaSignatureRefusal $codeFiles $signing.Expected $readSignature
+  if ($refusal) { Stop-RpaUnsigned $refusal }
+  Write-Host ('The {0} programs and scripts of the package are signed by {1}.' -f $codeFiles.Count, $signing.Expected)
+} else {
+  foreach ($line in $signing.Notice) { Write-Host $line }
+}
 
 Import-Module (Join-Path $package 'RpaInstall.psd1') -Force
 

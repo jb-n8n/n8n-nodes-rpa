@@ -26,6 +26,9 @@
 #   rpa-windows-x64\
 #     Install-Rpa.ps1  Uninstall-Rpa.ps1  RpaInstall.psd1  RpaInstall.Plan.ps1  RpaInstall.SignIn.ps1
 #     RpaInstall.Machine.ps1  rpa.cmd  LICENSE  THIRD-PARTY-NOTICES.md  VERSION
+#     release.json  {"version":"<version>","signed":false,"publisher":null}: the package is not code-signed.
+#                   Install-Rpa.ps1 reads it before it loads anything else. Sign-Package.ps1 (beside this script) makes a
+#                   code-signed package of the two zips, and writes signed: true and the publisher there.
 #     licenses\  <component>-<version>\ (the licence and notice files of each third-party component of this package)
 #     runner\    RpaRunner.exe  RpaSupervisor.exe  RpaPolicy.exe  *.dll (their native libraries)  policy.example.json
 #     recorder\  RpaRecorder.exe  *.dll (its native libraries)
@@ -101,15 +104,27 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Provide
 $installer = Join-Path $repo 'desktop\installer'
 $browserSource = Join-Path $repo 'images\browser'
 
-# desktop\installer\Get-Rpa.ps1 as it is published beside the zips: the same text with the version and the SHA-256 of
-# each zip written into its three empty lines for them.
-function Get-ReleaseGetRpa([string]$Source, [string]$Version, [string]$Sha256, [string]$BrowserSha256) {
+# desktop\installer\Get-Rpa.ps1 as it is published beside the zips: the same text with the version, the SHA-256 of
+# each zip and the publisher of a code-signed release (-Publisher, or nothing) written into its four empty lines for
+# them.
+function Get-ReleaseGetRpa([string]$Source, [string]$Version, [string]$Sha256, [string]$BrowserSha256, [string]$Publisher = '') {
   if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw ('{0} is not a version.' -f $Version) }
   foreach ($hash in $Sha256, $BrowserSha256) { if ($hash -notmatch '^[0-9a-f]{64}$') { throw ('{0} is not a SHA-256.' -f $hash) } }
-  foreach ($line in "`$Version = ''", "`$PackageSha256 = ''", "`$BrowserPackageSha256 = ''") {
+  # Written into a PowerShell string: printable ASCII only (no line end, none of the other quotes PowerShell reads as
+  # one), and each ' doubled.
+  if ($Publisher -and $Publisher -cnotmatch '^[\x20-\x7E]+$') { throw 'The publisher holds a character other than printable ASCII.' }
+  foreach ($line in "`$Version = ''", "`$PackageSha256 = ''", "`$BrowserPackageSha256 = ''", "`$ReleasePublisher = ''") {
     if (([regex]::Matches($Source, ('(?m)^{0}\r?$' -f [regex]::Escape($line)))).Count -ne 1) { throw ('Get-Rpa.ps1 does not hold the line {0} exactly once.' -f $line) }
   }
-  $Source.Replace("`$Version = ''", ("`$Version = '{0}'" -f $Version)).Replace("`$PackageSha256 = ''", ("`$PackageSha256 = '{0}'" -f $Sha256)).Replace("`$BrowserPackageSha256 = ''", ("`$BrowserPackageSha256 = '{0}'" -f $BrowserSha256))
+  $Source.Replace("`$Version = ''", ("`$Version = '{0}'" -f $Version)).Replace("`$PackageSha256 = ''", ("`$PackageSha256 = '{0}'" -f $Sha256)).Replace("`$BrowserPackageSha256 = ''", ("`$BrowserPackageSha256 = '{0}'" -f $BrowserSha256)).Replace("`$ReleasePublisher = ''", ("`$ReleasePublisher = '{0}'" -f $Publisher.Replace("'", "''")))
+}
+
+# The text of the package's release.json: the version, whether the package is code-signed (a -Publisher is given)
+# and the publisher (null when it is not signed).
+function Get-ReleaseInfo([string]$Version, [string]$Publisher) {
+  $publisherValue = $null
+  if ($Publisher) { $publisherValue = $Publisher }
+  ([ordered]@{ version = $Version; signed = [bool]$Publisher; publisher = $publisherValue } | ConvertTo-Json -Compress) + "`r`n"
 }
 
 function Get-Sha256([string]$File) {
@@ -418,6 +433,9 @@ $browserNotices = @(
   [pscustomobject]@{ Name = 'winldd'; Version = $winldd.revision; From = (Join-Path $PSScriptRoot ('notices\winldd-{0}' -f $winldd.revision)); Files = @('LICENSE.txt') }
 )
 Write-PackageNotices $browser 'browser\licenses\' ('The browser package (`{0}.zip`)' -f $BrowserPackageName) $browserNotices
+
+Write-Host 'release.json (not code-signed)'
+[IO.File]::WriteAllText((Join-Path $stage 'release.json'), (Get-ReleaseInfo $version ''), (New-Object Text.UTF8Encoding $false))
 
 Write-Host 'The zips'
 [IO.Directory]::Delete($work, $true)
