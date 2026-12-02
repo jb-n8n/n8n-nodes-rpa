@@ -19,7 +19,10 @@ export async function installInterrupts(page: Page, interrupts: Interrupt[] = []
       await page.addLocatorHandler(
         target,
         async () => {
-          await build(page, it.click).first().click({ timeout: 5000 });
+          // Best effort, and never thrown: Playwright calls the handler without catching, so a failure here (the page
+          // closed under it, or a dismiss button that never shows) would be an unhandled rejection in the n8n process. The
+          // action that triggered it still waits for the overlay and fails on its own if it stays.
+          await build(page, it.click).first().click({ timeout: 5000 }).catch(() => undefined);
         },
         { noWaitAfter: true },
       );
