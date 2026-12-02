@@ -7,7 +7,7 @@
 import { createServer as createHttpsServer, type Server } from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import { createServer as createNetServer, type Socket } from 'node:net';
-import { Writable, type Duplex } from 'node:stream';
+import { Duplex, Writable } from 'node:stream';
 import { createServer as createTlsServer, TLSSocket } from 'node:tls';
 import { inspect } from 'node:util';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
@@ -543,16 +543,24 @@ function flood(u: Upgrade): void {
   };
   pump();
 }
-/** The most the worker's sockets to `port` held unsent after any write, while watching. */
-function largestUnsent(port: number) {
+/**
+ * The worker's writes on its sockets to `port` while watching: how many, and the most the socket held unsent after any
+ * of them. The watch sits on Duplex.prototype.write, the function every socket writes through: net's connect gives a
+ * socket its own `write`, copied from there, so a watch on TLSSocket.prototype would see none of them.
+ */
+function workerWrites(port: number) {
+  let count = 0;
   let max = 0;
-  const write = TLSSocket.prototype.write;
-  const spy = vi.spyOn(TLSSocket.prototype, 'write').mockImplementation(function (this: TLSSocket, ...args: unknown[]) {
+  const write = Duplex.prototype.write;
+  const spy = vi.spyOn(Duplex.prototype, 'write').mockImplementation(function (this: Duplex, ...args: unknown[]) {
     const ok = Reflect.apply(write, this, args) as boolean;
-    if (this.remotePort === port) max = Math.max(max, this.writableLength);
+    if (this instanceof TLSSocket && this.remotePort === port) {
+      count++;
+      max = Math.max(max, this.writableLength);
+    }
     return ok;
   } as never);
-  return { get max() { return max; }, restore: () => spy.mockRestore() };
+  return { get count() { return count; }, get max() { return max; }, restore: () => spy.mockRestore() };
 }
 
 describe('the worker leg against a scripted RPA Control', () => {
@@ -571,6 +579,20 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.message).toContain('the wait for a free machine (3600 s) was over');
     expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['3600000', '3600000']);
     expect(s.upgrades.every((q) => !(q.url ?? '').includes('resume'))).toBe(true);
+  });
+
+  it('sends the wait for a machine that is left on each later attempt, not the whole wait again', async () => {
+    const s = await scripted((u) => {
+      if (u.n === 1) refuse(u, 503, 'Retry-After: 10\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else if (u.n === 2) refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else { accept(u); send(u, OPCODE.text, READY); }
+    });
+    const { clock, delays } = manualClock(0);
+    const opened = await transportFor(s, clock, { waitMs: 30_000 }).open({ timeoutMs: 600_000 });
+    opened.socket.destroy();
+    // 30 s at the first attempt; 10 s later 20 s are left, and 5 s after that 15 s.
+    expect(delays).toEqual([10_000, 5_000]);
+    expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['30000', '20000', '15000']);
   });
 
   it('does not wait past the wait for a machine: a Retry-After that ends after it stops at once', async () => {
@@ -708,27 +730,34 @@ describe('the worker leg against a scripted RPA Control', () => {
 
   it('ends a connection that floods pings before ready, holding at most one answer, and connects again', async () => {
     const s = await scripted((u) => { if (u.n === 1) { accept(u); flood(u); } else forbidden(u); });
-    const unsent = largestUnsent(s.port);
+    const writes = workerWrites(s.port);
     try {
       const err = await openError(transportFor(s, manualClock(0).clock));
       expect(err.code).toBe('forbidden');
       expect(s.upgrades).toHaveLength(2);
-      expect(unsent.max).toBeLessThan(MAX_UNSENT_BYTES);
+      // The watch saw the worker's writes (the upgrade requests and the pongs), and none left 64 KiB unsent.
+      expect(writes.count).toBeGreaterThan(2);
+      expect(writes.max).toBeGreaterThan(0);
+      expect(writes.max).toBeLessThan(MAX_UNSENT_BYTES);
     } finally {
-      unsent.restore();
+      writes.restore();
     }
   });
 
   it('ends a connection that floods pings after ready, holding at most one answer: the outcome is unknown', async () => {
     const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); flood(u); });
-    const unsent = largestUnsent(s.port);
+    const writes = workerWrites(s.port);
     try {
       const r = failed(await run({ control: endpoint(s) }));
       expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true });
       expect(s.upgrades).toHaveLength(1);
-      expect(unsent.max).toBeLessThan(MAX_UNSENT_BYTES);
+      // The upgrade request and at least one pong were seen (hello too, unless the flood ended the connection while the
+      // bytes that came with ready were read), and none left 64 KiB unsent.
+      expect(writes.count).toBeGreaterThanOrEqual(2);
+      expect(writes.max).toBeGreaterThan(0);
+      expect(writes.max).toBeLessThan(MAX_UNSENT_BYTES);
     } finally {
-      unsent.restore();
+      writes.restore();
     }
   });
 
@@ -983,9 +1012,15 @@ describe('the direct connection (RunnerClient) against a scripted runner', () =>
 
   it('fails pending calls at the runner\'s close frame, while the connection is still open', async () => {
     // The runner sends its close and then reads nothing more, so its side of the connection never ends.
-    const s = await scripted((u) => { accept(u); u.socket.once('data', () => { send(u, OPCODE.close, closeFrame(1000)); u.socket.pause(); }); });
+    let closeSentAt = 0;
+    const s = await scripted((u) => {
+      accept(u);
+      u.socket.once('data', () => { send(u, OPCODE.close, closeFrame(1000)); closeSentAt = Date.now(); u.socket.pause(); });
+    });
     const client = await connectRunner(direct(s), { timeoutMs: 10_000 });
     await expect(client.hello()).rejects.toBeInstanceOf(RunnerDisconnectedError);
+    // Well within the 2 s after which this end destroys the socket itself: the close frame failed the call, not that.
+    expect(Date.now() - closeSentAt).toBeLessThan(500);
     expect(client.closed).toBe(true);
     expect(client.endedByPeer).toEqual({ code: 1000 });
   });
