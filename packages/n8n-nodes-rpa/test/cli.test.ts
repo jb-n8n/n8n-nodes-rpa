@@ -1,5 +1,5 @@
 // The command's subcommands (setup/cli.mts): help lists every one, an unknown one is a usage error (exit 1) that never
-// echoes what was typed, --json gives the envelope, and `setup` is what it was: its --help is byte for byte today's.
+// echoes what was typed, --json gives the envelope, and `setup --help` is byte for byte fixtures/setup-help.txt.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -183,7 +183,7 @@ describe('respond: the envelope and the exit code', () => {
 });
 
 describe('the built command (dist/setup.mjs)', () => {
-  it('setup --help is byte for byte what it was before the subcommands', async () => {
+  it('setup --help is byte for byte fixtures/setup-help.txt', async () => {
     const r = await run(['setup', '--help']);
     expect(r.code).toBe(0);
     expect(r.stdout).toBe(readFileSync(new URL('./fixtures/setup-help.txt', import.meta.url), 'utf8'));

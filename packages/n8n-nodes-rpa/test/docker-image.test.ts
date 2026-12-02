@@ -8,11 +8,14 @@ const repo = new URL('../../../', import.meta.url);
 const pkg = new URL('../', import.meta.url);
 const read = (base: URL, path: string) => readFileSync(new URL(path, base), 'utf8');
 
-/** The top-level repository paths a build file reads: `join(root, '..', '..', '<path>')` and `'../../../<path>'`. */
+/**
+ * The repository paths a build file reads, as deep as the source spells them: `join(root, '..', '..', 'a', 'b', …)`
+ * gives a/b (up to the first part that is not a literal), `'../../../a/b'` gives a/b.
+ */
 function rootReads(source: string): string[] {
-  const joined = [...source.matchAll(/join\(\s*root\s*,\s*'\.\.'\s*,\s*'\.\.'\s*,\s*'([^']+)'/g)].map((m) => m[1]);
+  const joined = [...source.matchAll(/join\(\s*root\s*,\s*'\.\.'\s*,\s*'\.\.'((?:\s*,\s*'[^']+')+)/g)].map((m) => [...m[1].matchAll(/'([^']+)'/g)].map((part) => part[1]).join('/'));
   const imported = [...source.matchAll(/['"]\.\.\/\.\.\/\.\.\/([^'"?]+)/g)].map((m) => m[1]);
-  return [...joined, ...imported].map((path) => path.split('/')[0]);
+  return [...joined, ...imported];
 }
 
 /** The sources of the COPY lines in the Dockerfile's build stage (from `AS build` to the next FROM), without flags. */
@@ -41,7 +44,8 @@ describe('the n8n image (docker/n8n.Dockerfile)', () => {
 
   it('copies every repository root path the package build reads into its build stage', () => {
     for (const path of reads) {
-      const covered = copies.some((source) => source === path || source.startsWith(`${path}/`) || path.startsWith(`${source}/`));
+      // A COPY of the path or of a folder that holds it; a COPY of only part of the path's folder does not count.
+      const covered = copies.some((source) => source === path || path.startsWith(`${source}/`));
       expect(covered, `docker/n8n.Dockerfile's build stage must COPY ${path} (the package build reads it)`).toBe(true);
     }
   });

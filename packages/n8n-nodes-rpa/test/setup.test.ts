@@ -3459,7 +3459,7 @@ describe('--control: the RPA Control credential from a key file, tested as the n
     expectNoSecrets(r.out, [key]);
   });
 
-  it('refuses before anything is sent: a missing flag, a key given in a flag, a file it cannot read, what the node would refuse; never shows the key or the path', async () => {
+  it('refuses before anything is sent: a missing flag, a key given in a flag, a file it cannot read, a file over 64 KiB or no file, what the node would refuse; never shows the key or the path', async () => {
     const fake = await n8n();
     const key = newKey();
     const cases: [string[], RegExp, string[]][] = [
@@ -3468,6 +3468,8 @@ describe('--control: the RPA Control credential from a key file, tested as the n
       [setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key), /An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one/, [key]],
       [setup(fake.url, '--control', `https://rpa.example.com/?key=${key}`, '--control-key-file', keyFile(key)), /An RPA Control secret was given in a flag/, [key]],
       [withControl(fake.url, '/nonexistent/rpa-secret-path/client.key'), /--control-key-file: the file could not be read \(ENOENT\)\. Nothing was sent to n8n\./, ['rpa-secret-path']],
+      [withControl(fake.url, keyFile(`${key}\n${' '.repeat(65_536)}`)), /--control-key-file: give a file of at most 64 KiB\. Nothing was sent to n8n\./, [key]],
+      [withControl(fake.url, tmpdir()), /--control-key-file: give a file of at most 64 KiB\. Nothing was sent to n8n\./, []],
       [setup(fake.url, '--control', 'http://rpa.example.com', '--control-key-file', keyFile(key)), /The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:\/\/ or wss:\/\//, [key]],
       [withControl(fake.url, keyFile(newKey('rpa_ak_'))), /is RPA Control's admin key, which never goes into n8n/, []],
       [withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters\./, [key]],

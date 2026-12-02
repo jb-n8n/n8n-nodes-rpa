@@ -27,6 +27,9 @@ COPY sandbox ./sandbox
 COPY AGENTS.md ./AGENTS.md
 COPY skills ./skills
 COPY docs/reference/steps.md ./docs/reference/steps.md
+# The package ships RPA Control's protocol module (scripts/copy-assets.mjs): the RPA Control credential checks its
+# address with RPA Control's own rule.
+COPY images/control/protocol ./images/control/protocol
 # The gate is a workspace package (a dev dependency of the engine); pnpm pack can't resolve workspace:* without it.
 COPY images/browser/gate ./images/browser/gate
 RUN pnpm install --frozen-lockfile

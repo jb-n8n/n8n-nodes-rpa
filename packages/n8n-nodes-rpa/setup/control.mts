@@ -5,7 +5,7 @@
 // the project has is kept as it is; then it is tested as the node tests it: by n8n (POST /credentials/{id}/test) on the
 // API key way, or on n8n's command line way by the installed node's own test, run here. The client key is never
 // printed: the redactor knows it from the moment it is read.
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadControlProtocol, rpaControlConfig } from '../nodes/Playwright/control.js';
@@ -30,20 +30,40 @@ const MAX_FILE_BYTES = 65_536;
 const holdsSecret = (value: string | undefined) => value !== undefined && /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(value);
 const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
 
-/** A file's text, at most MAX_FILE_BYTES. Its path is never printed: a key may have been typed in its place. */
+/** At most `max` bytes from an open file, and whether there was more. */
+function readAtMost(fd: number, max: number): { bytes: Buffer; more: boolean } {
+  const buffer = Buffer.alloc(max + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const read = readSync(fd, buffer, length, buffer.length - length, null);
+    if (read === 0) break;
+    length += read;
+  }
+  return { bytes: buffer.subarray(0, Math.min(length, max)), more: length > max };
+}
+
+/**
+ * A file's text, at most MAX_FILE_BYTES. One open file is checked and read, so the limit holds even when the file
+ * changes meanwhile; it is opened without blocking, so a pipe is refused rather than waited on. Its path is never
+ * printed: a key may have been typed in its place.
+ */
 function readFile(path: string, flag: string): string {
-  let size: number;
-  let isFile: boolean;
+  const tooBig = () => new Stop(`${flag}: give a file of at most 64 KiB. Nothing was sent to n8n.`, 2);
+  let fd: number;
   try {
-    const st = statSync(path);
-    size = st.size;
-    isFile = st.isFile();
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (err) {
     const code = (err as { code?: unknown })?.code;
     throw new Stop(`${flag}: the file could not be read${typeof code === 'string' && /^[A-Z]{1,16}$/.test(code) ? ` (${code})` : ''}. Nothing was sent to n8n.`, 2);
   }
-  if (!isFile || size > MAX_FILE_BYTES) throw new Stop(`${flag}: give a file of at most 64 KiB. Nothing was sent to n8n.`, 2);
-  return readFileSync(path, 'utf8');
+  try {
+    if (!fstatSync(fd).isFile()) throw tooBig();
+    const { bytes, more } = readAtMost(fd, MAX_FILE_BYTES);
+    if (more) throw tooBig();
+    return bytes.toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
