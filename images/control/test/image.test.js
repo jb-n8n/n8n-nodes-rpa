@@ -5,8 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const dockerfile = read('../Dockerfile');
 const pkg = JSON.parse(read('../package.json'));
@@ -37,14 +40,50 @@ test('the Dockerfile pins its base image by digest, runs as a non-root user and 
   assert.ok(dockerfile.indexOf('chmod 1777 /tmp') < dockerfile.indexOf('VOLUME ["/tmp"]'), 'build steps after a VOLUME line discard their changes to it');
 });
 
-test('the Dockerfile copies the service, its migrations and the entrypoint, and never the tests or the protocol fixtures', () => {
+const PROTOCOL = ['errors.mjs', 'limits.mjs', 'messages.mjs', 'ws.mjs'];
+
+test('the Dockerfile copies the service, its migrations, four protocol modules and the entrypoint, and never the tests, the fixtures or the reference machine', () => {
   assert.match(dockerfile, /^COPY --chmod=0644 src \.\/src$/m);
   assert.match(dockerfile, /^COPY --chmod=0644 migrations \.\/migrations$/m);
+  assert.match(dockerfile, new RegExp(`^COPY --chmod=0644 ${PROTOCOL.map((f) => `protocol/${f}`).join(' ').replace(/\./g, '\\.')} \\.\\/protocol\\/$`, 'm'));
   assert.match(dockerfile, /^COPY --chmod=0755 entrypoint\.sh \.\/entrypoint\.sh$/m);
-  assert.doesNotMatch(dockerfile, /^(COPY|ADD) .*\b(test|protocol)\b/m);
+  assert.match(dockerfile, /^RUN find src migrations protocol -type d -exec chmod 0755 \{\} \+$/m);
+  assert.doesNotMatch(dockerfile, /^(COPY|ADD) .*\b(test|fixtures|fake-machine)\b/m);
+  for (const line of dockerfile.split('\n').filter((l) => /^(COPY|ADD) /.test(l))) {
+    const sources = line.split(/\s+/).slice(1).filter((t) => !t.startsWith('--')).slice(0, -1);
+    assert.ok(!sources.some((t) => /^\.?\/?protocol\/?$/.test(t)), `no COPY of the whole protocol folder: ${line}`);
+  }
   assert.doesNotMatch(dockerfile, /^(COPY|ADD) .*\s\.\s/m, 'no COPY of the whole context');
-  const ignore = read('../.dockerignore');
-  for (const line of ['test', 'protocol', '**/node_modules']) assert.ok(ignore.split('\n').includes(line), `.dockerignore: ${line}`);
+  const ignore = read('../.dockerignore').split('\n');
+  for (const line of ['test', 'protocol/fixtures', 'protocol/fake-machine.mjs', '**/node_modules']) assert.ok(ignore.includes(line), `.dockerignore: ${line}`);
+});
+
+/** Every .mjs file under a directory, as paths. */
+function modules(dir) {
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? modules(path) : name.endsWith('.mjs') ? [path] : [];
+  });
+}
+
+test('every relative import of the service and of the protocol modules it carries lands on a file the image copies', () => {
+  const carried = (path) => {
+    const rel = relative(ROOT, path).split('\\').join('/');
+    return rel.startsWith('src/') || rel.startsWith('migrations/') || PROTOCOL.some((f) => rel === `protocol/${f}`);
+  };
+  const files = [...modules(join(ROOT, 'src')), ...PROTOCOL.map((f) => join(ROOT, 'protocol', f))];
+  assert.ok(files.length > PROTOCOL.length);
+  const IMPORT = /\b(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"]+)\1|\bimport\s*(['"])([^'"]+)\3|\bimport\(\s*(['"])([^'"]+)\5\s*\)/g;
+  for (const file of files) {
+    for (const m of read(relative(dirname(fileURLToPath(import.meta.url)), file)).matchAll(IMPORT)) {
+      const spec = m[2] ?? m[4] ?? m[6];
+      if (!spec.startsWith('.')) continue;
+      const target = resolve(dirname(file), spec);
+      const where = `${relative(ROOT, file)} imports ${spec}`;
+      assert.ok(existsSync(target), `${where}: no such file`);
+      assert.ok(carried(target), `${where}: the Dockerfile does not copy it, so the service would stop at start in the image`);
+    }
+  }
 });
 
 test("package-lock.json holds the same pg as package.json (the image installs from the lockfile)", () => {
@@ -84,11 +123,12 @@ test('it writes only /tmp: the code is root-owned, and a read-only root file sys
   assert.deepEqual(modes, [0, 0, 0], 'no file the service runs is writable by group or others');
 });
 
-test('the tests and the protocol fixtures are not in the image', { skip, timeout: TIMEOUT }, () => {
+test('the tests, the protocol fixtures and the reference machine are not in the image', { skip, timeout: TIMEOUT }, () => {
   const listing = shell('ls -A /opt/rpa-control');
   assert.equal(listing.status, 0, listing.stderr);
-  assert.deepEqual(listing.stdout.split('\n').sort(), ['entrypoint.sh', 'healthcheck.mjs', 'migrations', 'node_modules', 'package-lock.json', 'package.json', 'src']);
-  assert.notEqual(shell('test -e /opt/rpa-control/test -o -e /opt/rpa-control/protocol').status, 0);
+  assert.deepEqual(listing.stdout.split('\n').sort(), ['entrypoint.sh', 'healthcheck.mjs', 'migrations', 'node_modules', 'package-lock.json', 'package.json', 'protocol', 'src']);
+  assert.deepEqual(shell('ls -A /opt/rpa-control/protocol').stdout.split('\n').sort(), PROTOCOL);
+  assert.notEqual(shell('test -e /opt/rpa-control/test -o -e /opt/rpa-control/protocol/fixtures -o -e /opt/rpa-control/protocol/fake-machine.mjs').status, 0);
   assert.equal(shell('find /opt/rpa-control -not -path "*/node_modules/*" \\( -name "*.test.js" -o -name fixtures -o -name constants.json \\)').stdout, '');
 });
 

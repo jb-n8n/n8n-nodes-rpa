@@ -1,6 +1,6 @@
 # The RPA Control image: the service (src/, its migrations), the one dependency (pg) installed from package-lock.json, and
 # the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp, so the root file system can be
-# read-only. The protocol fixtures and the tests are not in the image (.dockerignore; nothing below copies them).
+# read-only. The protocol fixtures, the reference machine and the tests are not in the image (.dockerignore; nothing below copies them).
 # npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
 # Build context: this directory (images/control). Compose and Kubernetes run this same image; a database is not in it.
 # Base image pinned by digest (the tag is kept for readability); Dependabot proposes digest updates. The service needs
@@ -17,9 +17,12 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 # made 0755 afterwards, files stay 0644.
 COPY --chmod=0644 src ./src
 COPY --chmod=0644 migrations ./migrations
+# The four protocol modules the service imports (built-ins and each other only). The fixtures and the reference machine
+# (protocol/fixtures, protocol/fake-machine.mjs) are tests' and stay out.
+COPY --chmod=0644 protocol/errors.mjs protocol/limits.mjs protocol/messages.mjs protocol/ws.mjs ./protocol/
 COPY --chmod=0644 healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0755 entrypoint.sh ./entrypoint.sh
-RUN find src migrations -type d -exec chmod 0755 {} +
+RUN find src migrations protocol -type d -exec chmod 0755 {} +
 
 # The service listener. The admin listener is on 127.0.0.1:8081 unless RPA_CONTROL_ADMIN_LISTEN says otherwise, and is
 # not exposed here. Every other setting is an RPA_CONTROL_* variable with no default that holds a secret.
