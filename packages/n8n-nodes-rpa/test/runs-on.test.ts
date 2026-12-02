@@ -78,9 +78,9 @@ describe('Runs On: the field', () => {
     const passOn = (n: string) => `${n} (only passed on to the workflow file)`;
     const table = Object.fromEntries(OPERATIONS.map((operation) => [operation, Object.fromEntries(CHOICES.map((runsOn) => [runsOn, slots({ operation, runsOn })]))]));
     expect(table.runSteps).toEqual({
-      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables'],
+      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables'],
       browser: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Secret Variables'],
-      desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables'],
+      desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables'],
     });
     expect(table.importSteps).toEqual({
       browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Signing'), passOn('RPA Desktop Runner')],
@@ -223,7 +223,7 @@ describe('the workflows the import generates', () => {
   it('set Runs On on each Run steps: A browser on browser steps, A Windows desktop app on desktop steps', () => {
     expect(w.nodes.find((n) => n.name === 'g-1')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'browser' });
     expect(w.nodes.find((n) => n.name === 'g-2')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop' });
-    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables']);
   });
 
   it('a generated desktop node keeps its three, a generated browser node its four, and RPA Redis with the switch on', () => {

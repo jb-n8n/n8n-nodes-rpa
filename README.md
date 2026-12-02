@@ -178,7 +178,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Architecture](docs/architecture.md) | Every component and how they talk, for browser and desktop bots |
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
-| [Operations](docs/reference/operations.md) | The node's operations and their fields: six credentials, nine operations |
+| [Operations](docs/reference/operations.md) | The node's operations and their fields: seven credentials, nine operations |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |

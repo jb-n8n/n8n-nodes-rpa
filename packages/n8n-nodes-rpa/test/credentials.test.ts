@@ -1,19 +1,28 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { createServer as createHttpServer } from 'node:http';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, type ICredentialType, type INodeParameters, type INodeProperties } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
+import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import { bound } from '../../engine/test/timing.js';
 import { PlaywrightBrowserApi } from '../credentials/PlaywrightBrowserApi.credentials.js';
 import { PlaywrightRedisApi } from '../credentials/PlaywrightRedisApi.credentials.js';
 import { PlaywrightScriptSigningApi } from '../credentials/PlaywrightScriptSigningApi.credentials.js';
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
+import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
 import { RpaSecretVariablesApi } from '../credentials/RpaSecretVariablesApi.credentials.js';
 import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
-import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import {
+  loadControlProtocol, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_URL_MISSING,
+  RPA_CONTROL_URL_REFUSED, rpaControlConfig,
+} from '../nodes/Playwright/control.js';
 
 // The Local Browser test needs playwright-core to find no Chromium. vi.hoisted runs before the imports above, so
 // playwright-core reads this path when it loads. Vitest runs each test file in its own process (pool: 'forks'), so
@@ -22,9 +31,12 @@ vi.hoisted(() => {
   process.env.PLAYWRIGHT_BROWSERS_PATH = '/nonexistent-playwright-browsers';
 });
 
-const SECRET_FIELDS = ['password', 'totpSecret', 'token', 'secretKey', 'connectionLine'];
+const SECRET_FIELDS = ['password', 'totpSecret', 'token', 'secretKey', 'connectionLine', 'clientKey'];
 
-const V2 = [new PlaywrightBrowserApi(), new PlaywrightSiteLoginApi(), new PlaywrightScriptSigningApi(), new PlaywrightRedisApi(), new RpaDesktopRunnerApi(), new RpaSecretVariablesApi()];
+const V2 = [
+  new PlaywrightBrowserApi(), new PlaywrightSiteLoginApi(), new PlaywrightScriptSigningApi(), new PlaywrightRedisApi(), new RpaDesktopRunnerApi(), new RpaSecretVariablesApi(),
+  new RpaControlApi(),
+];
 type OptionLike = { name?: string; value?: unknown; description?: string };
 /** Every text a user reads in the credential dialog (never `name` or `type`, which are identifiers). */
 function texts(c: ICredentialType): string[] {
@@ -60,12 +72,14 @@ describe('RPA Redis credential', () => {
 
 describe('v2 credential types', () => {
   it('have the CREDENTIALS names, and package.json registers each compiled file', () => {
-    expect(V2.map((c) => c.name)).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables]);
+    expect(V2.map((c) => c.name)).toEqual([
+      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables, RPA_CONTROL_CREDENTIAL,
+    ]);
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] } };
     for (const c of V2) expect(pkg.n8n.credentials).toContain(`dist/credentials/${c.constructor.name}.credentials.js`);
   });
   it('every credential display name starts with "RPA " (n8n lists credential types globally)', () => {
-    expect(V2.map((c) => c.displayName)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(V2.map((c) => c.displayName)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Control']);
     for (const c of V2) expect(c.displayName.startsWith('RPA ')).toBe(true);
   });
   it('names Playwright only where an operator needs it: the Browser Server protocol and the local install command', () => {
@@ -295,6 +309,7 @@ describe('v2 credential types', () => {
       'dist/credentials/PlaywrightRedisApi.credentials.js',
       'dist/credentials/RpaDesktopRunnerApi.credentials.js',
       'dist/credentials/RpaSecretVariablesApi.credentials.js',
+      'dist/credentials/RpaControlApi.credentials.js',
     ]);
     expect(() => new URL(String(pkg.homepage))).not.toThrow();
   });
@@ -430,5 +445,290 @@ describe('v2 credential tests', () => {
       status: 'Error', message: 'The Step Signing key must be at least 32 characters (let your password manager generate a password of 32 or more characters)',
     });
     expect(scriptSigningResult({ secretKey: 'k'.repeat(32) })).toEqual({ status: 'OK', message: 'Signing key accepted' });
+  });
+});
+
+// RPA Control: the client key is made here at test time (rpa_ck_ and 32 random bytes), never committed.
+const newKey = (prefix = 'rpa_ck_') => `${prefix}${randomBytes(32).toString('base64url')}`;
+type Seen = { path: string; authorization?: string; upgrade?: string; host?: string };
+/**
+ * A stand-in for RPA Control over http on 127.0.0.1 (or https with `tls`): it records every request it gets and answers
+ * each path as `answer` says; the default is RPA Control's answer to the authenticated no-op (400 invalid_message).
+ */
+async function fakeControl(answer: (path: string, n: number) => { status: number; body?: unknown; headers?: Record<string, string> } | 'hang' = () => ({ status: 400 }), tls?: { key: string; cert: string }) {
+  const seen: Seen[] = [];
+  const respond = (req: IncomingMessage, write: (status: number, headers: Record<string, string>, body: string) => void) => {
+    const path = req.url ?? '';
+    seen.push({ path, authorization: req.headers.authorization, upgrade: req.headers.upgrade, host: req.headers.host });
+    const a = path === '/healthz' ? { status: 200, body: { status: 'ok' } } : answer(path, seen.length);
+    if (a === 'hang') return;
+    const body = a.body ?? (path === '/v1/connect' ? { error: 'invalid_message', message: 'machine or pool is missing' } : {});
+    write(a.status, { 'content-type': 'application/json', ...a.headers }, JSON.stringify(body));
+  };
+  const onRequest = (req: IncomingMessage, res: ServerResponse) => respond(req, (status, headers, body) => res.writeHead(status, headers).end(body));
+  const server = tls ? createHttpsServer(tls, onRequest) : createHttpServer(onRequest);
+  // The worker leg is an upgrade request: RPA Control refuses it over HTTP on the raw socket.
+  const upgraded = new Set<Socket>();
+  server.on('upgrade', (req: IncomingMessage, socket: Socket) => upgraded.add(socket) && respond(req, (status, headers, body) => {
+    socket.end(`HTTP/1.1 ${status} X\r\n${Object.entries({ ...headers, 'content-length': String(Buffer.byteLength(body)), connection: 'close' }).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n${body}`);
+  }));
+  await new Promise<void>((resolve) => server.listen(0, tls ? 'localhost' : '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { url: `${tls ? 'https://localhost' : 'http://127.0.0.1'}:${port}`, port, seen, close: () => new Promise<void>((resolve) => {
+      for (const socket of upgraded) socket.destroy();
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }) };
+}
+
+describe('RPA Control credential', () => {
+  it('has the RPA Control URL, the client key in a password-type field and an optional CA certificate, none of them an expression, and no authenticate block', () => {
+    const c = new RpaControlApi();
+    expect({ name: c.name, displayName: c.displayName }).toEqual({ name: 'rpaControlApi', displayName: 'RPA Control' });
+    // n8n would add an authenticate block's header to requests of its own making: the key goes to RPA Control only.
+    expect(c).not.toHaveProperty('authenticate');
+    const [about, ...fields] = c.properties;
+    expect(about).toMatchObject({ name: 'about', type: 'notice', default: '' });
+    expect(about.displayName).toBe(
+      'RPA Control is the service your Windows machines connect to: the RPA node asks it for a machine or a pool. Paste the client key RPA Control made for this n8n. Or let the setup command make this credential from the file that holds the key, for example: npx n8n-nodes-rpa setup --control https://rpa.example.com --control-key-file client.key',
+    );
+    expect(fields).toEqual([
+      {
+        displayName: 'RPA Control URL', name: 'url', type: 'string', default: '', required: true, noDataExpression: true, placeholder: 'https://rpa.example.com',
+        description: 'The address of RPA Control with its host name: https:// or wss://, and http:// or ws:// only for localhost and 127.0.0.1. No user name or password, IPv6 address or path. The client key is sent to this address only.',
+      },
+      {
+        displayName: 'Client Key', name: 'clientKey', type: 'string', typeOptions: { password: true }, default: '', required: true, noDataExpression: true, placeholder: 'rpa_ck_…',
+        description: 'The client key RPA Control made for this n8n; it starts with rpa_ck_ and is shown once. Whoever may use this credential reaches every pool and queue the key is scoped to: give each team a key of its own.',
+      },
+      {
+        displayName: 'CA Certificate', name: 'ca', type: 'string', typeOptions: { rows: 4 }, default: '', noDataExpression: true, placeholder: '-----BEGIN CERTIFICATE-----',
+        description: "Only for RPA Control with a certificate from your own certificate authority: paste that authority's certificate (PEM). When it is filled, n8n trusts only this authority for RPA Control. Leave it empty when n8n already trusts RPA Control's certificate.",
+      },
+    ]);
+  });
+
+  it('reads the address with RPA Control\'s own address rule: every address the protocol refuses is refused, and a path too', async () => {
+    const protocol = await loadControlProtocol();
+    const clientKey = newKey();
+    const fixture = JSON.parse(readFileSync(new URL('../../../images/control/protocol/fixtures/audience.json', import.meta.url), 'utf8')) as { cases: { name: string; url: string; expect: { value?: string; error?: unknown } }[] };
+    const refused = fixture.cases.filter((c) => c.expect.error);
+    expect(refused.length).toBeGreaterThan(10);
+    for (const c of refused) expect(() => rpaControlConfig({ url: c.url, clientKey }, protocol), c.name).toThrow(RPA_CONTROL_URL_REFUSED);
+    for (const c of fixture.cases.filter((x) => x.expect.value !== undefined && !/[^/]\/|[?#]/.test(x.url.replace(/^[a-z]+:\/\//i, '')))) {
+      expect(rpaControlConfig({ url: c.url, clientKey }, protocol).audience, c.name).toBe(c.expect.value);
+    }
+    // The address alone: a path, a query or a fragment would be dropped from every request, so they are refused.
+    for (const url of ['https://rpa.example.com/rpa', 'https://rpa.example.com/v1/connect', 'https://rpa.example.com?x=1', 'https://rpa.example.com/#x']) {
+      expect(() => rpaControlConfig({ url, clientKey }, protocol), url).toThrow(RPA_CONTROL_URL_REFUSED);
+    }
+    expect(rpaControlConfig({ url: ' HTTPS://RPA.Example.com/ ', clientKey }, protocol)).toEqual({ origin: 'https://rpa.example.com:443', wsOrigin: 'wss://rpa.example.com:443', audience: 'rpa.example.com:443' });
+    expect(rpaControlConfig({ url: 'ws://localhost:8080', clientKey }, protocol)).toEqual({ origin: 'http://localhost:8080', wsOrigin: 'ws://localhost:8080', audience: 'localhost:8080' });
+    expect(() => rpaControlConfig({ url: '  ', clientKey }, protocol)).toThrow(RPA_CONTROL_URL_MISSING);
+  });
+
+  it('takes only a client key, says what else was pasted, and never shows any part of it', async () => {
+    const protocol = await loadControlProtocol();
+    const url = 'https://rpa.example.com';
+    const key = newKey();
+    expect(rpaControlConfig({ url, clientKey: `  ${key}\n` }, protocol).clientKey).toBe(key);
+    expect(() => rpaControlConfig({ url, clientKey: '' }, protocol)).toThrow(RPA_CONTROL_KEY_MISSING);
+    const cases: [string, RegExp][] = [
+      [newKey('rpa_ak_'), /is RPA Control's admin key, which never goes into n8n/],
+      [newKey('rpa_et_'), /is an enrollment token, which enrolls a Windows machine/],
+      [`${key}x`, /is not a client key: one starts with rpa_ck_ and has 50 characters/],
+      [key.slice(0, -1), /is not a client key/],
+      ['Bearer ' + key, /is not a client key/],
+    ];
+    for (const [value, message] of cases) {
+      let thrown = '';
+      try {
+        rpaControlConfig({ url, clientKey: value }, protocol);
+      } catch (e) {
+        thrown = (e as Error).message;
+      }
+      expect(thrown).toMatch(message);
+      expect(thrown).not.toContain(value.slice(7, 20));
+    }
+  });
+
+  it('keeps the client key out of JSON, logs and copies of the endpoint', async () => {
+    const key = newKey();
+    const endpoint = rpaControlConfig({ url: 'https://rpa.example.com', clientKey: key }, await loadControlProtocol());
+    expect(endpoint.clientKey).toBe(key);
+    expect(JSON.stringify(endpoint)).not.toContain(key);
+    expect(inspect(endpoint, { depth: 5 })).not.toContain(key);
+    expect({ ...endpoint }).not.toHaveProperty('clientKey');
+  });
+
+  it('takes no expression in any field: item data never chooses where the client key goes', async () => {
+    const protocol = await loadControlProtocol();
+    const props = new RpaControlApi().properties;
+    const base = { url: 'https://rpa.example.com', clientKey: newKey() };
+    for (const [field, value, label] of [
+      ['url', '=https://{{ $json.host }}', 'RPA Control URL'], ['url', '={{ $json.url }}', 'RPA Control URL'],
+      ['clientKey', '={{ $json.key }}', 'Client Key'], ['ca', '={{ $json.ca }}', 'CA Certificate'],
+    ] as const) {
+      // As n8n saves it and reads it for a run: the "=" is kept on save and dropped on a run.
+      const saved = NodeHelpers.getNodeParameters(props, { ...base, [field]: value }, false, false, null, null) ?? {};
+      const read = NodeHelpers.getNodeParameters(props, saved, true, false, null, null) ?? {};
+      for (const data of [saved, read]) expect(() => rpaControlConfig(data as never, protocol), `${field} ${value}`).toThrow(`${label} in the RPA Control credential must be typed in, not set with an expression.`);
+    }
+  });
+
+  it('CA Certificate: PEM certificates only; a private key is refused and never shown', async () => {
+    const protocol = await loadControlProtocol();
+    const { cert, key } = selfSignedCert('rpa.example.com');
+    const base = { url: 'https://rpa.example.com', clientKey: newKey() };
+    expect(rpaControlConfig({ ...base, ca: `\n${cert}\n${cert}` }, protocol).ca).toBe(`${cert.trim()}\n${cert.trim()}`);
+    expect(rpaControlConfig({ ...base, ca: '  ' }, protocol)).not.toHaveProperty('ca');
+    for (const ca of [`${cert}${key}`, key]) expect(() => rpaControlConfig({ ...base, ca }, protocol)).toThrow(RPA_CONTROL_CA_PRIVATE_KEY);
+    for (const ca of ['not a certificate', `${cert}trailing text`, '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----']) {
+      expect(() => rpaControlConfig({ ...base, ca }, protocol), ca).toThrow(RPA_CONTROL_CA_REFUSED);
+    }
+  });
+});
+
+describe('RPA Control credential test', () => {
+  const quick = { timeoutMs: 2000 };
+  it('asks /healthz without the key, then the authenticated no-op: the worker leg with the key and without a machine or a pool', async () => {
+    const control = await fakeControl();
+    try {
+      const key = newKey();
+      const r = await rpaControlTestResult({ url: control.url, clientKey: key }, await loadControlProtocol(), quick);
+      expect(r).toEqual({ status: 'OK', message: `Connected to RPA Control at http://127.0.0.1:${control.port}: it accepted the client key.` });
+      expect(control.seen).toEqual([
+        { path: '/healthz', authorization: undefined, upgrade: undefined, host: `127.0.0.1:${control.port}` },
+        { path: '/v1/connect', authorization: `Bearer ${key}`, upgrade: 'websocket', host: `127.0.0.1:${control.port}` },
+      ]);
+    } finally {
+      await control.close();
+    }
+  });
+
+  it('a refused key, an RPA Control that is not ready, a redirect and an unknown answer fail with the reason, never the key', async () => {
+    const protocol = await loadControlProtocol();
+    const key = newKey();
+    const cases: [Parameters<typeof fakeControl>[0], RegExp, number][] = [
+      [() => ({ status: 401, body: { error: 'unauthorized', message: key } }), /refused the client key \(unauthorized\)\. Check the Client Key: it may be revoked or expired/, 2],
+      [() => ({ status: 302, headers: { location: 'https://elsewhere.example/' } }), /answered with a redirect \(HTTP 302\), which this test does not follow/, 2],
+      [() => ({ status: 404, body: { error: 'not_found', message: key } }), /answered HTTP 404 \(not_found\) to a worker's request: is this the address of RPA Control's service, not its admin address\?/, 2],
+      [() => ({ status: 500, body: { error: key, message: key } }), /answered HTTP 500 to a worker's request/, 2],
+    ];
+    for (const [answer, message, requests] of cases) {
+      const control = await fakeControl(answer);
+      try {
+        const r = await rpaControlTestResult({ url: control.url, clientKey: key }, protocol, quick);
+        expect(r.status).toBe('Error');
+        expect(r.message).toMatch(message);
+        expect(r.message).not.toContain(key);
+        expect(control.seen).toHaveLength(requests);
+      } finally {
+        await control.close();
+      }
+    }
+  });
+
+  it('a key over its limits passes: RPA Control accepted it', async () => {
+    const control = await fakeControl(() => ({ status: 429, body: { error: 'rate_limited', message: 'too many' }, headers: { 'retry-after': '5' } }));
+    try {
+      const r = await rpaControlTestResult({ url: control.url, clientKey: newKey() }, await loadControlProtocol(), quick);
+      expect(r).toEqual({ status: 'OK', message: `Connected to RPA Control at ${control.url}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` });
+    } finally {
+      await control.close();
+    }
+  });
+
+  it('sends the key nowhere when /healthz does not answer 200: not after a redirect, not to a service that is not ready', async () => {
+    const key = newKey();
+    const elsewhere = await fakeControl();
+    for (const healthz of [{ status: 307, headers: { location: `${elsewhere.url}/healthz` } }, { status: 503 }]) {
+      const seen: { path?: string; authorization?: string }[] = [];
+      const server = createHttpServer((req, res) => {
+        seen.push({ path: req.url, authorization: req.headers.authorization });
+        res.writeHead(healthz.status, healthz.headers).end('{}');
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const r = await rpaControlTestResult({ url, clientKey: key }, await loadControlProtocol(), quick);
+        expect(r.status).toBe('Error');
+        expect(r.message).toMatch(/The client key was not sent\.$/);
+        expect(seen).toEqual([{ path: '/healthz', authorization: undefined }]);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+    expect(elsewhere.seen).toEqual([]);
+    await elsewhere.close();
+  });
+
+  it('refuses an address the protocol refuses before anything is sent: a user name, a path, plain http to another host', async () => {
+    const control = await fakeControl();
+    try {
+      const key = newKey();
+      for (const url of [`http://user:pw@127.0.0.1:${control.port}`, `${control.url}/v1`, `http://127.0.0.2:${control.port}`, `http://[::1]:${control.port}`, `ftp://127.0.0.1:${control.port}`]) {
+        expect(await rpaControlTestResult({ url, clientKey: key }, await loadControlProtocol(), quick), url).toEqual({ status: 'Error', message: RPA_CONTROL_URL_REFUSED });
+      }
+      expect(control.seen).toEqual([]);
+    } finally {
+      await control.close();
+    }
+  });
+
+  it('asks again while a replica that does not lead answers 503, after its Retry-After', async () => {
+    const control = await fakeControl((_path, n) => (n < 4 ? { status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '0' } } : { status: 400 }));
+    try {
+      const r = await rpaControlTestResult({ url: control.url, clientKey: newKey() }, await loadControlProtocol(), quick);
+      expect(r.status).toBe('OK');
+      expect(control.seen.map((s) => s.path)).toEqual(['/healthz', '/v1/connect', '/v1/connect', '/v1/connect']);
+    } finally {
+      await control.close();
+    }
+    const stuck = await fakeControl(() => ({ status: 503, body: { error: 'not_leader', message: 'not leading' }, headers: { 'retry-after': '0' } }));
+    try {
+      const r = await rpaControlTestResult({ url: stuck.url, clientKey: newKey() }, await loadControlProtocol(), { ...quick, tries: 2 });
+      expect(r).toEqual({ status: 'Error', message: `RPA Control at ${stuck.url} answered HTTP 503 (not_leader) 2 times: none of its replicas that answered leads. Test again in a minute.` });
+    } finally {
+      await stuck.close();
+    }
+  });
+
+  it('a closed port and a silent service fail with the reason', async () => {
+    const protocol = await loadControlProtocol();
+    const port = await closedPort();
+    expect(await rpaControlTestResult({ url: `http://127.0.0.1:${port}`, clientKey: newKey() }, protocol, quick)).toEqual({
+      status: 'Error', message: `Could not reach RPA Control at http://127.0.0.1:${port} (ECONNREFUSED). Is it running, and is the address right?`,
+    });
+    const silent = await fakeControl(() => 'hang');
+    try {
+      expect(await rpaControlTestResult({ url: silent.url, clientKey: newKey() }, protocol, { timeoutMs: 1000 })).toEqual({
+        status: 'Error', message: `Could not reach RPA Control at ${silent.url}: no answer within 1 s. Is it running, and is the address right?`,
+      });
+    } finally {
+      await silent.close();
+    }
+  });
+
+  it('verifies TLS: a certificate n8n does not trust gets no key; with its authority in CA Certificate, only that authority is trusted', async () => {
+    const protocol = await loadControlProtocol();
+    const tls = selfSignedCert('localhost');
+    const control = await fakeControl(undefined, tls);
+    try {
+      const key = newKey();
+      const untrusted = await rpaControlTestResult({ url: control.url, clientKey: key }, protocol, quick);
+      expect(untrusted.status).toBe('Error');
+      expect(untrusted.message).toMatch(new RegExp(`^RPA Control at https://localhost:${control.port} has a certificate n8n does not trust \\([A-Z_]+\\)\\. If your own certificate authority made it, paste that authority's certificate in CA Certificate\\.$`));
+      expect(control.seen).toEqual([]);
+      // Another authority in CA Certificate: refused as well.
+      const other = await rpaControlTestResult({ url: control.url, clientKey: key, ca: selfSignedCert('localhost').cert }, protocol, quick);
+      expect(other.status).toBe('Error');
+      expect(control.seen).toEqual([]);
+      const trusted = await rpaControlTestResult({ url: control.url, clientKey: key, ca: tls.cert }, protocol, quick);
+      expect(trusted).toEqual({ status: 'OK', message: `Connected to RPA Control at https://localhost:${control.port}: it accepted the client key.` });
+      expect(control.seen.map((s) => [s.path, s.authorization])).toEqual([['/healthz', undefined], ['/v1/connect', `Bearer ${key}`]]);
+    } finally {
+      await control.close();
+    }
   });
 });

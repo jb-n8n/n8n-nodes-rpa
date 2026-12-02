@@ -1,6 +1,7 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
+import { checkRpaControl, type ControlProtocol, rpaControlConfig, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
 import { pingRedis } from './redis-store.js';
 
@@ -110,4 +111,22 @@ export async function desktopRunnerTestResult(data: CredentialData, engine: Pick
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }
+}
+
+/**
+ * The RPA Control test: the credential's fields as the node reads them (the address rule and the client key's format
+ * are RPA Control's own), then /healthz and the authenticated no-op at that address only (control.ts checkRpaControl).
+ * No message holds the client key.
+ */
+export async function rpaControlTestResult(
+  data: CredentialData, protocol: ControlProtocol, options: { timeoutMs?: number; tries?: number } = {},
+): Promise<INodeCredentialTestResult> {
+  let endpoint: RpaControlEndpoint;
+  try {
+    endpoint = rpaControlConfig(data, protocol);
+  } catch (error) {
+    // A ConfigError, whose message names the field and never shows its value.
+    return { status: 'Error', message: reason(error) };
+  }
+  return await checkRpaControl(endpoint, protocol, options);
 }

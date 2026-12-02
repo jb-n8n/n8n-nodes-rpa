@@ -93,9 +93,9 @@ describe('the README', () => {
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
-  it('counts six credentials', () => {
-    expect(doc.readme).toContain('six credentials');
-    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(6);
+  it('counts seven credentials', () => {
+    expect(doc.readme).toContain('seven credentials');
+    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(7);
   });
 
   it('uses no use-case words', () => {
