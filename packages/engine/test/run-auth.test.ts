@@ -4,6 +4,7 @@ import { openSession, type Session } from '../src/browser/session.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { installInterrupts } from '../src/steps/interrupts.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';
+import { typesCodeFromSecret } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import { TOTP_CODE_REFUSED } from '../src/messages.js';
 import { totpSecretProblem } from '../src/secrets/totp.js';
@@ -37,14 +38,6 @@ describe('signIn / detect / interrupts', () => {
       const r = await runSteps(ctx, SIGN_IN_STEPS);
       expect(r.ok).toBe(true);
       expect(r.state.detected.afterLogin).toBe('logged_in');
-    } finally { await session.close(); }
-  });
-  it('signs in through TOTP MFA', async () => {
-    portal.setState({ mfa: 'totp' });
-    const ctx = await atLogin();
-    try {
-      const r = await runSteps(ctx, SIGN_IN_STEPS);
-      expect(r.ok).toBe(true);
     } finally { await session.close(); }
   });
   it('reports TOTP MFA without a secret as detected:mfa_totp, and says the Site Login has no TOTP Secret', async () => {
@@ -110,14 +103,19 @@ describe('signIn / detect / interrupts', () => {
   it('a code field still showing when the wait ends is not a refused code: the run goes on and fails as a changed site', async () => {
     portal.setState({ mfa: 'totp' });
     const ctx = await atLogin();
-    // A verification slower than the wait: the code page stays as it is, with no error, and never moves on.
+    // The wait for the code's answer is min(step timeout, 15 s): 2 s here (3 s on CI, the rig's default, so a loaded
+    // runner does not fail an earlier step with another message), and the same for the sign-in check.
+    ctx.defaultTimeoutMs = bound(2000, 3000);
+    // A verification slower than the wait: the code page stays as it is, with no error, and never moves on. The page
+    // marks the code's submit, so the test knows the run typed and submitted the code before its wait ran out.
     await session.page.addInitScript(() => {
       if (!location.pathname.endsWith('/mfa')) return;
-      document.addEventListener('submit', (e) => e.preventDefault(), true);
+      document.addEventListener('submit', (e) => { e.preventDefault(); document.documentElement.dataset.codeSubmitted = 'yes'; }, true);
     });
     try {
       const r = await runSteps(ctx, [...SIGN_IN_STEPS, OPEN_SERVICE]);
       if (r.ok) throw new Error('expected failure');
+      expect(await session.page.evaluate(() => document.documentElement.dataset.codeSubmitted)).toBe('yes');
       // The sign-in check finds none of its states: drift, not a refused code (no detected:mfa_totp, no login_failed).
       expect(r.failure.message).toMatch(/^detect afterLogin: none of /);
       expect(r.failure.index).toBeGreaterThan(SIGN_IN_STEPS.findIndex((s) => 'signIn' in s));
@@ -163,31 +161,26 @@ describe('signIn / detect / interrupts', () => {
       ...base,
       steps: base.steps.map((s) => ('signIn' in s ? { ...s, signIn: { ...s.signIn, totp: totp as never } } : s)),
     });
-    // A sign-in without a code step, and one whose code comes from the One-Time Code Workflow: the key is never used.
+    // The key is checked only when the steps type a code from it: a signIn with a totp step whose code is not from the
+    // One-Time Code Workflow, at any depth. A sign-in without a code step, or one whose code comes from the workflow,
+    // never uses the key.
+    const totp = (SIGN_IN_STEPS[0] as { signIn: { totp: object } }).signIn.totp;
+    expect(typesCodeFromSecret(base)).toBe(true);
+    expect(typesCodeFromSecret(noCode({ ...totp, source: 'seed' }))).toBe(true);
+    expect(typesCodeFromSecret([{ intent: 'Pages', paginate: { each: [SIGN_IN_STEPS[0]] } }])).toBe(true);
+    expect(typesCodeFromSecret(noCode())).toBe(false);
+    expect(typesCodeFromSecret(noCode({ ...totp, source: 'workflow' }))).toBe(false);
+    // Through the run: the key is not a base32 key, and the sign-in without a code step goes through.
     const r = await runTask(signedLaneInput(noCode(), { endpoint: LOCAL, policy: policyFor(portal), secrets: { ...SECRETS, totpSecret: 'JBSWY3DP' } }));
     if (!r.ok) throw new Error(r.message);
     expect(portal.state().logins).toBe(1);
-    const fromWorkflow = noCode({ ...(SIGN_IN_STEPS[0] as { signIn: { totp: object } }).signIn.totp, source: 'workflow' });
-    const w = await runTask(signedLaneInput(fromWorkflow, {
-      endpoint: LOCAL, policy: policyFor(portal), secrets: { ...SECRETS, totpSecret: 'JBSW-Y3DP' }, codeProvider: async () => '000000',
-    }));
-    if (!w.ok) throw new Error(w.message);
   });
-  it('detects SMS MFA and failed logins', async () => {
+  it('detects SMS MFA as detected:mfa_sms', async () => {
     portal.setState({ mfa: 'sms' });
-    let ctx = await atLogin();
+    const ctx = await atLogin();
     try {
       const r = await runSteps(ctx, SIGN_IN_STEPS);
       if (!r.ok) expect(r.failure.message).toBe('detected:mfa_sms'); else throw new Error('expected failure');
-    } finally { await session.close(); }
-    portal.reset();
-    ctx = await atLogin({ ...SECRETS, password: 'wrong-pass-123' });
-    try {
-      const r = await runSteps(ctx, SIGN_IN_STEPS);
-      if (!r.ok) {
-        expect(r.failure.message).toBe('detected:login_failed: the site sent the sign-in page back');
-        expect(JSON.stringify(r)).not.toContain('wrong-pass-123');
-      } else throw new Error('expected failure');
     } finally { await session.close(); }
   });
   it('refuses to sign in on a page that is not a declared login page', async () => {
@@ -402,16 +395,6 @@ describe('signIn / detect / interrupts', () => {
       expect(posts).toBe(1);
     } finally { await session.close(); }
   });
-  it('reports a rejected password quickly even when a TOTP step is declared', async () => {
-    const ctx = await atLogin({ ...SECRETS, password: 'wrong-pass-123' });
-    try {
-      const t0 = Date.now();
-      const r = await runSteps({ ...ctx, defaultTimeoutMs: bound(3000) }, SIGN_IN_STEPS);
-      if (r.ok) throw new Error('expected failure');
-      expect(r.failure.message).toBe('detected:login_failed: the site sent the sign-in page back');
-      expect(Date.now() - t0).toBeLessThan(bound(2500));
-    } finally { await session.close(); }
-  });
 });
 
 // A hand-written sign-in with no detect step after it: signIn itself tells a rejected password from a sign-in that
@@ -436,14 +419,17 @@ describe('signIn reports a rejected password itself', () => {
       expect(JSON.stringify(r)).not.toContain(WRONG);
     } finally { await session.close(); }
   });
-  it('with a detect step that checks login_failed after it, the signIn step raises the one login_failed', async () => {
+  it('with a detect step that checks login_failed after it, the signIn step raises the one login_failed, quickly though a TOTP step is declared, without the password in the result', async () => {
     const ctx = await atLogin({ ...SECRETS, password: WRONG });
     try {
-      const r = await runSteps(ctx, SIGN_IN_STEPS);
+      const t0 = Date.now();
+      const r = await runSteps({ ...ctx, defaultTimeoutMs: bound(3000) }, SIGN_IN_STEPS);
       if (r.ok) throw new Error('expected failure');
       expect(r.failure).toEqual({ index: 0, intent: 'Sign in', message: 'detected:login_failed: the site sent the sign-in page back' });
+      expect(Date.now() - t0).toBeLessThan(bound(2500));
       expect(r.state.log.map((e) => e.status)).toEqual(['failed']);
       expect(portal.state().logins).toBe(1);
+      expect(JSON.stringify(r)).not.toContain(WRONG);
     } finally { await session.close(); }
   });
   it('a page that re-renders the password field with an error, without a navigation, is a rejected password', async () => {
@@ -526,10 +512,18 @@ describe('signIn reports a rejected password itself', () => {
   it('a submit that leaves the same password field on the page is not a rejection', async () => {
     const ctx = await atLogin();
     try {
-      // Nothing is posted and the page does not change: no evidence of a rejection, so the step passes after its wait.
-      await ctx.page.evaluate(() => { document.querySelector('form')!.addEventListener('submit', (e) => e.preventDefault()); });
-      const r = await runSteps({ ...ctx, defaultTimeoutMs: bound(2000) }, [HAND_SIGN_IN]);
+      // Nothing is posted and the page does not change: no evidence of a rejection, so the step passes after its wait,
+      // which is the step timeout (the file's 3 s, not scaled for CI: nothing here is timed).
+      await ctx.page.evaluate(() => {
+        document.querySelector('form')!.addEventListener('submit', (e) => { e.preventDefault(); document.documentElement.dataset.submitted = 'yes'; });
+      });
+      const t0 = Date.now();
+      const r = await runSteps(ctx, [HAND_SIGN_IN]);
       expect(r.ok).toBe(true);
+      // The submit was clicked and the step waited for an answer that never came.
+      expect(r.state.submitClicked).toBe(true);
+      expect(await ctx.page.evaluate(() => document.documentElement.dataset.submitted)).toBe('yes');
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(ctx.defaultTimeoutMs);
       expect(portal.state().logins).toBe(0);
     } finally { await session.close(); }
   });

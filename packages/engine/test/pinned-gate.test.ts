@@ -186,8 +186,8 @@ describe('the pinned tunnel in front of the gate serving TLS itself', () => {
     expect(took).toBeGreaterThanOrEqual(250);
     expect(took).toBeLessThan(bound(3000));
 
-    // Four deadlines, with nothing sent in either direction.
-    await sleep(1200);
+    // Two more deadlines (the silent connection above already waited one), with nothing sent in either direction.
+    await sleep(600);
     expect(closed).toBe(false);
     expect(gate.stats()).toMatchObject({ active: 1, sessionsTotal: 1 });
     up.socket.write('still here');

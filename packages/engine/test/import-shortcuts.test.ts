@@ -95,7 +95,7 @@ describe('UiPath keyboard shortcuts in a browser become press steps', () => {
 });
 
 describe('UiPath keyboard shortcuts in a desktop app become key steps', () => {
-  it('Keyboard Shortcuts give one key step per chord; Send Hotkey is as before', () => {
+  it('Keyboard Shortcuts give one key step per chord, Send Hotkey gives one too, and typed text is not a chord', () => {
     const field = "<uia automationid='txtAmount' name='Amount' role='edit' />";
     const r = importSource('uipath', xaml(app([
       shortcuts('Save', '[d(hk)][d(ctrl)][k(s)][u(ctrl)][u(hk)]'),
@@ -137,7 +137,7 @@ describe('Playwright press becomes a press step', () => {
     ]);
   });
 
-  it('a key the press step refuses is not translated, never spelled out; Enter is as before', () => {
+  it('a key the press step refuses is not translated, never spelled out; Enter is reported with a hint to click the button it presses', () => {
     const r = importSource('playwright', code([
       "await page.getByLabel('Search').press('demo-password');",
       "await page.getByLabel('Search').press('a');",

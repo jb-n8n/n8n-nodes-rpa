@@ -109,6 +109,7 @@ describe('redirect hops are decided before they are sent', () => {
       await settle(s);
       expect(off.hits).toEqual([]);
       expect(offViolations(s)).toEqual([expect.objectContaining({ kind: 'host', fatal: true, url: `http://127.0.0.1:${off.port}/leak` })]);
+      await expect.poll(() => s.closed).toBe(true);
       expect(s.closeReason).toBe('violation');
     });
   });

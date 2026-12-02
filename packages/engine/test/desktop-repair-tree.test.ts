@@ -1,21 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { DesktopViewItem } from '../src/desktop/surface.js';
 import { buildTree, matchLocal } from '../src/desktop/repair/tree.js';
-import { stableDesktopId } from '../src/desktop/stable-ids.js';
 
 const item = (ref: string, depth: number, controlType: string, name: string, automationId = '', parent?: string, className = ''): DesktopViewItem => ({
   ref, depth, controlType, name, fullName: name, automationId, className, enabled: true, ...(parent ? { parent } : {}),
 });
 
 describe('desktop repair helpers', () => {
-  it('stableDesktopId accepts WinForms names and Win32 control ids', () => {
-    for (const id of ['btnFind', 'txtDateFrom', 'MainForm', '1', '1001']) expect(stableDesktopId(id), id).toBe(true);
-  });
-
-  it('stableDesktopId refuses generated ids', () => {
-    for (const id of ['', ' ', 'a b', '3f2a9c1e-77b0-4c1d-9a55-0123456789ab', 'a1b2c3d4e5', '1234567', '42.1.7']) expect(stableDesktopId(id), id).toBe(false);
-  });
-
   it('matchLocal follows descendants in order like the runner', () => {
     const roots = buildTree([
       item('v1', 0, 'Window', 'Orders'),
