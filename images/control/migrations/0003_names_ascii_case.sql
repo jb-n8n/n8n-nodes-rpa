@@ -60,7 +60,7 @@ BEGIN
       ),
       g AS (
         SELECT k, max(n) AS n,
-               string_agg('''' || replace(regexp_replace(name, '[\u0001-\u001f\u007f-\u009f  ]', '?', 'g'), '''', '''''') || '''',
+               string_agg('''' || replace(regexp_replace(name, '[\u0001-\u001f\u007f-\u009f\u2028\u2029]', '?', 'g'), '''', '''''') || '''',
                           ' and ' ORDER BY rn) FILTER (WHERE rn <= 2) AS names
         FROM r WHERE n > 1 GROUP BY k
       )
