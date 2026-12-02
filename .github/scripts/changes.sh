@@ -30,10 +30,12 @@ input_of() {
     # The engine suite (packages/engine, no build): its own package and the workspace packages it imports (the sample
     # site, the gate); schema.test.ts and steps-check.test.ts read README.md, docs/samples, the step reference, two
     # guides and the node's templates; versions.test.ts reads the browser server's package.json and Stage.ps1;
-    # e2e-sap-ui5 reads a sample-site fixture; secrets.test.ts reads every .ts file in the repository.
+    # e2e-sap-ui5 reads a sample-site fixture; control-protocol.test.ts reads RPA Control's protocol fixtures;
+    # secrets.test.ts reads every .ts file in the repository.
     engine)
       case "$path" in
         packages/engine/* | sandbox/* | images/browser/gate/* | images/browser/server/package.json | \
+          images/control/protocol/fixtures/* | \
           desktop/installer/build/Stage.ps1 | packages/n8n-nodes-rpa/templates/* | README.md | docs/samples/* | \
           docs/reference/steps.md | docs/guides/move-a-bot.md | docs/onboarding/sap-lookalike.md | *.ts) return 0 ;;
       esac ;;

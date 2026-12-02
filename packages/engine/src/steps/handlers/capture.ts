@@ -8,6 +8,8 @@ import { PolicyError } from '../errors.js';
 import { assertRowTextRoom, assertRunBinaryRoom, regexSubject } from '../limits.js';
 import { resolveUnique } from '../locator.js';
 import { screenshotMasks } from '../masks.js';
+import { evaluateWhileOpen, pageText } from '../page-evaluate.js';
+import { sleep } from '../poll.js';
 import { AS_DATA } from '../../secrets/mask.js';
 import { secretFillValues } from '../../secrets/secret-fills.js';
 import { outputUrl, shownUrl } from '../urls.js';
@@ -124,10 +126,26 @@ async function refuseIfSecretShown(ctx: StepContext, timeoutMs: number): Promise
   throw new PolicyError(PAGE_SHOWS_CREDENTIAL);
 }
 
-/** Runs a Playwright capture call; a failure (other than a closed page) becomes an incomplete `capture:` failure, not drift. */
-async function captured<T>(ctx: StepContext, what: string, fn: () => Promise<T>): Promise<T> {
+/** Chromium's error when it could not draw a screenshot: the screenshot is taken once more. */
+const NO_FRAME = /\bUnable to capture screenshot\b/;
+/** How long the second attempt waits, in Node (nothing runs in the page, which could hold it up). */
+export const NO_FRAME_WAIT_MS = 100;
+
+/**
+ * Runs a screenshot call with the step's timeout; a failure (other than a closed page) becomes an incomplete `capture:`
+ * failure, not drift. On NO_FRAME it waits NO_FRAME_WAIT_MS and calls once more with what is left of the timeout, so the
+ * capture never takes longer than the step's timeout.
+ */
+async function captured<T>(ctx: StepContext, what: string, timeout: number, fn: (timeout: number) => Promise<T>): Promise<T> {
+  const start = Date.now();
   try {
-    return await fn();
+    return await fn(timeout).catch(async (err: unknown) => {
+      if (!NO_FRAME.test(firstLine(err)) || ctx.page.isClosed()) throw err;
+      await sleep(NO_FRAME_WAIT_MS);
+      const left = timeout - (Date.now() - start);
+      if (left <= 0 || ctx.page.isClosed()) throw err;
+      return fn(left);
+    });
   } catch (err) {
     if (ctx.page.isClosed()) throw err;
     throw new Error(`capture: the ${what} could not be taken: ${firstLine(err)}`);
@@ -150,7 +168,7 @@ async function contentHeight(page: Page): Promise<number> {
   } catch {
     // Not Chromium, or CDP refused: fall back to the DOM.
   }
-  return page.evaluate(() => Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0));
+  return evaluateWhileOpen(page, (p) => p.evaluate(() => Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0)));
 }
 
 const screenshot: Handler = async (ctx, step, state, timeout) => {
@@ -165,13 +183,13 @@ const screenshot: Handler = async (ctx, step, state, timeout) => {
     candidate = hit.candidate;
     const box = await hit.locator.boundingBox();
     if (box && box.height > MAX_SCREENSHOT_HEIGHT) throw new Error(elementTooTall(Math.ceil(box.height)));
-    data = await captured(ctx, 'screenshot', () => hit.locator.screenshot({ timeout, mask }));
+    data = await captured(ctx, 'screenshot', timeout, (t) => hit.locator.screenshot({ timeout: t, mask }));
   } else {
     if (s.capture === 'full') {
       const height = await contentHeight(ctx.page);
       if (height > MAX_SCREENSHOT_HEIGHT) throw new Error(screenshotTooTall(height));
     }
-    data = await captured(ctx, 'screenshot', () => ctx.page.screenshot({ fullPage: s.capture === 'full', timeout, mask }));
+    data = await captured(ctx, 'screenshot', timeout, (t) => ctx.page.screenshot({ fullPage: s.capture === 'full', timeout: t, mask }));
   }
   if (data.length > MAX_CAPTURE_BYTES) throw new Error(captureTooLarge('screenshot', data.length));
   assertRunBinaryRoom(state, data.length);
@@ -207,7 +225,7 @@ const read: Handler = async (ctx, step, state) => {
     // Visible text (innerText), not textContent; HTML is the serialised DOM (doctype + documentElement, as
     // page.content() builds it). Cut in the page to twice the cap before it crosses to Node: the margin lets a secret
     // that straddles the cut still be masked. Then masked, then capped.
-    const page = await ctx.page.evaluate(([html, n]) => {
+    const page = await evaluateWhileOpen(ctx.page, (p) => p.evaluate(([html, n]) => {
       let s: string;
       if (html) {
         const d = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
@@ -216,7 +234,7 @@ const read: Handler = async (ctx, step, state) => {
         s = document.body?.innerText ?? '';
       }
       return { s: s.slice(0, n), cut: s.length > n };
-    }, [what === 'html', 2 * MAX_TEXT_BYTES] as const);
+    }, [what === 'html', 2 * MAX_TEXT_BYTES] as const));
     // A secret cut by the slice end is only partly there and the masker misses it; masking can shrink the text below the
     // cap, so truncateUtf8 might keep that partial. Whole secrets are masked first; then the last maxLength characters of
     // a cut text are dropped: an unmasked partial is always shorter than that and always at the very end. (Dropping
@@ -272,9 +290,9 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
   }
   if (state.rows.length + fresh.length > MAX_ROWS) throw new Error(tooManyRows(MAX_ROWS));
   // Evidence is the page's visible text: grounding finds every cell, and a stated total outside the table still counts.
-  const pageText = await ctx.page.evaluate(() => document.body?.innerText ?? '');
+  const text = await pageText(ctx.page);
   assertRowTextRoom(state, fresh);
-  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(pageText.replace(/\s+/g, ' ').trim(), AS_DATA) });
+  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(text.replace(/\s+/g, ' ').trim(), AS_DATA) });
   state.rows.push(...fresh);
   state.extractRan = true;
   return candidate;
