@@ -25,6 +25,7 @@ public sealed class ControlWebSocketTests
         private byte[] _current = [];
         private int _offset;
         private int _writing;
+        private Exception? _break;
 
         /// <summary>When set, every write waits for it (or for its token) before its bytes count as written.</summary>
         public Task? WritesWait { get; init; }
@@ -35,6 +36,13 @@ public sealed class ControlWebSocketTests
 
         public void End() => _in.Writer.TryComplete();
 
+        /// <summary>The connection breaks off once what was fed is read: the next read throws error.</summary>
+        public void Break(Exception error)
+        {
+            _break = error;
+            _in.Writer.TryComplete();
+        }
+
         public byte[] Written()
         {
             lock (_written) return _written.ToArray();
@@ -44,7 +52,7 @@ public sealed class ControlWebSocketTests
         {
             while (_offset >= _current.Length)
             {
-                if (!await _in.Reader.WaitToReadAsync(cancellationToken)) return 0;
+                if (!await _in.Reader.WaitToReadAsync(cancellationToken)) return _break is { } error ? throw error : 0;
                 if (_in.Reader.TryRead(out var next))
                 {
                     _current = next;
@@ -827,44 +835,47 @@ public sealed class ControlWebSocketTests
     }
 
     [Fact]
-    public async Task A_refusal_body_over_1_MiB_is_not_read_as_an_error()
+    public async Task A_refusal_body_over_64_KiB_is_not_read_as_an_error()
     {
-        var body = "{\"error\":\"machine_revoked\",\"message\":\"" + new string('x', Limit) + "\"}";
+        var body = "{\"error\":\"machine_revoked\",\"message\":\"" + new string('x', ControlProtocol.MaxRefusalBodyBytes) + "\"}";
 
         var e = await Assert.ThrowsAsync<ControlRefusedException>(() => Connect(new UpgradeHandler(_ => Refusal(410, body))));
 
         Assert.Null(e.Code);
     }
 
+    [Fact]
+    public async Task A_refusal_whose_body_breaks_off_is_no_answer()
+    {
+        var connection = new ScriptedStream();
+        connection.Feed(Encoding.UTF8.GetBytes("{\"error\":\"machine_rev"));
+        connection.Break(new IOException("the connection was reset"));
+
+        var e = await Assert.ThrowsAsync<IOException>(() =>
+            Connect(new UpgradeHandler(_ => new HttpResponseMessage(HttpStatusCode.Gone) { Content = new ConnectionContent(connection) })));
+
+        Assert.Equal("the refusal ended before its body did", e.Message);
+    }
+
+    // Read as ControlReconnect.RetryAfterSeconds reads every Retry-After header (the shared reconnect fixtures hold the
+    // rest of its cases).
     [Theory]
     [InlineData(new[] { "5" }, 5L)]
-    [InlineData(new[] { "7200" }, 7200L)]
+    [InlineData(new[] { "3600" }, 3600L)]
+    [InlineData(new[] { "7200" }, 3600L)]
+    [InlineData(new[] { "12345678901234567890" }, 3600L)]
+    [InlineData(new[] { "0" }, 0L)]
+    [InlineData(new[] { "-1" }, null)]
     [InlineData(new[] { "Wed, 21 Oct 2026 07:28:00 GMT" }, null)]
     [InlineData(new[] { "1.5" }, null)]
     [InlineData(new[] { "5", "6" }, null)]
-    public async Task A_refusal_carries_one_Retry_After_in_whole_seconds(string[] values, long? seconds)
+    [InlineData(new[] { "5", "5" }, null)]
+    public async Task A_refusal_carries_one_Retry_After_in_whole_seconds_up_to_3600(string[] values, long? seconds)
     {
         var e = await Assert.ThrowsAsync<ControlRefusedException>(() =>
             Connect(new UpgradeHandler(_ => Refusal(503, "{\"error\":\"not_leader\",\"message\":\"\"}", values))));
 
         Assert.Equal(seconds, e.RetryAfterSeconds);
-    }
-
-    [Theory]
-    [InlineData("5", 5L)]
-    [InlineData(" 7\t", 7L)]
-    [InlineData("0", 0L)]
-    [InlineData("123456789012345", 123456789012345L)]
-    [InlineData("1234567890123456", null)]
-    [InlineData("-1", null)]
-    [InlineData("+5", null)]
-    [InlineData("5s", null)]
-    [InlineData("", null)]
-    [InlineData(null, null)]
-    [InlineData("５", null)]
-    public void Retry_After_is_read_as_whole_seconds_only(string? value, long? seconds)
-    {
-        Assert.Equal(seconds, Backoff.ReadRetryAfter(value));
     }
 
     [Fact]

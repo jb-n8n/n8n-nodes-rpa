@@ -8,8 +8,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { inspect } from 'node:util';
 import {
   AUDIT_LIMITS, BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_HEADERS, CONTROL_LIMITS,
-  CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS,
-  QUEUE_NEXT,
+  CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, MACHINE_CLOSES, QUEUE_ITEM_STATUSES,
+  QUEUE_LIMITS, QUEUE_NEXT,
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
 import {
@@ -17,7 +17,7 @@ import {
   nameKey, newChannelId, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
   parseEnrollRequest, parseErrorAnswer, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
   parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, queuePath, reconnectAction, reconnectDelayMs,
-  secretHash, signedText, signText, verifySignature,
+  retryAfterSeconds, secretHash, signedText, signText, verifySignature,
 } from '../protocol/messages.mjs';
 
 const FIXTURES = new URL('../protocol/fixtures/', import.meta.url);
@@ -60,7 +60,11 @@ const RUNNERS = {
     return { text: text.value, valid: verifySignature(c.publicKey, text.value, c.signature) };
   },
   'audience.json': (c) => outcome(() => audienceOf(c.url)),
-  'reconnect.json': (c) => outcome(() => (c.op === 'delay' ? reconnectDelayMs(c.input) : reconnectAction(c.input))),
+  'reconnect.json': (c) => outcome(() => {
+    if (c.op === 'delay') return reconnectDelayMs(c.input);
+    if (c.op === 'retryAfter') return retryAfterSeconds(c.input.values);
+    return reconnectAction(c.input);
+  }),
 };
 
 const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json').sort();
@@ -91,6 +95,7 @@ test('the constants are the ones constants.json fixes', () => {
   assert.deepEqual(CONTROL_BYTES, k.bytes);
   assert.deepEqual(CONTROL_LIMITS, k.limits);
   assert.deepEqual(CONTROL_ERRORS, k.errors);
+  assert.deepEqual(MACHINE_CLOSES, k.machineCloses);
   assert.deepEqual(BOT_NAME_REFUSED, k.botNameRefused);
   assert.deepEqual(CONTROL_ENUMS, k.enums);
   assert.deepEqual(CONTROL_PURPOSES, k.purposes);
@@ -270,6 +275,15 @@ test('a connect request cannot ask to resume in this version', () => {
   assert.deepEqual(outcome(() => connectQuery({ pool: 'finance', resume: 'a'.repeat(32) })), { error: { code: 'invalid_message', field: 'resume' } });
 });
 
+test('the host of every accepted audience is the host a URL parser connects to', () => {
+  // The audience is signed, so it must name the host the client dials: a host the parser reads as a number (0x7f000001
+  // is 127.0.0.1) would sign one text and connect elsewhere. A trailing dot names the same host and is dropped.
+  for (const c of read('audience.json').cases.filter((x) => x.expect.value)) {
+    const host = c.expect.value.slice(0, c.expect.value.lastIndexOf(':'));
+    assert.equal(new URL(c.url).hostname.replace(/\.$/, ''), host, c.name);
+  }
+});
+
 test('a refused audience says to give a host name', () => {
   assert.throws(() => audienceOf('https://[2001:db8::1]/'), /host name/);
 });
@@ -279,10 +293,10 @@ test('reconnecting: the flags must be booleans', () => {
   assert.deepEqual(outcome(() => reconnectAction({ side: 'worker', ready: 'yes' })), { error: { code: 'invalid_message', field: 'ready' } });
 });
 
-test('every error code names a machine and a worker action', () => {
+test('every error code names a machine and a worker action; nothing stops a machine, only a worker', () => {
   for (const [code, e] of Object.entries(CONTROL_ERRORS)) {
     if (code === 'unknown_type') continue;
-    assert.ok(e.machine === null || ['retry', 'pending', 'stop'].includes(e.machine), code);
+    assert.ok(e.machine === null || ['retry', 'pending', 'parked'].includes(e.machine), code);
     assert.ok(['retry', 'stop'].includes(e.worker), code);
   }
   assert.equal(CONTROL_LIMITS.maxRetryAfterSeconds, 3600);
@@ -292,13 +306,13 @@ test('every error code names a machine and a worker action', () => {
 test('constants.json has no section this suite does not read, and every format has samples both ways', () => {
   assert.deepEqual(Object.keys(k).sort(), [
     'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
-    'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+    'machineCloses', 'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
   ]);
   for (const [name, f] of Object.entries(k.formats)) {
     assert.ok(Array.isArray(f.accept) && f.accept.length > 0, `${name} has accept samples`);
     assert.ok(Array.isArray(f.refuse) && f.refuse.length > 0, `${name} has refuse samples`);
   }
-  for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes']) {
+  for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes', 'machineCloses']) {
     for (const [name, v] of Object.entries(k[section])) assert.ok(Number.isInteger(v) && v > 0, `${section}.${name}`);
   }
 });

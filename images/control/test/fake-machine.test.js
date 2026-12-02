@@ -5,6 +5,7 @@
 // message before the welcome other than one auth. node:test, no dependencies.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { CONTROL_LIMITS, CONTROL_PATHS } from '../protocol/limits.mjs';
@@ -13,20 +14,51 @@ import {
   audienceOf, closeFor, message, newChannelId, newNonce, newSecret, parseDataRequest, parseEnrollRequest, parseMachineMessage, secretHash,
   signedText, verifySignature,
 } from '../protocol/messages.mjs';
-import { acceptUpgrade, openWebSocket, refuseUpgrade } from '../protocol/ws.mjs';
-import { FakeMachine, InProcessRunner } from '../protocol/fake-machine.mjs';
+import { acceptKey, acceptUpgrade, encodeFrame, OPCODE, openWebSocket, refuseUpgrade } from '../protocol/ws.mjs';
+import { ChannelGate, FakeMachine, InProcessRunner, SYSTEM_CLOCK } from '../protocol/fake-machine.mjs';
 
 const MACHINE_ID = 'f3c1a8e0-5b7d-4c2e-9a61-0d4e8b2f7c39';
 const POLICY_HASH = 'd'.repeat(64);
+const JUST_UNDER_1 = 0.9999999999999999;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A clock the test moves: its time starts at 0, and its timers fire only from advance(), in order. */
+function fakeClock() {
+  let t = 0;
+  let seq = 0;
+  const timers = new Map();
+  return {
+    now: () => t,
+    setTimeout: (fn, ms) => {
+      seq += 1;
+      timers.set(seq, { at: t + ms, fn });
+      return seq;
+    },
+    clearTimeout: (id) => {
+      timers.delete(id);
+    },
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        const [due] = [...timers.entries()].filter(([, x]) => x.at <= end).sort((a, b) => a[1].at - b[1].at);
+        if (!due) break;
+        timers.delete(due[0]);
+        t = due[1].at;
+        due[1].fn();
+      }
+      t = end;
+    },
+  };
+}
 
 /**
  * The service side, as much as these tests need. `auto`: each machine leg gets a challenge, its auth is checked
  * against the registered key, and it gets a welcome; without it a test drives `legs` itself. `refuse(n)`: an HTTP
- * refusal { status, body, headers } for the n-th machine leg, or undefined to accept it. Data channels are checked
- * against the open's nonce.
+ * refusal { status, body, headers } for the n-th machine leg, { write(req, socket) } to answer it with raw bytes, or
+ * undefined to accept it. Data channels are checked against the open's nonce; `dataAnswer(n, req, socket)` answers
+ * the n-th data channel upgrade itself when it returns true.
  */
-async function startService({ publicKey, auto = true, refuse = () => undefined, dataDelayMs = 0 }) {
+async function startService({ publicKey, auto = true, refuse = () => undefined, dataDelayMs = 0, dataAnswer = () => false }) {
   const s = { heartbeats: [], authTexts: [], legs: [], machine: undefined, channels: new Map(), data: [], refused: [], legCount: 0, dataUpgrades: 0 };
   const server = createServer((_req, res) => { res.writeHead(404); res.end(); });
   const sockets = new Set();
@@ -35,6 +67,10 @@ async function startService({ publicKey, auto = true, refuse = () => undefined, 
     const path = req.url ?? '';
     if (path === CONTROL_PATHS.machine) {
       const refusal = refuse(s.legCount++);
+      if (refusal?.write) {
+        refusal.write(req, socket);
+        return;
+      }
       if (refusal) {
         refuseUpgrade(socket, refusal.status, refusal.body ?? '', refusal.headers ?? {});
         return;
@@ -86,7 +122,7 @@ async function startService({ publicKey, auto = true, refuse = () => undefined, 
       });
       return;
     }
-    s.dataUpgrades++;
+    if (dataAnswer(s.dataUpgrades++, req, socket)) return;
     if (dataDelayMs) await sleep(dataDelayMs);
     let request;
     try {
@@ -152,8 +188,9 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
+/** A machine (its first attempt not delayed unless a test says so) and a stand-in service. */
 async function setup(opts = {}, serviceOpts = {}) {
-  const machine = new FakeMachine({ machineId: MACHINE_ID, policyHash: POLICY_HASH, minHeartbeatGapMs: 0, ...opts });
+  const machine = new FakeMachine({ machineId: MACHINE_ID, policyHash: POLICY_HASH, minHeartbeatGapMs: 0, maxStartDelayMs: 0, ...opts });
   const service = await startService({ publicKey: opts.registeredKey ?? machine.publicKey, ...serviceOpts });
   cleanup.push(() => service.close(), () => machine.close());
   return { machine, service };
@@ -335,7 +372,7 @@ test('a challenge after the welcome closes the leg', async () => {
   assert.ok(await until(() => machine.connected));
   const closed = once(machine, 'close');
   leg.sendText(message.challenge(newNonce()));
-  assert.deepEqual((await closed)[0], { code: 4400, reason: 'invalid_message', authSent: true, stableFor: (await closed)[0].stableFor });
+  assert.deepEqual((await closed)[0], { code: 4400, reason: 'invalid_message', authSent: true, stableFor: (await closed)[0].stableFor, sentByMachine: true, revoked: false });
 });
 
 test('a welcome for another machine id closes the leg; a second welcome is ignored', async () => {
@@ -394,24 +431,38 @@ test('a machine that hears nothing for the silence timeout closes the leg; pings
   clearInterval(timer);
   const [info] = await once(machine, 'close');
   assert.equal(info.code, 1001);
+  assert.equal(info.sentByMachine, true);
 });
 
 // ---- reconnecting
 
-test('revoked: the machine closes the leg and stops connecting', async () => {
+test('revoked after the auth: the machine closes the leg with 1000 and is parked, then back to normal on a welcome', async () => {
   const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10 });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push(r.action));
   machine.start(service.url);
   await once(machine, 'welcome');
-  const stopped = once(machine, 'stopped');
-  service.machine.sendText(message.revoked());
-  assert.deepEqual((await stopped)[0], { reason: 'machine_revoked' });
-  await sleep(100);
-  assert.equal(service.legCount, 1, 'no new leg');
-  assert.equal(machine.connected, false);
+  const parked = once(machine, 'parked');
+  const unparked = once(machine, 'unparked');
+  const leg = service.machine;
+  leg.sendText(message.revoked());
+  const [state] = await parked;
+  assert.equal(state.code, 'machine_revoked');
+  assert.equal(state.nextAt - state.at, 10);
+  assert.ok(await until(() => leg.closes.length === 1));
+  assert.equal(leg.closes[0].code, 1000, 'the machine closes with 1000 after revoked');
+  await unparked;
+  assert.equal(service.legCount, 2, 'it asks again');
+  assert.deepEqual(seen, ['parked']);
+  assert.equal(machine.parked, undefined);
+  assert.equal(machine.stopped, undefined);
+  assert.equal(machine.connected, true);
 });
 
-test('a close with 1012 or machine_duplicate is retried; machine_revoked and machine_released stop', async () => {
+test('a close with 1012 or machine_duplicate is retried; machine_released after the auth parks the machine', async () => {
   const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10 });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push(r.action));
   machine.start(service.url);
   await once(machine, 'welcome');
   service.machine.close(1012, 'not_leader');
@@ -419,12 +470,14 @@ test('a close with 1012 or machine_duplicate is retried; machine_revoked and mac
   service.machine.close(4409, 'machine_duplicate');
   await once(machine, 'welcome');
   assert.equal(service.legCount, 3);
-  const stopped = once(machine, 'stopped');
+  const parked = once(machine, 'parked');
   service.machine.close(4404, 'machine_released');
-  assert.deepEqual((await stopped)[0], { reason: 'machine_released' });
+  assert.equal((await parked)[0].code, 'machine_released');
+  assert.deepEqual(seen, ['retry', 'retry', 'parked']);
+  assert.equal(machine.stopped, undefined);
 });
 
-test('pending approval waits the pending time; a 503 with Retry-After retries no sooner; a proxy 404 is pending', async () => {
+test('pending approval waits the pending time; a 503 with Retry-After retries no sooner; an HTTP refusal never stops the machine', async () => {
   const waits = [];
   const refusals = [
     { status: 503, body: { error: 'not_leader', message: '' }, headers: { 'Retry-After': '1' } },
@@ -440,7 +493,7 @@ test('pending approval waits the pending time; a 503 with Retry-After retries no
   assert.deepEqual(waits.at(-1), { action: 'pending', attempt: 1, retryAfter: undefined });
   machine.close();
 
-  // A proxy's page is not RPA Control saying stop: try again every pendingRetryMs, however often it comes back.
+  // A proxy's page is not RPA Control speaking: wait the pending time again, however often it comes back.
   for (const status of [401, 403, 404, 410]) {
     const proxied = await setup({ reconnectDelay: () => 10 }, { refuse: () => ({ status, body: '<html>no</html>' }) });
     const seen = [];
@@ -451,26 +504,43 @@ test('pending approval waits the pending time; a 503 with Retry-After retries no
     assert.equal(proxied.machine.stopped, undefined);
     proxied.machine.close();
   }
-  // RPA Control's own JSON body for a revoked machine stops it.
-  const revoked = await setup({ reconnectDelay: () => 10 }, { refuse: () => ({ status: 410, body: { error: 'machine_revoked', message: '' } }) });
-  revoked.machine.start(revoked.service.url);
-  assert.deepEqual((await once(revoked.machine, 'stopped'))[0], { reason: 'machine_revoked' });
+  // The upgrade carries no credential, so a body saying revoked or released can come from anything on the path: an HTTP
+  // refusal is at most pending, whatever it says.
+  for (const [status, error] of [[410, 'machine_revoked'], [404, 'machine_released'], [200, 'machine_revoked']]) {
+    const said = await setup({ reconnectDelay: () => 10 }, { refuse: () => ({ status, body: { error, message: '' } }) });
+    const seen = [];
+    said.machine.on('reconnecting', (r) => seen.push(r.action));
+    said.machine.start(said.service.url);
+    assert.ok(await until(() => seen.length >= 3), `${status} ${error}: three attempts`);
+    assert.deepEqual(seen.slice(0, 3), ['pending', 'pending', 'pending']);
+    assert.equal(said.machine.stopped, undefined);
+    said.machine.close();
+  }
 });
 
-test('a Retry-After larger than the ceiling is read as maxRetryAfterSeconds; one that is not whole seconds is ignored', async () => {
-  for (const [header, expected] of [['99999999999', 99999999999], ['1.5', undefined], ['Wed, 21 Oct 2026 07:28:00 GMT', undefined]]) {
+test('a Retry-After larger than the ceiling is read as maxRetryAfterSeconds; one that is not whole seconds, or given twice, is ignored', async () => {
+  const cases = [[{ 'Retry-After': '99999999999' }, 3600], [{ 'Retry-After': '1.5' }, undefined], [{ 'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT' }, undefined],
+    [{ 'Retry-After': '7', 'retry-after': '9' }, undefined], [{ 'Retry-After': '7' }, 7]];
+  for (const [headers, expected] of cases) {
     const waits = [];
     const { machine, service } = await setup({ reconnectDelay: (action, attempt, retryAfter) => { waits.push(retryAfter); return 10; } }, {
-      refuse: (n) => (n === 0 ? { status: 503, body: { error: 'not_leader', message: '' }, headers: { 'Retry-After': header } } : undefined),
+      refuse: (n) => (n === 0 ? { status: 503, body: { error: 'not_leader', message: '' }, headers } : undefined),
     });
     machine.start(service.url);
     await once(machine, 'welcome');
-    assert.deepEqual(waits, [expected], header);
+    assert.deepEqual(waits, [expected], JSON.stringify(headers));
     machine.close();
   }
-  // What the default delay makes of it.
-  const { reconnectDelayMs } = await import('../protocol/messages.mjs');
-  assert.equal(reconnectDelayMs({ action: 'retry', attempt: 0, random: 0.5, retryAfterSeconds: 99999999999 }), 3_600_000);
+});
+
+test('the default waits are the protocol\'s: pending 60 s and parked 60 minutes, each plus a random half of it', () => {
+  const just = 0.9999999999999999;
+  assert.equal(new FakeMachine({ random: () => 0 }).reconnectDelay('pending', 0, undefined), 60_000);
+  assert.equal(new FakeMachine({ random: () => just }).reconnectDelay('pending', 0, undefined), 89_999);
+  assert.equal(new FakeMachine({ random: () => 0 }).reconnectDelay('parked', 0, undefined), 3_600_000);
+  assert.equal(new FakeMachine({ random: () => just }).reconnectDelay('parked', 0, undefined), 5_399_999);
+  assert.equal(new FakeMachine({ random: () => 0 }).reconnectDelay('retry', 0, 3600), 3_600_000);
+  assert.equal(new FakeMachine({ random: () => just }).reconnectDelay('retry', 0, 3600), 5_399_999);
 });
 
 test('revoked, or a close saying revoked or released, before the machine sent its auth is not believed', async () => {
@@ -488,16 +558,17 @@ test('revoked, or a close saying revoked or released, before the machine sent it
   early.service.legs[0].close(4410, 'machine_revoked');
   assert.ok(await until(() => seen.length === 1));
   assert.deepEqual(seen, ['pending']);
-  assert.equal(early.machine.stopped, undefined);
+  assert.equal(early.machine.parked, undefined);
 });
 
-test('a close saying revoked after the auth stops the machine, also without a reason', async () => {
-  const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10 });
+test('a close saying revoked after the auth parks the machine, also without a reason', async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10_000 });
   machine.start(service.url);
   await once(machine, 'welcome');
-  const stopped = once(machine, 'stopped');
+  const parked = once(machine, 'parked');
   service.machine.close(4410, '');
-  assert.deepEqual((await stopped)[0], { reason: 'close 4410' });
+  assert.equal((await parked)[0].code, 'close 4410');
+  assert.equal(machine.stopped, undefined);
 });
 
 test('known close codes without a reason follow their row: 4408, 4409 and 4401 retry, 4503, 4403 and 4423 are pending', async () => {
@@ -605,4 +676,317 @@ test('any message from the service, not only a ping, keeps the leg open', async 
   await sleep(300);
   clearInterval(timer);
   assert.equal(machine.connected, true);
+});
+
+// ---- limits and timing
+
+/** A message of exactly `bytes` bytes: `obj` with a field this version does not know, padded. */
+const padded = (obj, bytes) => {
+  const bare = JSON.stringify({ ...obj, pad: '' });
+  return JSON.stringify({ ...obj, pad: 'x'.repeat(bytes - Buffer.byteLength(bare)) });
+};
+
+test('until its welcome a machine takes messages of at most 4,096 bytes, the challenge and the welcome included; after it, more', async () => {
+  const welcomeOf = { type: 'welcome', machineId: MACHINE_ID, name: 'BOTPC-01', pool: 'finance' };
+  const challengeOf = () => ({ type: 'challenge', protocol: 'rpa-control/1', nonce: newNonce() });
+
+  const bigWelcome = await manual();
+  bigWelcome.leg.sendText(message.challenge(newNonce()));
+  assert.ok(await until(() => bigWelcome.texts.some((t) => t.type === 'auth')));
+  bigWelcome.leg.sendText(padded(welcomeOf, 4097));
+  const e = await bigWelcome.connected;
+  assert.deepEqual([e.code, e.sentByMachine], [1009, true]);
+  assert.equal(bigWelcome.machine.connected, false);
+
+  const bigChallenge = await manual();
+  bigChallenge.leg.sendText(padded(challengeOf(), 4097));
+  assert.equal((await bigChallenge.connected).code, 1009);
+  assert.equal(bigChallenge.texts.length, 0, 'no auth');
+
+  const { machine, leg, texts, connected } = await manual({ heartbeatMs: 60_000 });
+  leg.sendText(padded(challengeOf(), 4096));
+  assert.ok(await until(() => texts.some((t) => t.type === 'auth')));
+  leg.sendText(padded(welcomeOf, 4096));
+  assert.deepEqual(await connected, welcomeOf);
+  leg.sendText(padded({ type: 'drain' }, 6097));
+  await sleep(50);
+  assert.equal(machine.connected, true);
+  assert.deepEqual(leg.closes, []);
+});
+
+test('a leg with no welcome within the welcome timeout is closed by the machine, pings or not, and retried with the backoff', async () => {
+  const { machine, leg, texts, connected } = await manual({ welcomeTimeoutMs: 200 });
+  leg.sendText(message.challenge(newNonce()));
+  assert.ok(await until(() => texts.some((t) => t.type === 'auth')));
+  const started = Date.now();
+  const pings = setInterval(() => leg.ping(), 30);
+  const closed = await until(() => leg.closes.length === 1, 2000);
+  clearInterval(pings);
+  assert.ok(closed, 'the machine closed the leg');
+  assert.ok(Date.now() - started >= 100, 'not before the timeout');
+  assert.equal(leg.closes[0].code, 1001);
+  const e = await connected;
+  assert.deepEqual([e.code, e.authSent, e.sentByMachine], [1001, true, true]);
+  assert.equal(machine.connected, false);
+
+  const again = await setup({ welcomeTimeoutMs: 100, reconnectDelay: () => 10 }, { auto: false });
+  const seen = [];
+  again.machine.on('reconnecting', (r) => seen.push(r.action));
+  again.machine.start(again.service.url);
+  assert.ok(await until(() => seen.length >= 2), 'two attempts');
+  assert.deepEqual(seen.slice(0, 2), ['retry', 'retry']);
+});
+
+test('a binary message on the machine leg closes it with invalid_message, before and after the welcome', async () => {
+  const before = await manual();
+  before.leg.sendBinary(Buffer.from(message.challenge(newNonce())));
+  assert.ok(await until(() => before.leg.closes.length === 1));
+  assert.deepEqual([before.leg.closes[0].code, before.leg.closes[0].reason], [4400, 'invalid_message']);
+  assert.equal(before.texts.length, 0, 'no auth');
+
+  const after = await manual({ heartbeatMs: 60_000 });
+  await welcome(after.leg, after.texts);
+  assert.ok(await until(() => after.machine.connected));
+  after.leg.sendBinary(Buffer.from([1, 2, 3]));
+  assert.ok(await until(() => after.leg.closes.length === 1));
+  assert.deepEqual([after.leg.closes[0].code, after.leg.closes[0].reason], [4400, 'invalid_message']);
+});
+
+test('a machine whose key cannot sign closes the leg with 1011 and retries', async () => {
+  const { privateKey } = generateKeyPairSync('ed25519');
+  const { leg, connected } = await manual({ privateKey, registeredKey: new FakeMachine().publicKey });
+  leg.sendText(message.challenge(newNonce()));
+  const e = await connected;
+  assert.deepEqual([e.code, e.sentByMachine, e.authSent], [1011, true, false]);
+  assert.ok(await until(() => leg.closes.length === 1));
+  assert.equal(leg.closes[0].code, 1011);
+});
+
+test('a machine that shuts down closes its leg with 1001', async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000 });
+  await machine.connect(service.url);
+  const leg = service.machine;
+  machine.close();
+  assert.ok(await until(() => leg.closes.length === 1));
+  assert.equal(leg.closes[0].code, 1001);
+});
+
+test('the first attempt after start waits random times maxStartDelayMs: at once at random 0, 4,999 ms just under 1', async () => {
+  assert.equal(new FakeMachine().maxStartDelayMs, CONTROL_LIMITS.maxStartDelayMs);
+  const now = await setup({ maxStartDelayMs: undefined, random: () => 0, heartbeatMs: 60_000, clock: fakeClock() });
+  assert.equal(now.machine.maxStartDelayMs, 5000);
+  now.machine.start(now.service.url);
+  await once(now.machine, 'welcome');
+
+  const clock = fakeClock();
+  const late = await setup({ maxStartDelayMs: undefined, random: () => JUST_UNDER_1, heartbeatMs: 60_000, clock });
+  late.machine.start(late.service.url);
+  clock.advance(4998);
+  await sleep(50);
+  assert.equal(late.service.legCount, 0, 'no attempt before 4,999 ms');
+  const welcomed = once(late.machine, 'welcome');
+  clock.advance(1);
+  await welcomed;
+  assert.equal(late.service.legCount, 1);
+});
+
+test('the pending wait as the machine waits it: at random 0.5 no dial at 74,999 ms, a dial at 75,000 ms', { timeout: 10_000 }, async () => {
+  const clock = fakeClock();
+  const { machine, service } = await setup({ heartbeatMs: 60_000, random: () => 0.5, clock }, {
+    refuse: (n) => (n === 0 ? { status: 403, body: '<html>no</html>' } : undefined),
+  });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push(r));
+  machine.start(service.url);
+  assert.ok(await until(() => seen.length === 1));
+  assert.deepEqual(seen, [{ action: 'pending', delayMs: 75_000, attempt: 0 }]);
+  clock.advance(74_999);
+  await sleep(50);
+  assert.equal(service.legCount, 1, 'no dial before the wait is over');
+  const welcomed = once(machine, 'welcome');
+  clock.advance(1);
+  await welcomed;
+  assert.equal(service.legCount, 2);
+});
+
+test('a parked machine asks again after 60 minutes plus a random part, as long as the answer repeats, and recovers on a welcome', { timeout: 10_000 }, async () => {
+  const clock = fakeClock();
+  const { machine, service } = await setup({ heartbeatMs: 60_000, random: () => 0.5, clock });
+  const seen = [];
+  const parked = [];
+  machine.on('reconnecting', (r) => seen.push(r));
+  machine.on('parked', (p) => parked.push(p));
+  machine.start(service.url);
+  await once(machine, 'welcome');
+  clock.advance(1000);
+  service.machine.close(4410, 'machine_revoked');
+  assert.ok(await until(() => seen.length === 1));
+  assert.deepEqual(seen[0], { action: 'parked', delayMs: 4_500_000, attempt: 0 });
+  assert.deepEqual(parked, [{ code: 'machine_revoked', at: 1000, nextAt: 4_501_000 }]);
+  assert.deepEqual(machine.parked, parked[0]);
+  clock.advance(4_499_999);
+  await sleep(50);
+  assert.equal(service.legCount, 1, 'no dial before the parked wait is over');
+  const unparked = once(machine, 'unparked');
+  clock.advance(1);
+  await unparked;
+  assert.equal(service.legCount, 2);
+  assert.equal(machine.parked, undefined);
+  assert.equal(machine.connected, true);
+  // The same answer again parks it again; nothing stops it.
+  service.machine.close(4404, 'machine_released');
+  assert.ok(await until(() => seen.length === 2));
+  assert.equal(seen[1].action, 'parked');
+  assert.equal(machine.parked.code, 'machine_released');
+  assert.equal(machine.stopped, undefined);
+});
+
+test('a refusal that breaks off before its body ends is no answer: the machine backs off and dials again', { timeout: 10_000 }, async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10 }, {
+    refuse: (n) => (n === 0 ? {
+      write: (_req, socket) => {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\n0123456789');
+        setTimeout(() => socket.destroy(), 20);
+      },
+    } : undefined),
+  });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push(r.action));
+  machine.start(service.url);
+  await once(machine, 'welcome');
+  assert.deepEqual(seen, ['retry']);
+  assert.equal(service.legCount, 2);
+});
+
+test('a data channel refusal that trickles in ends at the connect timeout, and the next open is acted on', { timeout: 10_000 }, async () => {
+  const drips = [];
+  const { machine, service } = await setup({ heartbeatMs: 60_000, connectTimeoutMs: 200 }, {
+    dataAnswer: (n, _req, socket) => {
+      if (n !== 0) return false;
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 1000\r\n\r\n');
+      const drip = setInterval(() => (socket.destroyed ? clearInterval(drip) : socket.write('x')), 20);
+      drips.push(drip);
+      socket.on('close', () => clearInterval(drip));
+      return true;
+    },
+  });
+  cleanup.push(() => drips.forEach(clearInterval));
+  await machine.connect(service.url);
+  const failed = once(machine, 'channelError');
+  service.machine.sendText(message.open(newChannelId(), newNonce()));
+  const [e] = await failed;
+  assert.match(e.message, /no answer to the WebSocket handshake within 200 ms/);
+  const { channel } = await service.open();
+  assert.ok(await until(() => machine.channel === channel), 'the next open is acted on');
+});
+
+test('a service that sends a close frame and holds the connection is cut off, and the machine dials again', { timeout: 10_000 }, async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: () => 10 }, {
+    refuse: (n) => (n === 0 ? {
+      write: (req, socket) => {
+        socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`);
+        const payload = Buffer.alloc(2);
+        payload.writeUInt16BE(1012, 0);
+        socket.write(encodeFrame(OPCODE.close, payload, false));
+        socket.pause();
+      },
+    } : undefined),
+  });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push(r.action));
+  machine.start(service.url);
+  await once(machine, 'welcome');
+  assert.deepEqual(seen, ['retry']);
+  assert.equal(service.legCount, 2);
+});
+
+test('a machine acts on at most 10 opens a minute and remembers the last 1,024 channel ids, on a monotonic clock', () => {
+  assert.ok(Math.abs(SYSTEM_CLOCK.now() - performance.now()) < 1000, 'the default clock is monotonic, not the wall clock');
+  assert.equal(new FakeMachine().clock.now, SYSTEM_CLOCK.now);
+  let t = 0;
+  const rate = new ChannelGate({ now: () => t });
+  assert.deepEqual([rate.remembered, rate.perMinute], [CONTROL_LIMITS.rememberedChannelIds, CONTROL_LIMITS.maxChannelAttemptsPerMinute]);
+  assert.deepEqual([rate.remembered, rate.perMinute], [1024, 10]);
+  for (let i = 0; i < 10; i++) assert.equal(rate.mayAttempt(`r${i}`), true, `open ${i + 1} of the minute`);
+  assert.equal(rate.mayAttempt('r10'), false, 'the eleventh in the minute');
+  t = 59_999;
+  assert.equal(rate.mayAttempt('r10'), false, 'still within the minute');
+  t = 60_000;
+  assert.equal(rate.mayAttempt('r10'), true, 'the first after the window');
+
+  // One open every 6 s stays under the rate, so only the memory decides.
+  let u = 0;
+  const memory = new ChannelGate({ now: () => u });
+  const act = (channel) => {
+    u += 6000;
+    return memory.mayAttempt(channel);
+  };
+  for (let i = 0; i < 1024; i++) assert.equal(act(`c${i}`), true);
+  assert.equal(act('c0'), false, 'the oldest of 1,024 is remembered');
+  assert.equal(act('c1023'), false, 'the newest is remembered');
+  assert.equal(act('c1024'), true, 'the 1,025th id is acted on...');
+  assert.equal(act('c0'), true, '...and the oldest is forgotten');
+  assert.equal(act('c2'), false, 'the others are still remembered');
+});
+
+test('a path in the service URL is replaced by /v1: RPA Control is served at the root of its host', async () => {
+  const { machine, service } = await setup({ heartbeatMs: 60_000 });
+  await machine.connect(`${service.url}/rpa/control/`);
+  const { channel } = await service.open();
+  assert.ok(await until(() => machine.channel === channel));
+  assert.deepEqual(service.refused, []);
+});
+
+test('each heartbeat is timed from the last one sent, so none comes within the least gap', async () => {
+  const { machine, service } = await setup({ heartbeatMs: 400, minHeartbeatGapMs: 300 });
+  const sent = [];
+  machine.on('heartbeat', () => sent.push(Date.now()));
+  await machine.connect(service.url);
+  await sleep(350);
+  // A change: a heartbeat at once, 350 ms after the last; the next one is due 400 ms after it, not at 400 ms.
+  machine.runner.holdRun('r1');
+  await sleep(900);
+  assert.ok(sent.length >= 3, `${sent.length} heartbeats`);
+  const gaps = sent.slice(1).map((t, i) => t - sent[i]);
+  for (const gap of gaps) assert.ok(gap >= 299, `a gap of ${gap} ms`);
+});
+
+test('the data channel cap, the connect timeout and the welcome timeout are the protocol\'s', async () => {
+  const m = new FakeMachine();
+  assert.equal(m.maxChannelAttempts, CONTROL_LIMITS.maxChannelAttemptsPerMinute);
+  assert.equal(m.connectTimeoutMs, CONTROL_LIMITS.connectTimeoutMs);
+  assert.equal(m.welcomeTimeoutMs, CONTROL_LIMITS.welcomeTimeoutMs);
+  // An upgrade that gets no answer is given up after the connect timeout.
+  const server = createServer();
+  const sockets = new Set();
+  server.on('upgrade', (_req, socket) => sockets.add(socket));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  cleanup.push(() => new Promise((resolve) => {
+    for (const s of sockets) s.destroy();
+    server.close(() => resolve());
+  }));
+  const machine = new FakeMachine({ machineId: MACHINE_ID, connectTimeoutMs: 100 });
+  const started = Date.now();
+  await assert.rejects(machine.connect(`http://127.0.0.1:${server.address().port}`), /no answer to the WebSocket handshake within 100 ms/);
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('an open for a channel id tried before is ignored, also more than a minute later', async () => {
+  let offset = 0;
+  const { machine, service } = await setup({ heartbeatMs: 60_000, clock: { now: () => performance.now() + offset } });
+  await machine.connect(service.url);
+  const channel = newChannelId();
+  const nonce = newNonce();
+  const opened = new Promise((resolve) => service.channels.set(channel, { nonce, resolve }));
+  service.machine.sendText(message.open(channel, nonce));
+  const conn = await opened;
+  conn.close(1000, '');
+  assert.ok(await until(() => machine.channel === undefined));
+  offset = 61_000;
+  service.machine.sendText(message.open(channel, nonce));
+  await sleep(50);
+  assert.equal(service.dataUpgrades, 1, 'the id tried a minute ago is still ignored');
+  const next = await service.open();
+  assert.ok(await until(() => machine.channel === next.channel), 'a new id is taken');
 });
