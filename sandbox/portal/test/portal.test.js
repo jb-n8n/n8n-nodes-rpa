@@ -184,11 +184,14 @@ test('refuseReusedCode: a code signs in once, then it and older codes are refuse
   assert.match(await (await fetch(`${portal.url}${again.location}`, { headers: { cookie: again.cookie } })).text(), /That code was already used/);
   assert.equal((await codeSignIn(totp(SANDBOX.totpSecret, now - 30_000))).location, '/acme/mfa?error=used');
   assert.equal((await codeSignIn(totp(SANDBOX.totpSecret, now + 30_000))).location, '/acme/home');
-  assert.deepEqual([portal.state().totpAccepts, portal.state().reusedCodeRefusals], [2, 2]);
+  const step = Math.floor(now / 30_000);
+  assert.deepEqual(portal.state().acceptedCodeSteps, { [SANDBOX.username]: [step, step + 1] });
+  assert.equal(portal.state().reusedCodeRefusals, 2);
   // Each account has its own record: lakeside-ops signs in with its own code.
   const { lakeside } = SANDBOX.accounts;
   const res = await post('/acme/login', { username: lakeside.username, password: lakeside.password });
   assert.equal((await post('/acme/mfa', { code: totp(lakeside.totpSecret) }, res.headers.get('set-cookie').split(';')[0])).headers.get('location'), '/acme/home');
+  assert.equal(portal.state().acceptedCodeSteps[lakeside.username].length, 1);
 });
 
 test('a locked account refuses every sign-in with lockout wording', async () => {

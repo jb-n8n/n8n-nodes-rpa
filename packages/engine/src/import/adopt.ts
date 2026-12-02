@@ -5,7 +5,7 @@ import { FILE_WITHHELD, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSE
 import { noWritePolicy } from '../policy/derive.js';
 import { flattenSteps, validateScript } from '../policy/validate.js';
 import { buildProposal, proposalDigest, stepChanges, type Proposal } from '../proposal/proposal.js';
-import { proveScript } from '../prove/prove.js';
+import { proveScript, waitForFreshCode } from '../prove/prove.js';
 import { scriptHash } from '../sign.js';
 import { allowableFound, foundTogether, partlyReplayedProposal } from '../proposal/not-replayed.js';
 import { parseScript } from '../steps/parse.js';
@@ -19,10 +19,20 @@ import { repairPrecondition, type TaskFailure, type TaskInput, type TaskResult }
 export interface AdoptInput extends Omit<TaskInput, 'script' | 'trust' | 'startStatus'> {
   /** The imported step document (ImportResult.drafts[n].script). */
   draft: Script;
+  /**
+   * Epoch ms of the last sign-in code an earlier sign-in on the same Site Login typed (the previous adoption's
+   * `codeTypedAt`): when the steps have a code step, the run first waits for the 30 s window after it, as a proof does.
+   */
+  freshTotpAfter?: number;
 }
+/**
+ * When the adoption, its run or its proof, last typed or may have typed a sign-in code (epoch ms); absent when it typed
+ * none. For the next adoption's `freshTotpAfter` on the same Site Login; never shown to anyone.
+ */
+type CodeTyped = { codeTypedAt?: number };
 export type AdoptResult =
-  | { ok: true; lane: 'script' | 'agent'; proposal: Proposal; digest: string; llmCalls: number; durationMs: number }
-  | (TaskFailure & { adoptable?: false });
+  | ({ ok: true; lane: 'script' | 'agent'; proposal: Proposal; digest: string; llmCalls: number; durationMs: number } & CodeTyped)
+  | (TaskFailure & { adoptable?: false } & CodeTyped);
 
 const ROWS_NEED = 'Rows need an ID Pattern and an extract or table step.';
 /**
@@ -220,6 +230,19 @@ function firstVersion(p: Proposal, input: AdoptInput, mask: (s: string) => strin
 }
 
 /**
+ * A time a run or proof reports for its last code from the TOTP Secret: the time when it is a finite number above 0 and
+ * not in the future, null when it says it typed none, undefined (not known) for anything else.
+ */
+function reportedCodeTime(v: unknown): number | null | undefined {
+  if (v === null) return null;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= Date.now() ? v : undefined;
+}
+
+/** When an adoption last typed, or may have typed, a sign-in code, and whether the One-Time Code Workflow answered in it. */
+interface CodeLog { at?: number; answered: boolean }
+const noteCode = (log: CodeLog, at: number | undefined) => { if (at !== undefined && (log.at === undefined || at > log.at)) log.at = at; };
+
+/**
  * Adopts an imported draft. Without an ID Pattern in `output`, the one the steps state is used (statedIdPattern).
  * In order, and refusing before any browser: writes (IMPORT_REFUSES_WRITES),
  * the adoptable kind (IMPORT_NOT_ADOPTABLE with `adoptable: false`), the policy (validateScript). Then one run in
@@ -229,11 +252,21 @@ function firstVersion(p: Proposal, input: AdoptInput, mask: (s: string) => strin
  * - an agent-lane success returns the repair's proposal rebased as a first version (firstVersion; its own steps
  *   followed the fallback rule in compile and its proof);
  * - anything else is the run's failure without page snapshots (a drift without a model: the step's error, drift_detected).
+ * When the steps have a code step and `freshTotpAfter` is given, the run first waits for the 30 s window after it. The
+ * result's `codeTypedAt` says when the run or the proof last typed (or may have typed) a sign-in code.
  * Every string is masked. Never throws.
  */
 export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
+  const log: CodeLog = { answered: false };
+  const r = await adoptOnce(input, log);
+  // A code from the workflow counts from the end of the adoption: no earlier than its answer, whatever the workflow's clock.
+  if (log.answered) noteCode(log, Date.now());
+  return log.at === undefined ? r : { ...r, codeTypedAt: log.at };
+}
+
+async function adoptOnce(input: AdoptInput, log: CodeLog): Promise<AdoptResult> {
   const t0 = Date.now();
-  const { draft: raw, ...rest } = input;
+  const { draft: raw, freshTotpAfter: earlierCode, ...rest } = input;
   const masker = laneMasker({ secrets: input.secrets, endpoint: input.endpoint });
   const fail = (code: ErrorCode, message: string, extra: Partial<TaskFailure> = {}): TaskFailure => ({
     ...laneFailure(t0, masker, code, shownMessage(message, masker)), lane: 'script', ...extra,
@@ -260,15 +293,30 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   // A file is never delivered without a passing proof; rows from an unproven repair are not delivered either.
   const repair = input.repair && !refusedRepair ? { ...input.repair, deliverUnconfirmed: false } : undefined;
   const { repair: _repair, ...withoutRepair } = rest;
-  // When the One-Time Code Workflow last answered in the run, for the proof's wait below.
-  let codeAnsweredAt: number | undefined;
+  const codeStep = draft.steps.some((s) => 'signIn' in s && s.signIn.totp);
+  const secret = !!input.secrets?.totpSecret;
+  // The run and the proof ask the One-Time Code Workflow through this wrapper: it records that the workflow answered.
   const provider = input.codeProvider;
   const codeProvider: CodeProvider | undefined = provider
-    ? async (req) => { try { return await provider(req); } finally { codeAnsweredAt = Date.now(); } }
+    ? async (req) => { try { return await provider(req); } finally { log.answered = true; noteCode(log, Date.now()); } }
     : undefined;
+  // An earlier sign-in on the same Site Login typed a code: the run never types that window's code again.
+  if (earlierCode !== undefined && codeStep) {
+    const after = reportedCodeTime(earlierCode) ?? Date.now();
+    if ((await waitForFreshCode(after, input.signal ? { signal: input.signal } : {})) === 'cancelled') return fail('incomplete', CANCELLED);
+  }
   const r = await runDraft({
     ...withoutRepair, ...(codeProvider ? { codeProvider } : {}), ...(output ? { output } : {}), ...(repair ? { repair } : {}), script: draft,
   });
+  const answeredInRun = log.answered;
+  // What the run typed from the TOTP Secret: a script-lane success reports it; a run refused before its browser opened
+  // typed none; any other run (a failure, the agent lane) may have typed one just now: the steps' code step, or the
+  // agent's enter_code.
+  const ranScript = r.ok && r.lane === 'script';
+  const runCode = ranScript ? reportedCodeTime((r as { codeTypedAt?: unknown }).codeTypedAt) : !r.ok && r.configError ? null : undefined;
+  const mayHaveTyped = secret && (codeStep || r.lane === 'agent');
+  const fromSecret = runCode === undefined ? (mayHaveTyped ? Date.now() : undefined) : runCode ?? undefined;
+  noteCode(log, fromSecret);
   const llmCalls = (r as { llmCalls?: number }).llmCalls ?? 0;
   if (!r.ok) {
     const failed = withoutPages(r);
@@ -293,19 +341,19 @@ export async function adoptDraft(input: AdoptInput): Promise<AdoptResult> {
   // The draft's own version: 1, or the one the import gave (ImportOptions.version).
   const script: Script = { ...draft, version: draft.version ?? 1 };
   // The proof's full replay never types a code the run typed (a site may refuse a code used twice): when the sign-in has a
-  // code step, it waits for the 30 s window after the run's last code. A code from the TOTP Secret: the run reports when
-  // (codeTypedAt), or null when the site asked for none; a run that does not report it counts as having typed one just
-  // now. A code from the workflow: when the code provider last answered. The proof asks the same code provider as the run.
-  const fromSecret = r.codeTypedAt === undefined ? (input.secrets?.totpSecret ? Date.now() : undefined) : r.codeTypedAt ?? undefined;
-  const typedAt = Math.max(fromSecret ?? -Infinity, codeAnsweredAt ?? -Infinity);
-  const freshTotpAfter = Number.isFinite(typedAt) && script.steps.some((s) => 'signIn' in s && s.signIn.totp) ? typedAt : undefined;
+  // code step, it waits for the 30 s window after the run's last code. From the TOTP Secret: when the run typed it (above).
+  // From the workflow, when it answered in the run: from now, so a workflow whose clock runs ahead never shortens the wait.
+  const freshTotpAfter = !codeStep ? undefined : answeredInRun ? Date.now() : fromSecret;
   const prove = await proveScript({
-    script, policy, secrets: input.secrets, ...codeSettings(input), ...(input.vars ? { vars: input.vars } : {}), output: output ?? {},
+    script, policy, secrets: input.secrets, ...codeSettings({ ...input, ...(codeProvider ? { codeProvider } : {}) }), ...(input.vars ? { vars: input.vars } : {}), output: output ?? {},
     endpoint: input.endpoint, masker, budgetMs: clampBudget(input.budgetMs), agentRows: [],
     ...(input.defaultStepTimeoutMs ? { defaultStepTimeoutMs: input.defaultStepTimeoutMs } : {}),
     ...(input.signal ? { signal: input.signal } : {}), ...(input.viewport ? { viewport: input.viewport } : {}),
     ...(kind === 'file' ? { expectFile: true } : kind === 'files' ? { expectFiles: true } : {}), ...(freshTotpAfter !== undefined ? { freshTotpAfter } : {}), trace: traceOn(input.saveTrace),
   });
+  // What the proof typed from the TOTP Secret, the same way (a proof that does not say counts as just now).
+  const proofCode = reportedCodeTime(prove.codeTypedAt);
+  noteCode(log, proofCode === undefined ? (secret && codeStep ? Date.now() : undefined) : proofCode ?? undefined);
   if (prove.policyViolation) {
     return fail('policy_violation', 'the imported steps attempted a blocked request during the proof', {
       violations: prove.violations ?? [], ...(prove.trace ? { trace: prove.trace } : {}),

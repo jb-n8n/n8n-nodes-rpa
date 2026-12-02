@@ -11,7 +11,7 @@ import { stopTrace } from '../trace/trace.js';
 import { installInterrupts } from '../steps/interrupts.js';
 import { secretFillValues } from '../secrets/secret-fills.js';
 import { screenshotMasks } from '../steps/masks.js';
-import { sleep } from '../steps/poll.js';
+import { lastCodeWindowOf } from '../steps/handlers/auth.js';
 import { hostOf, isLoginPage, shownMessage } from '../steps/urls.js';
 import { CONDITION_NOT_MET, runSteps, type StepContext } from '../steps/run.js';
 import type { BrowserEndpoint, CodeProvider, FoundRequest, OutputSpec, ErrorCode, PortalPolicy, PortalSecrets, Row, Script, StepLogEntry, Violation } from '../types.js';
@@ -20,6 +20,26 @@ import { PROOF_EMPTY_FILE } from '../messages.js';
 import { isEmptyFile } from '../steps/file-check.js';
 
 const TOTP_WINDOW_MS = 30_000;
+
+/**
+ * Never type again a sign-in code typed at `after` (epoch ms): while now is still in that code's 30-second window, wait
+ * for the next window (and 250 ms more). 'no_time' when that wait would reach `deadline` (nothing waited), 'cancelled'
+ * when `signal` aborts before or during the wait (it ends at once). The proof's full replay and adoption's run (after an
+ * earlier sign-in on the same Site Login) both wait here.
+ */
+export async function waitForFreshCode(after: number, opts: { deadline?: number; signal?: AbortSignal } = {}): Promise<'ready' | 'no_time' | 'cancelled'> {
+  const { signal } = opts;
+  if (signal?.aborted) return 'cancelled';
+  if (Math.floor(Date.now() / TOTP_WINDOW_MS) !== Math.floor(after / TOTP_WINDOW_MS)) return 'ready';
+  const wait = msUntilNextWindow(Date.now()) + 250;
+  if (Date.now() + wait >= (opts.deadline ?? Infinity)) return 'no_time';
+  await new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, wait);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+  return signal?.aborted ? 'cancelled' : 'ready';
+}
 
 export interface ProveInput {
   script: Script;
@@ -52,7 +72,7 @@ export interface ProveInput {
   agentRows: Row[];
   /** Steps from this index on were built by the agent: if one of them matches only by a fallback, prove fails. */
   checkFallbacksFrom?: number;
-  /** Epoch ms of the agent's last TOTP code; a full replay waits for the next 30 s window after it. */
+  /** Epoch ms of the last sign-in code typed before this proof; a full replay waits for the next 30 s window after it. */
   freshTotpAfter?: number;
   /** Cancels the proof: the session is closed and the result is ok:false. */
   signal?: AbortSignal;
@@ -101,6 +121,11 @@ export interface ProveResult {
   found?: FoundRequest[];
   /** How many more it blocked beyond those 50. */
   foundMore?: number;
+  /**
+   * When the proof typed a sign-in code made from the TOTP Secret (the start of that code's 30-second window, epoch ms),
+   * or null when it typed none. Absent when it is not known (prove failed unexpectedly).
+   */
+  codeTypedAt?: number | null;
 }
 
 
@@ -126,6 +151,8 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
   let proofSession: Session | undefined;
   let file: FileEvidence | undefined;
   let files: { files: StepFileEvidence[]; screenshots: number[] } | undefined;
+  /** The proof's step context, once its steps run: it records the code the sign-in typed. */
+  let stepCtx: StepContext | undefined;
   const finish = (rows: Row[], total: number | null, screenshot?: Buffer, failureCode?: ErrorCode): ProveResult => {
     const ids = new Set(idsOf(rows));
     // Reasons reach messages (ROWS_WITHHELD): masked, URLs without query string, masked again.
@@ -140,6 +167,7 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       ...(blocked ? { violations: maskViolations(blocked, masker) } : {}),
       ...(file ? { file } : {}),
       ...(files ? files : {}),
+      codeTypedAt: codeTypedAt(stepCtx),
       ...(proofSession && proofSession.found.length
         ? {
           found: proofSession.found.map((f) => ({ step: f.step, method: f.method, host: masker.mask(f.host), path: masker.mask(f.path) })),
@@ -182,12 +210,9 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
   if (!policy.navHosts.includes(hostOf(startUrl))) { reasons.push('the prove start page is not on an allowed host'); return finish([], null); }
   if (steps.length === 0) { reasons.push('there are no steps to prove after the login block'); return finish([], null); }
   if (!skipLogin && input.freshTotpAfter !== undefined && script.steps.some((s) => 'signIn' in s && s.signIn.totp)) {
-    // Never reuse the code the agent just typed: wait for the next TOTP window.
-    if (Math.floor(Date.now() / TOTP_WINDOW_MS) === Math.floor(input.freshTotpAfter / TOTP_WINDOW_MS)) {
-      const wait = msUntilNextWindow(Date.now()) + 250;
-      if (Date.now() + wait >= deadline) { reasons.push('no time left for prove to wait for a fresh sign-in code'); return finish([], null); }
-      await sleep(wait);
-    }
+    // Never reuse the code typed before this proof: wait for the next TOTP window.
+    const fresh = await waitForFreshCode(input.freshTotpAfter, { deadline, ...(input.signal ? { signal: input.signal } : {}) });
+    if (fresh === 'no_time') { reasons.push('no time left for prove to wait for a fresh sign-in code'); return finish([], null); }
   }
   if (input.signal?.aborted) { reasons.push('prove cancelled'); return finish([], null); }
   if (Date.now() >= deadline) { reasons.push('no time left for prove'); return finish([], null); }
@@ -238,7 +263,7 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
       reasons.push(`the prove start page did not load${start.responded ? ` (HTTP ${start.status})` : ''}`);
       return finish([], null);
     }
-    const ctx: StepContext = {
+    const ctx: StepContext = stepCtx = {
       page: session.page, script, policy, secrets: input.secrets, vars: input.vars ?? {}, masker,
       ...(input.codeProvider ? { codeProvider: input.codeProvider } : {}), ...(input.codeTimeoutMs !== undefined ? { codeTimeoutMs: input.codeTimeoutMs } : {}),
       defaultTimeoutMs: input.defaultStepTimeoutMs ?? 8000, violations: session.violations, interrupts, stepHooks: session.stepHooks,
@@ -317,4 +342,10 @@ async function proveInner(input: ProveInput): Promise<ProveResult> {
     input.signal?.removeEventListener('abort', onAbort);
     await session.close();
   }
+}
+
+/** The start of the 30-second window of the last code a step context typed from the TOTP Secret, or null (none, or no steps ran). */
+function codeTypedAt(ctx: StepContext | undefined): number | null {
+  const window = ctx ? lastCodeWindowOf(ctx) : undefined;
+  return window === undefined ? null : window * TOTP_WINDOW_MS;
 }

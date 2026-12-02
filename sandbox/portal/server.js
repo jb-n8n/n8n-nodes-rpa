@@ -94,9 +94,9 @@ export const BASELINE = {
   // asked before), as a mail that arrives late, then this account's own.
   emailDelayMs: 0, emailTwice: false, lateMail: false,
   // Test hook: the authenticator-code page refuses a code already accepted for the account (or an older one), as identity
-  // providers do: a code is good for one sign-in. Off by default, so the same code signs in twice. Counters: codes taken,
-  // codes refused as already used.
-  refuseReusedCode: false, totpAccepts: 0, reusedCodeRefusals: 0,
+  // providers do: a code is good for one sign-in. Off by default, so the same code signs in twice. Records: per account,
+  // the 30-second time step of each code it accepted, in order (the last 20); and how many codes it refused as already used.
+  refuseReusedCode: false, acceptedCodeSteps: {}, reusedCodeRefusals: 0,
 };
 
 let state = loadState();
@@ -157,7 +157,6 @@ export function resetState() {
   resetSapSessions();
   resetIdp();
   lastCodeMail = undefined;
-  acceptedCodeSteps.clear();
   saveState();
   return state;
 }
@@ -231,8 +230,8 @@ function mfaStage(user) {
   return state.mfa === 'totp' ? 'mfa-totp' : state.mfa === 'sms' ? 'mfa-sms' : null;
 }
 const totpSecretOf = (user) => (user === USERNAME ? TOTP_SECRET : ACCOUNTS[user].totpSecret);
-/** Per account, the time step of the last authenticator code it signed in with (for the refuseReusedCode test hook). */
-const acceptedCodeSteps = new Map();
+/** The time step of the last authenticator code this account signed in with (for the refuseReusedCode test hook). */
+const lastAcceptedStep = (user) => Math.max(-Infinity, ...(state.acceptedCodeSteps[user] ?? []));
 
 /** The last code mail sent, for the lateMail test hook: sent again, late, when the next account asks. */
 let lastCodeMail;
@@ -458,13 +457,13 @@ async function portalRoute(req, res, rest, url) {
     if (req.method === 'POST') {
       const f = await readBody(req);
       const step = codeStep(totpSecretOf(s.user), f.code || '');
-      if (step !== null && state.refuseReusedCode && step <= (acceptedCodeSteps.get(s.user) ?? -Infinity)) {
+      if (step !== null && state.refuseReusedCode && step <= lastAcceptedStep(s.user)) {
         state.reusedCodeRefusals++; saveState();
         return redirect(res, `/${BRAND}/mfa?error=used`);
       }
       if (step !== null) {
-        acceptedCodeSteps.set(s.user, Math.max(step, acceptedCodeSteps.get(s.user) ?? -Infinity));
-        state.totpAccepts++; saveState();
+        state.acceptedCodeSteps = { ...state.acceptedCodeSteps, [s.user]: [...(state.acceptedCodeSteps[s.user] ?? []), step].slice(-20) };
+        saveState();
         s.stage = afterSignIn(s.user);
         return redirect(res, s.stage === 'ok' ? landing(s) : `/${BRAND}/${s.stage === 'survey' ? 'survey' : 'change-password'}`);
       }
