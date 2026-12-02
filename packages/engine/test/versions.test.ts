@@ -20,6 +20,8 @@ describe('versions', () => {
     const stage = text('desktop/installer/build/Stage.ps1');
     const packaged = /^\$NodeVersion = '(\d+\.\d+\.\d+)'\r?$/m.exec(stage)?.[1];
     expect(packaged).toMatch(/^\d+\.\d+\.\d+$/);
+    // Equality keeps the installer on the Node the desktop build tests with; the floor stops a downgrade made in both.
+    expect(Number(packaged!.split('.')[0])).toBeGreaterThanOrEqual(22);
     const tested = [...text('.github/workflows/desktop.yml').matchAll(/^\s*node-version:\s*['"]?([^'"\s]+)/gm)].map((m) => m[1]);
     expect(tested.length).toBeGreaterThan(0);
     for (const v of tested) expect(v).toBe(packaged);

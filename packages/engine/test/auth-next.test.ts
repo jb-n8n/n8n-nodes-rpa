@@ -226,8 +226,9 @@ describe('signIn with next', () => {
     try {
       const state = newRunState();
       const renamed: Step = { intent: 'Sign in', signIn: { ...(SIGN_IN as Extract<Step, { signIn: unknown }>).signIn, next: { role: 'button', name: 'Continue' } } };
-      // A missing button fails after the whole wait, so a short one is enough.
-      const r = await runSteps({ ...ctx, defaultTimeoutMs: 1000 }, [renamed], state);
+      // A missing button fails after the whole wait, so a short one is enough (2 s on CI, so a loaded runner still finds
+      // the username field and fails on the button, not before it).
+      const r = await runSteps({ ...ctx, defaultTimeoutMs: bound(1000, 2000) }, [renamed], state);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.failure.message).toMatch(/No element found for Role and Name button "Continue"/);
       expect(state.credentialsSubmitted).toBe(false);

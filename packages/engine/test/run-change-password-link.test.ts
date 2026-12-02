@@ -215,6 +215,14 @@ describe('signIn.changePassword behind a link, then a sign-in again', () => {
     }
   });
 
+  it('on a site that does not ask, the step with via and signInAgain signs in once and changes nothing, though the link is on the page', async () => {
+    // Not expired: the password page still offers the Modify password link, and the step must not follow it.
+    const r = await runScriptLane(input(script()));
+    if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
+    expect(r).not.toHaveProperty('passwordChanged');
+    expect({ password: site.password, changes: site.changes, logins: site.logins }).toEqual({ password: OLD_PW, changes: 0, logins: 1 });
+  });
+
   it('without signInAgain, the step ends on the confirmation page with passwordChanged, as a plain change does', async () => {
     site.expired = true;
     const confirmed: Step = { intent: 'Confirmed', waitFor: { target: { text: 'Your password was changed.' } } };

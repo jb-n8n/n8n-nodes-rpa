@@ -367,7 +367,22 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     expect(leakFree(run, SSO2)).toBeGreaterThan(0);
   };
 
-  it('the UiPath project with a TOTP activity and "Stay signed in?" imports, and heals when the report screen drifted: the repair proves past the prompt, signs as version 1, and the next run needs no model', async () => {
+  it('the UiPath project with a TOTP activity and "Stay signed in?" imports, adopts as version 1 with no model, signs, and a follow-up run delivers', async () => {
+    const draft = importSso2UiPath();
+    const adopted = await adoptDraft({
+      draft, policy: policy(), secrets: SSO2, endpoint: LOCAL, defaultStepTimeoutMs: 5000, vars: SSO2_VARS, saveTrace: 'always',
+      repair: { model: noModel, goal: 'Download the line-item spreadsheet' },
+    });
+    if (!adopted.ok) throw new Error(json(adopted).slice(0, 1500));
+    expect(adopted).toMatchObject({ lane: 'script', llmCalls: 0 });
+    expect(adopted.proposal).toMatchObject({ name: 'sap-sso2-1', baseVersion: null, version: 1 });
+    expect(adopted.proposal.steps).toEqual({ ...draft, version: 1 });
+    expect(adopted.proposal.evidence.file).toMatchObject({ fileName: 'export.XLSX', rows: SANDBOX.erp.rowsInSeptember1000 });
+    expect(leakFree(adopted, SSO2)).toBeGreaterThan(0);
+    await signAndRunWithNoModel(adopted, 1);
+  }, 180_000);
+
+  it('the same UiPath project heals when the report screen drifted: the repair proves past the prompt, signs as version 1, and the next run needs no model', async () => {
     portal.setState({ erp: 'renamed' });
     const typedIn = (field: string, value: string): FakeTurn => (t) => ({ name: 'fill', args: { ref: refByName(t, field), value } });
     const model = fakeModel([

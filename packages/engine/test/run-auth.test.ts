@@ -103,8 +103,9 @@ describe('signIn / detect / interrupts', () => {
   it('a code field still showing when the wait ends is not a refused code: the run goes on and fails as a changed site', async () => {
     portal.setState({ mfa: 'totp' });
     const ctx = await atLogin();
-    // The wait for the code's answer is min(step timeout, 15 s): 2 s here instead of 3 s, and 2 s for the sign-in check.
-    ctx.defaultTimeoutMs = 2000;
+    // The wait for the code's answer is min(step timeout, 15 s): 2 s here (3 s on CI, the rig's default, so a loaded
+    // runner does not fail an earlier step with another message), and the same for the sign-in check.
+    ctx.defaultTimeoutMs = bound(2000, 3000);
     // A verification slower than the wait: the code page stays as it is, with no error, and never moves on. The page
     // marks the code's submit, so the test knows the run typed and submitted the code before its wait ran out.
     await session.page.addInitScript(() => {
