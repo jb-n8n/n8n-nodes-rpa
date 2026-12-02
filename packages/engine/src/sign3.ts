@@ -1,5 +1,6 @@
 import nodeCrypto, { createHash, createPrivateKey, createPublicKey, KeyObject, sign } from 'node:crypto';
 import { FIRST_STEP_GOTO } from './messages.js';
+import { IGNORED_CODE_POINT_RANGES } from './ignored-code-points.js';
 import { canonicalize, documentStart, MAC_DOMAIN, nameAndVersion, scriptHash } from './sign.js';
 
 /**
@@ -735,6 +736,23 @@ function mentionsHost(text: string, hostname: string): boolean {
   return false;
 }
 
+/**
+ * The code points of the fixed table in ignored-code-points.ts (Unicode's default-ignorable code points and those UTS 46
+ * maps to nothing), written out so that what is removed never depends on the runtime's Unicode data.
+ */
+const IGNORED_CODE_POINTS = new RegExp(
+  `[${IGNORED_CODE_POINT_RANGES.map(([a, b]) => (a === b ? `\\u{${a.toString(16)}}` : `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`)).join('')}]`,
+  'gu',
+);
+
+/**
+ * `text` without the code points a host parser may drop (the fixed table). Whether a text names the start host is
+ * decided on this, so the answer is the same on every runtime, whichever code points its own URL parser drops.
+ */
+export function withoutIgnoredCodePoints(text: string): string {
+  return text.replace(IGNORED_CODE_POINTS, '');
+}
+
 /** Percent-decoded: each run of `%XX` as UTF-8, else each ASCII `%XX` alone; a malformed sequence stays as written. */
 function percentDecoded(text: string): string {
   return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
@@ -748,19 +766,24 @@ function percentDecoded(text: string): string {
 
 /**
  * The normalised view of a text: tab, CR and LF removed, percent-decoded, NFKC (full-width letters; U+FF0E becomes `.`
- * and U+FF61 U+3002), and U+3002 as `.`. Not lower-cased: mentionsHost and the URL parser lower-case.
+ * and U+FF61 U+3002), U+3002 as `.`, and the ignored code points removed (withoutIgnoredCodePoints, after decoding and
+ * NFKC, which can produce them). Not lower-cased: mentionsHost and the URL parser lower-case. Exported for the tests.
  */
-function hostView(text: string): string {
-  return percentDecoded(text.replace(/[\t\n\r]/g, ''))
-    .normalize('NFKC')
-    .replace(/\u3002/g, '.');
+export function hostView(text: string): string {
+  return withoutIgnoredCodePoints(
+    percentDecoded(text.replace(/[\t\n\r]/g, ''))
+      .normalize('NFKC')
+      .replace(/\u3002/g, '.'),
+  );
 }
 
 /**
  * Whether a literal (a text left after the start origin is marked) still refers to the start host. A doubt resolves to
  * "refers", which only makes the document bound.
  */
-function refersToHost(text: string, start: StartHost, hostField: boolean): boolean {
+function refersToHost(written: string, start: StartHost, hostField: boolean): boolean {
+  // The ignored code points go first, by the fixed table: the runtime's parser then never decides about them.
+  const text = withoutIgnoredCodePoints(written);
   const view = hostView(text);
   // The host as a word, beside the token rule: it catches what a token keeps attached (`host,` in a sentence, a
   // pattern's `host\.example\.com`, in the view a full-width host or U+3002 stops next to a comma or a malformed
@@ -807,10 +830,12 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  *     (`"https:"`), so steps approved on https do not match the same steps on http. S.host is the hostname with
  *     `:port` when the start URL has a port (`erp.example.com:8443`), and only a `host` field equal to it is `["h"]`.
  *
- * A text t refers to the start host, whose name N is S.hostname with a trailing dot removed, when
+ * A text t refers to the start host, whose name N is S.hostname with a trailing dot removed, when, with the code
+ * points of the fixed table in ignored-code-points.ts (Unicode 18.0.0's default-ignorable code points and those UTS 46
+ * maps to nothing) removed from t first,
  * - t, or its normalised view (t with tab, CR and LF removed, percent-decoded with each run of `%XX` as UTF-8 or else
- *   each ASCII `%XX` alone, NFKC, U+3002 as `.`), names N as a word: case-insensitive, backslashes removed, not
- *   preceded by `[a-z0-9._-]` nor followed by `[a-z0-9_-]`; or
+ *   each ASCII `%XX` alone, NFKC, U+3002 as `.`, the table's code points removed again), names N as a word:
+ *   case-insensitive, backslashes removed, not preceded by `[a-z0-9._-]` nor followed by `[a-z0-9_-]`; or
  * - a token of t (tab, CR and LF removed) or of its view reads as the start host. Tokens are the runs between the
  *   stops: U+0000 to U+0020, U+007F, `/ \ ? # @ < > ^ |`, `" ' \``, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
  *   U+202F, U+205F, U+3000. A token's candidates are the token when it holds no `:`, else each `:`-separated piece and
@@ -826,7 +851,8 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  * inside the host, full-width letters or stops, the Unicode form of an IDN start, a numeric form of an IP start and the
  * host in a sentence all bind: every doubt resolves to bound, and a bound document never matches one on another origin.
  * Moving a document by replacing its start origin, and its `host` fields equal to S.host, keeps its portableHash.
- * Throws for a document with no start of its own (FIRST_STEP_GOTO) or that does not parse.
+ * Throws for a document with no start of its own (FIRST_STEP_GOTO), that does not parse, or whose start URL holds a
+ * code point of the table in its host part (between `scheme:` and the first `/`, `\`, `?` or `#`).
  *
  * A host taken from a variable (`https://{{var.host}}/admin`) is portable by design, since the variable is filled in
  * only at run time: what stops it reaching another host is the goto handler's check against the Site Login's sites
@@ -837,7 +863,21 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  * golden vectors in test/sign3.test.ts pin it.
  */
 export function portableHash(raw: unknown): string {
-  return portableHashWith(raw, documentStart(raw));
+  return portableHashWith(raw, startOf(raw));
+}
+
+/**
+ * documentStart, refusing a start URL whose host part (after `scheme:` and its slashes, up to the first `/`, `\`, `?`
+ * or `#`) holds an ignored code point: whether such a URL parses at all, and to which host, depends on the runtime's
+ * Unicode data, so no runtime signs or verifies it.
+ */
+function startOf(raw: unknown): ReturnType<typeof documentStart> {
+  const start = documentStart(raw);
+  const authority = start.written?.replace(/^[A-Za-z][A-Za-z0-9+.-]*:[/\\]*/, '').split(/[/\\?#]/)[0];
+  if (authority !== undefined && withoutIgnoredCodePoints(authority) !== authority) {
+    throw new Error('Its start URL holds an invisible character (such as a soft hyphen or a zero-width space): remove it.');
+  }
+  return start;
 }
 
 /** A step document's name, version, hash, portableHash and bound start, parsing it once. Throws StatementError. */
@@ -846,7 +886,7 @@ function documentFacts(raw: unknown): Pick<StepsStatement, 'name' | 'version' | 
   if (!nv) throw new StatementError('document');
   let start: ReturnType<typeof documentStart>;
   try {
-    start = documentStart(raw);
+    start = startOf(raw);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new StatementError('document', message === FIRST_STEP_GOTO ? FIRST_STEP_GOTO : `${STATEMENT_SENTENCES.document} ${message}`);

@@ -41,11 +41,11 @@ export const desktopBinding = (exe: string): string => `desktop app ${exe}`;
 
 /**
  * The start a step document binds, defined once for every signature scheme: a desktop step set's desktopBinding, or a
- * browser document's start URL (its own startUrl, else its absolute first goto) with `bound` its host. Throws the
- * parse error, `Error(FIRST_STEP_GOTO)` for a browser document with no start of its own, or a TypeError for a start
- * URL that does not parse.
+ * browser document's start URL (its own startUrl, else its absolute first goto) as written (`written`) and parsed
+ * (`url`), with `bound` its host. Throws the parse error, `Error(FIRST_STEP_GOTO)` for a browser document with no start
+ * of its own, or a TypeError for a start URL that does not parse.
  */
-export function documentStart(raw: unknown): { bound: string; url?: URL } {
+export function documentStart(raw: unknown): { bound: string; url?: URL; written?: string } {
   if (isDesktopDocument(raw)) return { bound: desktopBinding(parseDesktopScript(raw).app.exe) };
   let startUrl: string;
   try {
@@ -55,7 +55,7 @@ export function documentStart(raw: unknown): { bound: string; url?: URL } {
     throw err;
   }
   const url = new URL(startUrl);
-  return { bound: url.host, url };
+  return { bound: url.host, url, written: startUrl };
 }
 
 /**
