@@ -33,6 +33,7 @@ import pg from 'pg';
 import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
+import { adminRoutes, NO_MACHINES } from './admin.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
@@ -153,7 +154,8 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
  *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number, remainingMs?: number, closePool?: boolean }} options
  *   closeTimeoutMs: how long close() waits for each onClose function; remainingMs: how long it then waits for the
- *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own)
+ *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own);
+ *   machines: the registry of connected machines the admin API asks ({ dropMachine(id), listMachines() })
  */
 export function createControl({
   config,
@@ -165,6 +167,7 @@ export function createControl({
   closeTimeoutMs = STOP_LIMITS.closeStepMs,
   remainingMs = STOP_LIMITS.remainingMs,
   closePool = false,
+  machines = NO_MACHINES,
 }) {
   const proxies = proxyList(config.trustedProxies);
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections });
@@ -178,6 +181,7 @@ export function createControl({
   service.route('POST', '/v1/enroll', enrollRoute({ pool, config, log }));
   admin.route('GET', '/healthz', healthRoute(health));
   admin.route('GET', '/metrics', metricsRoute(metrics));
+  adminRoutes(admin, { pool, config, log, machines });
 
   const closers = [];
   const servers = { service: service.server, admin: admin.server };

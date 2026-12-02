@@ -1,0 +1,280 @@
+// The admin API, on the admin listener only (http.mjs keeps /v1/admin off the service listener):
+//   GET  /v1/admin/tokens                          the enrollment tokens that can still enroll (never a token or hash)
+//   POST /v1/admin/tokens                          { pool, uses?, hours? } -> 201, the token shown this once
+//   DELETE /v1/admin/tokens/<id>                   ends a token at once
+//   GET  /v1/admin/machines                        every machine row, with its connection as the registry reports it
+//   POST /v1/admin/machines/<name>/approve         pending -> active
+//   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
+//   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
+//   GET  /v1/admin/client-keys                     the client keys (never a key or hash)
+//   POST /v1/admin/client-keys                     { name, pools, queues, expiresAt? } -> 201, the key shown this once
+//   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues; { name } makes one
+//
+// Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
+// RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
+// constant time, and every use is an audit event key.use, written before the action runs. Without a valid key every
+// admin route answers 401 before it reads anything else of the request.
+//
+// Revoke and release mark the row (and, for revoke, list the key in revoked_keys) and commit first; then they ask the
+// machine registry to drop the machine's connection. They promise nothing about the machine's own state: nothing RPA
+// Control sends stops a machine for good, and the next connection of a revoked or released machine is refused.
+//
+// A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
+// first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
+import { matchesFormat, nameKey, secretHash } from '../protocol/messages.mjs';
+import { machineIdOf, readBody, utf8 } from './enroll.mjs';
+import { recordEvent } from './events.mjs';
+import { foldName, foldSql } from './names.mjs';
+import { issueSecret, isSecret, sameHash } from './secrets.mjs';
+import { createToken, listTokens, revokeToken, TokenRequestError } from './tokens.mjs';
+
+/** The largest admin request body. */
+export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
+/** Pools and queues a client key may name at most, each. */
+export const MAX_KEY_SCOPE = 64;
+
+export const ADMIN_MESSAGES = Object.freeze({
+  unauthorized: 'The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless RPA Control is configured with one, and it expires.',
+  not_found: 'There is no such item.',
+  invalid_state: 'The machine is not in a state this action applies to.',
+  name_taken: 'A queue of this name exists.',
+  too_large: 'The request body is larger than the admin API accepts.',
+});
+
+const ACTIONS = Object.freeze({
+  approve: { from: (s) => s === 'pending', to: 'active', drop: false },
+  release: { from: (s) => s !== 'released', to: 'released', drop: true },
+  revoke: { from: (s) => s !== 'revoked', to: 'revoked', drop: true },
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
+
+/** A request whose body or path is wrong: 400 invalid_message naming the field. */
+class BadRequest extends Error {
+  constructor(field, message) {
+    super(message);
+    this.field = field;
+  }
+}
+
+/** The request's JSON object body, or throws BadRequest; undefined when it is over the limit. */
+async function jsonBody(req) {
+  const bytes = await readBody(req, MAX_ADMIN_BODY_BYTES);
+  if (bytes === undefined) return undefined;
+  const text = utf8(bytes);
+  let value;
+  try {
+    value = text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new BadRequest('$', 'The body must be a JSON object.');
+  return value;
+}
+
+/** A list of names (pools or queues): each in the name format, none twice without regard to ASCII case. */
+function names(body, field) {
+  const v = body[field] ?? [];
+  if (!Array.isArray(v) || v.length > MAX_KEY_SCOPE || !v.every((n) => matchesFormat('name', n))) {
+    throw new BadRequest(field, `${field} must be a list of at most ${MAX_KEY_SCOPE} names (1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit).`);
+  }
+  if (new Set(v.map(nameKey)).size !== v.length) throw new BadRequest(field, `${field} names one name twice.`);
+  return v;
+}
+
+/** Runs fn(client) in a transaction; a result with `error` rolls back. */
+async function inTransaction(pool, fn) {
+  const client = await pool.connect();
+  let broken = false;
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query(result?.error ? 'ROLLBACK' : 'COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {
+      broken = true;
+    });
+    throw err;
+  } finally {
+    client.release(broken ? true : undefined);
+  }
+}
+
+/** The one Authorization header of a request (undefined when there is none or more than one). */
+function authorization(req) {
+  let value;
+  let count = 0;
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i].toLowerCase() === 'authorization') {
+      count++;
+      value = req.rawHeaders[i + 1];
+    }
+  }
+  return count === 1 ? value : undefined;
+}
+
+/**
+ * Registers the admin API on the admin listener.
+ * @param {{ route: Function }} admin the admin listener (http.mjs)
+ * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hash: string, expiresAt: string } },
+ *   log: { warn: Function, info: Function }, machines: { dropMachine(id: string): unknown, listMachines(): unknown },
+ *   now?: () => number }} options machines: the registry of connected machines (ids in their wire form)
+ */
+export function adminRoutes(admin, { pool, config, log, machines, now = Date.now }) {
+  const keyConfig = config.adminKey;
+
+  function authorized(req) {
+    if (keyConfig === undefined) return false;
+    const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
+    if (!m || !isSecret('adminKey', m[1])) return false;
+    if (!sameHash(secretHash(m[1]), keyConfig.hash)) return false;
+    return now() < Date.parse(keyConfig.expiresAt);
+  }
+
+  /**
+   * The route behind the admin key: 401 first; then a key.use event naming the action (a string, or a function of the
+   * path); then the handler, its errors as answers.
+   */
+  const guarded = (action, handler) => async (req, res, ctx) => {
+    if (!authorized(req)) return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
+    await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action });
+    try {
+      return await handler(req, res, ctx);
+    } catch (err) {
+      if (err instanceof BadRequest || err instanceof TokenRequestError) {
+        return ctx.error(400, 'invalid_message', err.message);
+      }
+      throw err;
+    }
+  };
+  const withBody = (handler) => async (req, res, ctx) => {
+    const body = await jsonBody(req);
+    if (body === undefined) return ctx.error(413, 'too_large', ADMIN_MESSAGES.too_large);
+    return handler(body, ctx);
+  };
+
+  // ---- tokens
+  admin.route('GET', '/v1/admin/tokens', guarded('tokens.list', async (req, res, ctx) => ctx.json(200, { tokens: await listTokens(pool) })));
+  admin.route(
+    'POST',
+    '/v1/admin/tokens',
+    guarded('tokens.create', withBody(async (body, ctx) => {
+      const made = await createToken(pool, { pool: body.pool, uses: body.uses, hours: body.hours, createdBy: 'admin-key' });
+      log.info('enrollment token made', { tokenId: made.id, pool: made.pool, uses: made.uses });
+      return ctx.json(201, { ...made, token: made.token });
+    })),
+  );
+  admin.route('DELETE', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
+    const id = ctx.path.slice('/v1/admin/tokens/'.length);
+    if (!UUID.test(id) || !(await revokeToken(pool, id))) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    return ctx.json(200, { id, revoked: true });
+  }));
+
+  // ---- machines
+  admin.route('GET', '/v1/admin/machines', guarded('machines.list', async (req, res, ctx) => {
+    const { rows } = await pool.query(`SELECT id, name, pool, status, version, enrolled_at, last_seen FROM machines ORDER BY ${foldSql('name')}, id`);
+    const live = new Map();
+    for (const m of (await machines.listMachines()) ?? []) if (m && typeof m.machineId === 'string') live.set(m.machineId, m);
+    return ctx.json(200, {
+      machines: rows.map((r) => {
+        const machineId = machineIdOf(r.id);
+        return {
+          machineId, name: r.name, pool: r.pool, status: r.status, version: r.version,
+          enrolledAt: iso(r.enrolled_at), lastSeen: iso(r.last_seen), connection: live.get(machineId) ?? null,
+        };
+      }),
+    });
+  }));
+  const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
+  const machineAction = (ctx) => MACHINE_ACTION.exec(ctx.path.slice('/v1/admin/machines/'.length));
+  admin.route('POST', { prefix: '/v1/admin/machines/' }, guarded((ctx) => `machines.${machineAction(ctx)?.[2] ?? 'unknown'}`, async (req, res, ctx) => {
+    const m = machineAction(ctx);
+    if (!m || !matchesFormat('name', m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    const [, name, action] = m;
+    const rule = ACTIONS[action];
+    const result = await inTransaction(pool, async (client) => {
+      const found = await client.query(`SELECT id, name, pool, status, public_key FROM machines WHERE ${foldSql('name')} = $1 FOR UPDATE`, [foldName(name)]);
+      const row = found.rows[0];
+      if (row === undefined) return { error: 'not_found', status: 404 };
+      if (!rule.from(row.status)) return { error: 'invalid_state', status: 409 };
+      await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
+      if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
+      const machine = { machineId: machineIdOf(row.id), name: row.name, pool: row.pool, status: rule.to };
+      await recordEvent(client, `machine.${action}`, { actor: 'admin-key', from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
+      return { machine };
+    });
+    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
+    // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
+    if (rule.drop) {
+      try {
+        await machines.dropMachine(result.machine.machineId);
+      } catch (err) {
+        log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
+      }
+    }
+    log.info(`machine ${action}`, { machineId: result.machine.machineId, pool: result.machine.pool });
+    return ctx.json(200, result.machine);
+  }));
+
+  // ---- client keys
+  admin.route('GET', '/v1/admin/client-keys', guarded('client-keys.list', async (req, res, ctx) => {
+    const { rows } = await pool.query('SELECT id, name, pools, queues, created_at, expires_at, revoked_at, created_by FROM client_keys ORDER BY created_at DESC, id');
+    return ctx.json(200, {
+      clientKeys: rows.map((r) => ({
+        id: r.id, name: r.name, pools: r.pools, queues: r.queues, createdAt: iso(r.created_at), expiresAt: iso(r.expires_at), revokedAt: iso(r.revoked_at), createdBy: r.created_by,
+      })),
+    });
+  }));
+  admin.route(
+    'POST',
+    '/v1/admin/client-keys',
+    guarded('client-keys.create', withBody(async (body, ctx) => {
+      if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
+      const pools = names(body, 'pools');
+      const queues = names(body, 'queues');
+      if (pools.length + queues.length === 0) throw new BadRequest('pools', 'A client key reaches at least one pool or queue: give pools, queues or both.');
+      let expiresAt = null;
+      if (body.expiresAt !== undefined) {
+        if (!matchesFormat('time', body.expiresAt) || Date.parse(body.expiresAt) <= now()) {
+          throw new BadRequest('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
+        }
+        expiresAt = body.expiresAt;
+      }
+      const { secret, hash } = issueSecret('clientKey');
+      const { rows } = await pool.query(
+        'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
+        [hash, body.name, pools, queues, expiresAt, 'admin-key'],
+      );
+      log.info('client key made', { clientKeyId: rows[0].id, pools: pools.length, queues: queues.length });
+      return ctx.json(201, {
+        id: rows[0].id, name: body.name, pools, queues, expiresAt: iso(rows[0].expires_at),
+        clientKey: `${secret}@${config.publicHosts[0]}`,
+      });
+    })),
+  );
+
+  // ---- queues
+  admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {
+    const { rows } = await pool.query(`SELECT name, created_at FROM queues ORDER BY ${foldSql('name')}`);
+    return ctx.json(200, { queues: rows.map((r) => ({ name: r.name, createdAt: iso(r.created_at) })) });
+  }));
+  admin.route(
+    'POST',
+    '/v1/admin/queues',
+    guarded('queues.create', withBody(async (body, ctx) => {
+      if (!matchesFormat('name', body.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
+      try {
+        const { rows } = await pool.query('INSERT INTO queues (name) VALUES ($1) RETURNING name, created_at', [body.name]);
+        return ctx.json(201, { name: rows[0].name, createdAt: iso(rows[0].created_at) });
+      } catch (err) {
+        if (err?.code === '23505') return ctx.error(409, 'name_taken', ADMIN_MESSAGES.name_taken);
+        throw err;
+      }
+    })),
+  );
+}
+
+/** The registry stand-in until the machine leg provides one: no machine is connected. */
+export const NO_MACHINES = Object.freeze({ dropMachine() {}, listMachines: () => [] });
