@@ -53,6 +53,15 @@ on:
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.
       - "packages/n8n-nodes-rpa/test/fixtures/connection-lines.json"
+      # The runner's tests read the engine's deny list and its normalization cases; the recorder's limits test reads
+      # every importer.
+      - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/test/fixtures/denylist-normalization.json"
+      - "packages/engine/src/import/*.ts"
+      # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
+      - "images/control/protocol/fixtures/**"
+      # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
+      - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
   push:
     branches: [main]
@@ -78,6 +87,15 @@ on:
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.
       - "packages/n8n-nodes-rpa/test/fixtures/connection-lines.json"
+      # The runner's tests read the engine's deny list and its normalization cases; the recorder's limits test reads
+      # every importer.
+      - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/test/fixtures/denylist-normalization.json"
+      - "packages/engine/src/import/*.ts"
+      # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
+      - "images/control/protocol/fixtures/**"
+      # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
+      - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
   # For a workflow that needs the package. Any job of the calling run can upload an artifact of the same name, with a
@@ -152,15 +170,29 @@ jobs:
             esac
           done
           if grep -Eq '^(High|Critical)'$'\t' <<<"$found"; then exit 1; fi
+      # shell: bash runs with pipefail, so a failed test run fails its step through tee.
       - name: Core unit tests
         timeout-minutes: 10
-        run: dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+        shell: bash
+        run: dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
       - name: Supervisor core unit tests
         timeout-minutes: 10
-        run: dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+        shell: bash
+        run: dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
       - name: Recorder core unit tests
         timeout-minutes: 10
-        run: dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
+        shell: bash
+        run: dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
+      # The console logger's summary has a "Skipped:" line only when a test was skipped.
+      - name: No C# test was skipped
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          said="$RUNNER_TEMP/dotnet-test.txt"
+          summaries="$(grep -c '^Total tests: [0-9]' "$said" || true)"
+          if [ "$summaries" != 3 ]; then echo "::error::expected 3 test summaries, found $summaries"; exit 1; fi
+          if grep -E '^ *Skipped: *[1-9]' "$said"; then echo "::error::a C# test was skipped (the summary line above)"; exit 1; fi
+          echo "3 test summaries, none with a skipped test"
 
   windows:
     runs-on: windows-latest
@@ -219,11 +251,18 @@ jobs:
       - name: Core unit tests (Windows)
         timeout-minutes: 10
         run: |
-          dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build
+          $said = "$env:RUNNER_TEMP\dotnet-test.txt"
+          dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build | Tee-Object -Append -FilePath $said
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build
+          dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build | Tee-Object -Append -FilePath $said
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests -c Release --no-build
+          dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests -c Release --no-build | Tee-Object -Append -FilePath $said
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # No skipped test: each of the three summaries says "Skipped: 0".
+          $summaries = @(Select-String -LiteralPath $said -Pattern '^\w+!\s+-\s+Failed:\s+\d+,\s+Passed:\s+\d+,\s+Skipped:\s+(\d+),\s+Total:')
+          $summaries | ForEach-Object { Write-Host "summary: $($_.Line)" }
+          if ($summaries.Count -ne 3) { Write-Host "::error::expected 3 test summaries, found $($summaries.Count)"; exit 1 }
+          if (@($summaries | Where-Object { $_.Matches[0].Groups[1].Value -ne '0' }).Count) { Write-Host '::error::a C# test was skipped (see the summaries above)'; exit 1 }
 
       - name: Publish the runner, the supervisor, the policy tool, the recorder and the demo app (self-contained win-x64, single file)
         timeout-minutes: 10
@@ -308,11 +347,9 @@ jobs:
       # pass keeps the name the Save dialog offers, and checks that the recording still saves it into the export folder. A
       # fourth clicks Post and saves over a file that is there: Yes to "Confirm Save As" must be no step of the recording
       # (a run saves into a new folder, where Windows does not ask), and the recorder says so.
-      # continue-on-error: low-level hooks and synthetic input together have not been seen on a hosted runner yet, and a
-      # failure here must not keep the package from being uploaded. Its result shows on the step; the check is made on
-      # a real Windows Server in any case.
+      # Low-level hooks and synthetic input work on the hosted runner: a failed check fails the job, and the package is
+      # not uploaded.
       - name: Record the ERP Demo flow with RpaRecorder (the recorder scenario)
-        continue-on-error: true
         timeout-minutes: 10
         run: |
           dotnet desktop/recorder/test/Rpa.Recorder.Scenario/bin/Release/net8.0-windows/Rpa.Recorder.Scenario.dll `
@@ -1019,9 +1056,7 @@ jobs:
       # the RPA Supervisor and printed nowhere. The service listens on the runner's public port in place of the runner,
       # and on no other, and signs the bot user in through a Remote Desktop connection from this machine to itself; the
       # installer signs it in once (the first sign-in makes the profile). This step checks what the install changed and that the
-      # service runs. Whether a hosted runner allows the loopback Remote Desktop sign-in is only known from a run: the
-      # next step checks the sign-in itself, and if a hosted runner refuses it, that check is left to a run on a real
-      # Windows Server.
+      # service runs. The next step checks the sign-in itself.
       - name: Install with -Unattended (the service RPA Supervisor; no browser)
         timeout-minutes: 10
         shell: powershell
@@ -1082,12 +1117,9 @@ jobs:
       # The sign-in through the supervisor: every session of the bot user is signed out, then the scenario connects to
       # the public port, which signs the bot user in; the session is there after the scenario and gone after the idle
       # time. The scenario client runs in this job's session, not in the bot user's, so its copy to the clipboard
-      # cannot reach the run's app (RPA_SCENARIO_OTHER_SESSION leaves that one check out).
-      # continue-on-error: a loopback Remote Desktop sign-in has not been seen on a hosted runner yet, and a refusal
-      # there must not keep the package from being uploaded. Its result shows on the step; the check is made on a real
-      # Windows Server in any case.
+      # cannot reach the run's app (RPA_SCENARIO_OTHER_SESSION leaves that one check out). The hosted runner allows the
+      # loopback Remote Desktop sign-in: a failed check fails the job, and the package is not uploaded.
       - name: Run the scenario through the RPA Supervisor (a session is made, and signed out after the idle time)
-        continue-on-error: true
         timeout-minutes: 12
         shell: powershell
         run: |
@@ -1124,6 +1156,10 @@ jobs:
           for ($i = 0; $i -lt 60 -and (Get-BotSessions).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
           Assert ((Get-BotSessions).Count -eq 0) 'the supervisor signed rpa-ci-unattended out after the idle time'
           Assert ([bool](Get-Content "$data\supervisor\supervisor.log" | Select-String 'No connection for 15 s; signing rpa-ci-unattended out\.')) 'the log says why it signed out'
+          # quser.exe exits 1 when the user has no session, which the check above wants, and the shell would end the step
+          # with that code. The step's result is its checks': each throws when it fails.
+          Write-Host "quser.exe's exit code with no session left: $LASTEXITCODE"
+          $global:LASTEXITCODE = 0
 
       # The uninstall puts back what -Unattended changed: the service, the group membership, Remote Desktop as found. Then
       # an install without a mode for the same bot user is refused (the password stored for it is gone).
@@ -1216,3 +1252,33 @@ jobs:
           path: out/erp-demo
           retention-days: 30
           if-no-files-found: error
+
+      # A step of this job with continue-on-error must have an id, and a failure of it fails the job here, unless the
+      # step is on the list below with the reason its failure may pass.
+      - name: No step with continue-on-error failed
+        if: always()
+        timeout-minutes: 2
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: |
+          # Step id = the reason its failure does not fail the job. Empty: every such failure fails it.
+          $allowed = @{}
+          $yml = (Get-Content -Raw -LiteralPath .github/workflows/desktop.yml) -replace "`r`n", "`n"
+          $job = [regex]::Match($yml, '(?ms)^  windows:\n.*?(?=^  \S|\z)').Value
+          if (-not $job) { Write-Host '::error::desktop.yml has no windows job'; exit 1 }
+          $bad = @()
+          foreach ($step in [regex]::Split($job, '(?m)^      - ') | Select-Object -Skip 1) {
+            if ($step -match '(?m)^        continue-on-error:[ \t]*(?!false[ \t]*$)\S' -and $step -notmatch '(?m)^        id:[ \t]*\S') {
+              $bad += "a step with continue-on-error has no id, so its outcome cannot be checked: $(($step -split "`n")[0])"
+            }
+          }
+          $steps = $env:STEPS | ConvertFrom-Json -AsHashtable
+          foreach ($id in $steps.Keys) {
+            # A step's outcome is failure and its conclusion success only through continue-on-error.
+            if ($steps[$id].outcome -ne 'failure' -or $steps[$id].conclusion -ne 'success') { continue }
+            if ($allowed.ContainsKey($id)) { Write-Host "::warning::step $id failed, which is allowed: $($allowed[$id])" }
+            else { $bad += "step $id failed, and its continue-on-error kept the job going" }
+          }
+          $bad | ForEach-Object { Write-Host "::error::$_" }
+          if ($bad) { exit 1 }
+          Write-Host "no step with continue-on-error failed (steps with an id: $($steps.Count))"

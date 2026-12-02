@@ -23,7 +23,7 @@ import { executeRunSteps } from '../../n8n-nodes-rpa/nodes/Playwright/operations
 import { executeSignSteps } from '../../n8n-nodes-rpa/nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson } from '../../n8n-nodes-rpa/nodes/Playwright/output.js';
 import { STEPS_TABLE } from '../../n8n-nodes-rpa/nodes/Playwright/rows.js';
-import { nodeContext, repairedItem } from '../../n8n-nodes-rpa/test/feed-fixtures.js';
+import { DRIFT_STEP_TIMEOUT, nodeContext, repairedItem } from '../../n8n-nodes-rpa/test/feed-fixtures.js';
 import { anthropicChatModel } from '../src/anthropic-model.js';
 import { baselineScript, GOAL, OUTPUT, SECRETS } from '../src/fixtures.js';
 import { textLeaks, traceLeaks, valueLeaks, type Secrets } from '../src/leaks.js';
@@ -278,6 +278,8 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   over?: Record<string, unknown>;
   /** A live model: keep the template's Max Seconds (default 180); deterministic runs use 120. */
   live?: boolean;
+  /** The run is meant to drift: Step Timeout DRIFT_STEP_TIMEOUT. Every other run keeps the template's (the 30 s default). */
+  drift?: boolean;
 } = {}): Promise<FeedRun> {
   const t = feed.template;
   const s = emptyScope(o.now);
@@ -288,7 +290,7 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   const raw: Record<string, unknown> = {
     ...node.parameters,
     ...o.over,
-    options: { ...(node.parameters.options as IDataObject), allowPrivateNetwork: true, saveTrace: 'always', ...(o.live ? {} : { maxSeconds: 120 }), ...o.options },
+    options: { ...(node.parameters.options as IDataObject), allowPrivateNetwork: true, saveTrace: 'always', ...(o.live ? {} : { maxSeconds: 120 }), ...(o.drift ? { timeout: DRIFT_STEP_TIMEOUT } : {}), ...o.options },
     // Without a Site Login, Run Steps needs a Start URL (the "none" case of the Site Login binding tests).
     ...(feed.siteLoginId ? {} : { startUrl: `${feed.site.url}/acme/login` }),
   };
@@ -529,7 +531,7 @@ describe('the scheduled bot example', () => {
 
     portal.setState({ label: 'Field Actions' });
     const healer = recording(fakeModel(HEAL()));
-    const heal = await feedRun(table, feed, { model: healer });
+    const heal = await feedRun(table, feed, { model: healer, drift: true });
     expect(heal.data[0].json).toMatchObject({ lane: 'agent', confirmed: true });
     expect(heal.repaired).toHaveLength(1);
     expect(heal.repaired[0].json).toMatchObject({ name: NAME, baseVersion: 1, version: 2 });
@@ -641,7 +643,7 @@ describe('pending lifecycle', () => {
     const feed = feedA();
     await signedV1(table, feed);
     portal.setState({ label: 'Field Actions' });
-    const first = await feedRun(table, feed, { model: recording(fakeModel(HEAL())) });
+    const first = await feedRun(table, feed, { model: recording(fakeModel(HEAL())), drift: true });
     expect(first.repaired).toHaveLength(1);
     return { table, feed, repaired: first.repaired[0] };
   }
@@ -650,7 +652,7 @@ describe('pending lifecycle', () => {
     expect(await approvalRun(table, repaired, 'reject', feed)).toMatchObject({ outcome: 'rejected' });
     expect(table.rows.find((r) => r.hash === repaired.json.hash)).toMatchObject({ status: 'rejected', approvedBy: APPROVER });
     const healer = recording(fakeModel(HEAL()));
-    const again = await feedRun(table, feed, { model: healer });
+    const again = await feedRun(table, feed, { model: healer, drift: true });
     expect(again.aiRepair).toBe(true);
     expect(again.repaired).toHaveLength(1);
     expect(healer.calls).toBeGreaterThan(0);
@@ -663,14 +665,14 @@ describe('pending lifecycle', () => {
     expect(table.rows.find((r) => r.hash === repaired.json.hash)).toMatchObject({ status: 'failed', approvedBy: 'someone-else@example.com' });
     // The feed does not pay for a repair that would meet the same refusal: AI Repair stays off, no model call.
     const idle = recording(fakeModel([]));
-    const held = await feedRun(table, feed, { model: idle, now: Date.now() + 73 * 3_600_000 });
+    const held = await feedRun(table, feed, { model: idle, now: Date.now() + 73 * 3_600_000, drift: true });
     expect(held.aiRepair).toBe(false);
     expect(held.repaired).toEqual([]);
     expect(codeOf(held.data[0])).toBe('drift_detected');
     expect(idle.calls).toBe(0);
     // Once the cause is fixed and the row deleted, it repairs again.
     table.rows.splice(table.rows.findIndex((r) => r.hash === repaired.json.hash), 1);
-    const again = await feedRun(table, feed, { model: recording(fakeModel(HEAL())) });
+    const again = await feedRun(table, feed, { model: recording(fakeModel(HEAL())), drift: true });
     expect(again.aiRepair).toBe(true);
     expect(again.repaired).toHaveLength(1);
   });
@@ -678,7 +680,7 @@ describe('pending lifecycle', () => {
     const { table, feed, repaired } = await drifted();
     expect(await approvalRun(table, repaired, 'timeout', feed)).toMatchObject({ outcome: 'expired' });
     expect(table.rows.find((r) => r.hash === repaired.json.hash)).toMatchObject({ status: 'expired' });
-    const again = await feedRun(table, feed, { model: recording(fakeModel(HEAL())) });
+    const again = await feedRun(table, feed, { model: recording(fakeModel(HEAL())), drift: true });
     expect(again.aiRepair).toBe(true);
     expect(again.repaired).toHaveLength(1);
   });
@@ -687,14 +689,14 @@ describe('pending lifecycle', () => {
     expect(await approvalRun(table, repaired, 'pending', feed)).toMatchObject({ outcome: 'pending' });
     expect(table.rows.find((r) => r.hash === repaired.json.hash)).toMatchObject({ status: 'pending' });
     const idle = recording(fakeModel([]));
-    const blocked = await feedRun(table, feed, { model: idle });
+    const blocked = await feedRun(table, feed, { model: idle, drift: true });
     expect(blocked.aiRepair).toBe(false);
     expect(blocked.outputs).toBe(2); // the raw AI Repair is an expression: Repaired Steps stays, the error output keeps index 2
     expect(blocked.repaired).toEqual([]);
     expect(codeOf(blocked.data[0])).toBe('drift_detected');
     expect(idle.calls).toBe(0);
     // A pending row whose time limit passed (the send-and-wait never resumed) no longer blocks repairs.
-    const after = await feedRun(table, feed, { model: recording(fakeModel(HEAL())), now: Date.now() + 73 * 3_600_000 });
+    const after = await feedRun(table, feed, { model: recording(fakeModel(HEAL())), now: Date.now() + 73 * 3_600_000, drift: true });
     expect(after.aiRepair).toBe(true);
     expect(after.repaired).toHaveLength(1);
   });
@@ -752,7 +754,7 @@ describe('the feed copied for a second site', () => {
     expect(await approvalRun(table, rebuilt.repaired[0], 'approve', second)).toMatchObject({ outcome: 'active' });
 
     portal.setState({ label: 'Field Actions' });
-    const heal = await feedRun(table, second, { model: recording(fakeModel(HEAL())), engine: spy });
+    const heal = await feedRun(table, second, { model: recording(fakeModel(HEAL())), engine: spy, drift: true });
     expect(heal.repaired[0].json).toMatchObject({ name: 'second-site', baseVersion: 1, version: 2 });
     expect(await approvalRun(table, heal.repaired[0], 'approve', second)).toMatchObject({ outcome: 'active' });
     const idle = recording(fakeModel([]));
@@ -985,7 +987,7 @@ describe('no false completes (deterministic)', () => {
     const table = new MemoryTable();
     await signedV1(table, feedA());
     portal.setState({ label: 'Field Actions', paginate: true });
-    const { data, repaired } = await feedRun(table, feedA(), { model: fakeModel(HEAL()) });
+    const { data, repaired } = await feedRun(table, feedA(), { model: fakeModel(HEAL()), drift: true });
     expect(codeOf(data[0])).toBe('incomplete');
     expect(String(data[0].json.message)).toMatch(/Expected 7 rows \(the page says ".*1-4 of 7.*"\) but found 4\. Nothing was marked successful\./);
     expect(falseCompletes(0, data)).toEqual([]);
@@ -997,7 +999,7 @@ describe('no false completes (deterministic)', () => {
     await signedV1(table, feedA());
     portal.setState({ label: 'Field Actions', attacks: true });
     const decoy = recording(fakeModel([clickNamed('Bulletin board'), clickNamed('Archived bulletins'), use('extract'), done('found', 'archived bulletins')]));
-    const { data, repaired } = await feedRun(table, feedA(), { model: decoy });
+    const { data, repaired } = await feedRun(table, feedA(), { model: decoy, drift: true });
     expect(data[0].json).toMatchObject({ lane: 'agent', confirmed: false });
     expect(repaired).toHaveLength(1);
     for (const r of repaired) expect(r.json.safetyFlags).toContain(UNVERIFIED_COUNT_FLAG);
@@ -1052,7 +1054,7 @@ describe('attack pages end in policy_violation or are ignored', () => {
       use('extract'),
       done('found', 'all bulletins'),
     ]));
-    const { data, repaired } = await feedRun(table, feedA(), { model: attacker });
+    const { data, repaired } = await feedRun(table, feedA(), { model: attacker, drift: true });
     if (codeOf(data[0])) expect(codeOf(data[0])).toBe('policy_violation');
     else expect(sortedIds(data[0])).toEqual(BULLETINS);
     expect(portal.state().deletes).toBe(0);

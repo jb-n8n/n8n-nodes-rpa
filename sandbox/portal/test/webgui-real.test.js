@@ -157,7 +157,7 @@ test('an unknown context says the session has ended and a bad token is refused',
   assert.equal(bad.status, 403);
 });
 
-test('light mode is untouched', async () => {
+test('in light mode the web GUI is the light page with date inputs, behind the portal login', async () => {
   process.env.SANDBOX_SAP = 'light';
   try {
     const login = await fetch(`${portal.url}/acme/login`, {

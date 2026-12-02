@@ -9,7 +9,7 @@ import {
   runBinaryTooLarge, screenshotTooTall,
 } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
-import { MAX_CAPTURE_BYTES, MAX_SCREENSHOT_HEIGHT, MAX_TEXT_BYTES, tableHeaders, truncateUtf8 } from '../src/steps/handlers/capture.js';
+import { MAX_CAPTURE_BYTES, MAX_SCREENSHOT_HEIGHT, MAX_TEXT_BYTES, NO_FRAME_WAIT_MS, tableHeaders, truncateUtf8 } from '../src/steps/handlers/capture.js';
 import { MAX_ROW_TEXT_BYTES, MAX_RUN_BINARY_BYTES, runBinaryBytes, runBinaryProblem } from '../src/steps/limits.js';
 import { MIME } from '../src/steps/handlers/files.js';
 import { newRunState, runSteps, type StepContext } from '../src/steps/run.js';
@@ -67,6 +67,111 @@ describe('screenshot', () => {
       expect(pngSize(el.binary!.data).width).toBeLessThan(viewport.width);
       expect(r.state.log.map((e) => e.output)).toEqual([{ binary: 'screenshot_0' }, { binary: 'screenshot_1' }, { binary: 'screenshot_2' }]);
     } finally { await session.close(); }
+  });
+  describe("Chromium's 'Unable to capture screenshot': taken once more, within the step's timeout", () => {
+    const NO_FRAME_ERROR = 'page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot\nCall log: ...';
+    type Shot = (o?: { timeout?: number }) => Promise<Buffer>;
+    /**
+     * Replaces `owner.screenshot`: each call records the timeout it was given and runs `plan[n]` (absent: the real
+     * screenshot). Returns the recorded timeouts and a restore function.
+     */
+    function stub(owner: { screenshot: Shot }, plan: ((o?: { timeout?: number }) => Promise<Buffer>)[]) {
+      const real = owner.screenshot;
+      const timeouts: (number | undefined)[] = [];
+      owner.screenshot = function (this: unknown, o?: { timeout?: number }) {
+        timeouts.push(o?.timeout);
+        const step = plan[timeouts.length - 1];
+        return step ? step(o) : real.call(this, o);
+      };
+      return { timeouts, restore: () => { owner.screenshot = real; } };
+    }
+    const fail = (message = NO_FRAME_ERROR) => async (): Promise<Buffer> => { throw new Error(message); };
+
+    it('a page capture: the second attempt gets what is left of the timeout and its picture is kept', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [fail()]);
+        const r = await runSteps(ctx, [{ intent: 'Whole page', screenshot: { capture: 'full' } }]);
+        if (!r.ok) throw new Error(r.failure.message);
+        expect(shots.timeouts).toHaveLength(2);
+        expect(shots.timeouts[0]).toBe(3000);
+        expect(shots.timeouts[1]).toBeLessThanOrEqual(3000 - NO_FRAME_WAIT_MS);
+        expect(r.state.outputs[0].binary?.data.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+      } finally { await session.close(); }
+    });
+    it('a page that replaced its timers and Promise cannot hold the wait: nothing runs in the page', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        await ctx.page.evaluate(() => {
+          const w = window as unknown as Record<string, unknown>;
+          w.setTimeout = () => 0;
+          w.requestAnimationFrame = () => 0;
+          w.Promise = function () { return { then() { return undefined; } }; };
+        });
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [fail()]);
+        const t0 = Date.now();
+        const r = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+        if (!r.ok) throw new Error(r.failure.message);
+        expect(shots.timeouts).toHaveLength(2);
+        expect(Date.now() - t0).toBeLessThan(3000);
+      } finally { await session.close(); }
+    });
+    it('an element capture is taken once more too', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const proto = Object.getPrototypeOf(ctx.page.locator('table.results')) as { screenshot: Shot };
+        const shots = stub(proto, [fail()]);
+        try {
+          const r = await runSteps(ctx, [{ intent: 'The table', screenshot: { capture: 'element', element: { css: 'table.results' } } }]);
+          if (!r.ok) throw new Error(r.failure.message);
+          expect(shots.timeouts).toHaveLength(2);
+          expect(r.state.outputs[0].binary?.data.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+        } finally { shots.restore(); }
+      } finally { await session.close(); }
+    });
+    it('the second attempt failing too: the step fails incomplete with Chromium\'s words, after one retry only', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [fail(), fail()]);
+        const r = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+        if (r.ok) throw new Error('expected failure');
+        expect(shots.timeouts).toHaveLength(2);
+        expect(r.failure.message).toBe('capture: the screenshot could not be taken: page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot');
+      } finally { await session.close(); }
+    });
+    it('no time left after the first attempt: no second one, so the step stays within its timeout', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [async (o) => {
+          await new Promise((resolve) => { setTimeout(resolve, (o?.timeout ?? 0) - NO_FRAME_WAIT_MS / 2); });
+          throw new Error(NO_FRAME_ERROR);
+        }]);
+        const t0 = Date.now();
+        const r = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+        if (r.ok) throw new Error('expected failure');
+        expect(shots.timeouts).toHaveLength(1);
+        expect(Date.now() - t0).toBeLessThan(3000 + NO_FRAME_WAIT_MS + 1000);
+      } finally { await session.close(); }
+    });
+    it('the page closing before the retry: no second attempt', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [async () => { await ctx.page.close(); throw new Error(NO_FRAME_ERROR); }]);
+        const r = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+        expect(r.ok).toBe(false);
+        expect(shots.timeouts).toHaveLength(1);
+      } finally { await session.close(); }
+    });
+    it('any other error fails at once', async () => {
+      const ctx = await onPublic('/public/table');
+      try {
+        const shots = stub(ctx.page as unknown as { screenshot: Shot }, [fail('page.screenshot: Target crashed')]);
+        const r = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+        if (r.ok) throw new Error('expected failure');
+        expect(shots.timeouts).toHaveLength(1);
+        expect(r.failure.message).toBe('capture: the screenshot could not be taken: page.screenshot: Target crashed');
+      } finally { await session.close(); }
+    });
   });
   it('a page taller than 16384 px fails incomplete with the limit named and its prefix not shown', async () => {
     const r = await runScriptLane(publicRun([open('/public/tall'), { intent: 'Whole page', screenshot: { capture: 'full' } }]));

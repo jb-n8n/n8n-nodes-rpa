@@ -1,0 +1,58 @@
+// The fixtures hold only synthetic secrets: values of low entropy that are still valid, so the repository's secret
+// scanner (gitleaks, which runs over every branch) stays silent. A secret-shaped value in a fixture that is not in
+// synthetic-secrets.json fails this test. node:test, no dependencies.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+
+const FIXTURES = new URL('../protocol/fixtures/', import.meta.url);
+const { values } = JSON.parse(readFileSync(new URL('./synthetic-secrets.json', import.meta.url), 'utf8'));
+const allowed = new Set(values);
+
+/** A prefix of the protocol's secrets in any case and with "_" or "-", and what follows it. */
+const SECRET_SHAPED = /rpa[_-][a-z]{2}[_-][A-Za-z0-9+/_=-]*/gi;
+/** Fields whose value is a secret, prefixed or not. */
+const SECRET_FIELDS = new Set(['secret', 'token', 'clientKey']);
+
+/** Every secret-shaped value in a parsed JSON document, with where it is. */
+function secretsIn(value, path = '$', key = undefined, out = []) {
+  if (typeof value === 'string') {
+    for (const m of value.matchAll(SECRET_SHAPED)) out.push({ path, value: m[0] });
+    if (SECRET_FIELDS.has(key)) out.push({ path, value });
+  } else if (Array.isArray(value)) {
+    value.forEach((v, i) => secretsIn(v, `${path}[${i}]`, undefined, out));
+  } else if (value !== null && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) secretsIn(v, `${path}.${k}`, k, out);
+  }
+  return out;
+}
+
+/** Shannon entropy in bits per character, as secret scanners measure it. */
+function entropy(s) {
+  const counts = new Map();
+  for (const c of s) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let h = 0;
+  for (const n of counts.values()) h -= (n / s.length) * Math.log2(n / s.length);
+  return h;
+}
+
+const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
+
+for (const file of files) {
+  test(`${file} holds only the synthetic secrets of synthetic-secrets.json`, () => {
+    const found = secretsIn(JSON.parse(readFileSync(new URL(file, FIXTURES), 'utf8')));
+    const unknown = found.filter((f) => !allowed.has(f.value)).map((f) => f.path);
+    assert.deepEqual(unknown, [], `secret-shaped values that are not synthetic: ${unknown.join(', ')}`);
+  });
+}
+
+test('the synthetic secrets are of low entropy', () => {
+  for (const v of values) assert.ok(entropy(v) < 3, `${v.slice(0, 10)}... has an entropy of ${entropy(v).toFixed(2)}`);
+});
+
+test('the scan finds a secret-shaped value that is not on the list', () => {
+  const real = `rpa_ck_${'0FTlzj_XIjd2wgH'}`;
+  assert.deepEqual(secretsIn({ a: [`Bearer ${real}`] }).map((f) => f.value), [real]);
+  assert.deepEqual(secretsIn({ secret: 'xyz' }).map((f) => f.value), ['xyz']);
+  assert.equal(allowed.has(real), false);
+});
