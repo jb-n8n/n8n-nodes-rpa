@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalize, MAC_DOMAIN, scriptHash, signScript, verifyScript } from '../src/sign.js';
 import {
   CLOCK_SKEW_SECONDS, curveValidationCount, ed25519Sign, ed25519Verify, ENVELOPE_PREFIX, KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS,
-  MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_KID, MAX_SECONDS, MAX_STATEMENT_BYTES, MAX_TRUSTED_KEYS, portableForm, portableHash, signStatement,
+  MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_KID, MAX_SECONDS, MAX_STATEMENT_BYTES, MAX_TRUSTED_KEYS, portableForm, portableHash, readsAsHost, signStatement,
   STATEMENT_DOMAIN, StatementError, statementFor, verifySignedSteps, verifyStatement, type StatementFields, type StepsStatement, type TrustedKeys,
 } from '../src/sign3.js';
 
@@ -763,6 +763,20 @@ describe('signStatement and verifyStatement', () => {
       expect(reason(env, { now: new Date((AT - CLOCK_SKEW_SECONDS) * 1000) })).toBe('ok');
       expect(reason(env, { now: new Date((AT - CLOCK_SKEW_SECONDS - 1) * 1000) })).toBe('statement_not_yet_valid');
     });
+    it('reads now.getTime() once: a Date that answers a finite time first and NaN after is read at the first answer', () => {
+      let calls = 0;
+      class Flaky extends Date {
+        override getTime() {
+          calls += 1;
+          return calls === 1 ? NOW.getTime() : Number.NaN;
+        }
+      }
+      expect(reason(env, { now: new Flaky() })).toBe('ok');
+      expect(calls).toBe(1);
+      calls = 0;
+      expect(stepsReason(doc(), env, { now: new Flaky() })).toBe('ok');
+      expect(calls).toBe(1);
+    });
     it('uses the current time when now is absent', () => {
       const current = Math.floor(Date.now() / 1000);
       const live = signStatement(statement({ at: current - 10, exp: current + 3600 }), A.privateKey);
@@ -944,6 +958,7 @@ describe('portableHash', () => {
     const XI = 'http://10.0.0.5:8080';
     const X6 = 'http://[::1]:8080';
     const XN = 'https://bücher.example';
+    const XD = 'https://erp-test.example.com.';
     const Y = 'https://erp.example.com';
     const YH = 'http://erp.example.com';
     it.each<[string, string, string, string]>([
@@ -970,8 +985,21 @@ describe('portableHash', () => {
       expect(portableHash(moveTo(to, from, goto))).not.toBe(portableHash(d));
     });
     it.each<[string, string, string]>([
-      ['a numeric host in text, without a scheme', XI, 'Open 0x0a.0.0.5 in the browser'],
-      ['a decimal host in text', XI, 'Ask 167772165 for the file'],
+      ['the IP start written out in full in a sentence', XI, 'Pick release 10.0.0.5 of the tool'],
+      ['a numeric form of an IP start after a slash', XI, 'Open /0x0a.0.0.5 in the browser'],
+      ['a decimal form of an IP start after an at sign', XI, 'Ask ops@167772165 for the file'],
+      ['a numeric form of an IP start after a colon', XI, 'Use http:167772165:8080 for the file'],
+      ['an IPv6 start written out after a slash', X6, 'Open //[0:0:0:0:0:0:0:1]:8080/x'],
+      ['an IPv6 start after a scheme without slashes (another scheme reads it as a host)', X6, 'https:[0:0:0:0:0:0:0:1]/x'],
+      ['the IPv4-mapped form of an IPv4 start, in hex', XI, 'http://[::ffff:a00:5]:8080/a'],
+      ['the IPv4-mapped form of an IPv4 start, dotted', XI, 'Open //[::ffff:10.0.0.5]/a'],
+      ['the start host followed by a comma (the token rule reads `host,` as another host)', X, 'Sign in at erp-test.example.com, then'],
+      ['the start host as an escaped pattern', X, '^https://erp-test\\.example\\.com/'],
+      ['a full-width host followed by a comma, found in the normalised view', X, 'Sign in at ｅｒｐ-test.example.com, then'],
+      ['ideographic full stops followed by a comma, found in the normalised view', X, 'Sign in at erp-test。example。com, then'],
+      ['percent-encoded slashes before a host with an ignored code point, found only in the normalised view', X, '%2F%2Ferp-te%C2%ADst.example.com%2Fadmin'],
+      ['a start host with a trailing dot, written without it', XD, 'https://erp-test.example.com/admin'],
+      ['a start host without a trailing dot, written with it', X, 'https://erp-test.example.com./admin'],
       ['the start host, exactly, as text that is not a host field', X, 'erp-test.example.com'],
       ['the start host after a URL-encoded dot', X, 'see erp-test%2Eexample%2Ecom'],
       ['a percent-encoded letter in a run with a malformed sequence', X, 'see erp-test.example.co%6d%ff'],
@@ -999,6 +1027,64 @@ describe('portableHash', () => {
       const to = from.startsWith('https') ? Y : YH;
       expect(portableHash(mk(to, goto))).toBe(portableHash(d));
     });
+    it.each<[string, string, string]>([
+      ['a numeric form of an IP start in plain text (a number is a host only after / \\ @ or :)', XI, 'Open 0x0a.0.0.5 in the browser'],
+      ['a decimal form of an IP start in plain text', XI, 'Ask 167772165 for the file'],
+      ['a short numeric form of an IP start as an amount', XI, 'Pay 10.5 now'],
+      ['an IPv6 start in colon form without brackets, which the parser never reads as a host', X6, 'Loopback is 0:0:0:0:0:0:0:1 here'],
+      ['an IPv6 start in brackets in plain text, not after / \\ @ or :', X6, 'Loopback is [0:0:0:0:0:0:0:1] here'],
+    ])('stays portable: %s', (_name, from, intent) => {
+      const d = mk(from, `${from}/x`, intent);
+      expect(bound(d, new URL(from).origin)).toBe(false);
+      const to = from.startsWith('https') ? Y : YH;
+      expect(portableHash(mk(to, `${to}/x`, intent))).toBe(portableHash(d));
+    });
+    it('decides %252e: bound, though the parser refuses it as a host (the normalised view decodes it once more, and a doubt resolves to bound)', () => {
+      const goto = '//erp-test%252eexample.com/admin';
+      expect(() => new URL(goto, `${Y}/login`)).toThrow();
+      const d = mk(X, goto);
+      expect(bound(d, X)).toBe(true);
+      expect(portableHash(mk(Y, goto))).not.toBe(portableHash(d));
+    });
+    it('a host field naming an IP start in another spelling binds: the whole value of a host field is read as a host', () => {
+      const withHost = (origin: string, host: string) => ({
+        name: 'orders', version: 1, startUrl: `${origin}/login`,
+        steps: [{ intent: 'Save', submit: { button: { role: 'button', name: 'Save' }, path: '/save', host } }],
+      });
+      expect(bound(withHost(XI, '167772165:8080'), XI)).toBe(true);
+      expect(bound(withHost(XI, '0x0a.0.0.5'), XI)).toBe(true);
+      expect(bound(withHost(XI, '10.0.0.6:8080'), XI)).toBe(false);
+      // The start host as written is the host field marking, portable.
+      expect(portableHash(withHost(XI, '10.0.0.5:8080'))).toBe(portableHash(withHost(YH, 'erp.example.com')));
+    });
+
+    describe('ordinary documents stay portable unless they name the start host', () => {
+      const S = (o: string, extra: Record<string, unknown>[] = []) => ({
+        name: 'orders-export', version: 3, startUrl: `${o}/login`, steps: [
+          { intent: 'Open orders', goto: `${o}/orders?status=open` },
+          { intent: 'Filter', fill: { field: { label: 'Customer' }, value: '{{var.customer}}' } },
+          { intent: 'Save', submit: { button: { role: 'button', name: 'Save' }, path: '/orders/save', host: new URL(o).host } },
+          ...extra],
+      });
+      it.each<[string, string, Record<string, unknown>[], boolean]>([
+        ['relative and absolute gotos', 'https://erp-test.example.com', [{ intent: 'Reports', goto: '/reports' }, { intent: 'Rates', goto: 'https://rates.example.org/today' }], false],
+        ['text naming hosts that share a suffix', 'https://erp-test.example.com', [{ intent: 'Check test.example.com and erp.example.com status', click: { text: 'Status' } }], false],
+        ['text naming a host that ends with the start host', 'https://test.example.com', [{ intent: 'Compare with erp-test.example.com', click: { text: 'Compare' } }], false],
+        ['bound: text naming the start host followed by a dot and more (example.com.au; a doubt)', 'https://example.com', [{ intent: 'Open the AU shop at example.com.au', click: { text: 'AU' } }], true],
+        ['an IP start and an amount', 'http://10.0.0.5:8080', [{ intent: 'Set the amount', fill: { field: { label: 'Amount' }, value: '10.5' } }], false],
+        ['an IP start, a version and a date', 'http://10.0.0.5:8080', [{ intent: 'Pick release 10.0.5 of 2026.12', click: { text: 'Release 10.0.5' } }], false],
+        ['an IP start and a weight', 'https://127.0.0.1:8443', [{ intent: 'Weight 127.1 kg', fill: { field: { label: 'Weight' }, value: '127.1' } }], false],
+        ['bound: an e-mail address at the start host', 'https://erp-test.example.com', [{ intent: 'Notify', fill: { field: { label: 'To' }, value: 'ops@erp-test.example.com' } }], true],
+        ['an e-mail address at the parent domain', 'https://erp-test.example.com', [{ intent: 'Notify', fill: { field: { label: 'To' }, value: 'ops@example.com' } }], false],
+        ['an IP start, an order number and a price', 'http://10.0.0.5:8080', [{ intent: 'Order 10, discount 0.5', click: { text: 'Apply' } }], false],
+      ])('%s', (_name, origin, extra, isBound) => {
+        const d = S(origin, extra);
+        expect(bound(d, new URL(origin).origin)).toBe(isBound);
+        // Moved to a host none of the texts names.
+        const to = origin.startsWith('https') ? 'https://prod.example.net' : 'http://prod.example.net';
+        if (!isBound) expect(portableHash(S(to, extra))).toBe(portableHash(d));
+      });
+    });
     it('ends the origin only where the URL parser ends the host', () => {
       // Each character that ends the origin here makes the parser end the host there too, or refuse the URL.
       for (const c of ['/', '?', '#', '\\', ' ', '<', '>', '[', ']', '^', '|', '\u0000', '\u0001', '\u000b', '\u000c', '\u001f', '\u007f']) {
@@ -1013,6 +1099,185 @@ describe('portableHash', () => {
       }
       // `%`, tab, LF and CR do not end it (the parser decodes `%2e` and drops tab and newlines): such a literal binds.
       for (const c of ['%2e', '%41', '\t', '\n', '\r']) expect(bound(mk(X, `${X}${c}evil.net/`), X), JSON.stringify(c)).toBe(true);
+    });
+  });
+
+  describe('the token rule: each spelling of the start host, in each wrapper and each position the engine reads as an address, binds', () => {
+    const X = 'https://erp-test.example.com';
+    const XD = 'https://erp-test.example.com.';
+    const XP = 'https://erp-test.example.com:8443';
+    const XN = 'https://xn--bcher-kva.example';
+    const XI = 'http://10.0.0.5:8080';
+    const X6 = 'http://[::1]:8080';
+    const Y = 'https://erp.example.com';
+    const YP = 'https://erp.example.com:8443';
+    const YI = 'http://erp.example.com:8080';
+    const H = 'erp-test.example.com';
+    /** A sample from each range of code points the host parser ignores, the tag-adjacent plane 14 included. */
+    const IGNORED = [0xad, 0x34f, 0x115f, 0x17b4, 0x180b, 0x200b, 0x2060, 0x206a, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0x1bca0, 0x1d173, 0xe0100];
+    const insert = (s: string, i: number, c: string) => s.slice(0, i) + c + s.slice(i);
+    const pct = (s: string) => [...Buffer.from(s, 'utf8')].map((b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`).join('');
+    const fullWidth = (s: string) => s.replace(/[!-~]/g, (c) => String.fromCodePoint(c.charCodeAt(0) + 0xfee0));
+    const ROWS: Array<[string, string, string, string]> = [
+      ['as written', X, Y, H],
+      ['upper case', X, Y, H.toUpperCase()],
+      ['a trailing dot the start does not have', X, Y, `${H}.`],
+      ['a tab inside', X, Y, insert(H, 6, '\t')],
+      ['a percent-encoded letter', X, Y, 'erp-te%73t.example.com'],
+      ['percent-encoded dots', X, Y, H.replaceAll('.', '%2E')],
+      ['a percent-encoded soft hyphen', X, Y, insert(H, 6, '%C2%AD')],
+      ['a percent-encoded U+FEFF', X, Y, insert(H, 6, '%EF%BB%BF')],
+      ['full-width letters', X, Y, `${fullWidth('erp')}-test.example.com`],
+      ['ideographic full stops U+3002', X, Y, H.replaceAll('.', '。')],
+      ['full-width full stops U+FF0E', X, Y, H.replaceAll('.', '．')],
+      ['half-width ideographic full stops U+FF61', X, Y, H.replaceAll('.', '｡')],
+      ...IGNORED.map((cp): [string, string, string, string] => [`the ignored code point U+${cp.toString(16).toUpperCase().padStart(4, '0')}`, X, Y, insert(H, 6, String.fromCodePoint(cp))]),
+      ['a start with a trailing dot, written without it', XD, Y, H],
+      ['a start with a trailing dot, written with it', XD, Y, `${H}.`],
+      ['a start with a port, as written', XP, YP, H],
+      ['a start with a port, upper case', XP, YP, H.toUpperCase()],
+      ['a start with a port, an ignored code point', XP, YP, insert(H, 6, '­')],
+      ['an IDN start in Unicode', XN, Y, 'bücher.example'],
+      ['an IDN start in Unicode, NFD', XN, Y, 'bücher.example'.normalize('NFD')],
+      ['an IDN start in Unicode, upper case', XN, Y, 'BÜCHER.example'],
+      ['an IDN start in punycode, upper case', XN, Y, 'XN--BCHER-KVA.EXAMPLE'],
+      ['an IDN start, percent-encoded UTF-8', XN, Y, `b${pct('ü')}cher.example`],
+      ['an IDN start, an ignored code point', XN, Y, 'bü​cher.example'],
+      ['an IPv4 start as written', XI, YI, '10.0.0.5'],
+      ['an IPv4 start in hex parts', XI, YI, '0xa.0x0.0x0.0x5'],
+      ['an IPv4 start as one hex number', XI, YI, '0XA000005'],
+      ['an IPv4 start in octal parts', XI, YI, '012.00.00.05'],
+      ['an IPv4 start as one decimal number', XI, YI, '167772165'],
+      ['an IPv4 start in three parts', XI, YI, '10.0.5'],
+      ['an IPv4 start in two parts', XI, YI, '10.5'],
+      ['an IPv4 start with a trailing dot', XI, YI, '10.0.0.5.'],
+      ['an IPv4 start in full-width digits', XI, YI, fullWidth('10.0.0.5')],
+      ['an IPv4 start with ideographic full stops', XI, YI, '10。0。0。5'],
+      ['an IPv4 start with a percent-encoded digit', XI, YI, '%310.0.0.5'],
+      ['an IPv4 start with a soft hyphen between digits', XI, YI, '10.0­.0.5'],
+      ['an IPv4 start with U+FEFF between digits', XI, YI, '10.0﻿.0.5'],
+      ['an IPv4 start with U+200B between digits', XI, YI, '1​0.0.0.5'],
+      ['an IPv4 start, IPv4-mapped, dotted', XI, YI, '[::ffff:10.0.0.5]'],
+      ['an IPv4 start, IPv4-mapped, hex', XI, YI, '[::ffff:a00:5]'],
+      ['an IPv4 start, IPv4-mapped, upper-case hex', XI, YI, '[::FFFF:A00:5]'],
+      ['an IPv6 start as written', X6, YI, '[::1]'],
+      ['an IPv6 start written out', X6, YI, '[0:0:0:0:0:0:0:1]'],
+      ['an IPv6 start with leading zeros', X6, YI, '[0000:0000:0000:0000:0000:0000:0000:0001]'],
+      ['an IPv6 start with an IPv4 tail', X6, YI, '[::0.0.0.1]'],
+    ];
+    const mixedCase = (protocol: string) => [...protocol].map((c, i) => (i % 2 ? c : c.toUpperCase())).join('');
+    const WRAPPERS: Array<[string, (protocol: string, withPort: string, host: string) => string]> = [
+      ['//', (_p, s) => `//${s}/admin`],
+      ['/\\', (_p, s) => `/\\${s}/admin`],
+      ['\\\\', (_p, s) => `\\\\${s}\\admin`],
+      ['scheme:\\\\', (p, s) => `${p}\\\\${s}/admin`],
+      ['scheme://', (p, s) => `${p}//${s}/admin`],
+      ['HtTpS://', (p, s) => `${mixedCase(p)}//${s}/admin`],
+      ['userinfo', (p, s) => `${p}//user:pass@${s}/admin`],
+      ['another port', (p, _s, h) => `${p}//${h}:4444/admin`],
+    ];
+    const POSITIONS: Array<[string, (a: string, x: string) => unknown, (d: any) => string]> = [
+      ['goto', (a, x) => ({ name: 'n', version: 1, startUrl: `${a}/login`, steps: [{ intent: 'Open', goto: `${a}/orders` }, { intent: 'Go', goto: x }] }), (d) => d.steps[1].goto],
+      ['paginate.each goto', (a, x) => ({ name: 'n', version: 1, startUrl: `${a}/login`, steps: [{ intent: 'Pages', paginate: { next: { role: 'link', name: 'Next' }, until: 'absent', max: 3, each: [{ intent: 'Go', goto: x }] } }] }), (d) => d.steps[0].paginate.each[0].goto],
+      ['expect.url', (a, x) => ({ name: 'n', version: 1, startUrl: `${a}/login`, steps: [{ intent: 'Open', goto: `${a}/orders`, expect: { url: x } }] }), (d) => d.steps[0].expect.url],
+      ['waitFor.urlContains', (a, x) => ({ name: 'n', version: 1, startUrl: `${a}/login`, steps: [{ intent: 'Wait', waitFor: { response: { urlContains: x } } }] }), (d) => d.steps[0].waitFor.response.urlContains],
+    ];
+    /** The copy moved from a to b: every marked origin becomes b's origin, every marked host field b's host. */
+    const moved = (raw: unknown, a: URL, b: URL): unknown => {
+      const back = (f: any): unknown => {
+        switch (f[0]) {
+          case 's': return f.slice(1).join(b.origin);
+          case 'h': return b.host;
+          case 'n': case 'b': return f[1];
+          case 'z': return null;
+          case 'a': return f.slice(1).map(back);
+          default: return Object.fromEntries(f.slice(1).map(([k, v]: [string, unknown]) => [k, back(v)]));
+        }
+      };
+      return back(portableForm(raw, a.origin, a.host));
+    };
+    const bare = (h: string) => (h.endsWith('.') ? h.slice(0, -1) : h);
+    const namesOf = (a: URL) => (/^\d+\.\d+\.\d+\.\d+$/.test(a.hostname) ? [a.hostname, new URL(`http://[::ffff:${a.hostname}]/`).hostname] : [bare(a.hostname)]);
+
+    it.each(ROWS)('%s', (_name, from, to, spelling) => {
+      const a = new URL(from);
+      const b = new URL(to);
+      const names = namesOf(a);
+      let checked = 0;
+      let movedAway = 0;
+      for (const [wrapper, wrap] of WRAPPERS) {
+        const x = wrap(a.protocol, spelling + (a.port ? `:${a.port}` : ''), spelling);
+        for (const [position, make, read] of POSITIONS) {
+          const where = `${wrapper} ${position} ${JSON.stringify(x)}`;
+          const d = make(from, x);
+          const m = moved(d, a, b);
+          if (read(m) !== x) {
+            // The start origin as written: marked, so it moves with the document. Only the plain scheme:// wrapper.
+            expect(wrapper, where).toBe('scheme://');
+            movedAway += 1;
+            continue;
+          }
+          // The moved copy still names host A here: the table holds only real spellings of the start host.
+          expect(names, where).toContain(bare(new URL(read(m), `${to}/login`).hostname));
+          const hash = portableHash(d);
+          expect(hash, where).toBe(sha256(`pw-steps/3 portable\n${canonicalize(['u', a.origin, portableForm(d)])}`));
+          expect(portableHash(m), where).not.toBe(hash);
+          checked += 1;
+        }
+      }
+      expect(movedAway).toBeLessThanOrEqual(POSITIONS.length);
+      expect(checked + movedAway).toBe(WRAPPERS.length * POSITIONS.length);
+    });
+
+    it('splits a literal only where no host the parser accepts goes on', () => {
+      // JavaScript white space but U+FEFF, DEL and the quotes: a host with one inside is refused, or keeps it.
+      const stops = [0x7f, 0x22, 0x27, 0x60];
+      for (let c = 0x21; c <= 0xffff; c++) if (c !== 0xfeff && /\s/.test(String.fromCharCode(c))) stops.push(c);
+      for (const c of stops) {
+        const ch = String.fromCharCode(c);
+        let hostname: string | undefined;
+        try {
+          hostname = new URL(`http://a${ch}b.example/`).hostname;
+        } catch {
+          hostname = undefined;
+        }
+        expect(hostname === undefined || hostname.includes(ch), c.toString(16)).toBe(true);
+      }
+      // U+FEFF is white space to JavaScript, but the host parser ignores it: it does not split.
+      expect(new URL('http://a﻿b.example/').hostname).toBe('ab.example');
+      expect(IGNORED.every((cp) => new URL(`http://a${String.fromCodePoint(cp)}b.example/`).hostname === 'ab.example')).toBe(true);
+    });
+
+    it('the fast path for plain ASCII candidates gives the parser\'s answer', () => {
+      let seed = 11;
+      const r = () => {
+        seed = (seed + 0x6d2b79f5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const ALPHABET = 'abceprtxEPTX0123456789.-_,;=!$&()*+~[]%';
+      const STARTS = ['erp-test.example.com', 'erp-test.example.com.', 'xn--bcher-kva.example', '10.0.0.5', '127.0.0.1', '[::1]', '[2001:db8::1]', 'a.b'];
+      const near = (s: string) => [s, s.toUpperCase(), `${s}.`, `${s}..`, `.${s}`, '10.5', '167772165', '0xa.0.0.5', '0XA.0.0.5.', '0x', '1.', 'a.0x1', 'a.09', '[::ffff:a00:5]', 'XN--BCHER-KVA.EXAMPLE'];
+      let compared = 0;
+      for (const start of STARTS) {
+        const candidates = [...near(start)];
+        for (let i = 0; i < 1500; i++) {
+          let s = '';
+          const n = 1 + Math.floor(r() * 12);
+          for (let j = 0; j < n; j++) s += ALPHABET[Math.floor(r() * ALPHABET.length)];
+          candidates.push(s, r() < 0.5 ? s + start.slice(Math.floor(r() * start.length)) : start.slice(0, Math.floor(r() * start.length)) + s);
+          // Numeric forms: parts in each radix, in and out of range, sometimes a trailing dot.
+          const PARTS = ['0', '00', '010', '012', '08', '0x', '0X', '0xA', '0xa0', '0x1g', '5', '10', '127', '255', '256', '65535', '65536', '167772165', '4294967295', '4294967296', '99999999999999999999', '', 'a'];
+          const k = 1 + Math.floor(r() * 5);
+          candidates.push(Array.from({ length: k }, () => PARTS[Math.floor(r() * PARTS.length)]).join('.') + (r() < 0.2 ? '.' : ''));
+        }
+        for (const c of candidates) {
+          expect(readsAsHost(c, start), `${start} ${JSON.stringify(c)}`).toBe(readsAsHost(c, start, true));
+          compared += 1;
+        }
+      }
+      expect(compared).toBeGreaterThan(20_000);
     });
   });
 
@@ -1033,6 +1298,15 @@ describe('portableHash', () => {
       ['protocol-relative, bound', page('https://erp-test.example.com', [{ intent: 'Admin', goto: '//erp-test.example.com/admin' }]), '6a75964e2ed7c5240c9f132a748111de928594c40a679e91763b5ac0aa544a34'],
       ['percent-encoded host, bound', page('https://erp-test.example.com', [{ intent: 'Admin', goto: 'https://erp-te%73t.example.com/admin' }]), 'c64d22ecadb8f0c4bc45a095ded8827c19f6a8c53bbcb542ba48f225b8306f9c'],
       ['decimal IP, bound', page('http://10.0.0.5:8080', [{ intent: 'Admin', goto: 'http://167772165:8080/admin' }]), '62724d48b12c8ac8c55dc34814605833be932a0b015ce21aa9aa3d339472eccb'],
+      ['a port and a host field with the port, portable', page('https://erp-test.example.com:8443', [{ intent: 'Save', submit: { button: { role: 'button', name: 'Save' }, path: '/orders/save', host: 'erp-test.example.com:8443' } }]), '6c644db61fa605b4571e8e316d294cc9ef767664286e2a309fabf722f123a37d'],
+      ['a port, bound', page('https://erp-test.example.com:8443', [{ intent: 'Admin', goto: '//erp-test.example.com:8443/admin' }]), 'cffb0ba43226b70f049d05ea3989f6a35598c75141dc7d83919e997563dde2d9'],
+      ['an IPv6 start and a host field, portable', page('http://[::1]:8080', [{ intent: 'Save', submit: { button: { role: 'button', name: 'Save' }, path: '/orders/save', host: '[::1]:8080' } }]), 'af5750b9fda5fd15b6fa1c076b2311a7bba6f8c52267c51add863b9d1797acc5'],
+      ['an IPv6 start, bound', page('http://[::1]:8080', [{ intent: 'Admin', goto: '//[0:0:0:0:0:0:0:1]:8080/admin' }]), '8e5f36904f2a070b5d6d420d61668b9d82d5226a106886508d028a796d131dc3'],
+      ['backslashes, bound', page('https://erp-test.example.com', [{ intent: 'Admin', goto: '\\\\erp-test.example.com\\admin' }]), 'f84ed8e49759e63c441e5a03bcc2190a401a27792be35e6895919f28d8962acc'],
+      ['an ignored code point, bound', page('https://erp-test.example.com', [{ intent: 'Admin', goto: '//erp-te­st.example.com/admin' }]), 'e2e4448467d68ea25b7d46da4c2e8a4b73e2387bb3612665b8e98d9f84ac2f3d'],
+      ['an IDN start written in Unicode, bound', page('https://xn--bcher-kva.example', [{ intent: 'Admin', goto: '//bücher.example/admin' }]), '7ddbf768e19fc86d20c0552a00f0cc89711c24379fd4a4575df23d6c2d5a12da'],
+      ['an IPv4-mapped address, bound', page('http://10.0.0.5:8080', [{ intent: 'Admin', goto: 'http://[::ffff:a00:5]:8080/admin' }]), 'f7188d97a64de9065b563714b5cec0618d51ff18297a7ef8c55be0ff937e986e'],
+      ['an IP start and an amount, portable', page('http://10.0.0.5:8080', [{ intent: 'Set the amount', fill: { field: { label: 'Amount' }, value: '10.5' } }]), 'b226fae978f306f5e2fe2d6430cb78032c33fc12a65b7014e09fa53bcd2061fa'],
       ['a desktop step set', { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Open the order', click: { uia: { path: [{ controlType: 'DataItem', automationId: 'row1' }] } } }] }, 'a0efa5691805f6d199e2efaa3b58bf035a0dcd557c7e786b833216859eb1e3b5'],
     ])('%s', (_name, d, expected) => {
       expect(portableHash(d)).toBe(expected);
