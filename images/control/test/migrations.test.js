@@ -355,6 +355,8 @@ test('a connection killed while the runner holds it does not crash the process',
     const dir = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)' });
     const admin = newPool(1);
     const unhandled = [];
+    const lateErrors = [];
+    const seen = new WeakSet();
     const onUncaught = (e) => unhandled.push(e);
     process.on('uncaughtException', onUncaught);
     try {
@@ -362,6 +364,12 @@ test('a connection killed while the runner holds it does not crash the process',
       const wrapped = {
         async connect() {
           const c = await pool.connect();
+          // Kept for good (once per client: the pool reuses clients): a late error from the killed connection must
+          // land here, not in the next test.
+          if (!seen.has(c)) {
+            seen.add(c);
+            c.on('error', (e) => lateErrors.push(e));
+          }
           const query = c.query.bind(c);
           c.query = async (...args) => {
             const result = await query(...args);
@@ -377,8 +385,12 @@ test('a connection killed while the runner holds it does not crash the process',
         },
       };
       await assert.rejects(migrate(wrapped, { schema, dir }));
-      await sleep(200);
+      await sleep(500);
       assert.deepEqual(unhandled, [], 'no unhandled error event');
+      // What a killed backend looks like to the client: the server's own message, then the client's "terminated".
+      // Through PgBouncer the same kill reads as 08P01 "server conn crashed?".
+      const isTermination = (e) => e.code === '57P01' || (e.code === '08P01' && /server conn crashed/.test(e.message)) || /Connection terminated unexpectedly/.test(e.message);
+      assert.ok(lateErrors.every(isTermination), `the only late errors are the termination itself: ${lateErrors.map((e) => `${e.code} ${e.message}`).join('; ')}`);
       // The pool recovers and a normal run applies everything.
       const r = await migrate(pool, { schema, dir });
       assert.deepEqual(r.applied.map((m) => m.version), [1, 2]);

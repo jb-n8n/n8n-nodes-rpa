@@ -33,29 +33,68 @@ export function newAppPool(max = 2) {
   return new pg.Pool({ connectionString: appUrl, max });
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Waits until the server reports no backend connected to the database (pool.end() resolves before they exit). */
+async function waitForNoBackends(admin, name, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await admin.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1', [name]);
+    if (r.rows[0].n === 0) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(20);
+  }
+}
+
 /**
  * Runs fn(pool, databaseName, admin) against a freshly created database (the test URL's server and role; the role
  * needs CREATEDB) and drops it by name afterwards.
+ *
+ * Teardown order matters: pool.end() resolves before the server's backends have exited, and DROP DATABASE ... WITH
+ * (FORCE) terminates any backend still there, which a client that is still closing reports as an 'error' event
+ * (SQLSTATE 57P01). So the helper first waits until the server shows no backend for the database and only then drops,
+ * keeping FORCE as the backstop for a test that leaked a connection. The pool and each of its clients carry an
+ * 'error' listener from the start; while the test body runs every error counts, and during teardown only 57P01 (the
+ * termination the backstop itself causes) is ignored. Any other recorded error fails the test.
  */
 export async function withDatabase(fn, afterCreate) {
   const admin = newPool(1);
   const name = `rpa_t_${randomBytes(6).toString('hex')}`;
-  await admin.query(`CREATE DATABASE "${name}"`);
+  const errors = [];
+  let tearingDown = false;
+  const record = (e) => {
+    if (tearingDown && e?.code === '57P01') return;
+    errors.push(e);
+  };
   let pool;
+  let result;
+  let failure;
+  let failed = false;
   try {
+    await admin.query(`CREATE DATABASE "${name}"`);
     if (afterCreate) await afterCreate(admin, name);
     const u = new URL(url);
     u.pathname = `/${name}`;
     pool = new pg.Pool({ connectionString: u.toString(), max: 2 });
-    return await fn(pool, name, admin);
-  } finally {
-    if (pool) await pool.end();
-    try {
-      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-    } finally {
-      await admin.end();
-    }
+    pool.on('error', record);
+    pool.on('connect', (client) => client.on('error', record));
+    result = await fn(pool, name, admin);
+  } catch (e) {
+    failed = true;
+    failure = e;
   }
+  tearingDown = true;
+  try {
+    if (pool) await pool.end();
+    await waitForNoBackends(admin, name);
+    await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await sleep(50); // a late error from a client the backstop terminated lands while the listeners are attached
+  } finally {
+    await admin.end();
+  }
+  if (failed) throw failure;
+  if (errors.length > 0) throw errors[0];
+  return result;
 }
 
 export function schemaName() {
