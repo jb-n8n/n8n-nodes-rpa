@@ -19,7 +19,7 @@ COPY --chmod=0644 src ./src
 COPY --chmod=0644 migrations ./migrations
 COPY --chmod=0644 healthcheck.mjs ./healthcheck.mjs
 COPY --chmod=0755 entrypoint.sh ./entrypoint.sh
-RUN chmod 0755 src migrations
+RUN find src migrations -type d -exec chmod 0755 {} +
 
 # The service listener. The admin listener is on 127.0.0.1:8081 unless RPA_CONTROL_ADMIN_LISTEN says otherwise, and is
 # not exposed here. Every other setting is an RPA_CONTROL_* variable with no default that holds a secret.

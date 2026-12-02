@@ -16,6 +16,8 @@ case "${1:-serve}" in
   migrate-and-serve)
     node --disable-sigusr1 "$APP/src/migrate.mjs"
     ;;
+  # A `control` command (the admin CLI, run with `docker compose exec` or `docker run`) gets its own case here, before
+  # the catch-all: `exec node --disable-sigusr1 "$APP/src/<cli>.mjs" "$@"` after `shift`.
   *)
     echo "usage: entrypoint.sh [serve|migrate|migrate-and-serve]" >&2
     exit 2
