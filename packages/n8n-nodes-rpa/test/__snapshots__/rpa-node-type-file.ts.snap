@@ -860,6 +860,7 @@ export interface PlaywrightV2Credentials {
   playwrightScriptSigningApi?: CredentialReference;
   playwrightRedisApi?: CredentialReference;
   rpaDesktopRunnerApi?: CredentialReference;
+  rpaControlApi?: CredentialReference;
   rpaSecretVariablesApi?: CredentialReference;
 }
 
