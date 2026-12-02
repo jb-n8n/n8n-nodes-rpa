@@ -37,22 +37,23 @@ export const failure = (command: string, code: string, message: string, fix: str
 
 /**
  * A file's text, or the command's answer when it was not read: `notFile` (a folder, say), `tooLarge` (over `maxBytes`),
- * or `unreadable` (no such file, or this user may not read it). What the path names is looked at first, and what is not
- * a regular file is never opened. A file is then opened once, and checked and read through that handle, so a file put
- * in its place meanwhile is never the one read; more than `maxBytes` read is `tooLarge`.
+ * or `unreadable` (no such file, or this user may not read it). The path is opened once, and checked and read through
+ * that handle: what is not a regular file is never read, a file put in its place meanwhile is never the one read, and
+ * more than `maxBytes` read is `tooLarge`.
  */
 export function readTextFile(path: string, maxBytes: number, notRead: { notFile: Outcome; tooLarge: Outcome; unreadable: Outcome }): string | Outcome {
-  try {
-    if (!statSync(path).isFile()) return notRead.notFile;
-  } catch {
-    return notRead.unreadable;
-  }
   let fd: number;
   try {
     // Non-blocking, so that opening a named pipe does not wait for a writer (it is then not a file).
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EISDIR' ? notRead.notFile : notRead.unreadable;
+    if ((err as NodeJS.ErrnoException).code === 'EISDIR') return notRead.notFile;
+    // Nothing is opened or read after this: it only picks the answer for a folder or a pipe this user may not open.
+    try {
+      return statSync(path).isFile() ? notRead.unreadable : notRead.notFile;
+    } catch {
+      return notRead.unreadable;
+    }
   }
   try {
     const stat = fstatSync(fd);
