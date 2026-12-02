@@ -39,6 +39,15 @@ test('the image pins tini and copies the gate, its ECS helper, the run-server ma
   assert.match(dockerfile, /^COPY --chmod=0755 entrypoint\.sh \/opt\/rpa-browser\/entrypoint\.sh$/m);
 });
 
+test('the image declares /tmp a volume, root-owned 1777, so a read-only root still has a writable /tmp', () => {
+  // Fargate copies the image's VOLUME path, with its owner and mode, into the empty bind mount mounted there. Without
+  // the VOLUME that bind mount is root 0755 and pwuser can't write it. The container test mounts a docker volume at
+  // /tmp itself, which docker fills from the image with or without the VOLUME line, so only this test sees the line go.
+  assert.match(dockerfile, /^RUN chown root:root \/tmp && chmod 1777 \/tmp$/m);
+  assert.match(dockerfile, /^VOLUME \["\/tmp"\]$/m);
+  assert.ok(dockerfile.indexOf('chmod 1777 /tmp') < dockerfile.indexOf('VOLUME ["/tmp"]'), 'build steps after a VOLUME line discard their changes to it');
+});
+
 test('the compose stack builds the image, runs it hardened and publishes no browser port', () => {
   const dev = read('docker-compose.dev.yml');
   const env = read('.env.example');

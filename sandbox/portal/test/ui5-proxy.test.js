@@ -36,6 +36,9 @@ const get = (path, method = 'GET') => new Promise((resolve, reject) => {
 
 test('serves and caches a resource', async () => {
   fresh();
+  // The one origin the portal fetches scripts from, at the pinned version: the assertions below compare with UI5_BASE.
+  assert.equal(UI5_BASE, `https://sdk.openui5.org/${UI5_VERSION}/resources/`);
+  assert.match(UI5_VERSION, /^\d+\.\d+\.\d+$/);
   answer = () => new Response('sap.ui.define(function(){});', { status: 200 });
   const first = await get(`${ROOT}sap/m/library-preload.js`);
   assert.equal(first.status, 200);
