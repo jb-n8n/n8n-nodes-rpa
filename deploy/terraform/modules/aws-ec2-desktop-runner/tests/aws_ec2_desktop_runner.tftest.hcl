@@ -433,9 +433,10 @@ run "the_install_script_and_the_installer_agree_on_the_success_line" {
 
   assert {
     # install-package.ps1 reads the installer's output for this exact line, because the installer's exit code does not
-    # say that it finished when it runs inside another PowerShell.
+    # say that it finished when it runs inside another PowerShell. The line may be indented (the installer's main flow
+    # runs inside a try whose finally removes its copy of the package).
     condition = (
-      length(regexall("(?m)^Write-Host 'RPA is installed\\.'\r?$", file("${path.module}/../../../../desktop/installer/Install-Rpa.ps1"))) == 1 &&
+      length(regexall("(?m)^[ ]*Write-Host 'RPA is installed\\.'\r?$", file("${path.module}/../../../../desktop/installer/Install-Rpa.ps1"))) == 1 &&
       strcontains(file("${path.module}/scripts/install-package.ps1"), "if ($text -ceq 'RPA is installed.') { $script:installed = $true }")
     )
     error_message = "desktop/installer/Install-Rpa.ps1 must print exactly 'RPA is installed.' once, as its own line, when it has finished: install-package.ps1 takes that line as success. Change both together."
