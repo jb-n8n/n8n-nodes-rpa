@@ -31,13 +31,24 @@ Rules for writing a migration:
 
 ## Database roles
 
-The service needs a database of its own and no right on anything else, including the database n8n uses. Production
-uses two roles: an **owner** role that runs the migrations and owns the tables and triggers, and a **runtime** role
-with `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the data tables only (and `SELECT` alone on `schema_migrations` and its
-lock table: the runner removes write rights on those two from every role but the owner), so a compromised service cannot drop the triggers that protect the
-leader row and the audit outbox. A lab may use one role for both. The exact statements are at the top of
-`migrations/0001_init.sql`. There is no code to switch roles: run the migration step with the owner's connection string
-and the service with the runtime role's.
+The service needs a database of its own and no right on anything else, including the database n8n uses.
+Production uses two roles:
+
+- an **owner** role that runs the migrations and owns the tables and triggers;
+- a **runtime** role with `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the data tables only (and `SELECT` alone on
+  `schema_migrations` and its lock table: the runner removes write rights on those two from every role but the
+  owner), so a compromised service cannot drop the triggers that protect the leader row and the audit outbox.
+
+A lab may use one role for both. The exact statements are at the top of `migrations/0001_init.sql`. There is no code
+to switch roles:
+
+- The **migration step** runs `migrate` with the owner role's connection string: a job or an init step, once per
+  release. The runtime role cannot run it.
+- The **service** calls `verifySchema` at start with the runtime role's connection string and refuses to start when
+  the schema is behind (`MigrationError` code `behind`). It is one read of `schema_migrations`: no lock, no write, no
+  DDL, and it works through a pooler.
+
+Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`.
 
 ## Tests
 

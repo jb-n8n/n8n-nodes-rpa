@@ -228,6 +228,29 @@ test('queues and items: statuses, defaults, lock rule, unique reference, queue k
   });
 });
 
+test('items: a new item has no time; the sweeper update passes and uses the deferred index', { skip: dbSkip }, async () => {
+  await fresh(async (q, pool, schema) => {
+    await q("INSERT INTO queues (name) VALUES ('q')");
+    await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() + interval '1 hour')", [], 'items_new_has_no_time');
+    await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() - interval '1 hour')", [], 'items_new_has_no_time');
+    await q("INSERT INTO items (queue, status, defer_until) VALUES ('q', 'deferred', now() + interval '1 hour')");
+    await refuses(q, "UPDATE items SET status = 'new'", [], 'items_new_has_no_time');
+    // The sweeper: items whose time has come become new, with the time cleared.
+    await q("INSERT INTO items (queue, status, defer_until) VALUES ('q', 'deferred', now() - interval '1 minute')");
+    const sweep = "UPDATE items SET status = 'new', defer_until = NULL WHERE status = 'deferred' AND defer_until <= now()";
+    assert.equal((await q(sweep)).rowCount, 1);
+    assert.deepEqual((await q('SELECT status, count(*)::int AS n FROM items GROUP BY 1 ORDER BY 1')).rows, [{ status: 'deferred', n: 1 }, { status: 'new', n: 1 }]);
+    // With many deferred items the sweeper finds the due ones through items_deferred_idx.
+    await inSchema(pool, schema, async (c) => {
+      await c.query("INSERT INTO items (queue, status, defer_until) SELECT 'q', 'deferred', now() + g * interval '1 minute' FROM generate_series(1, 5000) g");
+      await c.query("INSERT INTO items (queue) SELECT 'q' FROM generate_series(1, 5000)");
+      await c.query('ANALYZE items');
+      const plan = await c.query(`EXPLAIN ${sweep}`);
+      assert.match(plan.rows.map((r) => r['QUERY PLAN']).join('\n'), /items_deferred_idx/);
+    });
+  });
+});
+
 test('items: failure_kind values and the statuses that may carry one', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
     await q("INSERT INTO queues (name) VALUES ('q')");

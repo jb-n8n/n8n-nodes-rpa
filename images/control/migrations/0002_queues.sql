@@ -3,6 +3,10 @@
 -- Statuses: new (can be claimed now), deferred (not before defer_until; a sweeper moves it to new when the time
 -- comes), in_progress, done, failed, review, abandoned.
 --
+-- A new item never has a time: the sweeper clears defer_until when it moves an item to new
+--   UPDATE items SET status = 'new', defer_until = NULL WHERE status = 'deferred' AND defer_until <= now()
+-- (items_deferred_idx serves it), so an item with a time in the future can never be claimed early.
+--
 -- Claiming an item (the service's query) is
 --   SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED
 -- It has NO time filter on purpose: items with a time in the future are deferred, so they are not in items_claim_idx
@@ -44,6 +48,7 @@ CREATE TABLE items (
   CONSTRAINT items_reference_valid CHECK (reference IS NULL OR char_length(reference) BETWEEN 1 AND 256),
   CONSTRAINT items_attempts_nonnegative CHECK (attempts >= 0),
   CONSTRAINT items_deferred_has_time CHECK (status <> 'deferred' OR defer_until IS NOT NULL),
+  CONSTRAINT items_new_has_no_time CHECK (status <> 'new' OR defer_until IS NULL),
   -- A claimed item always has the token and the time its lock runs out.
   CONSTRAINT items_claimed_has_lock CHECK (status <> 'in_progress' OR (lock_token IS NOT NULL AND locked_until IS NOT NULL)),
   CONSTRAINT items_failure_kind_valid CHECK (failure_kind IN ('business', 'system')),

@@ -25,7 +25,7 @@ const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const RACE_CODES = new Set(['23505', '42P07', '42P06', '42710']);
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'|'lock'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -228,4 +228,35 @@ export async function migrate(pool, options = {}) {
     }
     applied.push(step.migration);
   }
+}
+
+/**
+ * Read-only check that the schema matches the files, for the service to run at start as the runtime role (which
+ * cannot run migrate: it has no write right on the runner's lock table). One read of schema_migrations at READ
+ * COMMITTED: no lock, no write, no DDL, so it works through a pooler and creates nothing. Compared with the files by
+ * the same rules as migrate. Returns { current, ahead } when the database matches the files (or is ahead and
+ * allowAhead is set); throws MigrationError `behind` when it has fewer versions than the files or no
+ * schema_migrations table, and `ahead`, `gap`, `name` or `checksum` as migrate does.
+ * @param {{connect(): Promise<any>}} pool
+ * @param {{dir?: string, schema?: string, allowAhead?: boolean, log?: (message: string) => void}} [options]
+ * @returns {Promise<{current: number, ahead: number[]}>}
+ */
+export async function verifySchema(pool, options = {}) {
+  const { dir = migrationsDir, schema, allowAhead = false, log = (m) => console.warn(m) } = options;
+  if (schema !== undefined && !IDENT.test(schema)) throw new TypeError(`invalid schema name "${schema}"`);
+  const files = await loadMigrations(dir);
+  const rows = await inTransaction(pool, schema, async (c) => {
+    const t = await c.query("SELECT to_regclass('schema_migrations') AS t");
+    if (t.rows[0].t === null) return null;
+    return (await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version')).rows;
+  });
+  const behind = (have) =>
+    new MigrationError('behind', `the database schema is behind this build (${have} of ${files.length} migrations applied): run the migration step with the owner role's connection string, once per release, before starting the service`);
+  if (rows === null) throw behind(0);
+  const ahead = check(files, rows, allowAhead);
+  if (rows.length < files.length) throw behind(rows.length);
+  if (ahead.length > 0) {
+    log(`the database has migrations ${ahead.join(', ')} applied that this build does not have: it was migrated by a newer version; continuing because the newer-schema switch is on`);
+  }
+  return { current: rows.length, ahead };
 }
