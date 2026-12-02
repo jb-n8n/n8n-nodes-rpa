@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { chromium, type BrowserServer } from 'playwright-core';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
-import { CLOSE_STEP_MS, openSession } from '../src/browser/session.js';
+import { openSession } from '../src/browser/session.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { evaluateWhileOpen } from '../src/steps/page-evaluate.js';
 import { PAGE_CLOSED } from '../src/messages.js';
@@ -19,10 +19,6 @@ const outcome = (p: Promise<unknown>, ms: number) => Promise.race([
 ]);
 
 describe('session close always ends', () => {
-  it('gives each part its limit: 5 s', () => {
-    expect(CLOSE_STEP_MS).toBe(5000);
-  });
-
   it('a context close that never returns: the browser is closed anyway, the part is named, and a waiting evaluate settles', async () => {
     const session = await openSession({ endpoint: LOCAL, policy: publicPolicy(portal), masker: createMasker([]), closeStepMs: 300 });
     await session.page.goto(`${portal.url}/public/table`);

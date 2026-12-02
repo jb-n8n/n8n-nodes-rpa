@@ -209,7 +209,7 @@ function blockedWriteMessage(method: string, u: URL): string {
 /** Why a session was closed. Only the first reason is kept. */
 export type CloseReason = 'budget' | 'violation' | 'disconnected' | 'caller';
 /** How long each part of Session.close() may take (the trace, the context, the redirect guard, the browser). */
-export const CLOSE_STEP_MS = 5000;
+const CLOSE_STEP_MS = 5000;
 /** Cookies and local storage of a context, as returned by `context.storageState()`. */
 export type StorageState = Exclude<BrowserContextOptions['storageState'], string | undefined>;
 
