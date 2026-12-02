@@ -8,15 +8,15 @@
 
 ={{
   (
-    (s, f, wf) => ({
+    (s, f, wf, v) => ({
       envelope: ENVELOPE_OK('doctor', [
         { item: 'n8n MCP connection', ok: true, fix: '', decidedBy: 'person' },
         {
           item: 'RPA node version',
-          ok: typeof s.version === 'string' && s.version !== '',
-          fix: typeof s.version === 'string' && s.version !== '' ? '' : 'This RPA node is older than 0.3 and does not say its version. Ask the person for it (n8n: Settings → Community nodes), or to upgrade the node: the n8n-nodes-rpa command needs the version of the node that runs the steps.',
+          ok: v !== '',
+          fix: v !== '' ? '' : 'This RPA node is older than 0.3, or its version is not a plain version such as 0.3.0. Ask the person for the version (n8n: Settings → Community nodes), or to upgrade the node and run npx n8n-nodes-rpa setup again: the n8n-nodes-rpa command needs the version of the node that runs the steps.',
           decidedBy: 'person',
-          version: typeof s.version === 'string' ? s.version : ''
+          version: v
         },
         {
           item: 'browser service',
@@ -56,5 +56,11 @@
         }
       ])
     })
-  )($json.setup ?? { }, $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? ''))
+  )(
+    $json.setup ?? { },
+    $('Set by setup').first().json,
+    String($('Send for approval').params.workflowId?.value ?? ''),
+    // The version goes into a command the agent runs (npx n8n-nodes-rpa@<version>): only a plain version passes, never another package spec.
+    ((x) => (typeof x === 'string' && x.length <= 40 && /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(x) ? x : ''))(($json.setup ?? { }).version)
+  )
 }}

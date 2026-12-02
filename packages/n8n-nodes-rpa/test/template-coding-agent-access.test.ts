@@ -336,4 +336,15 @@ describe('list and doctor', () => {
     }
     expect(targets(t, 'Doctor?')).toEqual([['Doctor result'], ['Try result']]);
   });
+
+  it('doctor: the node version is returned only when it is a plain version, so no other package spec reaches an agent\'s command line', () => {
+    const versionItem = (version: unknown) => (envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, ...(version === undefined ? {} : { version }) } }, { 'Set by setup': [SET_UP] }).data as IDataObject[])
+      .find((i) => i.item === 'RPA node version')!;
+    for (const bad of [undefined, '', 3, null, {}, 'npm:x@1.0.0', '0.3.0; echo x', '0.3.0 ', ' 0.3.0', '0.3.0\n', 'latest', '1.0', 'v0.3.0', '0.3.0-', '0.3.0-beta..1', '1'.repeat(200), `0.3.0-${'a'.repeat(40)}`]) {
+      const item = versionItem(bad);
+      expect(item, String(bad)).toMatchObject({ ok: false, version: '', decidedBy: 'person' });
+      expect(String(item.fix), String(bad)).not.toBe('');
+    }
+    for (const good of ['0.3.0', '0.3.0-beta.1', '10.20.30', '0.3.0-rc1']) expect(versionItem(good), good).toMatchObject({ ok: true, version: good, fix: '' });
+  });
 });
