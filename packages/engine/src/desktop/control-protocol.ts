@@ -14,9 +14,10 @@
 // parseControlWorkerMessage = parseWorkerMessage, parseControlErrorAnswer = parseErrorAnswer, parseControlSecret =
 // parseSecret, controlSecretHash = secretHash, controlSignedText = signedText, verifyControlSignature = verifySignature,
 // controlPublicKeyObject = publicKeyObject, controlReconnectAction = reconnectAction, controlReconnectDelayMs =
-// reconnectDelayMs, controlConnectRequest = connectQuery plus the headers, controlErrorAnswer = errorAnswer,
-// controlReadyMessage = message.ready, controlNameKey = nameKey, matchesControlFormat = matchesFormat, queuePath = queuePath,
-// CONTROL_QUEUE_* = QUEUE_*, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED = BOT_NAME_REFUSED.
+// reconnectDelayMs, controlRetryAfterSeconds = retryAfterSeconds, controlConnectRequest = connectQuery plus the headers,
+// controlErrorAnswer = errorAnswer, controlReadyMessage = message.ready, controlNameKey = nameKey, matchesControlFormat =
+// matchesFormat, queuePath = queuePath, CONTROL_QUEUE_* = QUEUE_*, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS,
+// CONTROL_BOT_NAME_REFUSED = BOT_NAME_REFUSED, CONTROL_MACHINE_CLOSES = MACHINE_CLOSES.
 
 import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
 import { MAX_MESSAGE_BYTES } from './client.js';
@@ -49,8 +50,14 @@ export const CONTROL_BYTES = Object.freeze({ nonce: 32, channel: 16, signature: 
 export const CONTROL_LIMITS = Object.freeze({
   /** From the moment the challenge is sent. */
   authTimeoutMs: 10_000,
+  /** A machine closes a connection on which no `welcome` arrived this long after the upgrade. */
+  welcomeTimeoutMs: 30_000,
   /** A machine's time to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
+  /** A machine tries at most this many data channels in any minute. */
+  maxChannelAttemptsPerMinute: 10,
+  /** A machine remembers at least this many channel ids it acted on and ignores an `open` for any of them. */
+  rememberedChannelIds: 1024,
   maxUnauthenticatedPerAddress: 64,
   maxUnauthenticatedTotal: 4096,
   ipv6PrefixBits: 64,
@@ -64,6 +71,10 @@ export const CONTROL_LIMITS = Object.freeze({
   /** RPA Control pings every machine leg and every waiting worker this often. */
   pingIntervalMs: 20_000,
   silenceTimeoutMs: 60_000,
+  /** A machine gives up a connection attempt whose upgrade got no answer within this long. */
+  connectTimeoutMs: 60_000,
+  /** After a close frame was sent or received, an end waits at most this long for the peer to end the TCP connection. */
+  closeHandshakeTimeoutMs: 1000,
   duplicateProbeMs: 5000,
   maxMachineMessages: 30,
   machineMessageWindowMs: 20_000,
@@ -71,20 +82,34 @@ export const CONTROL_LIMITS = Object.freeze({
   maxWaitMs: 3_600_000,
   /** The Retry-After of a 503 from the replica that does not lead, and of a 429. */
   retryAfterSeconds: 1,
-  /** A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored. */
+  /**
+   * A client reads a larger Retry-After as this; one that is not a whole number of seconds, or given in two or more
+   * headers, is ignored.
+   */
   maxRetryAfterSeconds: 3600,
   backoffInitialMs: 1000,
   backoffMaxMs: 60_000,
-  /** A machine waiting for approval, or refused by something that is not RPA Control, connects again this often. */
+  /** A machine waiting for approval, or refused by something that is not RPA Control, waits this long plus a random part. */
   pendingRetryMs: 60_000,
+  /** A machine told it is revoked or released waits this long plus a random part, for as long as the answer repeats. */
+  parkedRetryMs: 3_600_000,
+  /**
+   * The pending and parked waits, and a Retry-After that decides a wait, are lengthened by a random 0 to this percent of
+   * themselves (one random number in [0, 1) per wait, so never by the whole percent).
+   */
+  retryJitterPercent: 50,
   /** The backoff starts again only after the machine leg stayed authenticated (after welcome) this long. */
   stableAfterMs: 60_000,
+  /** A machine's first connection attempt after its process starts waits a random time up to this long. */
+  maxStartDelayMs: 5000,
   maxRunHeaderChars: 4096,
   /** JSON nesting: the message's object counts as 1. */
   maxJsonDepth: 32,
   /** UTF-16 code units. */
   maxBotNameChars: 200,
   maxErrorMessageChars: 2000,
+  /** A client reads at most this much of a refusal's body; a longer one is not an error body, and the status decides. */
+  maxRefusalBodyBytes: 65_536,
   maxRunVersion: 2_147_483_647,
   maxFeatures: 32,
   /** Frames of one fragmented WebSocket message (more: close 1009); no fragment but the last may be empty (close 1002). */
@@ -107,6 +132,7 @@ export const CONTROL_WORKER_LIMITS = Object.freeze({
   defaultWaitMs: CONTROL_LIMITS.defaultWaitMs,
   maxWaitMs: CONTROL_LIMITS.maxWaitMs,
   maxRetryAfterSeconds: CONTROL_LIMITS.maxRetryAfterSeconds,
+  maxRefusalBodyBytes: CONTROL_LIMITS.maxRefusalBodyBytes,
   backoffInitialMs: CONTROL_LIMITS.backoffInitialMs,
   backoffMaxMs: CONTROL_LIMITS.backoffMaxMs,
   maxRunHeaderChars: CONTROL_LIMITS.maxRunHeaderChars,
@@ -167,8 +193,8 @@ export type ControlPurpose = keyof typeof CONTROL_PURPOSES;
 
 /**
  * Every error code: its HTTP status and WebSocket close code (null where it is never sent that way), who sends it, and
- * what a machine and a worker do when they get it (controlReconnectAction): "retry", "pending" or "stop"; null where
- * that side never gets it. unknown_type is a parser's result only: a receiver ignores a message of a type it does not
+ * what a machine and a worker do when they get it (controlReconnectAction): "retry", "pending", "parked" (a machine
+ * only) or "stop" (a worker only); null where that side never gets it. unknown_type is a parser's result only: a receiver ignores a message of a type it does not
  * know.
  */
 export const CONTROL_ERRORS = Object.freeze({
@@ -183,9 +209,9 @@ export const CONTROL_ERRORS = Object.freeze({
   name_taken: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
   no_free_machine: { http: 409, close: 4503, sender: 'service', machine: 'pending', worker: 'stop' },
   lock_lost: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
-  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'parked', worker: 'stop' },
   machine_pending: { http: null, close: 4403, sender: 'service', machine: 'pending', worker: 'stop' },
-  machine_released: { http: null, close: 4404, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_released: { http: null, close: 4404, sender: 'service', machine: 'parked', worker: 'stop' },
   auth_timeout: { http: null, close: 4408, sender: 'service', machine: 'retry', worker: 'retry' },
   machine_duplicate: { http: null, close: 4409, sender: 'service', machine: 'retry', worker: 'retry' },
   runner_busy: { http: null, close: 4423, sender: 'worker', machine: null, worker: 'retry' },
@@ -195,6 +221,13 @@ export const CONTROL_ERRORS = Object.freeze({
   internal_error: { http: 500, close: 1011, sender: 'service', machine: 'retry', worker: 'retry' },
 } as const);
 export type ControlErrorCode = keyof typeof CONTROL_ERRORS;
+
+/**
+ * The close codes a machine sends on its machine leg for reasons of its own (besides an error code's close code and the
+ * frame rules' 1002 and 1007). No peer decides anything on them. A worker never gets them; they are here so this copy
+ * holds every part of constants.json.
+ */
+export const CONTROL_MACHINE_CLOSES = Object.freeze({ silence: 1001, welcomeTimeout: 1001, shutdown: 1001, signingFailed: 1011, afterRevoked: 1000 });
 
 /** The statuses of a work queue item (deferred: not due yet), and what a failed item's failureKind says. */
 export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned'] as const);
@@ -273,7 +306,8 @@ export interface ControlQueueItem {
   deadline?: string;
 }
 export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
-export type ControlReconnectAction = 'retry' | 'pending' | 'stop';
+/** "parked" is a machine's only, "stop" a worker's only. */
+export type ControlReconnectAction = 'retry' | 'pending' | 'parked' | 'stop';
 /**
  * What the peer sent when a connection ended or was refused, never a close the caller sent itself. `authSent`: the
  * machine had sent its auth on that connection. `ready`: the worker had its ready.
@@ -696,13 +730,15 @@ const CODE_OF_CLOSE: Readonly<Record<number, ControlErrorCode>> = Object.freeze(
   .filter(([, e]) => e.close !== null).map(([code, e]) => [e.close, code as ControlErrorCode])));
 
 /**
- * What a machine's RPA Supervisor or a worker does when a connection ends or is refused: "retry", "pending" or "stop".
- * Fed only with what the peer sent, never with a close the caller sent itself. The code's row of CONTROL_ERRORS
- * decides; without a usable code, the row of a close code the table knows; without either, the class (the HTTP status,
- * or a close code 4000 to 4999 as the status it ends in). A machine stops only when RPA Control said so (revoked or
- * released, in a JSON error body or in a close after it sent its auth); any other refusal is "pending". A worker
- * after `ready` stops (the run's outcome is unknown), unless the code is runner_busy, which it passes only when the
- * runner refused run.begin as busy before it sent any step.
+ * What a machine's RPA Supervisor or a worker does when a connection ends or is refused: "retry", "pending", "parked"
+ * (a machine only) or "stop" (a worker only). Fed only with what the peer sent, never with a close the caller sent
+ * itself. The code's row of CONTROL_ERRORS decides; without a usable code, the row of a close code the table knows;
+ * without either, the class (the HTTP status, or a close code 4000 to 4999 as the status it ends in; any status below
+ * 400 retries). Nothing stops a machine for good (RPA Control's answers are authenticated by TLS only): it is parked
+ * only by a close after it sent its auth whose code decides revoked or released; an HTTP refusal never parks it,
+ * whatever its body (the upgrade carries no credential, so anything on the path could give that answer): it is at most
+ * "pending". A worker after `ready` stops (the run's outcome is unknown), unless the code is runner_busy, which it
+ * passes only when the runner refused run.begin as busy before it sent any step.
  */
 export function controlReconnectAction({ side, code, status, closeCode, ready = false, authSent = false }: ControlReconnectInput): ControlReconnectAction {
   if (side !== 'machine' && side !== 'worker') throw invalid('side');
@@ -713,10 +749,8 @@ export function controlReconnectAction({ side, code, status, closeCode, ready = 
     : Number.isInteger(closeCode) && Object.hasOwn(CODE_OF_CLOSE, closeCode!) ? CODE_OF_CLOSE[closeCode!]
       : undefined;
   const action: ControlReconnectAction | null = known === undefined ? null : CONTROL_ERRORS[known][side];
-  if (action === 'stop' && side === 'machine') {
-    const fromBody = Number.isInteger(status) && known === code;
-    const fromClose = Number.isInteger(closeCode) && authSent;
-    return fromBody || fromClose ? 'stop' : 'pending';
+  if (action === 'parked') {
+    return !Number.isInteger(status) && Number.isInteger(closeCode) && authSent ? 'parked' : 'pending';
   }
   if (action !== null) return action;
   const klass = Number.isInteger(status) ? status!
@@ -727,19 +761,39 @@ export function controlReconnectAction({ side, code, status, closeCode, ready = 
   return 'retry';
 }
 
+/** `ms` lengthened by a random 0 to retryJitterPercent of it: from ms up to (not including) 1.5 times ms. */
+const jittered = (ms: number, random: number) => ms + Math.floor(random * Math.floor((ms * CONTROL_LIMITS.retryJitterPercent) / 100));
+
 /**
- * The wait before the next attempt: "retry" is full jitter up to min(60 s, 1 s * 2^attempt), "pending" 60 s. Never
- * less than a Retry-After, read as at most maxRetryAfterSeconds (one that is not a whole number of seconds is ignored).
+ * The wait before the next attempt, from one random number per wait (0 <= random < 1): "retry" is full jitter up to
+ * min(60 s, 1 s * 2^attempt), "pending" 60 s plus a random half of it, "parked" 60 minutes plus a random half of it. A
+ * Retry-After (any refusal), read as at most maxRetryAfterSeconds, decides when it is longer: the wait is then a random
+ * time from it up to (not including) 1.5 times it. One that is not a positive whole number is ignored.
  */
 export function controlReconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }: { action: ControlReconnectAction; attempt?: number; retryAfterSeconds?: number; random: number }): number {
-  if (action !== 'retry' && action !== 'pending') throw invalid('action');
+  if (action !== 'retry' && action !== 'pending' && action !== 'parked') throw invalid('action');
   if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
   if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
-  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0
+  const base = action === 'parked' ? jittered(CONTROL_LIMITS.parkedRetryMs, random)
+    : action === 'pending' ? jittered(CONTROL_LIMITS.pendingRetryMs, random)
+      : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
+  const asked = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0
     ? Math.min(retryAfterSeconds!, CONTROL_LIMITS.maxRetryAfterSeconds) * 1000 : 0;
-  const base = action === 'pending' ? CONTROL_LIMITS.pendingRetryMs
-    : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
-  return Math.max(base, floor);
+  return asked > base ? jittered(asked, random) : base;
+}
+
+/**
+ * The Retry-After of an answer, from the values of all its Retry-After headers in order: whole seconds (the digits 0 to
+ * 9 only, spaces and tabs around them allowed), above maxRetryAfterSeconds read as maxRetryAfterSeconds; null when
+ * there is none, when it has another form, or when the answer has two or more Retry-After headers.
+ */
+export function controlRetryAfterSeconds(values: readonly string[]): number | null {
+  if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) throw invalid('values');
+  if (values.length !== 1) return null;
+  const digits = values[0].replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!/^[0-9]+$/.test(digits)) return null;
+  const significant = digits.replace(/^0+(?=.)/, '');
+  return significant.length > 4 ? CONTROL_LIMITS.maxRetryAfterSeconds : Math.min(Number(significant), CONTROL_LIMITS.maxRetryAfterSeconds);
 }
 
 // ---- what a worker sends
