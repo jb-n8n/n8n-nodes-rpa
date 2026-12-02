@@ -2,11 +2,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { APPROVER } from './fixtures.js';
 import type { ICredentialTestFunctions, IDataObject } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
+import { CONTROL_OUTCOME_UNKNOWN } from '../../engine/src/desktop/control-client.js';
+import { FakeControl } from '../../engine/test/fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from '../../engine/test/fake-runner.js';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
+import { rpaControlKeyElsewhere } from '../nodes/Playwright/control.js';
 import { desktopRunnerTestResult } from '../nodes/Playwright/credential-tests.js';
+import { MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/runDesktopSteps.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
+import { CONTROL_TARGET_EMPTY, WAIT_FOR_MACHINE_INVALID } from '../nodes/Playwright/operations/runStepsParams.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine, scriptOk } from './fake-engine.js';
 import { harness, type HarnessOptions } from './harness.js';
@@ -33,10 +39,13 @@ const BROWSER_STEPS = { name: 'items', version: 1, startUrl: 'https://example.co
 const VARIABLES = { values: [{ name: 'user', value: DEMO_USER }, { name: 'password', value: DEMO_PASSWORD }] };
 
 let runner: FakeRunner | undefined;
+let fakes: { close(): Promise<void> }[] = [];
 afterEach(async () => {
   await runner?.close();
   runner = undefined;
+  for (const f of fakes.splice(0).reverse()) await f.close();
 });
+const track = <T extends { close(): Promise<void> }>(f: T): T => { fakes.push(f); return f; };
 
 function params(steps: unknown, over: Record<string, unknown> = {}): Record<string, unknown> {
   const { signature } = engine.signScript(steps, KEY, { approvedBy: APPROVER });
@@ -264,5 +273,138 @@ describe('desktop steps elsewhere in the node', () => {
     const [data] = await executeRunSteps(ctx({ rpaDesktopRunnerApi: { ...runner.endpoint }, playwrightScriptSigningApi: { secretKey: KEY } }, { ...p, options: { ...(p.options as object), idPattern: 'ORD-\\d+' } }), fakeEngine(() => scriptOk()));
     expect(data[0].json.error).toBe('Row checks (ID Pattern, Stated Total Pattern, Required Fields, Text That Means No Results) do not apply to desktop steps: clear them.');
     expect(runner.tcpConnections).toBe(0);
+  });
+});
+
+describe('desktop steps through RPA Control', () => {
+  /** RPA Control (the engine's stand-in) in front of one fake runner per machine, all in the pool "erp". */
+  async function service(names: string[] = ['win-01']) {
+    const runners = await Promise.all(names.map(() => FakeRunner.start()));
+    runners.forEach(track);
+    const control = track(await FakeControl.start({ machines: names.map((name, i) => ({ name, pool: 'erp', runner: runners[i] })), heartbeatMs: 60_000 }));
+    return { control, runners };
+  }
+  /** The RPA Control credential for the stand-in: its URL, the client key bound to its address, and its certificate. */
+  const credential = (c: FakeControl, over: IDataObject = {}) => ({ url: `https://localhost:${c.port}`, clientKey: `${c.clientKey}@localhost:${c.port}`, ca: c.ca, ...over });
+  const throughControl = (over: Record<string, unknown> = {}) =>
+    params(DESKTOP_STEPS, { runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: 'erp', waitForMachine: 30, ...over });
+  const creds = (c: FakeControl, over: IDataObject = {}) => ({ rpaControlApi: credential(c, over), playwrightScriptSigningApi: { secretKey: KEY } });
+
+  it('runs on a free machine of the pool: Data names the machine; RPA Control gets the pool, the wait and the run; the client key is in no output', async () => {
+    const { control, runners } = await service();
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+    const json = data[0].json;
+    expect(json.error).toBeUndefined();
+    expect(json).toMatchObject({ name: 'erp-orders', version: 2, lane: 'script', values: { count: '2 results' }, machine: 'win-01', channel: control.channels[0].channel });
+    expect(control.requests).toHaveLength(1);
+    const [req] = control.requests;
+    expect(req.target).toEqual({ pool: 'erp' });
+    expect(req.waitMs).toBeGreaterThan(25_000);
+    expect(req.waitMs).toBeLessThanOrEqual(30_000);
+    expect(req.run).toMatchObject({ workflowId: 'wf-1', executionId: 'exec-1', mode: 'run', bot: 'erp-orders', version: 2 });
+    expect(runners[0].requests.some((q) => q.method === 'run.begin')).toBe(true);
+    expect(JSON.stringify(data)).not.toContain(control.clientKey);
+    expect(JSON.stringify(data)).not.toContain('rpa_ck_');
+  });
+
+  it('One Machine asks RPA Control for that machine by its name', async () => {
+    const { control } = await service(['win-01', 'win-02']);
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl({ controlTarget: 'machine', machine: 'win-02' })), fakeEngine(() => scriptOk()));
+    expect(data[0].json.error).toBeUndefined();
+    expect(data[0].json.machine).toBe('win-02');
+    expect(control.requests.map((q) => q.target)).toEqual([{ machine: 'win-02' }]);
+  });
+
+  it('an expression in Desktop Connection, Machine or Pool, or the name is refused before anything connects', async () => {
+    const { control } = await service();
+    const rows: [Record<string, unknown>, string][] = [
+      [{ pool: '={{ $json.pool }}' }, 'Pool Name must be set directly, not with an expression.'],
+      // n8n drops the "=" of a field that takes no expression: the text that is left is refused too.
+      [{ pool: '{{ $json.pool }}' }, 'Pool Name must be set directly, not with an expression.'],
+      [{ controlTarget: 'machine', machine: '={{ $json.machine }}' }, 'Machine Name must be set directly, not with an expression.'],
+      [{ controlTarget: '={{ "machine" }}', machine: 'win-01' }, 'Machine or Pool must be set directly, not with an expression.'],
+      [{ desktopConnection: '={{ "control" }}' }, 'Desktop Connection must be set directly, not with an expression.'],
+    ];
+    for (const [raw, message] of rows) {
+      // What the expressions resolve to: values that would run.
+      const resolved = throughControl({ pool: 'erp', machine: 'win-01', controlTarget: raw.controlTarget ? 'machine' : 'pool' });
+      const h = harness({ params: resolved, rawParameters: throughControl(raw), credentials: creds(control), continueOnFail: true });
+      const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+      expect(data[0].json.error, message).toBe(message);
+      expect(details(data[0].json)).toMatchObject({ configError: true });
+    }
+    expect(control.requests).toHaveLength(0);
+  });
+
+  it('without the RPA Control credential, with an empty name or a wait out of range: a configuration error that says what to fix, nothing sent', async () => {
+    const { control } = await service();
+    const run = async (c: HarnessOptions['credentials'], p: Record<string, unknown>) => String((await executeRunSteps(ctx(c, p), fakeEngine(() => scriptOk())))[0][0].json.error);
+    expect(await run({ playwrightScriptSigningApi: { secretKey: KEY } }, throughControl())).toBe(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL);
+    expect(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL).toBe('These are desktop steps (surface "desktop") and Desktop Connection is Through RPA Control: attach an RPA Control credential.');
+    expect(await run(creds(control), throughControl({ pool: '  ' }))).toBe(CONTROL_TARGET_EMPTY('Pool Name'));
+    expect(CONTROL_TARGET_EMPTY('Pool Name')).toBe('Pool Name is empty: type the name RPA Control knows it by.');
+    expect(await run(creds(control), throughControl({ controlTarget: 'machine', machine: '' }))).toBe(CONTROL_TARGET_EMPTY('Machine Name'));
+    for (const wait of [-1, 3601, 1.5, 'soon']) expect(await run(creds(control), throughControl({ waitForMachine: wait })), String(wait)).toBe(WAIT_FOR_MACHINE_INVALID);
+    expect(WAIT_FOR_MACHINE_INVALID).toBe('Wait for a Free Machine must be a whole number of seconds from 0 to 3,600.');
+    expect(control.requests).toHaveLength(0);
+  });
+
+  it('a Client Key stored for another address is refused, and nothing is sent', async () => {
+    const { control } = await service();
+    const [data] = await executeRunSteps(ctx(creds(control, { clientKey: `${control.clientKey}@rpa.example.com` }), throughControl()), fakeEngine(() => scriptOk()));
+    expect(data[0].json.error).toBe(rpaControlKeyElsewhere('rpa.example.com:443', `localhost:${control.port}`));
+    expect(JSON.stringify(data)).not.toContain(control.clientKey);
+    expect(control.requests).toHaveLength(0);
+  });
+
+  it('no machine free within the wait: busy with no_free_machine, and the guidance says what to do', async () => {
+    const { control, runners } = await service();
+    runners[0].holdLock();
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl({ waitForMachine: 0 })), fakeEngine(() => scriptOk()));
+    const d = details(data[0].json);
+    expect(d).toMatchObject({ code: 'busy', controlError: 'no_free_machine', guidance: NO_FREE_MACHINE_GUIDANCE });
+    expect(d.outcomeUnknown).toBeUndefined();
+    expect(String(data[0].json.error)).toContain('(no_free_machine)');
+    expect(control.requests).toHaveLength(1);
+  });
+
+  it('a revoked machine: runner_unavailable with machine_revoked, and the guidance says to choose another', async () => {
+    const { control } = await service();
+    control.revoke('win-01');
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl({ controlTarget: 'machine', machine: 'win-01' })), fakeEngine(() => scriptOk()));
+    expect(details(data[0].json)).toMatchObject({ code: 'runner_unavailable', controlError: 'machine_revoked', guidance: MACHINE_REVOKED_GUIDANCE });
+    expect(String(data[0].json.error)).toContain('(machine_revoked)');
+  });
+
+  it('a connection lost during the run: the item and its error say the outcome is unknown, and the run is not sent again', async () => {
+    const { control, runners } = await service();
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      if (items.some((q) => q.method === 'act')) runners[0].dropConnections();
+      return n;
+    };
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+    const d = details(data[0].json);
+    expect(d).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01', guidance: OUTCOME_UNKNOWN_GUIDANCE });
+    expect(String(data[0].json.error)).toContain(CONTROL_OUTCOME_UNKNOWN);
+    expect(OUTCOME_UNKNOWN_GUIDANCE).not.toMatch(/try again|safe/i);
+    expect(control.requests).toHaveLength(1);
+  });
+
+  it('a node saved before Desktop Connection existed runs directly on the RPA Desktop Runner, version 1 and 2, and an attached RPA Control credential is not used', async () => {
+    const { control } = await service();
+    runner = await FakeRunner.start();
+    for (const typeVersion of [1, 2]) {
+      const saved = params(DESKTOP_STEPS, { runsOn: 'desktop' });
+      const h = harness({ params: saved, typeVersion, credentials: { rpaDesktopRunnerApi: { ...runner.endpoint }, ...creds(control) }, continueOnFail: true });
+      const [data] = await executeRunSteps(h, fakeEngine(() => scriptOk()));
+      expect(data[0].json.error, String(typeVersion)).toBeUndefined();
+      expect(data[0].json).toMatchObject({ name: 'erp-orders', values: { count: '2 results' } });
+      expect(data[0].json.machine).toBeUndefined();
+    }
+    expect(runner.requests.filter((q) => q.method === 'run.begin').map((q) => q.params.leaseMs)).toEqual([30_000, 30_000]);
+    expect(control.requests).toHaveLength(0);
   });
 });

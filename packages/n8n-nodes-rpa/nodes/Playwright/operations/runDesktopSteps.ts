@@ -1,7 +1,8 @@
 import { NodeConnectionTypes, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
-import type { DesktopRepairInput, DesktopTaskResult, RunnerEndpoint } from 'n8n-rpa-engine';
+import type { ControlEndpoint, DesktopRepairInput, DesktopTaskResult, RunnerEndpoint } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, desktopRunnerConfig, signingKey } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
@@ -11,10 +12,35 @@ import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPU
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
-import { stepsIdentity, trustInput, withVariableHint, type RunStepsParams } from './runStepsParams.js';
+import { readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type DesktopConnection, type RunStepsParams } from './runStepsParams.js';
 
 export const DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL =
   'These are desktop steps (surface "desktop"): they run on a desktop runner. Attach an RPA Desktop Runner credential.';
+export const DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL =
+  'These are desktop steps (surface "desktop") and Desktop Connection is Through RPA Control: attach an RPA Control credential.';
+
+/**
+ * What the engine needs to reach a machine through RPA Control: the RPA Control credential as rpaControlConfig checks it
+ * (the client key goes only to the address it belongs to, and the engine gets the bare key), the pool or machine and the
+ * wait, and what the run declares about itself (the workflow and the execution).
+ */
+async function controlInput(ctx: NodeContext, i: number, connection: Extract<DesktopConnection, { kind: 'control' }>): Promise<ControlEndpoint> {
+  const endpoint = rpaControlConfig(await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, i), await loadControlProtocol());
+  return {
+    url: endpoint.origin, clientKey: endpoint.clientKey, ...(endpoint.ca ? { ca: endpoint.ca } : {}), ...connection.target, waitMs: connection.waitMs,
+    run: { workflowId: ctx.getWorkflow?.().id ?? '', executionId: ctx.getExecutionId() },
+  };
+}
+
+/** Through RPA Control: the machine and channel of the run, RPA Control's error code, and whether the outcome is unknown. */
+function controlFacts(r: DesktopTaskResult): IDataObject {
+  return {
+    ...(r.machine !== undefined ? { machine: r.machine } : {}),
+    ...(r.channel !== undefined ? { channel: r.channel } : {}),
+    ...(r.controlError !== undefined ? { controlError: r.controlError } : {}),
+    ...(r.outcomeUnknown ? { outcomeUnknown: true } : {}),
+  };
+}
 export const BROWSER_STEPS_NEED_BROWSER_CREDENTIAL = 'These are browser steps: they run in a browser. Attach an RPA Browser credential.';
 export const DESKTOP_NO_SITE_LOGIN = 'Desktop steps do not use an RPA Site Login yet: remove it from this node.';
 /** Deliver Unconfirmed Rows hands over a browser repair's rows without proof: desktop steps read no rows. */
@@ -45,19 +71,29 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const id = stepsIdentity(engine, p.steps, p.name);
   const configError = (message: string): ItemOutcome => ({ kind: 'error', item: configErrorItem(message, id.name, paired), error: configNodeError(node, message, i) });
 
-  let runner: RunnerEndpoint;
+  let way: { runner: RunnerEndpoint } | { control: ControlEndpoint };
+  let connection: DesktopConnection;
   let key: string | undefined;
   try {
-    if (credentialId(ctx, CREDENTIALS.desktopRunner) === undefined) throw new ConfigError(`${DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL}${slotNote(ctx, CREDENTIALS.desktopRunner)}`);
+    connection = readDesktopConnection(ctx, i);
+    if (connection.kind === 'direct' && credentialId(ctx, CREDENTIALS.desktopRunner) === undefined) {
+      throw new ConfigError(`${DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL}${slotNote(ctx, CREDENTIALS.desktopRunner)}`);
+    }
+    if (connection.kind === 'control' && credentialId(ctx, RPA_CONTROL_CREDENTIAL) === undefined) throw new ConfigError(DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL);
     if (credentialId(ctx, CREDENTIALS.siteLogin) !== undefined) throw new ConfigError(DESKTOP_NO_SITE_LOGIN);
     if (p.aiRepair && p.deliverUnconfirmed) throw new ConfigError(DESKTOP_NO_UNCONFIRMED);
     // Desktop steps read no rows, so a configured row check would silently never run.
     if (p.output) throw new ConfigError(DESKTOP_NO_ROW_CHECKS);
-    runner = desktopRunnerConfig(await ctx.getCredentials(CREDENTIALS.desktopRunner, i));
+    way = connection.kind === 'direct'
+      ? { runner: desktopRunnerConfig(await ctx.getCredentials(CREDENTIALS.desktopRunner, i)) }
+      : { control: await controlInput(ctx, i, connection) };
     if (credentialId(ctx, CREDENTIALS.signing) !== undefined) key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
   } catch (error) {
     return configError(errorMessage(error));
   }
+  // Through RPA Control the wait for a machine comes on top of Max Seconds, so the steps still get their time after it
+  // (the engine keeps a run within its own limit of 10 minutes in all).
+  const budgetMs = p.common.maxSeconds * 1000 + (connection.kind === 'control' ? connection.waitMs : 0);
 
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
   const repair: DesktopRepairInput | undefined = p.aiRepair && modelConnected
@@ -83,8 +119,8 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   let r: DesktopTaskResult;
   try {
     r = await engine.runDesktopTask({
-      script: raw, trust, runner, vars: p.vars, ...(p.secretVars.length ? { secretVars: p.secretVars } : {}), ...(p.secretTargets ? { secretTargets: p.secretTargets } : {}),
-      budgetMs: p.common.maxSeconds * 1000, defaultStepTimeoutMs: p.common.timeoutMs, ...(signal ? { signal } : {}),
+      script: raw, trust, ...way, vars: p.vars, ...(p.secretVars.length ? { secretVars: p.secretVars } : {}), ...(p.secretTargets ? { secretTargets: p.secretTargets } : {}),
+      budgetMs, defaultStepTimeoutMs: p.common.timeoutMs, ...(signal ? { signal } : {}),
       ...(repair ? { repair: held ? { ...repair, held } : repair } : {}),
     });
   } catch (error) {
@@ -107,6 +143,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;
     const item = await failureItem(ctx, { ...r, message }, id, paired);
+    Object.assign(item.json.details as IDataObject, controlFacts(r));
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   }
   if (r.lane === 'agent') {
@@ -126,7 +163,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
         }, id)),
         pairedItem: paired,
       };
-      Object.assign(data.json, { lane: 'agent', llmCalls: r.llmCalls, llmTokens: r.tokens });
+      Object.assign(data.json, { lane: 'agent', llmCalls: r.llmCalls, llmTokens: r.tokens }, controlFacts(r));
       return { kind: 'ok', data, repaired };
     } catch (error) {
       const item = await failureItem(ctx, { code: 'incomplete', message: OUTPUT_NOT_BUILT(errorMessage(error)) }, id, paired);
@@ -136,6 +173,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   }
   try {
     const data: INodeExecutionData = { ...(await dataItem(ctx, r, id)), pairedItem: paired };
+    Object.assign(data.json, controlFacts(r));
     return { kind: 'ok', data };
   } catch (error) {
     const message = OUTPUT_NOT_BUILT(errorMessage(error));
