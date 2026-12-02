@@ -899,7 +899,7 @@ internal sealed partial class Scenario(Uri url, string token, string fingerprint
 
     private static void Expect(bool condition, string what)
     {
-        if (!condition) throw new InvalidOperationException($"expected: {what}");
+        if (!condition) throw new ExpectationFailed($"expected: {what}");
     }
 
     private static async Task<RunnerError> ExpectError(int code, Func<Task> call)
@@ -971,3 +971,7 @@ internal static class Win32
         return list;
     }
 }
+
+/// <summary>An expectation of the scenario that did not hold. A sample probe records it as a verdict; anything else that
+/// goes wrong (a dropped connection, a bug in the scenario) is no verdict.</summary>
+internal sealed class ExpectationFailed(string message) : Exception(message);

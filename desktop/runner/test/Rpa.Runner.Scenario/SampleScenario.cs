@@ -36,7 +36,7 @@ internal sealed partial class Scenario
     private sealed record Verdict(string Probe, string Result, string Note);
 
     // The expected verdicts. A probe that varies between runs lists both. Issues: #120 check and uncheck report success
-    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #122 read returns
+    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #138 the WebView2 <select> sometimes does not open its list, #122 read returns
     // the label or an empty text for a check box and a WPF combo box.
     private const string Works = "works", Not = "does not work";
     private static readonly Dictionary<(string Kind, string Probe), (string[] Results, string Issue)> ExpectedVerdicts = new()
@@ -59,8 +59,8 @@ internal sealed partial class Scenario
         [("webview2", Probe_CompanyByText)] = ([Works], ""),
         [("webview2", Probe_CompanyByPosition)] = ([Works], ""),
         [("webview2", Probe_FarRow)] = ([Not], ""),
-        // Seen once not to open its list in six runs: "the list has no item with the requested name".
-        [("webview2", Probe_Select)] = ([Works, Not], ""),
+        // Seen once not to open its list in six runs: "the list has no item with the requested name" (#138).
+        [("webview2", Probe_Select)] = ([Works, Not], "#138"),
         [("webview2", Probe_ComboRead)] = ([Works], ""),
         [("webview2", Probe_CheckRead)] = ([Not], "#122"),
         // Varies between runs: the step reports success, and the page's box was seen unchecked after it (#120).
@@ -432,7 +432,7 @@ internal sealed partial class Scenario
                 if (await Shows(TW(s.MainTitle, grid, s.FarRow), ReadTimeoutMs))
                     return $"{s.FarRowName} was in the tree after {presses} presses";
             }
-            throw new InvalidOperationException($"{s.FarRowName} was not in the tree after {MaxPageDownPresses} presses");
+            throw new ExpectationFailed($"{s.FarRowName} was not in the tree after {MaxPageDownPresses} presses");
         });
     }
 
@@ -458,8 +458,10 @@ internal sealed partial class Scenario
             note = await body();
             result = Works;
         }
-        catch (Exception e)
+        catch (Exception e) when (e is RunnerError or ExpectationFailed)
         {
+            // Only these two are a verdict: the runner refused or failed the action (the note starts with its code), or the
+            // control did not do what a user expects. Any other exception fails the scenario.
             note = e.Message.ReplaceLineEndings(" ");
             result = Not;
         }

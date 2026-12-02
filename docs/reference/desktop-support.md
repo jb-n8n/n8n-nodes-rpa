@@ -70,7 +70,7 @@ sample needs the Evergreen WebView2 Runtime, which the hosted image carries; the
 | WebView2 | Inputs found by `id` | Works | An element's HTML `id` is its `AutomationId`. |
 | WebView2 | Text input and password input: `fill` | Works | A password input's value is hidden in snapshots. |
 | WebView2 | Text on the page (`span`, `div`) | Partly | It has no `AutomationId`: it is found by `controlType: "Text"` and its text, so `waitFor` and `read` work for a text the bot knows. A value it does not know belongs in an `input`. |
-| WebView2 | `<select>`: `select` an item | Partly | Worked in most runs. In one run the list did not open and the step failed with "the list has no item with the requested name"; the step reports it, so a retry helps. |
+| WebView2 | `<select>`: `select` an item | Partly | Worked in most runs. In one run the list did not open (#138): the step fails and reports "the list has no item with the requested name", so trying it again helps. |
 | WebView2 | `<select>`: `read` the selection | Works | |
 | WebView2 | `<input type="checkbox">`: `check`, uncheck | Does not work | The step reports success and the page can stay as it was (#120). Show the state in a text of the page and `waitFor` it. A `click` toggles: use it only when the page's text says the box is in the other state, or it unchecks a checked box. |
 | WebView2 | `<input type="checkbox">`: `read` whether it is checked | Does not work | `read` returns the label (#122). |
