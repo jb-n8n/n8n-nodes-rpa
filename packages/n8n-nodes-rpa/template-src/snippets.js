@@ -251,6 +251,49 @@ const COMPARE_STEPS =
         if (s !== undefined && gapOfNow[s] !== gapOfWas[r]) pair(r, s);
       }
     );
+    // The work is bounded before any is done (a steps document is typed or imported, so it is not trusted to be small):
+    // the leftovers of every gap together make at most 40,000 pairs of steps (the engine allows 200 steps, so 200 against
+    // 200), a step is read to at most 200 fields and 12 levels deep (a step has a few dozen), and the fields compared in
+    // all (pairs times the fields of the earlier step) stay under 2,000,000. Above any of these the leftovers are paired
+    // by position, as before. Each step's fields are written out once, and each pair is compared once.
+    const CELLS = 40000;
+    const FIELDS = 200;
+    const DEPTH = 12;
+    const WORK = 2000000;
+    const fieldsOf = (st) => {
+      const acc = { };
+      let n = 0;
+      const walk = (v, path, d) => {
+        if (n > FIELDS || d > DEPTH) { n = FIELDS + 1; return; }
+        if (Array.isArray(v) && v.length) {
+          for (let k = 0; k < v.length && n <= FIELDS; k++) walk(v[k], path + '/' + k, d + 1);
+        } else if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+          Object.keys(v).slice(0, FIELDS + 1).forEach((k) => { if (n <= FIELDS) walk(v[k], path + '/' + JSON.stringify(k), d + 1); });
+        } else if (++n <= FIELDS) acc[path] = canon(v);
+      };
+      walk(st, '', 0);
+      return n > FIELDS ? null : acc;
+    };
+    const leftovers = gaps.map(
+      (g) => [g[0].filter((r) => !usedWas.has(r)), g[1].filter((s) => !usedNow.has(s))]
+    );
+    const cells = leftovers.reduce((m, g) => m + g[0].length * g[1].length, 0);
+    const fieldsWas = new Map();
+    const fieldsNow = new Map();
+    let lined = cells <= CELLS;
+    if (lined) {
+      leftovers.forEach(
+        (g) => {
+          g[0].forEach((r) => { if (lined && !fieldsWas.has(r)) { fieldsWas.set(r, fieldsOf(was.steps[r])); lined = fieldsWas.get(r) !== null; } });
+          g[1].forEach((s) => { if (lined && !fieldsNow.has(s)) { fieldsNow.set(s, fieldsOf(now.steps[s])); lined = fieldsNow.get(s) !== null; } });
+        }
+      );
+    }
+    if (lined) {
+      lined = leftovers.reduce(
+        (m, g) => m + g[0].reduce((t, r) => t + Object.keys(fieldsWas.get(r)).length, 0) * g[1].length, 0
+      ) <= WORK;
+    }
     const verbs = [
       'goto', 'signIn', 'click', 'fill', 'select', 'check', 'clickAll', 'waitFor', 'paginate', 'extract', 'submit',
       'download', 'popup', 'detect', 'screenshot', 'pdf', 'read', 'extractTable', 'press', 'hover'
@@ -260,25 +303,36 @@ const COMPARE_STEPS =
     );
     // The same kind of step: a verb in common (waitFor can also ride along on another step), or no verb on either.
     const alike = (k, l) => (k.length === 0 && l.length === 0) || k.some((v) => l.includes(v));
-    const leafOf = new Map();
-    const leafSet = (st, key) => {
-      if (!leafOf.has(key)) leafOf.set(key, leaves(st, [], { }));
-      return leafOf.get(key);
-    };
-    // -1: not the same kind of step; else how many fields (by path and value) the two share.
+    const likenessAt = new Map();
+    // -1: not the same kind of step; else how many fields (by path and value) the two share. Each pair once.
     const likeness = (r, s) => {
-      if (!alike(kindOf(was.steps[r]), kindOf(now.steps[s]))) return -1;
-      const p = leafSet(was.steps[r], 'w' + r);
-      const q = leafSet(now.steps[s], 'n' + s);
-      return Object.keys(p).filter((k) => k in q && canon(p[k]) === canon(q[k])).length;
+      const key = r + ',' + s;
+      if (!likenessAt.has(key)) {
+        const p = fieldsWas.get(r);
+        const q = fieldsNow.get(s);
+        likenessAt.set(
+          key,
+          alike(kindOf(was.steps[r]), kindOf(now.steps[s]))
+            ? Object.keys(p).filter((k) => k in q && p[k] === q[k]).length
+            : -1
+        );
+      }
+      return likenessAt.get(key);
     };
     const changed = [];
     const gone = [];
     const added = [];
-    gaps.forEach(
+    leftovers.forEach(
       (g) => {
-        const w = g[0].filter((r) => !usedWas.has(r));
-        const v = g[1].filter((s) => !usedNow.has(s));
+        const w = g[0];
+        const v = g[1];
+        if (!lined) {
+          const k = Math.min(w.length, v.length);
+          for (let x = 0; x < k; x++) changed.push([w[x], v[x]]);
+          w.slice(k).forEach((r) => gone.push(r));
+          v.slice(k).forEach((s) => added.push(s));
+          return;
+        }
         // The leftovers of one gap are lined up by what they do, not by position: a step is paired with another only
         // when both do the same kind of thing (the same verb), and the pairs, in order, are those that share the most
         // fields. A step put in beside a changed one is then added, not a change of its neighbour.

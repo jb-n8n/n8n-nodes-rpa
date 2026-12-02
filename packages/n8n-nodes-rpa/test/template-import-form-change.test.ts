@@ -90,6 +90,41 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       .toBe(head + 'added: step 8; step 8 (now step 9): control name "File" → "Files". 13 steps now, 12 in the approved version.');
   });
 
+  it('Compared with the approved version: the line-up of leftover steps has a budget; above it the leftovers are paired by position, in a small time', () => {
+    const many = (prefix: string, count: number, extra = 0) => Array.from({ length: count }, (_, i) => ({
+      intent: `Open ${prefix} ${i + 1}`, goto: `/${prefix}${i + 1}`,
+      ...Object.fromEntries(Array.from({ length: extra }, (_, k) => [`f${k}`, `${prefix}${i}-${k}`])),
+    })) as IDataObject[];
+    const run = (was: IDataObject[], now: IDataObject[]) => {
+      const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: was };
+      const { ran } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
+      const started = Date.now();
+      const line = compare(ran, JSON.stringify({ ...doc, steps: now }));
+      return { line, ms: Date.now() - started };
+    };
+    // Over 40,000 pairs of leftover steps (300 against 301): by position, so the step put in first shifts every one.
+    const cells = run(many('p', 300), [{ intent: 'New', goto: '/new' }, ...many('q', 300)]);
+    expect(cells.line).toContain('step 1: description "Open p 1" → "New", address "/p1" → "/new"; step 2: ');
+    expect(cells.line).not.toContain('added: step 1');
+    expect(cells.ms).toBeLessThan(3000);
+    // The most the engine lets a document have (200 steps) with a step of 199 fields each: too much work (7.9 million
+    // fields): by position, and quick.
+    const wide = run(many('p', 200, 197), [{ intent: 'New', goto: '/new' }, ...many('q', 199, 197)]);
+    expect(wide.line).toContain('step 1: ');
+    expect(wide.line).not.toContain('added: step 1');
+    expect(wide.ms).toBeLessThan(3000);
+    // A step of more than 200 fields, or nested deeper than 12 levels, is also over the budget.
+    let deep: IDataObject = { x: 1 };
+    for (let k = 0; k < 400; k++) deep = { n: deep };
+    const nested = run([{ intent: 'A', goto: '/a' }, { intent: 'B', goto: '/b', deep }], [{ intent: 'A', goto: '/a' }, { intent: 'New', goto: '/new' }, { intent: 'B', goto: '/c', deep }]);
+    expect(nested.line).toContain('step 2: ');
+    expect(nested.ms).toBeLessThan(3000);
+    // Inside the budget (200 against 200 with a few fields each) the steps are lined up, and a step put in is added.
+    const okay = run(many('p', 200, 8).slice(0, 199), [{ intent: 'New', goto: '/new' }, ...many('p', 200, 8).slice(0, 199).map((x) => ({ ...x, f0: 'changed' }))]);
+    expect(okay.line).toContain('added: step 1; step 1 (now step 2)');
+    expect(okay.ms).toBeLessThan(3000);
+  });
+
   it('Compared with the approved version: unchanged, each changed step (at most three) with its values old → new, added and missing steps, the other signed fields, or no comparison', () => {
     const doc = {
       startUrl: `${SITE.url}/a`, name: 'feed', version: 1,
