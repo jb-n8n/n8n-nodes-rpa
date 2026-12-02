@@ -15,7 +15,7 @@ import { needsApprovalAsWritten } from '../src/proposal/not-replayed.js';
 import { signSteps, type SignedStepsRow } from '../src/proposal/proposal.js';
 import type { PortalPolicy, PortalSecrets, Script } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, baselineScript, ERP_CHECK, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, TEST_KEY } from './helpers.js';
+import { APPROVER, ERP_CHECK, LOCAL, policyFor, SAP_VARS, sapPolicy, SECRETS, TEST_KEY } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -101,7 +101,6 @@ const leakFree = (r: unknown, secrets: PortalSecrets = SECRETS): number => {
   return traces.length;
 };
 const noModel: ChatModel = { bindTools: () => ({ invoke: async () => { throw new Error('the model must not be called'); } }) };
-const typed = (tool: 'fill' | 'select', field: string, value: string): FakeTurn => (t) => ({ name: tool, args: { ref: refByName(t, field), value } });
 
 describe('adopting imported steps against the sandbox portal', () => {
   it('a clean import proves and becomes version 1: the Chrome SAP export import adopts, signs and runs', async () => {
@@ -124,52 +123,6 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(lane.files.map((f) => f.fileName)).toEqual([septemberFile]);
     leakFree(lane);
   }, 120_000);
-
-  it('with an authenticator code on the sign-in, the run and the proof each sign in with their own code', async () => {
-    portal.setState({ mfa: 'totp' });
-    const r = await adopt(importedDraft());
-    if (!r.ok) throw new Error(json(r).slice(0, 1500));
-    expect(r.lane).toBe('script');
-    expect(r.proposal.evidence.file).toMatchObject({ fileName: septemberFile, rows: SANDBOX.erp.rowsInSeptember1000 });
-    leakFree(r);
-  }, 120_000);
-
-  it('a drifted import heals through repair', async () => {
-    portal.setState({ erp: 'renamed' });
-    // Without a model the adoption fails on the step that drifted.
-    const plain = await adopt(importedDraft());
-    expect(plain).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script' });
-    expect(plain.ok ? '' : plain.message).toContain('Line Item Report');
-    expect(plain).not.toHaveProperty('proposal');
-    leakFree(plain);
-    // With one, the existing agent lane heals from the draft, proves, and its proposal signs.
-    const model = fakeModel([
-      clickNamed('G/L Line Items'),
-      typed('select', 'Company Code', SAP_VARS.company),
-      typed('fill', 'From', SAP_VARS.from),
-      typed('fill', 'To', SAP_VARS.to),
-      clickNamed('Run'),
-      clickNamed('Download spreadsheet', 'download'),
-      done('found', 'the line-item CSV'),
-    ]);
-    const healed = await adopt(importedDraft(), { repair: { model, goal: 'Download the line-item report' } });
-    if (!healed.ok) throw new Error(json(healed).slice(0, 1500));
-    expect(healed.lane).toBe('agent');
-    expect(healed.llmCalls).toBeGreaterThan(0);
-    // The draft was never signed: the healed steps are its first version, reviewed as a whole.
-    expect(healed.proposal).toMatchObject({ name: 'sap-export', baseVersion: null, version: 1 });
-    expect(healed.proposal.changes.every((c) => c.was === null)).toBe(true);
-    expect(healed.proposal.safetyFlags).toContain('new download step');
-    expect(healed.proposal.evidence.file).toMatchObject({ fileName: septemberFile, rows: SANDBOX.erp.rowsInSeptember1000 });
-    expect(healed).not.toHaveProperty('files');
-    leakFree(healed);
-    const row = approve(healed);
-    expect(row.version).toBe(1);
-    const lane = await runSigned(row);
-    if (!lane.ok) throw new Error(json(lane).slice(0, 1500));
-    expect(lane.files.map((f) => f.fileName)).toEqual([septemberFile]);
-    leakFree(lane);
-  }, 180_000);
 
   it('the Playwright SAP export import adopts, signs and runs', async () => {
     const draft = importedDraft('playwright');
@@ -221,34 +174,13 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(leakFree(run)).toBeGreaterThan(0);
   }, 120_000);
 
-  it('a rows draft (notices, with an ID Pattern) adopts, signs and reads the same rows', async () => {
-    const policy = policyFor(portal);
-    const output = { idPattern: 'N26-\\d{4}' };
-    const draft: Script = { ...baselineScript(portal.url), name: 'imported-notices' };
-    const r = await adopt(draft, { policy, output, vars: {} });
-    if (!r.ok) throw new Error(json(r).slice(0, 1500));
-    expect(r).toMatchObject({ lane: 'script', llmCalls: 0 });
-    expect(r.proposal).toMatchObject({ name: 'imported-notices', baseVersion: null, version: 1 });
-    expect(r.proposal.evidence.count).toBeGreaterThan(0);
-    expect(r.proposal.evidence.diff).toEqual({ missing: [], extra: [] });
-    expect(r.proposal.evidence.file).toBeUndefined();
-    leakFree(r);
-    const signed = signSteps({ proposal: r.proposal, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: r.digest });
-    if (!signed.ok) throw new Error(signed.reasons.join('; '));
-    const lane = await runScriptLane({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: APPROVER, key: TEST_KEY },
-      policy, secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, output,
-    });
-    if (!lane.ok) throw new Error(json(lane).slice(0, 1500));
-    expect(lane.rows).toHaveLength(r.proposal.evidence.count);
-  }, 120_000);
-
   // docs/samples/sandbox-line-items.steps.json, the browser bot guide's first bot: uploaded on the import form as it is,
   // it imports as one step list that the import replays (no write, no secret typed) and proves with the file it
   // downloads, under the Site Login the guide makes (its two sign-in pages and one Requests That Only Read line, no
-  // form it may submit), with or without an authenticator code.
-  it.each([['without', 'none'], ['with', 'totp']] as const)('the browser guide\'s sample imports, adopts %s an authenticator code and proves its file', async (_label, mfa) => {
-    portal.setState({ mfa });
+  // form it may submit), on a site that asks for an authenticator code: the test run and the proof each sign in with
+  // a code. The Chrome, Playwright and UiPath exports above adopt on a site that does not ask.
+  it('the browser guide\'s sample imports, adopts with an authenticator code and proves its file', async () => {
+    portal.setState({ mfa: 'totp' });
     const sample = read('docs/samples/sandbox-line-items.steps.json');
     expect(sample).toContain('http://sandbox:8080/');
     const imported = importSource('steps', sample.split('http://sandbox:8080').join(portal.url), { name: 'sandbox-line-items', hasSiteLogin: true, secrets: SECRETS });
@@ -278,7 +210,9 @@ describe('adopting imported steps against the sandbox portal', () => {
     const r = await adopt(draft, { policy, vars: {} });
     if (!r.ok) throw new Error(json(r).slice(0, 1500));
     expect(r).toMatchObject({ lane: 'script', llmCalls: 0 });
+    expect(r.proposal).toMatchObject({ name: 'sandbox-rows', baseVersion: null, version: 1 });
     expect(r.proposal.evidence.count).toBeGreaterThan(0);
+    expect(r.proposal.evidence.diff).toEqual({ missing: [], extra: [] });
     expect(r.proposal.evidence.file).toBeUndefined();
     leakFree(r);
     const signed = signSteps({ proposal: r.proposal, key: TEST_KEY, approverId: APPROVER, policy, secrets: SECRETS, reviewedDigest: r.digest });
@@ -310,7 +244,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     leakFree(declared);
     // The same export as a plain download: its button posts the report form, which the no-write policy blocks, even
     // though the portal policy lists that submission. The test run never sends it: it records it and the steps go to
-    // approval partly replayed, where the approver may allow it (NC2 B).
+    // approval partly replayed, where the approver may allow it.
     const posted = await adopt(reportDraft({}), { policy });
     if (!posted.ok) throw new Error(posted.message);
     expect(posted.proposal.evidence).toEqual({
@@ -398,8 +332,8 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     expect(leakFree(run, SSO2)).toBeGreaterThan(0);
   }, 180_000);
   // The UiPath project of a realistic migration: the code typed from a TOTP activity's output and
-  // "Stay signed in?" answered No, with the prompt on (IDP_KMSI default). Before this was supported, the code step was reported and
-  // the plain No ended the login block at signIn, so a proof's reused session sat on the identity provider.
+  // "Stay signed in?" answered No, with the prompt on (IDP_KMSI default). The code becomes the signIn's totp, and the
+  // gated No stays in the login block, so a proof that resumes after the login block starts past the identity provider.
   const SSO2_VARS = { strFromDate: '01.09.2026', strToDate: '30.09.2026' };
   const importSso2UiPath = (): Script => {
     const r = importSource('uipath', uipathZip(UIPATH_SSO2), { name: 'sap-sso2', hasSiteLogin: true, secrets: SSO2, vars: SSO2_VARS, download: { check: XLSX_CHECK } });
@@ -448,7 +382,7 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     await signAndRunWithNoModel(adopted, 1);
   }, 180_000);
 
-  it('the same import heals when the report screen drifted: the repair proves past the "Stay signed in?" prompt, signs, and the next run needs no model', async () => {
+  it('the same UiPath project heals when the report screen drifted: the repair proves past the prompt, signs as version 1, and the next run needs no model', async () => {
     portal.setState({ erp: 'renamed' });
     const typedIn = (field: string, value: string): FakeTurn => (t) => ({ name: 'fill', args: { ref: refByName(t, field), value } });
     const model = fakeModel([
@@ -463,6 +397,10 @@ describe('adopting an imported identity-first sign-in (sso2)', () => {
     expect(healed.lane).toBe('agent');
     expect(healed.llmCalls).toBeGreaterThan(0);
     expect(healed.proposal).toMatchObject({ name: 'sap-sso2-1', baseVersion: null, version: 1 });
+    // The draft was never signed: the healed steps are its first version, reviewed as a whole.
+    expect(healed.proposal.changes.every((c) => c.was === null)).toBe(true);
+    expect(healed.proposal.safetyFlags).toContain('new download step');
+    expect(healed).not.toHaveProperty('files');
     // The login block is kept as imported: the sign-in and the gated answer.
     expect(healed.proposal.steps.steps.slice(1, 3)).toEqual(importSso2UiPath().steps.slice(1, 3));
     expect(healed.proposal.evidence.file).toMatchObject({ fileName: 'export.XLSX', rows: SANDBOX.erp.rowsInSeptember1000 });

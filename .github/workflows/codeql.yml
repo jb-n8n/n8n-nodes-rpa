@@ -5,7 +5,12 @@
 # weekly (new queries find old code) and on demand. The repository's code scanning "default setup" must stay off: GitHub
 # refuses this workflow's results while it is on.
 # The sample site (sandbox/) is a deliberately weak mock with attack pages for tests (SECURITY.md: out of scope), so
-# it is not scanned. Actions are pinned by full commit SHA.
+# it is not scanned. Test code is not scanned either: every folder named test or tests (the packages' and images'
+# tests and their fixtures, .github/scripts/test, deploy/scripts/test, the Helm and Terraform tests) and the acceptance
+# suite (packages/eval/acceptance). None of it is shipped or deployed, and its findings (fixture walks, local test
+# servers, self-signed test certificates) only hid the product's. Every other path is scanned in full. The C# analysis
+# follows the solution build, which compiles the test projects too: path filters need not apply to it. Actions are
+# pinned by full commit SHA.
 name: CodeQL
 
 on:
@@ -68,6 +73,9 @@ jobs:
           config: |
             paths-ignore:
               - sandbox/**
+              - "**/test/**"
+              - "**/tests/**"
+              - packages/eval/acceptance/**
               - "**/node_modules/**"
               - "**/dist/**"
       - if: matrix.build-mode == 'manual'

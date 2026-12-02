@@ -77,7 +77,7 @@ describe('optional groups in the steps (runIf)', () => {
     expect(issues([open(), fill, { ...download('x'), runIf: 'pw' }])).toContain('an optional group may not use pw: a secret fill types it or a password change sets it');
   });
 
-  it('R4: a group that holds a check may not be skipped when a write comes after it', () => {
+  it('a group that holds a check may not be skipped when a write comes after it', () => {
     const guarded = 'steps 2 to 3 include a check that guards the write at step 4: it cannot be skipped';
     const submit: Step = { intent: 'Send', submit: { path: '/export.asp', button: { role: 'button', name: 'Export' } } };
     // A waitFor, a detect and an expect each count as a check; a submit, a download through a form and an allowed request each as a write.

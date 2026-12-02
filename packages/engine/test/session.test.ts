@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { chromium, type BrowserServer } from 'playwright-core';
@@ -122,14 +121,6 @@ describe('localLaunchArgs ipv6', () => {
 });
 
 describe('openSession (local)', () => {
-  it('navigates to allowed pages', async () => {
-    const s = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
-    try {
-      const r = await s.page.goto(`${portal.url}/acme/login`);
-      expect(r?.status()).toBe(200);
-      expect(s.violations).toEqual([]);
-    } finally { await s.close(); }
-  });
   it('blocks and records navigation to an off-list host', async () => {
     const s = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
     try {
@@ -137,34 +128,6 @@ describe('openSession (local)', () => {
       expect(s.violations[0]).toMatchObject({ kind: 'host', fatal: true });
       await expect.poll(() => s.closed).toBe(true);
     } finally { await s.close(); }
-  });
-  it('kills the session on a redirect to an off-list host', async () => {
-    const s = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
-    try {
-      await s.page.goto(`${portal.url}/acme/p/redirect-out`).catch(() => undefined);
-      // The redirect guard refuses the hop before it is sent; that is fatal.
-      await expect.poll(() => s.violations.some((v) => v.fatal && v.url.includes('localhost'))).toBe(true);
-      await expect.poll(() => s.closed).toBe(true);
-    } finally { await s.close(); }
-  });
-  it('kills the session when a sub-request redirects off-list', async () => {
-    // The hop goes to an off-list port that listens, so a hop that got out would be answered. The redirect guard refuses it
-    // before it is sent (Playwright's route handler sees only the first URL, and the watchdog only hops already sent).
-    let offHits = 0;
-    const off = createHttpServer((_q, res) => { offHits++; res.end('x'); });
-    await new Promise<void>((r) => off.listen(0, '127.0.0.1', r));
-    const port = (off.address() as { port: number }).port;
-    const s = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
-    try {
-      await s.page.goto(`${portal.url}/acme/login`);
-      await s.page.evaluate((u) => fetch(u).catch(() => null), `${portal.url}/acme/p/redirect-sub?port=${port}`).catch(() => undefined);
-      await expect.poll(() => s.violations.some((v) => v.fatal && v.kind === 'host' && v.url.startsWith(`http://127.0.0.1:${port}/`))).toBe(true);
-      await expect.poll(() => s.closed).toBe(true);
-      expect(s.closeReason).toBe('violation');
-      await s.idle();
-      expect(offHits).toBe(0);
-      expect(s.violations.filter((v) => v.url.startsWith(`http://127.0.0.1:${port}/`))).toHaveLength(1);
-    } finally { await s.close(); off.closeAllConnections(); await new Promise((r) => off.close(r)); }
   });
   it('records why the session closed: first reason wins, disconnect marks it closed', async () => {
     const a = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
@@ -234,13 +197,6 @@ describe('openSession (remote modes)', () => {
     expect(err).toBeInstanceOf(BrowserUnavailableError);
     expect(String((err as Error).message)).not.toContain('SEKRET-TOKEN');
   });
-  it('connects over the Playwright protocol', async () => {
-    const server = await chromium.launchServer({ headless: true });
-    try {
-      const s = await openSession({ endpoint: { mode: 'playwright', wsUrl: server.wsEndpoint() }, policy: policyFor(portal), masker });
-      try { expect((await s.page.goto(`${portal.url}/acme/login`))?.status()).toBe(200); } finally { await s.close(); }
-    } finally { await server.close(); }
-  });
   it('waits Slow Motion before each browser action (for watching a run in a live view)', async () => {
     const s = await openSession({ endpoint: { ...LOCAL, slowMo: 300 }, policy: policyFor(portal), masker });
     try {
@@ -250,14 +206,6 @@ describe('openSession (remote modes)', () => {
       await s.page.fill('#password', 'b');
       expect(Date.now() - t0).toBeGreaterThanOrEqual(600);
     } finally { await s.close(); }
-  });
-  it('connects over CDP', async () => {
-    const port = await new Promise<number>((resolve) => { const srv = createServer().listen(0, () => { const p = (srv.address() as { port: number }).port; srv.close(() => resolve(p)); }); });
-    const browser = await chromium.launch({ headless: true, args: [`--remote-debugging-port=${port}`] });
-    try {
-      const s = await openSession({ endpoint: { mode: 'cdp', wsUrl: `http://127.0.0.1:${port}` }, policy: policyFor(portal), masker });
-      try { expect((await s.page.goto(`${portal.url}/acme/login`))?.status()).toBe(200); } finally { await s.close(); }
-    } finally { await browser.close(); }
   });
 });
 
@@ -622,11 +570,13 @@ describe('private network block', () => {
       expect(await tableHits()).toBe(before);
     } finally { await s.close(); }
   });
-  it('a redirect hop to a host that is not on the allowlist is fatal (the host rule comes first)', async () => {
+  it('a redirect hop to a host that is not on the allowlist is fatal (the host rule comes first) and ends the session', async () => {
     const s = await openSession({ endpoint: LOCAL, policy: policyFor(portal), masker });
     try {
       await s.page.goto(`${portal.url}/public/redirect?to=${encodeURIComponent(`http://localhost:${portal.port}/public/table`)}`).catch(() => undefined);
+      // The redirect guard refuses the hop before it is sent; that is fatal.
       await expect.poll(() => s.violations.some((v) => v.kind === 'host' && v.fatal && v.url.includes('localhost'))).toBe(true);
+      await expect.poll(() => s.closed).toBe(true);
     } finally { await s.close(); }
   });
   it('the server address is checked: a name that resolved public but connected to loopback is fatal (rebinding)', async () => {

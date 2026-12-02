@@ -282,8 +282,8 @@ describe('compileProposal', () => {
       expect(r.script.steps.map((st) => st.intent)).toEqual(['Sign in with an authentication code', 'Skip the survey', 'Check sign-in worked (after the code)', 'Open Service', 'Read the rows on this page']);
       expect(r.script.interrupts).toContainEqual(COOKIE);
     });
-    // Regression: an interstitial dismissed before the code sent the repair down the re-anchored-detect branch, which
-    // dropped the code: the signed steps signed in without it, and prove failed on the code page.
+    // An interstitial dismissed before the code must not send the repair down the re-anchored-detect branch, which
+    // would drop the code: the signed steps would sign in without it, and prove would fail on the code page.
     it('also folds when the agent dismissed an interstitial before entering the code', () => {
       const base = noTotpBase();
       const r = compileProposal(repair([SURVEY, CODE, click('Service', '/acme/home', 'navigation'), extract('/acme/service')], { base, resumeFrom: 1 }));

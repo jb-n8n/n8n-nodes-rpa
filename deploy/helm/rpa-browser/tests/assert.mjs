@@ -31,7 +31,7 @@ const SETS = [
     name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6,
     secret: { name: 'browser-gate', key: 'gate-token' },
     n8nPods: { app: 'n8n-worker' }, n8nNamespaces: null, metricsFrom: [],
-    networkPolicy: true, podMonitor: false, cilium: false, min: 1, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
+    networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   },
   {
@@ -44,7 +44,7 @@ const SETS = [
     name: 'cilium', release: 'rpa-browser', namespace: 'rpa', mode: 'hpa-cpu', drainSeconds: 600, sessions: 4,
     secret: { name: 'rpa-browser-token', key: 'token' },
     n8nPods: { 'app.kubernetes.io/name': 'n8n' }, n8nNamespaces: null, metricsFrom: [],
-    networkPolicy: true, podMonitor: false, cilium: true, fqdns: ['portal.example.com', '*.sap.example.com'], min: 1, max: 10, pdb: { minAvailable: 2 },
+    networkPolicy: true, podMonitor: false, cilium: true, fqdns: ['portal.example.com', '*.sap.example.com'], min: 2, max: 10, pdb: { minAvailable: 2 },
     exceptCIDRs: ['10.0.0.0/8', 'fd00::/8'], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser:1.63.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
   },
@@ -246,6 +246,14 @@ for (const set of SETS) {
       assert.equal(ingress.length, gate.length + metrics.length, 'no other ingress rules');
     });
   }
+
+  t('the pods prefer different nodes (a soft spread, so one node still runs them)', () => {
+    const deployment = one(items, 'Deployment');
+    assert.deepEqual(deployment.spec.template.spec.topologySpreadConstraints, [{
+      maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
+      labelSelector: { matchLabels: { 'app.kubernetes.io/name': 'rpa-browser', 'app.kubernetes.io/instance': set.release } },
+    }]);
+  });
 
   t('termination grace covers the drain', () => {
     const deployment = one(items, 'Deployment');

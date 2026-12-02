@@ -60,7 +60,7 @@ async function onErpSignIn(runId: string) {
 const acts = () => runner!.requests.filter((q) => q.method === 'act').slice(3).map((q) => [q.params.action, q.params.mode ?? 'step']);
 
 describe('changed steps act as their marks say', () => {
-  it('expand and escape replay as repair-mode acts (B6, B4); probe clicks, repair-mode reads; check-only acts in step mode (B5)', async () => {
+  it('expand and escape replay as repair-mode acts; probe clicks, repair-mode reads; check-only acts in step mode', async () => {
     const { client, surface, ctx } = await onErp('marks');
     const steps: DesktopStep[] = [
       { intent: 'Click Reports', click: at(MAIN, { controlType: 'MenuItem', name: 'Reports' }) },
@@ -118,7 +118,7 @@ describe('a kept menu or selection never replays onto a destructive control', ()
   });
 });
 
-describe('the deny list reads names and automation ids (I1)', () => {
+describe('the deny list reads names and automation ids', () => {
   const item = (ref: string, depth: number, controlType: string, name: string, automationId = '', parent?: string): DesktopViewItem => ({
     ref, depth, controlType, name, fullName: name, automationId, className: '', enabled: true, ...(parent ? { parent } : {}),
   });
@@ -133,7 +133,7 @@ describe('the deny list reads names and automation ids (I1)', () => {
   });
 });
 
-/** The sample with sign-in by a click (DR9 lets the proof go on), Search given a check that no longer holds. */
+/** The sample with sign-in by a click (the proof goes on), Search given a check that no longer holds. */
 function signed(script: DesktopScript) {
   const p = desktopProposal(script);
   const s = signDesktopSteps({ proposal: p, key: KEY, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
@@ -151,7 +151,7 @@ const on = (tool: string, controlType: string, name: string | RegExp): FakeTurn 
 const call = (tool: string, args: Record<string, unknown> = {}): FakeTurn => () => ({ name: tool, args });
 
 describe('a failed check', () => {
-  it('add_step is refused after a failed check (I2); use_target moves only the check, and the proof runs the approved action in step mode (B5)', async () => {
+  it('add_step is refused after a failed check; use_target moves only the check, and the proof runs the approved action in step mode', async () => {
     const d = structuredClone(EXPECTED);
     d.steps[3] = { intent: 'Click Sign in', click: at({ exe: 'erpdemo.exe', title: 'ERP Demo - Sign in' }, { controlType: 'Button', automationId: 'btnSignIn', name: 'Sign in' }) };
     // v1's Search, with a check on a label the app no longer has.
@@ -205,7 +205,7 @@ describe('the per-fix cap', () => {
   });
 });
 
-describe('DR10b: a step that only signs in does not stop the repair or the proof', () => {
+describe('a step that only signs in does not stop the repair or the proof', () => {
   const LOGIN = { exe: 'erpdemo.exe', title: 'ERP Demo - Sign in' };
   const pwd = at(LOGIN, { controlType: 'Edit', automationId: 'txtPassword', name: 'Password' });
   const doc = (next: DesktopStep, fillValue = '{{var.password}}', field = pwd): DesktopScript => ({
@@ -230,7 +230,7 @@ describe('DR10b: a step that only signs in does not stop the repair or the proof
     }
     expect(signInChecks(doc(enter), 0, 3, { isSecretVar: secret })).toEqual([1]);
   });
-  it('anything else that looks like a write still stops them (DR9)', () => {
+  it('anything else that looks like a write still stops them', () => {
     const titled = (title: string | undefined, pattern?: string) => at({ exe: 'erpdemo.exe', ...(title !== undefined ? { title } : {}), ...(pattern ? { titlePattern: pattern } : {}) }, { controlType: 'Edit', automationId: 'txtPassword' });
     const cases: [DesktopScript, string][] = [
       [doc({ intent: 'Press Enter', key: { key: 'Enter' } }), 'Enter with no target (goes to whatever has the focus)'],

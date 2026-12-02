@@ -9,12 +9,14 @@ namespace Rpa.Supervisor;
 /// <summary>
 /// The Windows service "RPA Supervisor" (SYSTEM). It reads install.json; when mode is unattended it runs the port proxy
 /// in front of the runner and the browser host, which signs the bot user in when n8n connects and out when the work is
-/// done (SessionManager). With any other mode it writes one line to its log and does nothing. Its log and state file
-/// are in %ProgramData%\RPA Runner\supervisor\, which the installer creates and only SYSTEM and administrators can
-/// write; when that folder is missing, a link or owned by anyone else, or install.json is wrong, or a port cannot be
-/// listened on, it does not start, and says why in one line (in the Windows event log for the folder, in its log
-/// otherwise). Its exit code is then 1, which the System log shows as "Incorrect function". On stop it ends the proxy's
-/// run first, which also cancels a sign-in in progress, and then signs its session out, within 60 s in all.
+/// done (SessionManager). When connection is outbound, in any mode, the machine is meant to dial out to RPA Control;
+/// until the machine is enrolled the service says so in its log and does not dial. With neither it writes one line to
+/// its log and does nothing. Its log and state file are in %ProgramData%\RPA Runner\supervisor\, which the installer
+/// creates and only SYSTEM and administrators can write; when that folder is missing, a link or owned by anyone else,
+/// or install.json is wrong, or a port cannot be listened on, it does not start, and says why in one line (in the
+/// Windows event log for the folder, in its log otherwise). Its exit code is then 1, which the System log shows as
+/// "Incorrect function". On stop it ends the proxy's run first, which also cancels a sign-in in progress, and then signs
+/// its session out, within 60 s in all.
 /// </summary>
 internal sealed class SupervisorService : ServiceBase
 {
@@ -60,9 +62,12 @@ internal sealed class SupervisorService : ServiceBase
             throw Refuse($"The RPA Supervisor did not start: its folder {SupervisorDirectory} {problem}", inEventLog: true);
 
         SupervisorOptions? options;
+        bool outbound;
         try
         {
-            options = InstallFile.ToOptions(File.ReadAllText(InstallFilePath), StateFile, Environment.MachineName);
+            var install = File.ReadAllText(InstallFilePath);
+            outbound = InstallFile.IsOutbound(install);
+            options = InstallFile.ToOptions(install, StateFile, Environment.MachineName);
         }
         catch (InvalidDataException e)
         {
@@ -72,9 +77,11 @@ internal sealed class SupervisorService : ServiceBase
         {
             throw Refuse($"The RPA Supervisor did not start: {InstallFilePath} could not be read: {e.Message}");
         }
+        if (outbound) StartConnector();
         if (options is null)
         {
-            _log.Info($"{InstallFilePath} does not set {InstallFile.Mode} to \"{InstallFile.Unattended}\"; the RPA Supervisor does nothing.");
+            if (!outbound)
+                _log.Info($"{InstallFilePath} sets neither {InstallFile.Mode} to \"{InstallFile.Unattended}\" nor {InstallFile.Connection} to \"{InstallFile.Outbound}\"; the RPA Supervisor does nothing.");
             return;
         }
 
@@ -91,6 +98,12 @@ internal sealed class SupervisorService : ServiceBase
         _log.Info($"The RPA Supervisor started for {options.User}: it listens on {string.Join(", ", options.ListenAddresses)} " +
             $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection.");
     }
+
+    // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector). The
+    // connector needs the machine's enrollment, RPA Control's URL and the machine id with the machine key, which this
+    // version cannot make yet: an outbound install is told so and does not dial.
+    private void StartConnector() =>
+        _log.Failure(null, $"{InstallFilePath} sets {InstallFile.Connection} to \"{InstallFile.Outbound}\", but this machine is not enrolled with RPA Control; the RPA Supervisor does not connect to it.");
 
     // The folder must be there, be a folder and not a link (a reparse point), and be owned by SYSTEM or Administrators,
     // as the installer creates it. Its access rules are not read.

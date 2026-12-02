@@ -101,7 +101,7 @@ describe('download mime', () => {
   });
 });
 
-describe('name replaces portal', () => {
+describe('the steps are named by name: portal is an unknown key', () => {
   it('refuses a portal key', () => {
     const { name, ...rest } = baselineScript(URL0);
     expect(issuesOf({ ...rest, portal: name })).toEqual(['the steps have the unknown key "portal"']);
@@ -372,7 +372,7 @@ describe('step conditions (when)', () => {
     expect(issuesOf(doc({ intent: 'F', fill: { field: { label: 'Q' }, value: '{{var.exportPw}}' } }, click({ var: 'exportPw', equals: 'x' })))).toEqual([]);
     expect(issuesOf(doc(secret, click({ var: 'mode', equals: 'x' })))).toEqual([]);
   });
-  it('a desktop step with when.hidden or a variable condition is refused as before', () => {
+  it('a desktop step takes only when.visible: when.hidden and a variable condition are refused', () => {
     const uia = { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } };
     const desk = (when: unknown) => {
       try { parseDesktopScript({ surface: 'desktop', name: 'd', version: 1, app: { exe: 'App.exe' }, steps: [{ intent: 'x', click: uia, when }] }); return []; } catch (e) { return (e as ScriptShapeError).issues; }

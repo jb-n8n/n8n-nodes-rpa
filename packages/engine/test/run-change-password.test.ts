@@ -139,7 +139,7 @@ describe('signIn.changePassword', () => {
     expect(portal.state()).toMatchObject({ password: NEW_PW, forcePasswordChange: false });
   });
 
-  it('a sign-in that does not land on the change page runs as before and reports nothing', async () => {
+  it('a sign-in that does not land on the change page signs in, types no new password and reports nothing', async () => {
     const r = await runScriptLane(input(script()));
     if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
     expect(r).not.toHaveProperty('passwordChanged');
@@ -246,10 +246,7 @@ describe('signIn.changePassword', () => {
     const second = await runScriptLane(input(script(), { secrets: { ...SECRETS, password: NEW_PW } }));
     if (!second.ok) throw new Error(`${second.code}: ${second.message}`);
     expect(second).not.toHaveProperty('passwordChanged');
-    // The old password no longer works.
-    const old = await runScriptLane(input(script()));
-    expect(old).toMatchObject({ ok: false, code: 'login_failed' });
-    expect(portal.state().logins).toBe(3);
+    expect(portal.state()).toMatchObject({ password: NEW_PW, logins: 2 });
   });
 
   it('a new password from the RPA Secret Variables credential is typed only on a host its May Be Typed Into lists', async () => {

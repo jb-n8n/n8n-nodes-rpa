@@ -1,7 +1,7 @@
 // `npx n8n-nodes-rpa workflow copy-entry` (setup/copy-entry.mts): the agent entry as get_workflow_details returned it,
 // turned offline into Workflow SDK code for a copy on another Site Login, which the agent creates with
 // create_workflow_from_code. n8n's own json-to-code (@n8n/workflow-sdk 0.38.1) leaves out the branch on Import for
-// approval's Repaired Steps output (J20, 2026-12-01: 4 nodes of 33), and validate_workflow still says valid; this code
+// approval's Repaired Steps output (4 nodes of 33 in one real workflow), and validate_workflow still says valid; this code
 // declares every node and connects each output by number, so nothing hangs on a branch. Read back here with the same
 // SDK's parser that create_workflow_from_code uses.
 import { spawnSync } from 'node:child_process';

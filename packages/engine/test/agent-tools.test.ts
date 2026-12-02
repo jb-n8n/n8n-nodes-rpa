@@ -308,13 +308,15 @@ describe('agent tools', () => {
     const service = refByName(page.text, 'Service');
     await r.ctx.page.evaluate(() => {
       const m = document.createElement('div');
-      // Regression: a data-id was reported as the id (div#42). Playwright's call log sorts attributes by
-      // length, so the shorter data-id comes first.
+      // The id is reported, not a data-id: Playwright's call log sorts attributes by length, so the shorter
+      // data-id comes first.
       m.dataset.id = '42';
       m.id = 'nav-drawer';
       Object.assign(m.style, { position: 'fixed', inset: '0', zIndex: '9999', background: 'rgba(0,0,0,.01)' });
       document.body.appendChild(m);
     });
+    // The click fails only after its whole wait, so a shorter one than the rig's is enough.
+    r.ctx.defaultTimeoutMs = 2000;
     const out = await call(r, 'click', { ref: service });
     expect(out.error).toBe(true);
     expect(out.text).toMatch(/another element covers it \(div#nav-drawer\); close or move it first/);
@@ -607,10 +609,12 @@ describe('the download tool', () => {
       });
       const seen = await call(r, 'look');
       const ref = refByName(seen.text, 'Export');
+      // A step timeout (2 s) below the agent cap (5 s): the message names the wait the download really had.
+      r.ctx.defaultTimeoutMs = 2000;
       const out = await call(r, 'download', { ref });
+      r.ctx.defaultTimeoutMs = 3000;
       expect(out.error).toBe(false);
-      // The rig's step timeout (3 s) is below the agent cap (5 s): the message names the wait the download really had.
-      expect(out.text).toContain(`OK: clicked ${ref}, but no file arrived within 3 s; the page may have changed (a dialog or menu may have opened), or the file may be slow: look at the page below`);
+      expect(out.text).toContain(`OK: clicked ${ref}, but no file arrived within 2 s; the page may have changed (a dialog or menu may have opened), or the file may be slow: look at the page below`);
       expectOneWrapper(out.text);
       // The fresh look shows the dialog the click opened.
       expect(out.text.indexOf('Continue')).toBeGreaterThan(out.text.indexOf('<page_content>'));
@@ -640,6 +644,8 @@ describe('the download tool', () => {
       const ref = refByName(seen.text, 'Export');
       // Covered by a full-page layer: the click never goes through.
       await r.ctx.page.evaluate(() => { document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;z-index:99;background:#fff"></div>'); });
+      // The click fails only after its whole wait, so a shorter one than the rig's is enough.
+      r.ctx.defaultTimeoutMs = 2000;
       const out = await call(r, 'download', { ref });
       expect(out.error).toBe(true);
       expect(out.text).toContain(`ERROR: downloading with ${ref} failed`);
