@@ -5,9 +5,13 @@
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const LOWER = 'abcdefghijklmnopqrstuvwxyz';
 
-/** The comparison key of a name: A to Z become a to z, every other character stays as it is. */
+/** The comparison key of a name: A to Z become a to z, every other character stays as it is. Throws a TypeError
+ * unless the name is a well-formed string. */
 export function foldName(name) {
-  return String(name).replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+  // Only a well-formed string is a name: String(['Finance']) or String(null) would make a non-name equal to one, and
+  // a lone surrogate is stored as U+FFFD, so two different ones would be the same name in the database.
+  if (typeof name !== 'string' || !name.isWellFormed()) throw new TypeError('a name is a well-formed string');
+  return name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 }
 
 /** True when two names are the same without regard to ASCII case. */

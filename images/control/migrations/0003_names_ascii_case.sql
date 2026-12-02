@@ -6,51 +6,74 @@
 -- a dotless "ı" under a Turkish one, the Kelvin sign U+212A becomes "k"), and a database can be created with any
 -- collation. translate() maps single characters, never looks at the collation, and is IMMUTABLE, so the result is
 -- the same on every server and an index on it is valid. Every other character, including every non-ASCII one, is
--- compared exactly. The service compares pool names (a column on machines, tokens and client_keys, and the names
--- held in client_keys.pools and client_keys.queues) the same way; src/names.mjs has the matching JavaScript and the
--- SQL fragment, so a query that must use these indexes is written with it.
+-- compared exactly.
 --
--- Add first, remove one release later: the exact UNIQUE (name) on machines and the primary key on queues stay. The
--- previous release's statements (ON CONFLICT (name), a foreign key from items.queue to queues.name) keep working;
--- the only difference it sees is that a name differing only in case is now refused with unique_violation (23505),
--- which it already handles for a repeated name. Names are stored and read back as first written.
+-- What this migration covers: machines.name and queues.name, and nothing else. Pool names (machines.pool,
+-- tokens.pool, client_keys.pool lists) and the names in client_keys.pools and client_keys.queues are not constrained
+-- by the database; later service code compares them without regard to ASCII case and must use src/names.mjs (the
+-- JavaScript comparison and the SQL fragment these indexes are built on). An item's queue is the stored spelling of
+-- its queue: items.queue is an exact foreign key, so the service looks the queue up by folded name first and uses
+-- the name it finds.
+--
+-- What the previous release's code sees. Both exact constraints stay: machines_name_unique and queues_pkey. A plain
+-- INSERT of a name that already exists in the same spelling fails as before. An INSERT of a name that differs from
+-- an existing one only in case used to succeed and now fails with unique_violation (23505) on the new index; an
+-- INSERT ... ON CONFLICT (name) DO NOTHING (or ON CONFLICT ON CONSTRAINT machines_name_unique) does not arbitrate on
+-- that index, so for such a name it raises 23505 instead of doing nothing. Reads, updates and the foreign key from
+-- items.queue to queues.name are unchanged. queues_pkey stays for good (the foreign key needs an exact unique
+-- constraint); machines_name_unique can go in a later release, once no code relies on ON CONFLICT (name) or names
+-- that constraint. Names are stored and read back as first written.
 --
 -- A database that already holds two names differing only in case cannot be given the rule without choosing one of
 -- them, and renaming a machine or a queue changes who can reach it (client keys hold names), so the migration does
--- not choose: it stops, changes nothing, and names the clashing names in its error. Rename or remove one of each
--- pair (machines: revoke and delete, or rename; queues: names never change, so move its items and delete the
--- empty one), then start again.
+-- not choose: it stops, changes nothing, and raises SQLSTATE RPA01 (a class of its own) with a message that names
+-- the clashing names; the runner reports it as MigrationError code name_clash. Names are chosen by whoever enrolls a
+-- machine, so the message replaces control characters with '?', shows at most two names per group (and how many
+-- more there are), and at most 20 groups, in the order of the folded name (and how many more groups there are).
+-- Rename or delete one of each pair (queues: move the items of one to the other and delete the empty queue), then
+-- start again.
+--
+-- It takes a SHARE lock on both tables for its few milliseconds of work: writes to machines (heartbeats included)
+-- and queues wait, reads, item inserts and claims do not. The runner's lock_timeout bounds the wait.
 
--- Block writes while the check and the index builds happen, so a duplicate cannot arrive in between.
 LOCK TABLE machines, queues IN SHARE MODE;
 
 DO $$
 DECLARE
-  clashes text;
+  t record;
+  total bigint;
+  shown text;
 BEGIN
-  SELECT string_agg(names, '; ' ORDER BY names COLLATE "C") INTO clashes FROM (
-    SELECT string_agg(quote_literal(name), ' and ' ORDER BY name COLLATE "C") AS names
-    FROM machines
-    GROUP BY translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-    HAVING count(*) > 1
-    LIMIT 20
-  ) d;
-  IF clashes IS NOT NULL THEN
-    RAISE EXCEPTION 'machine names that differ only in ASCII case: %. Rename or delete one of each pair, then start again.', clashes
-      USING ERRCODE = 'unique_violation';
-  END IF;
-
-  SELECT string_agg(names, '; ' ORDER BY names COLLATE "C") INTO clashes FROM (
-    SELECT string_agg(quote_literal(name), ' and ' ORDER BY name COLLATE "C") AS names
-    FROM queues
-    GROUP BY translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
-    HAVING count(*) > 1
-    LIMIT 20
-  ) d;
-  IF clashes IS NOT NULL THEN
-    RAISE EXCEPTION 'queue names that differ only in ASCII case: %. Move the items of one of each pair to the other and delete the empty queue, then start again.', clashes
-      USING ERRCODE = 'unique_violation';
-  END IF;
+  FOR t IN SELECT * FROM (VALUES
+    ('machines', 'machine', 'Rename or delete one of each pair, then start again.'),
+    ('queues', 'queue', 'Move the items of one of each pair to the other and delete the empty queue, then start again.')
+  ) AS v (tbl, label, advice)
+  LOOP
+    EXECUTE format($sql$
+      WITH r AS (
+        SELECT name,
+               translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') AS k,
+               row_number() OVER (PARTITION BY translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                                  ORDER BY name COLLATE "C") AS rn,
+               count(*) OVER (PARTITION BY translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')) AS n
+        FROM %I
+      ),
+      g AS (
+        SELECT k, max(n) AS n,
+               string_agg('''' || replace(regexp_replace(name, '[\u0001-\u001f\u007f-\u009f  ]', '?', 'g'), '''', '''''') || '''',
+                          ' and ' ORDER BY rn) FILTER (WHERE rn <= 2) AS names
+        FROM r WHERE n > 1 GROUP BY k
+      )
+      SELECT (SELECT count(*) FROM g),
+             (SELECT string_agg(names || CASE WHEN n > 2 THEN ' (+' || (n - 2) || ' more)' ELSE '' END, '; ' ORDER BY k COLLATE "C")
+              FROM (SELECT * FROM g ORDER BY k COLLATE "C" LIMIT 20) first_groups)
+    $sql$, t.tbl) INTO total, shown;
+    IF total > 0 THEN
+      RAISE EXCEPTION '%', format('%s names that differ only in ASCII case: %s%s. %s', t.label, shown,
+        CASE WHEN total > 20 THEN format('; and %s more groups', total - 20) ELSE '' END, t.advice)
+        USING ERRCODE = 'RPA01';
+    END IF;
+  END LOOP;
 END
 $$;
 
