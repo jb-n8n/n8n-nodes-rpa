@@ -67,9 +67,9 @@ when an image does not have it. The runner's policy must list `msedgewebview2.ex
 | WebView2 | Text input and password input: type, read | Works | |
 | WebView2 | Text on the page (`span`, `div`) | Partly | It has no `AutomationId`. It is found by `controlType: "Text"` and its text, so a step can wait for a text it knows, but cannot read a text it does not know. Give such a value an `input`, or a `role` and a label. |
 | WebView2 | `<select>`: select an item, read the selection | Works | |
-| WebView2 | `<input type="checkbox">`: check | Partly | The step reported success in every run, but the page stayed unchecked in 2 of 3 runs. A `click` on the check box worked in the run where it was tried. Check the state the page shows. |
+| WebView2 | `<input type="checkbox">`: check | Partly | The step reported success in every run, but the page stayed unchecked in 3 of 4 runs. A `click` on the check box worked in both runs where it was tried. Check the state the page shows. |
 | WebView2 | `<input type="checkbox">`: read whether it is checked | Does not work | `read` returns the label. |
-| WebView2 | `<input type="date">`: type the whole date (`03152026`) | Partly | Right in 2 of 3 runs; once the digits landed in the wrong part of the field (`152026-03-03`). Typing each part into its own `Spinner` (`Month`, `Day`, `Year`, named after the field) gave `2026-03-15`. |
+| WebView2 | `<input type="date">`: type the whole date (`03152026`) | Partly | Right in 2 of 4 runs; once the digits landed in the wrong part of the field (`152026-03-03`) and once the field stayed empty. Typing each part into its own `Spinner` (`Month`, `Day`, `Year`, named after the field) gave `2026-03-15` in one of the two runs where it was tried. Treat a date input as unreliable, and check what the page shows. |
 | WebView2 | Table: click a row by a cell's text | Works | The cells are `DataItem`s named by their text. |
 | WebView2 | Table: read one cell of one row | Works | A row is a `DataItem` with no name and the row's HTML `id` as `AutomationId`: row first by `id`, then the cell by its text. |
 | WebView2 | Table: rows outside the scroll area | Partly | Only the rows in view are in the tree (8 of 60 matching rows). A row far down is `not_found` until scrolled. |
