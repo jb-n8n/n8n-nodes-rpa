@@ -361,7 +361,9 @@ public sealed class ControlMessagesTests
         e = Assert.Throws<ControlProtocolException>(() => ControlMessages.HeartbeatMessage("0.3.0", HeartbeatModes.Unattended, HeartbeatSessions.Active, false, null, new string('a', 64), ["\ud800"]));
         Assert.Equal(("invalid_message", "$"), (e.Code, e.Field));
         e = Assert.Throws<ControlProtocolException>(() => ControlMessages.AuthMessage("m\udc00", new string('A', 86)));
-        Assert.Equal("invalid_message", e.Code);
+        Assert.Equal(("invalid_message", "$"), (e.Code, e.Field));
+        e = Assert.Throws<ControlProtocolException>(() => ControlMessages.EnrollBody("token", "n\ud800", "key", "proof"));
+        Assert.Equal(("invalid_message", "$"), (e.Code, e.Field));
     }
 
     [Fact]

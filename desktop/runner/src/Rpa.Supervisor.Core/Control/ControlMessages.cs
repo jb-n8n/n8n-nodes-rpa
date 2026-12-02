@@ -828,18 +828,30 @@ public static class ControlMessages
     // ---- what a machine sends: each built, then read back by its parser, so nothing invalid leaves
 
     /// <summary>The JSON text of a value to send. A string that is not well-formed UTF-16 (a lone surrogate) cannot be
-    /// written as JSON: it is the protocol's invalid_message at "$", as the parsers say of such a text.</summary>
-    private static string Written(ControlValue value)
+    /// written as JSON (.NET's writer would put U+FFFD in its place): it is the protocol's invalid_message at "$", as the
+    /// parsers say of such a text.</summary>
+    private static string Written(ControlValue value) => Written(value.ToJsonNode());
+
+    private static string Written(JsonNode node)
     {
+        if (!AllWellFormed(node)) throw Invalid("$");
         try
         {
-            return value.ToJson();
+            return node.ToJsonString();
         }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException or EncoderFallbackException)
         {
             throw Invalid("$");
         }
     }
+
+    private static bool AllWellFormed(JsonNode? node) => node switch
+    {
+        JsonObject o => o.All(p => WellFormed(p.Key) && AllWellFormed(p.Value)),
+        JsonArray a => a.All(AllWellFormed),
+        JsonValue v => !v.TryGetValue<string>(out var s) || WellFormed(s),
+        _ => true,
+    };
 
     public static string AuthMessage(string machineId, string signature)
     {
@@ -857,15 +869,7 @@ public static class ControlMessages
 
     public static string EnrollBody(string token, string name, string publicKey, string proof, string? currentKeyProof = null)
     {
-        string text;
-        try
-        {
-            text = new EnrollRequest(token, name, publicKey, proof, currentKeyProof).BodyNode().ToJsonString();
-        }
-        catch (Exception e) when (e is InvalidOperationException or ArgumentException or EncoderFallbackException)
-        {
-            throw Invalid("$");
-        }
+        var text = Written(new EnrollRequest(token, name, publicKey, proof, currentKeyProof).BodyNode());
         ParseEnrollRequest(text);
         return text;
     }

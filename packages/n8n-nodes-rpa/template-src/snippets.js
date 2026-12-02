@@ -47,7 +47,7 @@ const COMPARE_STEPS =
       Array.isArray(v)
         ? '[' + v.map(canon).join(',') + ']'
         : v !== null && typeof v === 'object'
-        ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}'
+        ? '{' + Object.entries(v).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map((e) => JSON.stringify(e[0]) + ':' + canon(e[1])).join(',') + '}'
         : JSON.stringify(v === undefined ? null : v)
     );
     const was = asDoc(parse(bot.steps));
@@ -73,20 +73,48 @@ const COMPARE_STEPS =
       ['interrupts', 'the pop-up handlers'],
       ['surface', 'browser or desktop']
     ];
-    const others = [...new Set(Object.keys(was).concat(Object.keys(now)))].filter(
+    // Document keys are read with Object.entries and Maps, never as was[key]: n8n's expression sandbox refuses a computed
+    // read of a key such as constructor or caller, which would break this line for a document that has one. A Map is
+    // listed with [...map] (its .keys() gives nothing in that sandbox).
+    const wasTop = new Map(Object.entries(was));
+    const nowTop = new Map(Object.entries(now));
+    const others = [...new Set([...wasTop].concat([...nowTop]).map((e) => e[0]))].filter(
       (k) => !['name', 'version', 'steps', 'signature', 'approvedBy'].includes(k)
-        && canon(was[k]) !== canon(now[k])
+        && canon(wasTop.get(k)) !== canon(nowTop.get(k))
     ).sort().map((k) => (labels.find((p) => p[0] === k) || [k, 'the field ' + k])[1]);
     if (steps.length === 0 && others.length === 0) return out(
       who + 'unchanged from the approved version ' + n + '.', true
     );
-    const leaves = (v, path, acc) => {
-      if (Array.isArray(v) && v.length) v.forEach((x, i) => leaves(x, path.concat([i]), acc));
-      else if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) Object.keys(v).forEach(
-        (k) => leaves(v[k], path.concat([k]), acc)
-      );
-      else acc[JSON.stringify(path)] = v;
-      return acc;
+    // Every value of a step by its path (the path as JSON text), as a Map, or null when the step is over the limits: at
+    // most LEAVES values, DEPTH levels, and ROOM characters of paths and text (a key or a string of the document counts
+    // by its length before it is copied, so a step cannot make this read or build more than that). The key text of a
+    // document is never used to read a value (no v[key]).
+    const LEAVES = 2000;
+    const DEPTH = 64;
+    const STEP_CHARS = 262144;
+    const leaves = (st, room) => {
+      const acc = new Map();
+      let used = 0;
+      let ok = true;
+      const walk = (v, path, plen, d) => {
+        if (!ok) return;
+        if (d > DEPTH) { ok = false; return; }
+        if (Array.isArray(v) && v.length) {
+          for (let k = 0; k < v.length && ok; k++) walk(v[k], path.concat([k]), plen + 3, d + 1);
+        } else if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) {
+          const es = Object.entries(v);
+          for (let k = 0; k < es.length && ok; k++) {
+            if (plen + es[k][0].length > room) { ok = false; return; }
+            walk(es[k][1], path.concat([es[k][0]]), plen + es[k][0].length + 4, d + 1);
+          }
+        } else {
+          used += plen + (typeof v === 'string' ? v.length : 1);
+          if (acc.size >= LEAVES || used > room) { ok = false; return; }
+          acc.set(JSON.stringify(path), v);
+        }
+      };
+      walk(st, [], 0, 0);
+      return ok ? { vals: acc, chars: used } : null;
     };
     const cut = (s) => ((c) => (c.length > 60 ? c.slice(0, 59).join('') + '…' : s))(Array.from(s));
     const show = (v) => (
@@ -115,25 +143,31 @@ const COMPARE_STEPS =
             ? 'visible text'
             : k === 'css'
             ? 'selector'
-            : k ?? 'value'
+            : cut(k ?? 'value')
         )
       )(keys[keys.length - 1], keys[keys.length - 2])
     )(path.filter((x) => typeof x === 'string'));
     const fields = (x, y) => (
-      (p, q) => (
-        (keys) => (
-          keys.length > 3
-            ? 'several fields'
-            : keys.length === 0
-            ? 'changed'
-            : keys.map((k) => word(JSON.parse(k)) + ' ' + show(p[k]) + ' → ' + show(q[k])).join(', ')
-        )
-      )(
-        [...new Set(Object.keys(p).concat(Object.keys(q)))].filter(
-          (k) => !(k in p) || !(k in q) || canon(p[k]) !== canon(q[k])
-        )
+      (a1, b1) => (
+        a1 === null || b1 === null
+          ? 'several fields'
+          : (
+            (p, q) => (
+              (keys) => (
+                keys.length > 3
+                  ? 'several fields'
+                  : keys.length === 0
+                  ? 'changed'
+                  : keys.map((k) => word(JSON.parse(k)) + ' ' + show(p.get(k)) + ' → ' + show(q.get(k))).join(', ')
+              )
+            )(
+              [...new Set([...p].concat([...q]).map((e) => e[0]))].filter(
+                (k) => !p.has(k) || !q.has(k) || canon(p.get(k)) !== canon(q.get(k))
+              )
+            )
+          )(a1.vals, b1.vals)
       )
-    )(leaves(x, [], { }), leaves(y, [], { }));
+    )(leaves(x, STEP_CHARS), leaves(y, STEP_CHARS));
     const numbers = (list) => (list.length === 1 ? 'step ' : 'steps ') + list.join(', ');
     const counts = b.length === a.length
       ? ''
@@ -251,17 +285,128 @@ const COMPARE_STEPS =
         if (s !== undefined && gapOfNow[s] !== gapOfWas[r]) pair(r, s);
       }
     );
+    // Steps that are in a gap on one side only are plainly removed or added. Where both sides have leftovers, the
+    // steps are lined up by what they do, in three passes inside the gap (see align): the strong pairs first (the same
+    // verb and more than half of the fields equal), then, between them, the same verb with any fields shared, then, in
+    // what is still unpaired on both sides, by position (a step replaced in place by another kind of step reads as a
+    // change with its fields). The work is bounded, since a steps document is typed or imported and is not trusted to
+    // be small: at most CELLS pairs of leftover steps in all (the engine allows 200 steps, so 200 against 200), at most
+    // WORK field comparisons, a step of at most LEAVES values, DEPTH levels and STEP_CHARS characters (the largest step
+    // the schema bounds, a desktop step with three locators of six targets of 20 conditions, has 1,896 values), and
+    // TOTAL_CHARS characters of paths and text in all. A gap that is over any of these is paired by position as a
+    // whole, and the line says so (the other gaps are lined up as usual). Each step's values are read once, and each
+    // pair is compared once, in one cache for the three passes.
+    const CELLS = 40000;
+    const WORK = 10000000;
+    const TOTAL_CHARS = 8000000;
+    const verbs = [
+      'goto', 'signIn', 'click', 'fill', 'select', 'check', 'clickAll', 'waitFor', 'paginate', 'extract', 'submit',
+      'download', 'popup', 'detect', 'screenshot', 'pdf', 'read', 'extractTable', 'press', 'hover',
+      'doubleClick', 'key', 'expectFile'
+    ];
+    const kindOf = (st) => (
+      st !== null && typeof st === 'object' ? Object.entries(st).map((e) => e[0]).filter((k) => verbs.includes(k)) : []
+    );
+    // The same kind of step: a verb in common (waitFor can also ride along on another step), or no verb on either.
+    const alike = (k, l) => (k.length === 0 && l.length === 0) || k.some((v) => l.includes(v));
+    const valuesWas = new Map();
+    const valuesNow = new Map();
+    const valuesOf = (st, at, cache, room) => {
+      if (!cache.has(at)) {
+        const found = leaves(st, Math.min(STEP_CHARS, room));
+        cache.set(
+          at,
+          found === null
+            ? null
+            : { chars: found.chars, size: found.vals.size, vals: new Map([...found.vals].map((e) => [e[0], canon(e[1])])) }
+        );
+      }
+      return cache.get(at);
+    };
+    const sharedAt = new Map();
+    // How many values (by path and value) steps r (was) and s (now) share; each pair once.
+    const shared = (r, s) => {
+      const key = r + ',' + s;
+      if (!sharedAt.has(key)) {
+        const p = valuesWas.get(r).vals;
+        const q = valuesNow.get(s).vals;
+        sharedAt.set(key, [...p].filter((e) => q.has(e[0]) && q.get(e[0]) === e[1]).length);
+      }
+      return sharedAt.get(key);
+    };
+    const similar = (r, s) => alike(kindOf(was.steps[r]), kindOf(now.steps[s]));
+    // Pairs of w[i] and v[j], in order on both sides, with the most weight in all: weight(r, s) is -1 for a pair that is
+    // not allowed. Ties keep the earlier pair.
+    const align = (w, v, weight) => {
+      const M = [];
+      for (let x = w.length; x >= 0; x--) {
+        M[x] = [];
+        for (let y = v.length; y >= 0; y--) {
+          M[x][y] = x === w.length || y === v.length
+            ? 0
+            : Math.max(M[x + 1][y], M[x][y + 1], weight(w[x], v[y]) < 0 ? 0 : M[x + 1][y + 1] + weight(w[x], v[y]));
+        }
+      }
+      const out = [];
+      let x = 0;
+      let y = 0;
+      while (x < w.length && y < v.length) {
+        if (weight(w[x], v[y]) >= 0 && M[x][y] === M[x + 1][y + 1] + weight(w[x], v[y]) && M[x][y] > 0) {
+          out.push([x, y]); x++; y++;
+        } else if (M[x][y] === M[x + 1][y]) x++; else y++;
+      }
+      return out;
+    };
+    // The steps between the pairs, and before the first and after the last: [steps of w, steps of v] for each run.
+    const runs = (w, v, prs) => {
+      const out = [];
+      let x = 0;
+      let y = 0;
+      prs.concat([[w.length, v.length]]).forEach((q) => { out.push([w.slice(x, q[0]), v.slice(y, q[1])]); x = q[0] + 1; y = q[1] + 1; });
+      return out;
+    };
     const changed = [];
     const gone = [];
     const added = [];
+    let byPosition = false;
+    const inPlace = (w, v) => {
+      const k = Math.min(w.length, v.length);
+      for (let x = 0; x < k; x++) changed.push([w[x], v[x]]);
+      w.slice(k).forEach((r) => gone.push(r));
+      v.slice(k).forEach((q) => added.push(q));
+    };
+    let cellsUsed = 0;
+    let workUsed = 0;
+    let charsUsed = 0;
     gaps.forEach(
       (g) => {
         const w = g[0].filter((r) => !usedWas.has(r));
-        const v = g[1].filter((s) => !usedNow.has(s));
-        const k = Math.min(w.length, v.length);
-        for (let x = 0; x < k; x++) changed.push([w[x], v[x]]);
-        w.slice(k).forEach((r) => gone.push(r));
-        v.slice(k).forEach((s) => added.push(s));
+        const v = g[1].filter((q) => !usedNow.has(q));
+        if (w.length === 0 || v.length === 0) { inPlace(w, v); return; }
+        // Read the steps of this gap, once each, while the budgets hold.
+        let within = cellsUsed + w.length * v.length <= CELLS;
+        if (within) w.forEach((r) => { if (within) { const f = valuesOf(was.steps[r], r, valuesWas, TOTAL_CHARS - charsUsed); within = f !== null; if (f !== null && !f.counted) { f.counted = true; charsUsed += f.chars; } } });
+        if (within) v.forEach((q) => { if (within) { const f = valuesOf(now.steps[q], q, valuesNow, TOTAL_CHARS - charsUsed); within = f !== null; if (f !== null && !f.counted) { f.counted = true; charsUsed += f.chars; } } });
+        const work = within ? w.reduce((m, r) => m + valuesWas.get(r).size, 0) * v.length : 0;
+        if (!within || workUsed + work > WORK) { byPosition = true; inPlace(w, v); return; }
+        cellsUsed += w.length * v.length;
+        workUsed += work;
+        const big = (r, q) => Math.max(valuesWas.get(r).size, valuesNow.get(q).size);
+        const strong = (r, q) => (similar(r, q) && shared(r, q) * 2 > big(r, q) ? 1 + shared(r, q) : -1);
+        const weak = (r, q) => (similar(r, q) ? 1 + shared(r, q) : -1);
+        const first = align(w, v, strong);
+        runs(w, v, first).forEach(
+          (run, n) => {
+            if (n > 0) changed.push([w[first[n - 1][0]], v[first[n - 1][1]]]);
+            const second = align(run[0], run[1], weak);
+            runs(run[0], run[1], second).forEach(
+              (rest, m) => {
+                if (m > 0) changed.push([run[0][second[m - 1][0]], run[1][second[m - 1][1]]]);
+                inPlace(rest[0], rest[1]);
+              }
+            );
+          }
+        );
       }
     );
     const moved = [];
@@ -321,6 +466,9 @@ const COMPARE_STEPS =
                   : ''
               )
           ]
+          : [],
+        byPosition
+          ? ['some steps were compared in place, because there are too many steps or fields to line them up: after a step added or taken out, the steps after it there read as changed']
           : []
       )
     );
@@ -821,12 +969,12 @@ const DESKTOP_REPAIR_BASE =
         Array.isArray(v)
           ? '[' + v.map(canon).join(',') + ']'
           : v !== null && typeof v === 'object'
-          ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}'
+          ? '{' + Object.entries(v).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map((e) => JSON.stringify(e[0]) + ':' + canon(e[1])).join(',') + '}'
           : JSON.stringify(v === undefined ? null : v)
       );
       const bare = (s) => canon(
         s !== null && typeof s === 'object'
-          ? Object.fromEntries(Object.keys(s).filter((k) => k !== 'write').map((k) => [k, s[k]]))
+          ? Object.fromEntries(Object.entries(s).filter((e) => e[0] !== 'write'))
           : s
       );
       const a = was.steps.map(bare);

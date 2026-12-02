@@ -15,7 +15,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { createServer, type Server } from 'node:https';
 import type { Duplex } from 'node:stream';
-import { connect as tlsConnect, type TLSSocket } from 'node:tls';
+import { connect as tlsConnect, type PeerCertificate, type TLSSocket } from 'node:tls';
 import {
   CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, controlErrorAnswer, controlNameKey, ControlProtocolError, controlReadyMessage,
   parseClientKey, parseConnectRequest, type ControlConnectRequest, type ControlErrorCode,
@@ -383,16 +383,16 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * Opens the fake runner as the machine's connector does: TLS with the runner's self-signed certificate pinned by its
- * SHA-256 fingerprint (the chain check is replaced by the pin, as in the engine's runner client), then the upgrade with
- * the runner's token.
+ * Opens the fake runner as the machine's connector does: TLS that trusts only the runner's self-signed certificate and
+ * pins its SHA-256 fingerprint (the pin stands in for the host name, which the certificate does not carry), then the
+ * upgrade with the runner's token.
  */
 function openRunner(runner: FakeRunner): Promise<{ socket: TLSSocket; rest: Buffer }> {
   const u = new URL(runner.url);
   return new Promise((resolve, reject) => {
-    const socket = tlsConnect({ host: u.hostname, port: Number(u.port), rejectUnauthorized: false }, () => {
-      const raw = socket.getPeerCertificate(false)?.raw;
-      if (!raw || fingerprintOf(raw) !== runner.fingerprint) { socket.destroy(); reject(new Error('the runner presented another certificate')); return; }
+    const pinned = (_host: string, cert: PeerCertificate) =>
+      cert.raw && fingerprintOf(cert.raw) === runner.fingerprint ? undefined : new Error('the runner presented another certificate');
+    const socket = tlsConnect({ host: u.hostname, port: Number(u.port), ca: runner.cert.cert, checkServerIdentity: pinned }, () => {
       socket.write(
         `GET ${RUNNER_PATH} HTTP/1.1\r\nHost: ${u.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
         + `Sec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer ${runner.token}\r\n\r\n`,
