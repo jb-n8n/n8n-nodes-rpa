@@ -1,6 +1,7 @@
 # CodeQL code scanning of the TypeScript and JavaScript (the node, the engine, the setup command, the browser gate and
 # host, the deploy scripts) and of the C# Windows package (desktop/), with the security-extended queries. Results go to
-# the repository's Security tab; a pull request shows new alerts in its checks. Runs on pull requests, on pushes to main,
+# the repository's Security tab; a pull request shows new alerts in its checks. Runs on pull requests (but not on those
+# that change only Markdown and docs/), on pushes to main (code scanning compares a pull request's alerts with main's),
 # weekly (new queries find old code) and on demand. The repository's code scanning "default setup" must stay off: GitHub
 # refuses this workflow's results while it is on.
 # The sample site (sandbox/) is a deliberately weak mock with attack pages for tests (SECURITY.md: out of scope), so
@@ -12,6 +13,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   schedule:
     - cron: "29 4 * * 1"
   workflow_dispatch:
@@ -19,8 +23,10 @@ on:
 permissions:
   contents: read
 
+# One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
+# wins); forks with the same branch name do not.
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:

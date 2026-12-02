@@ -756,7 +756,7 @@ describe('the approval-by-email workflow emails of a repair: the whole repaired 
         : { item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : json } }),
     };
   };
-  const COMPARED = 'notices: changed from the approved version 1: added: step 3; step 2: description "Open Service" → "Dismiss Remind me later", role "link" → "button", control name "Service" → "Remind me later". 4 steps now, 3 in the approved version.';
+  const COMPARED = 'notices: changed from the approved version 1: added: step 2; step 2 (now step 3): description "Open Service" → "Open Resources", control name "Service" → "Resources". 4 steps now, 3 in the approved version.';
   const NOT_COMPARED = 'Not compared: no approved version 1 of notices was found whose signature fits, so these steps could not be compared with an approved version. Read every step.';
 
   it('The approved version reads only an approved, signed row of the version the repair started from; Check the approved version checks its signature and signs nothing', () => {
