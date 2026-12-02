@@ -11,6 +11,8 @@ namespace Rpa.Runner.Core.Policy;
 /// probe click is refused in a window whose title or static text has one. A hint, not a proof: a write control named
 /// otherwise is caught by the policy's writeControls, and in probe mode by the structure (RunnerService.CheckProbe: no
 /// command in a dialog, none at all before the policy lists the app's writes).
+/// <para>The matching logic exists twice (TypeScript in the engine, C# here; the recorder links these files); the shared test
+/// fixture, the inventory, invisible-ranges.json, recorded-write-clicks.json and the embedded-bytes test keep them in step.</para>
 /// </summary>
 public static partial class WriteWords
 {
@@ -28,7 +30,7 @@ public static partial class WriteWords
     public static bool Has(string? text, bool running = false) => LanguageWords.HasWrite(text, running);
 
     /// <summary>The write word the text has (the entry as the file spells it), or null.</summary>
-    public static string? Find(string? text, bool running = false) => LanguageWords.FindWrite(text, running);
+    internal static string? Find(string? text, bool running = false) => LanguageWords.FindWrite(text, running);
 }
 
 /// <summary>
@@ -40,7 +42,7 @@ public static partial class WriteWords
 public static partial class DestructiveWords
 {
     /// <summary>The destructive word the text has (the entry as the file spells it), or null.</summary>
-    public static string? Find(string? text) => LanguageWords.FindDestructive(text);
+    internal static string? Find(string? text) => LanguageWords.FindDestructive(text);
 
     /// <summary>Whether the text has a destructive word: normalized as the engine's normalizeForDenylist does
     /// (<see cref="Normalize"/>), so a zero-width character, a soft hyphen, a homoglyph, an accent or a full-width letter does

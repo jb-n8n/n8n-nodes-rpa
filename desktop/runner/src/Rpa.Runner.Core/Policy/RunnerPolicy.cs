@@ -115,11 +115,13 @@ public sealed class RunnerPolicy
         return Parse(File.ReadAllText(path), path);
     }
 
-    public static RunnerPolicy Parse(string json, string source = "policy")
+    /// <param name="wordFile">Reads the word file (tests pass a failing one); by default the embedded file.</param>
+    public static RunnerPolicy Parse(string json, string source = "policy", Action? wordFile = null)
     {
-        // The word lists are read now, so a broken word file stops the runner at start and not at the first act.
-        try { LanguageWords.EnsureLoaded(); }
-        catch (InvalidOperationException e) { throw new InvalidPolicyException($"{source}: {e.Message}"); }
+        // The word lists are read now, so a broken word file stops the runner at start and not at the first act. The
+        // message names the word file (it starts with its name), not the policy file.
+        try { (wordFile ?? LanguageWords.EnsureLoaded)(); }
+        catch (InvalidOperationException e) { throw new InvalidPolicyException(e.Message); }
         FileShape shape;
         try
         {

@@ -7,16 +7,25 @@ export { fold, INVISIBLE, normalizeForDenylist } from './fold.js';
 // The destructive-action denylist. The agent's tools refuse controls that match it (agent/tools.ts), and agent and prove
 // sessions refuse main-frame navigations whose path or query matches it (destructiveNavigation, via checkRequest).
 
+const WORDS = [
+  'delete', 'remove', 'acknowledge', 'ack', 'approve', 'reject', 'cancel', 'archive', 'confirm', 'pay', 'payment', 'send', 'transfer',
+  'deactivate', 'revoke', 'purge', 'destroy', 'refund', 'unsubscribe',
+];
+const PHRASES = ['log out', 'log off', 'sign out', 'cancel order', 'submit order'];
 /**
  * Destructive controls, tested with letter boundaries. Apply it through `isDestructive`, which normalizes first
  * (homoglyphs, zero-width characters, camelCase, `_`/`-`), so `deleteAll`, `delete_all` and `Dеlete` (Cyrillic е) match too.
  * Whole words only: `Cancelled orders`, `Confirmed`, `Sender` and `Payroll` are not destructive.
  */
-export const DENYLIST = new RegExp(
-  '(?<![a-z])((?:delete|remove|acknowledge|ack|approve|reject|cancel|archive|confirm|pay|payment|send|transfer|deactivate|revoke|purge|destroy|refund|unsubscribe)(?: ?all)?'
-  + '|log ?out|log ?off|sign ?out|cancel ?order|submit ?order)(?![a-z])',
-  'i',
-);
+export const DENYLIST = new RegExp(`(?<![a-z])((?:${WORDS.join('|')})(?: ?all)?|${PHRASES.map((p) => p.replace(' ', ' ?')).join('|')})(?![a-z])`, 'i');
+/**
+ * Every text the DENYLIST above matches as a whole after normalization: the words, each with `all` joined or after a
+ * space, and the phrases with and without their space. The word file's English destructive list (en.destructive) is a
+ * superset of it; both test suites check that against test/fixtures/denylist-alternatives.json, which equals this list.
+ */
+export const DENYLIST_ALTERNATIVES: readonly string[] = [
+  ...WORDS, ...WORDS.map((w) => `${w}all`), ...WORDS.map((w) => `${w} all`), ...PHRASES.flatMap((p) => [p, p.replace(' ', '')]),
+];
 /** True when the text names a destructive action (after normalization). */
 export function isDestructive(s: string): boolean {
   return DENYLIST.test(normalizeForDenylist(s));

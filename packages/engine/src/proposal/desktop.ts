@@ -5,7 +5,6 @@
 import { STEPS_CHANGED_AFTER_REVIEW, STEPS_HASH_MISMATCH, STEPS_NAME_MISMATCH, STEPS_VERSION_MISMATCH } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
 import { findWriteWord } from '../policy/language-words.js';
-import { normalizeForDenylist } from '../policy/destructive.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
 import { desktopVerbOf, parseDesktopScript } from '../steps/parse.js';
@@ -50,11 +49,6 @@ export function writeWordOf(name: string, automationId: string): { word: string;
     if (word) return { word, text };
   }
   return undefined;
-}
-
-/** The same for a window's title or static text, where a Japanese word counts only used as an action. */
-export function hasWriteWordInText(text: string): boolean {
-  return findWriteWord(text, true) !== undefined;
 }
 
 /**
@@ -274,6 +268,7 @@ export const WRITE_STEPS_INVALID = 'Write Steps must list step numbers, such as 
 export const writeStepOutOfRange = (n: number, count: number) => `Write Steps: there is no step ${n} (the steps are numbered 1 to ${count})`;
 export const writeStepNotAllowed = (n: number, verb: string) => `Write Steps: step ${n} is a ${verb} step, which cannot be a write (only click, doubleClick, fill, select, check and key steps can)`;
 export const DESKTOP_FLAGS_INCOMPLETE = 'the safety flags do not list the app, the returned files, the clipboard reads, the declared writes and the candidate writes the steps have';
+export const DESKTOP_WRITE_RULES_CHANGED = 'the rules that mark a step as a candidate write changed since this was reviewed (or it was built with fewer flags): import or repair it again';
 export const DESKTOP_CHANGES_MISMATCH = 'the change list does not show every step of the steps, in order, as added';
 export const DESKTOP_NEEDS_FIRST_VERSION = 'a desktop proposal without the proof of an AI repair must be a first version (no base version) that shows every step';
 export const DESKTOP_REPAIR_VERSION = 'the version of repaired desktop steps must be higher than the version they were repaired from';
@@ -343,6 +338,18 @@ export function declareWrites(script: DesktopScript, writeSteps: number[]): { ok
   return reasons.length ? { ok: false, reasons } : { ok: true, script: out };
 }
 
+/**
+ * Whether the stored safety flags are the recomputed ones minus one or more `candidate write:` lines: what a proposal
+ * built before the write words grew looks like. Any other difference is not this.
+ */
+export function desktopWriteRulesChanged(stored: unknown, expected: string[]): boolean {
+  if (!Array.isArray(stored)) return false;
+  const s = new Set(stored.map(String));
+  if (s.size !== stored.length) return false;
+  const missing = expected.filter((f) => !s.has(f));
+  return missing.length > 0 && missing.every((f) => f.startsWith('candidate write:')) && [...s].every((f) => expected.includes(f));
+}
+
 const sameSet = (a: string[], b: string[]): boolean => {
   const s = new Set(a);
   return s.size === a.length && a.length === b.length && b.every((x) => s.has(x));
@@ -410,7 +417,8 @@ export function signDesktopSteps(input: {
   }
   if (input.reviewedDigest !== digest) reasons.push(STEPS_CHANGED_AFTER_REVIEW);
   const flags = Array.isArray(proposal.safetyFlags) ? proposal.safetyFlags : [];
-  if (!sameSet(flags.map(String), desktopSafetyFlags(script))) reasons.push(DESKTOP_FLAGS_INCOMPLETE);
+  const expectedFlags = desktopSafetyFlags(script);
+  if (!sameSet(flags.map(String), expectedFlags)) reasons.push(desktopWriteRulesChanged(flags, expectedFlags) ? DESKTOP_WRITE_RULES_CHANGED : DESKTOP_FLAGS_INCOMPLETE);
   // The change list is the whole review: exactly one "added" entry per step, in order, each the step's own description
   // (a declared write says so). A partial, reordered or padded list could hide a step from the approver.
   const changes: unknown[] = Array.isArray(proposal.changes) ? proposal.changes : [];

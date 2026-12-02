@@ -482,8 +482,8 @@ the gated keys and the export folder. n8n cannot switch it off.
   - repair mode opens menus and selects tabs, list and tree items (never a combo box item), reads text, and presses
     Escape only while a menu is open; it never moves the focus;
   - probe mode clicks a control the repair chose, once: only a button, menu item, link, tab, list or tree item, in a
-    window whose title and text have no write word, at most 12 times a run. It reads the controls' structure too,
-    whatever the app's language. A command is a link, a split button, or a button or menu item that does not open a
+    window whose title and text have no write word, at most 12 times a run. It also judges the controls'
+    structure (see [write words](#write-words) for other languages). A command is a link, a split button, or a button or menu item that does not open a
     submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
     Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
     at least one write control of the app, it clicks no command anywhere.
@@ -495,13 +495,18 @@ the gated keys and the export folder. n8n cannot switch it off.
   like a write or a destructive action. Enter with no target, OK and Submit are never exempt. AI repair never
   changes a declared write step and never moves a step that types a secret variable. The proof starts the app again
   and replays the steps up to that point. Its claims are the runner's, as for browser evidence (accepted risks below).
-  The write and destructive words are those of five languages (English, German, French, Spanish and Japanese), read
-  from one file that the engine, the runner and the recorder share (`packages/engine/src/policy/language-words.json`;
-  each reads the same bytes and each runs the same shared test cases, so none can read a word differently): in an app in another language, or with buttons
-  named otherwise ("Process", "Finalize"), they catch nothing. Then the structure is what is left. Repair mode only opens menus and selects, and
-  probe mode clicks a command only outside a dialog, in an app whose policy lists write controls. List all of an
-  app's write controls in the runner's policy before you turn on AI repair: a command outside a dialog that the
-  policy does not list and whose name has no write word is clicked once before approval.
+  <a id="write-words"></a>Write words exist for English, German, French, Spanish and Japanese. For an application in
+  any other language, list every one of its write controls in the policy: AI repair may otherwise click an unlisted one
+  once before approval. The words are one file (`packages/engine/src/policy/language-words.json`) that the engine, the
+  runner and the recorder read; each runs the same shared test cases, so none can read a word differently. Its `about`
+  text describes the matching. A word is a write only as a whole word (Gespeichert and Postfach are not), a digit
+  after it does not stop it (`btnSave2`), and the German, French and Spanish verbs for "update" (aktualisieren,
+  actualiser, actualizar), which also mean "refresh", stay writes. A Japanese word in a window's title or static text
+  counts only where it is used as an action (登録しますか, not 登録日); in a control's own name it counts anywhere. A name
+  or id longer than 1,024 characters, and a window title or one static text longer than 16,384, is too long to read and
+  is refused as a write. A button named with a word the lists miss ("Verarbeiten", "Process batch") catches nothing:
+  then the structure is what is left. Repair mode only opens menus and selects, and probe mode clicks a command only
+  outside a dialog, in an app whose policy lists write controls.
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
   runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports

@@ -784,15 +784,18 @@ public sealed class ServiceTests : IDisposable
     [Fact]
     public void Every_word_of_the_browsers_denylist_is_a_destructive_word_of_the_word_file()
     {
-        // The desktop path reads language-words.json, not DENYLIST (the browser agent's English list): the file must keep
-        // every alternative of it, so the desktop check is never weaker than the browser's.
-        var ts = File.ReadAllText(Path.Combine(RepoRoot().FullName, "packages", "engine", "src", "policy", "destructive.ts"));
-        var m = System.Text.RegularExpressions.Regex.Match(ts, @"export const DENYLIST = new RegExp\(\s*'([^']*)'\s*\+\s*'([^']*)',");
-        Assert.True(m.Success);
-        var alternatives = (m.Groups[1].Value + m.Groups[2].Value).Replace("(?<![a-z])", "").Replace("(?![a-z])", "").Replace("(?:", "").Replace("(", "").Replace(")", "")
-            .Replace(" ?all", "").Replace(" ?", " ").Split('|');
-        Assert.True(alternatives.Length > 19);
-        foreach (var word in alternatives) Assert.True(Rpa.Runner.Core.Policy.DestructiveWords.Has(word), word);
+        // The desktop path reads language-words.json, not DENYLIST (the browser agent's English list): the file's English
+        // destructive list is a superset of it. The engine's test pins this fixture to DENYLIST_ALTERNATIVES.
+        var path = Path.Combine(RepoRoot().FullName, "packages", "engine", "test", "fixtures", "denylist-alternatives.json");
+        var alternatives = System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(path))!;
+        Assert.True(alternatives.Length > 60);
+        var en = Rpa.Runner.Core.Policy.LanguageWords.Lists()["en"].Destructive;
+        foreach (var word in alternatives)
+        {
+            Assert.True(Rpa.Runner.Core.Policy.DestructiveWords.Has(word), word);
+            // "delete all" is read through "delete"; every other alternative is an entry of the file.
+            if (!word.EndsWith(" all", StringComparison.Ordinal)) Assert.Contains(word, en);
+        }
         foreach (var ok in new[] { "Next", "Back", "Continue", "Find", "Export line items...", "btnFind", "Payments overview" })
             Assert.False(Rpa.Runner.Core.Policy.DestructiveWords.Has(ok), ok);
     }

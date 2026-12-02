@@ -6,6 +6,9 @@ import { fold, INVISIBLE } from './fold.js';
 // A control whose name or automation id has one of the words is a write that a person must approve, or a destructive
 // control the repair and probe modes refuse. A word that is missing is a write nobody approves: all five languages are
 // always read, and the file is checked when this module loads.
+// This logic exists twice, here and in the runner's LanguageWords.cs (the recorder links the runner's files). The shared
+// test fixture (test/fixtures/language-words.json), the inventory (language-words-inventory.json), invisible-ranges.json,
+// recorded-write-clicks.json and the test that compares the embedded file's bytes keep the two in step.
 
 export const LANGUAGES = ['en', 'de', 'fr', 'es', 'ja'] as const;
 export type Language = (typeof LANGUAGES)[number];
@@ -21,79 +24,161 @@ export interface LanguageWords {
 
 const FILE = 'language-words.json';
 
+/** JavaScript's `\s` plus U+0085 (and U+FEFF): the white space both runtimes read, character for character. */
+const WS = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
+const WS_EDGE = new RegExp(`^[${WS}]|[${WS}]$`);
+
+const TOP_KEYS = ['about', 'settings', 'languages'];
+const LANGUAGE_KEYS = ['match', 'write', 'writeWhole', 'destructive', 'destructiveWhole', 'contextAfter'];
+
+export interface WordLimits {
+  /** UTF-16 units: a control's name or automation id longer than this is read as a write and as destructive. */
+  maxNameLength: number;
+  /** The same for a window's title or one static text. */
+  maxWindowTextLength: number;
+}
+
 function strings(file: string, where: string, v: unknown): string[] {
   if (!Array.isArray(v)) throw new Error(`${file}: ${where} must be a list of strings`);
-  v.forEach((x, i) => { if (typeof x !== 'string' || x.trim() === '') throw new Error(`${file}: ${where}[${i}] must be a non-empty string`); });
+  v.forEach((x, i) => {
+    if (typeof x !== 'string' || x.trim() === '' || WS_EDGE.test(x)) {
+      throw new Error(`${file}: ${where}[${i}] must be a non-empty string without white space at its ends`);
+    }
+  });
   return v as string[];
 }
 
+function limit(file: string, settings: Record<string, unknown>, key: keyof WordLimits): number {
+  const v = settings[key];
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 1_000_000) throw new Error(`${file}: settings.${key} must be a whole number from 1 to 1000000`);
+  return v;
+}
+
 /** Checks the word file's shape; the message names the file and the key. Exported for its test. */
-export function validateWordFile(raw: unknown, file = FILE): Record<Language, LanguageWords> {
-  const langs = (raw as { languages?: Record<string, Record<string, unknown>> } | null)?.languages;
+export function validateWordFile(raw: unknown, file = FILE): { lists: Record<Language, LanguageWords>; limits: WordLimits } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${file}: "languages" is missing`);
+  const top = raw as Record<string, unknown>;
+  for (const k of Object.keys(top)) if (!TOP_KEYS.includes(k)) throw new Error(`${file}: "${k}" is not a known key`);
+  const langs = top.languages as Record<string, Record<string, unknown>> | undefined;
   if (!langs || typeof langs !== 'object') throw new Error(`${file}: "languages" is missing`);
+  const settings = top.settings as Record<string, unknown> | undefined;
+  if (!settings || typeof settings !== 'object') throw new Error(`${file}: "settings" is missing`);
+  for (const k of Object.keys(settings)) if (k !== 'maxNameLength' && k !== 'maxWindowTextLength') throw new Error(`${file}: settings.${k} is not a known key`);
+  const limits = { maxNameLength: limit(file, settings, 'maxNameLength'), maxWindowTextLength: limit(file, settings, 'maxWindowTextLength') };
+  for (const k of Object.keys(langs)) if (!(LANGUAGES as readonly string[]).includes(k)) throw new Error(`${file}: languages.${k} is not a known language`);
   const out = {} as Record<Language, LanguageWords>;
   for (const l of LANGUAGES) {
     const e = langs[l];
     if (!e || typeof e !== 'object') throw new Error(`${file}: languages.${l} is missing`);
+    for (const k of Object.keys(e)) if (!LANGUAGE_KEYS.includes(k)) throw new Error(`${file}: languages.${l}.${k} is not a known key`);
     if (e.match !== 'word' && e.match !== 'substring') throw new Error(`${file}: languages.${l}.match must be "word" or "substring"`);
+    if (e.match === 'substring' && e.contextAfter === undefined) throw new Error(`${file}: languages.${l}.contextAfter is required for "substring"`);
     const list = (k: string, optional = false) => (optional && e[k] === undefined ? [] : strings(file, `languages.${l}.${k}`, e[k]));
     out[l] = {
       match: e.match, write: list('write'), writeWhole: list('writeWhole'), destructive: list('destructive'),
       destructiveWhole: list('destructiveWhole'), contextAfter: list('contextAfter', true),
     };
   }
-  return out;
+  return { lists: out, limits };
 }
-
 
 // ---- Reading a text ----
 
-const WS = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff';
-/** Characters that end a Japanese word in running text, and that edge a whole-text entry: ASCII punctuation, brackets and space, Latin-1 and general punctuation, CJK punctuation. */
-const EDGE = '\\x00-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7f\\u00a0-\\u00bf\\u2000-\\u206f\\u3000-\\u303f\\u30fb';
-const EDGE_CHAR = new RegExp(`[${EDGE}]`);
-const EDGE_RUN = new RegExp(`^[${EDGE}]+|[${EDGE}]+$`, 'g');
+/** What a refusal names when a text has a character that cannot be read safely (unassigned, or a bidirectional override). */
+export const UNREADABLE_CHARACTER = 'a character that cannot be read';
+/** What a refusal names when a text is too long to be a label. */
+export const TOO_LONG = 'its name is too long to read';
+
+const NARROW = /[  -   ]/g;
+const WS_RUN = new RegExp(`[${WS}]+`, 'g');
+const BETWEEN_JAPANESE = new RegExp(`(?<=[^\\x00-\\x7f])[${WS}]+(?=[^\\x00-\\x7f])`, 'g');
+const HYPHEN_BETWEEN_KATAKANA = /(?<=[゠-ヿ])[-‐−－](?=[゠-ヿ])/g;
+const LOWER_UPPER = /(\p{Ll})(\p{Lu})/gu;
+const UPPER_UPPER_LOWER = /(\p{Lu})(\p{Lu}\p{Ll})/gu;
+const DASHES = /[_\-‐-―]+/g;
+const PLAIN_SEPARATORS = /[_.\-‐-―]+/g;
+const SINGLES = /(?<![a-z0-9])[a-z](?: [a-z])+(?![a-z0-9])/g;
+const NOT_READABLE = /[\p{Cn}‭‮]/u;
+const NOT_EDGE = /[\p{L}\p{N}\p{M}]/u;
+/** The longest whole-text entry reading: a longer text is no answer word. */
+const WHOLE_MAX = 64;
+
+/** Whether the code point at `i` ends a word: anything that is not a letter, a digit or a mark. */
+const edgeAt = (s: string, i: number): boolean => !NOT_EDGE.test(String.fromCodePoint(s.codePointAt(i)!));
 
 /** `btnPost` to `btn Post`, `save_as` to `save as`: the words a camel-case or snake-case id is made of. */
 const splitWords = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
-/** An accelerator mark inside a word (Sa&ve) is removed; curly apostrophes become the plain one. */
-const prepare = (s: string): string => s.replace(/&/g, '').replace(/[‘’ʼ]/g, "'");
+/** An accelerator mark inside a word (Sa&ve) is removed; the curly and other apostrophes become the plain one. */
+const prepare = (s: string): string => s.replace(/&/g, '').replace(/[‘’ʼ´′＇]/g, "'");
 const ss = (s: string): string => s.replaceAll('ß', 'ss');
 
 /** Latin text, camelCase split (SaVe is `sa ve`): the denylist's fold, lower case, the German sharp s as ss. */
 const latinSplit = (s: string, sharpS = true): string => {
   const t = splitWords(prepare(s));
-  return (sharpS ? ss : (x: string) => x)(fold(t).chars.join('')
-    .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
-    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
-    .replace(/[_\-‐-―]+/g, ' ').replace(/\s+/g, ' ').toLowerCase());
+  const f = fold(t).chars.join('').replace(LOWER_UPPER, '$1 $2').replace(UPPER_UPPER_LOWER, '$1 $2')
+    .replace(DASHES, ' ').replace(WS_RUN, ' ').toLowerCase();
+  return sharpS ? ss(f) : f;
 };
 /** Latin text with the case left alone (SaVe is `save`). */
-const latinPlain = (s: string): string => ss(fold(prepare(s)).chars.join('').replace(/[_.\-‐-―]+/g, ' ').replace(/\s+/g, ' ').toLowerCase());
+const latinPlain = (s: string): string => ss(fold(prepare(s)).chars.join('').replace(PLAIN_SEPARATORS, ' ').replace(WS_RUN, ' ').toLowerCase());
 /** Single letters spaced or dotted out (`s a v e`) joined. */
-const joinSingles = (s: string): string => s.replace(/(?<![a-z0-9])[a-z](?: [a-z])+(?![a-z0-9])/g, (m) => m.replaceAll(' ', ''));
+const joinSingles = (s: string): string => s.replace(SINGLES, (m) => m.replaceAll(' ', ''));
 const latinViews = (s: string): string[] => {
   const plain = latinPlain(s);
-  // The last view keeps ß as it is: next to a word it is no letter a-z (Saveß), as it was for the old English rule.
-  return [latinSplit(s), plain, joinSingles(plain), latinSplit(s, false)];
+  // The fourth view keeps ß as it is: next to a word it is no letter a-z (Saveß).
+  const views = [latinSplit(s), plain, joinSingles(plain), latinSplit(s, false)];
+  // A narrow space inside a word (Sa ve with U+00A0) is read as no space at all; this only adds matches.
+  const narrow = s.replace(NARROW, '');
+  if (narrow !== s) views.push(latinSplit(narrow), latinPlain(narrow));
+  return views;
 };
-const ACCELERATOR = new RegExp(`[${WS}]*\\([a-z]\\)[${WS}]*$`);
-const bareLatin = (s: string): string => s.replace(ACCELERATOR, '').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+
+/** Removes a trailing accelerator such as ` (Y)` (with the white space around it). A loop, not a pattern, so a long text costs linear time. */
+function stripAccelerator(s: string): string {
+  const isWs = (c: string) => WS_EDGE.test(c);
+  let e = s.length;
+  while (e > 0 && isWs(s[e - 1]!)) e--;
+  if (e >= 3 && s[e - 1] === ')' && /[a-z]/.test(s[e - 2]!) && s[e - 3] === '(') {
+    e -= 3;
+    while (e > 0 && isWs(s[e - 1]!)) e--;
+    return s.slice(0, e);
+  }
+  return s;
+}
+/** Cuts the characters at both ends that `isEdge` accepts (one pass from each end). */
+function trimEdges(s: string, isEdge: (c: string) => boolean): string {
+  const a = [...s];
+  let i = 0;
+  let j = a.length;
+  while (i < j && isEdge(a[i]!)) i++;
+  while (j > i && isEdge(a[j - 1]!)) j--;
+  return a.slice(i, j).join('');
+}
+const bareLatin = (s: string): string => trimEdges(stripAccelerator(s), (c) => !/[a-z0-9]/.test(c));
+const bareKana = (s: string): string => trimEdges(stripAccelerator(s), (c) => !NOT_EDGE.test(c));
+/** The whole-text readings of a text: itself, and what stands before its first comma (`Ja, fortfahren`). */
+function wholeCandidates(v: string, bare: (s: string) => string): string[] {
+  const out = [bare(v)];
+  const comma = v.search(/[,、]/);
+  if (comma > 0) out.push(bare(v.slice(0, comma)));
+  return out.filter((c) => c.length > 0 && c.length <= WHOLE_MAX);
+}
 
 /**
  * Japanese text: invisible characters dropped, NFKC, marks other than the two voicing marks dropped, lower case. Two
  * readings: tight (white space between Japanese characters removed: 削　除) and loose (white space as one space, so
- * where a word ends in running text can be seen: 送信 キャンセル).
+ * where a word ends in running text can be seen: 送信 キャンセル). A hyphen between two katakana is the long vowel mark
+ * (セ-ブ), and the result is composed again (テ and a spacing voiced mark are デ).
  */
 const kanaViews = (s: string): string[] => {
   const kept = [...s.replace(/&/g, '')].filter((c) => !INVISIBLE.test(c)).join('').normalize('NFKC')
-    .replace(/\p{M}/gu, (m) => (m === '\u3099' || m === '\u309a' ? m : ''));
-  const loose = kept.replace(new RegExp(`[${WS}]+`, 'g'), ' ').toLowerCase();
-  const tight = kept.replace(new RegExp(`(?<=[^\\x00-\\x7f])[${WS}]+(?=[^\\x00-\\x7f])`, 'g'), '').replace(new RegExp(`[${WS}]+`, 'g'), ' ').toLowerCase();
+    .replace(/\p{M}/gu, (m) => (m === '゙' || m === '゚' ? m : ''));
+  const finish = (x: string) => x.replace(HYPHEN_BETWEEN_KATAKANA, 'ー').normalize('NFC').toLowerCase();
+  const loose = finish(kept.replace(WS_RUN, ' '));
+  const tight = finish(kept.replace(BETWEEN_JAPANESE, '').replace(WS_RUN, ' '));
   return tight === loose ? [tight] : [tight, loose];
 };
 const kanaView = (s: string): string => kanaViews(s)[0]!;
-const bareKana = (s: string): string => s.replace(ACCELERATOR, '').replace(EDGE_RUN, '');
 
 const transliterate = (s: string): string => s.replaceAll('ä', 'ae').replaceAll('ö', 'oe').replaceAll('ü', 'ue').replaceAll('Ä', 'Ae').replaceAll('Ö', 'Oe').replaceAll('Ü', 'Ue').replaceAll('ß', 'ss');
 /** An entry as it is matched, plus its ae/oe/ue spelling when it has an umlaut. */
@@ -132,6 +217,7 @@ function compile(kind: Kind, lists: Record<Language, LanguageWords>, file: strin
       for (const f of entryForms(entry, latin)) {
         if (f === '') throw new Error(`${where(key)}: ${JSON.stringify(entry)} is empty after folding`);
         if (latin && !/^[a-z0-9' ]+$/.test(f)) throw new Error(`${where(key)}: ${JSON.stringify(entry)} has a character that does not fold to a-z, 0-9 or an apostrophe`);
+        if (!/[\p{L}\p{N}]/u.test(f)) throw new Error(`${where(key)}: ${JSON.stringify(entry)} has no letter or digit`);
         if (whole) (latin ? latinWhole : kanaWhole).set(f, entry);
         else if (latin) { latinWords.add(f); if (!shown.has(f)) shown.set(f, entry); } else { kana.push(f); shown.set(f, entry); }
       }
@@ -140,15 +226,14 @@ function compile(kind: Kind, lists: Record<Language, LanguageWords>, file: strin
     (kind === 'write' ? e.writeWhole : e.destructiveWhole).forEach((w) => add(w, `${kind}Whole`, true));
     if (!latin) e.contextAfter.forEach((c) => { const f = kanaView(c); if (f === '') throw new Error(`${where('contextAfter')}: ${JSON.stringify(c)} is empty after folding`); after.push(f); });
   }
-  // A digit next to a destructive word does not stop it (btnDelete2), as the browser's list reads it; next to a write word it does.
-  const edge = kind === 'write' ? 'a-z0-9' : 'a-z';
+  // A letter a-z next to a word is a miss; a digit is not (btnSave2: form designers number their controls).
   const alt = [...latinWords].sort((a, b) => b.length - a.length).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return { latin: alt ? new RegExp(`(?<![${edge}])(${alt})(?![${edge}])`) : null, shown, latinWhole, kana, kanaWhole, after };
+  return { latin: alt ? new RegExp(`(?<![a-z])(${alt})(?![a-z])`) : null, shown, latinWhole, kana, kanaWhole, after };
 }
 
 function build(raw: unknown, file: string) {
-  const lists = validateWordFile(raw, file);
-  return { lists, tables: { write: compile('write', lists, file), destructive: compile('destructive', lists, file) } as Record<Kind, Compiled> };
+  const { lists, limits } = validateWordFile(raw, file);
+  return { lists, limits, tables: { write: compile('write', lists, file), destructive: compile('destructive', lists, file) } as Record<Kind, Compiled> };
 }
 
 /** Checks a word file as it is read at load: its shape, and that every entry folds to something the matcher can use. Throws an Error naming the file and the key. */
@@ -156,26 +241,33 @@ export function checkWordFile(raw: unknown, file = FILE): void {
   build(raw, file);
 }
 
-const { lists: LISTS, tables: TABLES } = build(data, FILE);
+const { lists: LISTS, limits: LIMITS, tables: TABLES } = build(data, FILE);
+
+/** The length limits the file sets, for tests and tools. */
+export function wordLimits(): WordLimits {
+  return { ...LIMITS };
+}
 
 function actionAfter(kana: string, end: number, after: string[]): boolean {
-  return end >= kana.length || EDGE_CHAR.test(kana[end]!) || after.some((c) => kana.startsWith(c, end));
+  return end >= kana.length || edgeAt(kana, end) || after.some((c) => kana.startsWith(c, end));
 }
 
 function find(text: string | undefined, kind: Kind, running: boolean): string | undefined {
   if (!text) return undefined;
+  // Fail closed, on the raw text before anything reads it: too long to be a label, a character nobody can read safely.
+  if (text.length > (running ? LIMITS.maxWindowTextLength : LIMITS.maxNameLength)) return TOO_LONG;
+  if (NOT_READABLE.test(text)) return UNREADABLE_CHARACTER;
   const c = TABLES[kind];
   const views = latinViews(text);
   if (c.latin) for (const v of views) { const m = c.latin.exec(v); if (m) return c.shown.get(m[1]!); }
-  for (const v of [views[0]!, views[1]!]) { const w = c.latinWhole.get(bareLatin(v)); if (w) return w; }
+  for (const v of views) for (const b of wholeCandidates(v, bareLatin)) { const w = c.latinWhole.get(b); if (w) return w; }
   for (const kana of kanaViews(text)) {
     for (const w of c.kana) {
       for (let i = kana.indexOf(w); i >= 0; i = kana.indexOf(w, i + 1)) {
         if (!running || actionAfter(kana, i + w.length, c.after)) return c.shown.get(w);
       }
     }
-    const whole = c.kanaWhole.get(bareKana(kana));
-    if (whole) return whole;
+    for (const b of wholeCandidates(kana, bareKana)) { const whole = c.kanaWhole.get(b); if (whole) return whole; }
   }
   return undefined;
 }
@@ -193,8 +285,9 @@ export function findDestructiveWord(text: string | undefined): string | undefine
   return find(text, 'destructive', false);
 }
 
-/** `("buchen" in "Beleg buchen")`: what a refusal shows, the text cut to a safe length and without control characters. */
+/** `("buchen" in "Beleg buchen")`: what a refusal shows, the text cut to a safe length and without control characters. A text that was too long is not quoted. */
 export function quoteHit(word: string, text: string): string {
+  if (word === TOO_LONG) return `(${word} (${text.length} characters))`;
   const clean = [...text].filter((c) => !INVISIBLE.test(c) && !/\p{Cc}/u.test(c)).join('').replace(/"/g, "'");
   const cut = [...clean];
   return `("${word}" in "${cut.length > 40 ? `${cut.slice(0, 40).join('')}…` : clean}")`;

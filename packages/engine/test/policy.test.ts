@@ -1,14 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DENYLIST, isDestructive, looksDestructive } from '../src/policy/destructive.js';
+import { DENYLIST, DENYLIST_ALTERNATIVES, isDestructive, looksDestructive } from '../src/policy/destructive.js';
 import { INVISIBLE } from '../src/policy/fold.js';
-import { checkWordFile, findDestructiveWord, findWriteWord, LANGUAGES, quoteHit, wordLists } from '../src/policy/language-words.js';
-import { hasWriteWord, hasWriteWordInText, looksLikeWrite } from '../src/proposal/desktop.js';
+import { checkWordFile, findDestructiveWord, findWriteWord, LANGUAGES, quoteHit, TOO_LONG, UNREADABLE_CHARACTER, wordLimits, wordLists } from '../src/policy/language-words.js';
+import { DESKTOP_FLAGS_INCOMPLETE, DESKTOP_WRITE_RULES_CHANGED, desktopProposal, hasWriteWord, looksLikeWrite, signDesktopSteps } from '../src/proposal/desktop.js';
+import { proposalDigest } from '../src/proposal/proposal.js';
+import { probeBlock } from '../src/desktop/repair/session.js';
 import { SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, WINDOW_STEP_NOT_CLICK } from '../src/messages.js';
 import { loginBlockEnd, MAX_LITERAL_LOAD, MAX_LITERAL_PROPOSAL, MAX_SELECT_VALUES, MAX_SELECT_TOTAL, validateScript } from '../src/policy/validate.js';
 import { parseScript } from '../src/steps/parse.js';
 import type { Script, Step } from '../src/types.js';
 import { baselineScript, policyFor, reportScript, SECRETS } from './helpers.js';
+
+/** A window's title or static text: a Japanese word counts only used as an action. */
+const inWindow = (text: string): boolean => findWriteWord(text, true) !== undefined;
 
 const portal = { url: 'http://127.0.0.1:9999', host: '127.0.0.1:9999' };
 const policy = policyFor(portal);
@@ -352,6 +357,7 @@ const wordFixture = fixture('language-words.json') as {
   windowCases: { text: string; write: boolean }[];
   japaneseLabels: { labels: string[]; matchAsName: string[]; matchInRunningText: string[] };
 };
+const denylistAlternatives = fixture('denylist-alternatives.json') as string[];
 const wordFile = JSON.parse(readFileSync(new URL('../src/policy/language-words.json', import.meta.url), 'utf8'));
 
 describe('language word lists', () => {
@@ -368,14 +374,14 @@ describe('language word lists', () => {
     expect(wrong).toEqual([]);
   });
   it('reads a window title or static text: a Japanese word counts only used as an action', () => {
-    const wrong = wordFixture.windowCases.filter((c) => hasWriteWordInText(c.text) !== c.write).map((c) => c.text);
+    const wrong = wordFixture.windowCases.filter((c) => inWindow(c.text) !== c.write).map((c) => c.text);
     expect(wrong).toEqual([]);
   });
   it('pins how many of fifty ordinary Japanese labels match as a name and in running text', () => {
     const { labels, matchAsName, matchInRunningText } = wordFixture.japaneseLabels;
     expect(labels).toHaveLength(50);
     expect(labels.filter((t) => hasWriteWord(t))).toEqual(matchAsName);
-    expect(labels.filter((t) => hasWriteWordInText(t))).toEqual(matchInRunningText);
+    expect(labels.filter((t) => inWindow(t))).toEqual(matchInRunningText);
     expect(matchInRunningText.length).toBeLessThanOrEqual(5);
   });
   it('"Speichern" is a write, as a name, an id and a step', () => {
@@ -399,6 +405,20 @@ describe('language word lists', () => {
       expect(looksLikeWrite({ intent: 'Weiter', click: locator(name!, id!) } as never), `${name} ${id}`).toBe(true);
     }
     expect(looksLikeWrite({ intent: 'Weiter', click: locator('Nein', '7') } as never)).toBe(false);
+  });
+  it('reads each name and each id of a double click on its own too', () => {
+    const locator = (name: string, automationId: string) => ({ uia: { window: { exe: 'erp.exe' }, path: [{ name, automationId }] } });
+    for (const [name, id] of [['Ja', '6'], ['Oui', '6'], ['\u306f\u3044(Y)', '6'], ['\u4e86\u89e3', '1']]) {
+      expect(looksLikeWrite({ intent: 'Weiter', doubleClick: locator(name!, id!) } as never), `${name} ${id}`).toBe(true);
+    }
+    expect(looksLikeWrite({ intent: 'Weiter', doubleClick: locator('Nein', '7') } as never)).toBe(false);
+  });
+  it('holds a click in a window whose title or text has a Japanese word used as an action, and not one that merely contains it', () => {
+    const node = { ref: 'e1', item: { ref: 'e1', name: 'Weiter', automationId: 'btnNext', controlType: 'Button', depth: 0 }, children: [] } as never;
+    const text = (name: string) => ({ ref: 'e2', item: { ref: 'e2', name, automationId: '', controlType: 'Text', depth: 0 }, children: [] }) as never;
+    expect(probeBlock(node, [node, text('\u4f1d\u7968\u3092\u767b\u9332\u3057\u307e\u3059\u304b\uff1f')], 'Form')).toMatch(/^its window's title or text reads like a write \("\u767b\u9332" in /);
+    expect(probeBlock(node, [node, text('\u767b\u9332\u65e5')], '\u767b\u9332\u65e5')).toBeUndefined();
+    expect(probeBlock(node, [node], '\u524a\u9664\u3057\u307e\u3059\u304b')).toMatch(/^its window's title or text reads like a write/);
   });
   it('matches a Latin word as a whole word: a longer word that contains a write word is a miss, a letter of another script is not a boundary', () => {
     for (const t of ['Gespeichert', 'Speicherort', 'Postfach', 'Japan', 'Silla', 'Saved', 'Sendmail']) expect(hasWriteWord(t), t).toBe(false);
@@ -434,10 +454,15 @@ describe('language word lists', () => {
       expect(en.write, w).toContain(w);
       expect(hasWriteWord(w), w).toBe(true);
     }
-    // Every alternative of the browser's DENYLIST is a destructive word of the file (the desktop path reads the file, not DENYLIST).
-    const alternatives = DENYLIST.source.replace(/\(\?<!\[a-z\]\)|\(\?!\[a-z\]\)/g, '').replace(/[()]/g, '').replace(/\?:/g, '').replace(/ \?all/g, '').replace(/ \?/g, ' ').split('|');
-    expect(alternatives.length).toBeGreaterThan(19);
-    for (const w of alternatives) expect(looksDestructive(w, ''), w).toBe(true);
+    // en.destructive is a superset of the browser's DENYLIST (the desktop path reads the file, not DENYLIST); the shared fixture
+    // holds the DENYLIST's alternatives for the runner's test.
+    expect(DENYLIST_ALTERNATIVES).toEqual(denylistAlternatives);
+    expect(denylistAlternatives.length).toBeGreaterThan(60);
+    for (const w of denylistAlternatives) {
+      expect(looksDestructive(w, ''), w).toBe(true);
+      // `delete all` is read through `delete`; every other alternative is an entry of the file.
+      if (!w.endsWith(' all')) expect(en.destructive, w).toContain(w);
+    }
     for (const w of en.destructive) expect(findDestructiveWord(w), w).toBeDefined();
   });
   it('differs from the browser denylist only where the desktop list is wider (a digit next to the word does not stop it)', () => {
@@ -469,8 +494,93 @@ describe('language word lists', () => {
       for (const w of l.destructive) expect(findDestructiveWord(w), `${l.language} destructive ${w}`).toBeDefined();
     }
   });
+  it('names the Japanese action texts no rule reads as a write yet, so a change to a rule shows', () => {
+    const { windowKnownMisses } = wordFixture as unknown as { windowKnownMisses: string[] };
+    expect(windowKnownMisses.length).toBe(4);
+    for (const t of windowKnownMisses) expect(inWindow(t), t).toBe(false);
+  });
+  it('reads a text that is too long to be a label as a write and as destructive, without reading it', () => {
+    const { maxNameLength, maxWindowTextLength } = wordLimits();
+    expect([maxNameLength, maxWindowTextLength]).toEqual([1024, 16384]);
+    const name = 'x'.repeat(maxNameLength);
+    expect(findWriteWord(name)).toBeUndefined();
+    expect(findDestructiveWord(name)).toBeUndefined();
+    expect(findWriteWord(`${name}x`)).toBe(TOO_LONG);
+    expect(findDestructiveWord(`${name}x`)).toBe(TOO_LONG);
+    // A window's title or one static text may be longer.
+    expect(findWriteWord(`${name}x`, true)).toBeUndefined();
+    expect(findWriteWord('x'.repeat(maxWindowTextLength), true)).toBeUndefined();
+    expect(findWriteWord('x'.repeat(maxWindowTextLength + 1), true)).toBe(TOO_LONG);
+    // The refusal says so and does not quote the text.
+    expect(quoteHit(TOO_LONG, `${name}x`)).toBe(`(its name is too long to read (${maxNameLength + 1} characters))`);
+    // Raw UTF-16 units: an astral character counts as two.
+    expect(findWriteWord(`${'x'.repeat(maxNameLength - 1)}\u{1f600}`)).toBe(TOO_LONG);
+  });
+  it('reads the hostile shapes at the largest length it accepts within a CPU-time ceiling', () => {
+    const shapes = (n: number): Record<string, string> => ({
+      'a!..!a': `a${'!'.repeat(n - 2)}a`,
+      '\u4fdd!..!\u4fdd': `\u4fdd${'!'.repeat(n - 2)}\u4fdd`,
+      'U+0085 repeated': '\u0085'.repeat(n),
+      'aB repeated': 'aB'.repeat(n / 2),
+      'U+FDFA repeated': '\ufdfa'.repeat(Math.floor(n / 1)),
+      'spaced letters': 'a '.repeat(n / 2),
+      'spaces then (y)': `${' '.repeat(n - 3)}(y)`,
+    });
+    // About 10 times what each costs on a slow machine: the shapes took 1 to 10 ms (name) and 5 to 100 ms (window text).
+    for (const [n, running, ceilingMs] of [[wordLimits().maxNameLength, false, 250], [wordLimits().maxWindowTextLength, true, 1500]] as const) {
+      for (const [name, text] of Object.entries(shapes(n))) {
+        const t = text.slice(0, n);
+        const before = process.cpuUsage();
+        findWriteWord(t, running);
+        findDestructiveWord(t);
+        const after = process.cpuUsage(before);
+        expect((after.user + after.system) / 1000, `${name} at ${n}`).toBeLessThan(ceilingMs);
+      }
+    }
+  });
+  it('reads a text with an unassigned code point or a bidirectional override as a write and as destructive', () => {
+    for (const t of ['Sa\u{e0080}ve', 'Sa\u2065ve', '\u202eevas', 'x\u202dy', 'x\u0378']) {
+      expect(findWriteWord(t), JSON.stringify(t)).toBe(UNREADABLE_CHARACTER);
+      expect(findDestructiveWord(t), JSON.stringify(t)).toBe(UNREADABLE_CHARACTER);
+    }
+    // Marks and isolates stay stripped, as before.
+    expect(findWriteWord('Sa\u200eve')).toBe('save');
+    expect(findWriteWord('Sa\u2066ve')).toBe('save');
+  });
+  it('reads U+0085 as white space', () => {
+    expect(findWriteWord('Sa\u0085ve')).toBeUndefined();
+    expect(findWriteWord('Save\u0085')).toBe('save');
+    expect(findWriteWord('\u0085Save\u0085(S)')).toBe('save');
+    expect(findWriteWord('Ja\u0085')).toBe('ja');
+  });
+  it('reads the browser denylist through the shared folding: more invisible characters go, dotless i reads as i', () => {
+    expect(isDestructive('Del\u3164ete')).toBe(true);
+    expect(isDestructive('Arch\u0131ve')).toBe(true);
+    expect(isDestructive('Log\u0131n')).toBe(false);
+  });
+  describe('a desktop proposal that waited for approval while the write words grew', () => {
+    const script = { surface: 'desktop' as const, name: 'b', version: 1, app: { exe: 'erp.exe' }, steps: [
+      { intent: 'Beleg', click: { uia: { window: { exe: 'erp.exe' }, path: [{ controlType: 'Button', name: 'Buchen', automationId: 'btnBuchen' }] } } },
+    ] };
+    const sign = (flags: (f: string[]) => string[]) => {
+      const p = desktopProposal(script);
+      p.safetyFlags = flags(p.safetyFlags);
+      return signDesktopSteps({ proposal: p, key: 'k'.repeat(32), approverId: 'o', reviewedDigest: proposalDigest(p), writeSteps: [] });
+    };
+    const reasons = (r: ReturnType<typeof sign>) => (r.ok ? [] : r.reasons);
+    it('has its own message when only candidate-write lines are missing (import or repair it again)', () => {
+      expect(desktopProposal(script).safetyFlags.some((f) => f.startsWith('candidate write:'))).toBe(true);
+      expect(reasons(sign((f) => f.filter((x) => !x.startsWith('candidate write:'))))).toEqual([DESKTOP_WRITE_RULES_CHANGED]);
+    });
+    it('keeps the old message for any other difference: another line missing, an extra line, a duplicate', () => {
+      expect(reasons(sign((f) => f.filter((x) => !x.startsWith('desktop app:'))))).toEqual([DESKTOP_FLAGS_INCOMPLETE]);
+      expect(reasons(sign((f) => [...f, 'write: step 1 (x) is a declared write step']))).toEqual([DESKTOP_FLAGS_INCOMPLETE]);
+      expect(reasons(sign((f) => [...f.filter((x) => !x.startsWith('candidate write:')), 'candidate write: step 9 (x) may save, post or submit']))).toEqual([DESKTOP_FLAGS_INCOMPLETE]);
+      expect(reasons(sign((f) => [...f, f[0]!]))).toEqual([DESKTOP_FLAGS_INCOMPLETE]);
+    });
+  });
   it('checks the word file when it loads: a typo names the file and the key', () => {
-    const broken = (edit: (f: { languages: Record<string, Record<string, unknown>> }) => void): string => {
+    const broken = (edit: (f: { languages: Record<string, Record<string, unknown>>; settings: Record<string, unknown> } & Record<string, unknown>) => void): string => {
       const f = JSON.parse(JSON.stringify(wordFile));
       edit(f);
       try { checkWordFile(f, 'words.json'); } catch (e) { return (e as Error).message; }
@@ -480,16 +590,41 @@ describe('language word lists', () => {
     expect(broken((f) => { f.languages.ja!.match = 'substrng'; })).toBe('words.json: languages.ja.match must be "word" or "substring"');
     expect(broken((f) => { delete f.languages.fr; })).toBe('words.json: languages.fr is missing');
     expect(broken((f) => { f.languages.de!.write = 'speichern'; })).toBe('words.json: languages.de.write must be a list of strings');
-    expect(broken((f) => { (f.languages.es!.destructive as unknown[])[3] = ''; })).toBe('words.json: languages.es.destructive[3] must be a non-empty string');
-    expect(broken((f) => { (f.languages.en!.write as unknown[])[0] = 7; })).toBe('words.json: languages.en.write[0] must be a non-empty string');
+    expect(broken((f) => { (f.languages.es!.destructive as unknown[])[3] = ''; })).toBe('words.json: languages.es.destructive[3] must be a non-empty string without white space at its ends');
+    expect(broken((f) => { (f.languages.en!.write as unknown[])[0] = 7; })).toBe('words.json: languages.en.write[0] must be a non-empty string without white space at its ends');
     expect(broken((f) => { (f.languages.fr!.writeWhole as unknown[]).push('!!!'); })).toMatch(/^words\.json: languages\.fr\.writeWhole: "!!!" is empty after folding|has a character/);
     expect(broken((f) => { (f.languages.de!.write as unknown[]).push('łódź'); })).toMatch(/^words\.json: languages\.de\.write: "łódź" has a character that does not fold/);
     expect(broken((f) => { delete f.languages.en!.destructiveWhole; })).toBe('words.json: languages.en.destructiveWhole must be a list of strings');
+    // Unknown keys: an extra language, a misspelled contextAfter, an extra top-level or setting key.
+    expect(broken((f) => { f.languages.it = f.languages.fr!; })).toBe('words.json: languages.it is not a known language');
+    expect(broken((f) => { f.languages.ja!.contextAftre = f.languages.ja!.contextAfter; delete f.languages.ja!.contextAfter; })).toBe('words.json: languages.ja.contextAftre is not a known key');
+    expect(broken((f) => { f.languagess = {}; })).toBe('words.json: "languagess" is not a known key');
+    expect(broken((f) => { f.settings.maxNameLenght = 5; })).toBe('words.json: settings.maxNameLenght is not a known key');
+    // contextAfter is required for a substring language.
+    expect(broken((f) => { delete f.languages.ja!.contextAfter; })).toBe('words.json: languages.ja.contextAfter is required for "substring"');
+    // White space at the ends of an entry (U+0085 too), an entry with no letter or digit, an entry that folds to nothing.
+    expect(broken((f) => { (f.languages.en!.write as unknown[])[0] = 'save '; })).toBe('words.json: languages.en.write[0] must be a non-empty string without white space at its ends');
+    expect(broken((f) => { (f.languages.ja!.write as unknown[])[1] = '\u0085'; })).toBe('words.json: languages.ja.write[1] must be a non-empty string without white space at its ends');
+    expect(broken((f) => { (f.languages.en!.write as unknown[]).push("'"); })).toBe('words.json: languages.en.write: "\'" has no letter or digit');
+    expect(broken((f) => { (f.languages.ja!.write as unknown[]).push('\u30fb\u30fb'); })).toBe('words.json: languages.ja.write: "\u30fb\u30fb" has no letter or digit');
+    expect(broken((f) => { (f.languages.de!.write as unknown[]).push('\u200b'); })).toMatch(/^words\.json: languages\.de\.write: ".*" is empty after folding$/);
+    expect(broken((f) => { (f.languages.ja!.contextAfter as unknown[]).push('\u200b'); })).toMatch(/^words\.json: languages\.ja\.contextAfter: ".*" is empty after folding$/);
+    // The length limits.
+    expect(broken((f) => { delete (f as Record<string, unknown>).settings; })).toBe('words.json: "settings" is missing');
+    expect(broken((f) => { f.settings.maxNameLength = 0; })).toBe('words.json: settings.maxNameLength must be a whole number from 1 to 1000000');
+    expect(broken((f) => { f.settings.maxWindowTextLength = 'big'; })).toBe('words.json: settings.maxWindowTextLength must be a whole number from 1 to 1000000');
   });
-  it('drops the characters it must: INVISIBLE matches every code point of the pinned ranges', () => {
+  it('drops the characters it must: INVISIBLE is exactly the pinned ranges, code point by code point', () => {
     const { ranges } = fixture('invisible-ranges.json') as { ranges: [number, number][] };
-    const wrong: number[] = [];
-    for (const [first, last] of ranges) for (let c = first; c <= last; c++) if (!INVISIBLE.test(String.fromCodePoint(c))) wrong.push(c);
+    const pinned = (c: number) => ranges.some(([first, last]) => c >= first && c <= last);
+    const wrong: string[] = [];
+    for (let c = 0; c <= 0x10ffff; c++) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const ch = String.fromCodePoint(c);
+      // A code point this runtime's Unicode tables do not know yet is read as unreadable, not as invisible.
+      if (/\p{Cn}/u.test(ch)) continue;
+      if (INVISIBLE.test(ch) !== pinned(c)) wrong.push(`U+${c.toString(16).toUpperCase()}`);
+    }
     expect(wrong).toEqual([]);
     expect(ranges.length).toBeGreaterThan(20);
   });
