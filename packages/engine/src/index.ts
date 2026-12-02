@@ -60,7 +60,7 @@ export {
   checkDesktopTrust, DEFAULT_LEASE_MS, DESKTOP_REPAIR_AFTER_WRITE, DESKTOP_REPAIR_FILE_CHECK, DESKTOP_REPAIR_NEEDS_SIGNED, DESKTOP_REPAIR_NOT_RESPONDING,
   DESKTOP_REPAIR_WITHHELD, runDesktopTask, type DesktopRepairInput, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult,
 } from './desktop/task.js';
-export { REPAIR_STOP_REASONS, type RepairStopReason } from './desktop/repair/session.js';
+export type { RepairStopReason } from './desktop/repair/session.js';
 export type { DesktopProofEvidence } from './desktop/repair/prove.js';
 export type { DesktopRepairProposal } from './desktop/repair/proposal.js';
 export {
