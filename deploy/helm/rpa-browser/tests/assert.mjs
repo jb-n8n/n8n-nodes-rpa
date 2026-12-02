@@ -31,7 +31,7 @@ const SETS = [
     name: 'hpa', release: 'browsers', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 900, sessions: 6,
     secret: { name: 'browser-gate', key: 'gate-token' },
     n8nPods: { app: 'n8n-worker' }, n8nNamespaces: null, metricsFrom: [],
-    networkPolicy: true, podMonitor: false, cilium: false, min: 1, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
+    networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
   },
   {
@@ -44,7 +44,7 @@ const SETS = [
     name: 'cilium', release: 'rpa-browser', namespace: 'rpa', mode: 'hpa-cpu', drainSeconds: 600, sessions: 4,
     secret: { name: 'rpa-browser-token', key: 'token' },
     n8nPods: { 'app.kubernetes.io/name': 'n8n' }, n8nNamespaces: null, metricsFrom: [],
-    networkPolicy: true, podMonitor: false, cilium: true, fqdns: ['portal.example.com', '*.sap.example.com'], min: 1, max: 10, pdb: { minAvailable: 2 },
+    networkPolicy: true, podMonitor: false, cilium: true, fqdns: ['portal.example.com', '*.sap.example.com'], min: 2, max: 10, pdb: { minAvailable: 2 },
     exceptCIDRs: ['10.0.0.0/8', 'fd00::/8'], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser:1.63.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
   },

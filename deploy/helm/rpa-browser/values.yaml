@@ -23,8 +23,9 @@ sessionsPerReplica: 4
 # --max-graceful-termination-sec is 600, below the default 630 (see README.md).
 drainSeconds: 600
 
-# Pod count when autoscaling.mode is none. With an autoscaler the Deployment carries no replica count.
-replicas: 1
+# Pod count when autoscaling.mode is none. With an autoscaler the Deployment carries no replica count. Two by default,
+# like autoscaling.min: one pod's restart, drain or crash then leaves the other serving.
+replicas: 2
 
 autoscaling:
   # keda: KEDA ScaledObject on session utilisation, sum(active) / sum(capacity) over this release's pods that are not
@@ -33,7 +34,7 @@ autoscaling:
   # none: a fixed replica count (replicas).
   # Empty (the default): keda when prometheus.serverAddress is set, hpa-cpu otherwise.
   mode: ""
-  min: 1
+  min: 2
   max: 10
   # Session utilisation the KEDA trigger holds (0-1). The trigger is metricType Value, so KEDA scales to
   # ceil(replicas * utilisation / targetUtilization). Activation is 0. ignoreNullValues is false: no samples, or every

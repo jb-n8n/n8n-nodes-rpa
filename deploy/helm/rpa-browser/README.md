@@ -38,6 +38,8 @@ Anything that stops pods has to allow that long:
 | `hpa-cpu` | HorizontalPodAutoscaler on CPU; needs `resources.requests.cpu` |
 | `none` | a fixed `replicas` |
 
+Every mode runs at least two pods by default (`replicas: 2`, `autoscaling.min: 2`), so a pod that restarts, drains or crashes leaves the other one serving. Set both to 1 for a test install.
+
 KEDA's Prometheus trigger uses this query:
 
 ```

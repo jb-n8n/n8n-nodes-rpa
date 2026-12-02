@@ -106,5 +106,11 @@ must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above auto
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
 
+echo "== defaults"
+# Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set autoscaling.mode=none >"$WORK/fixed.yaml"
+grep -Eq '^  replicas: 2$' "$WORK/fixed.yaml" || { echo "render.sh: autoscaling.mode none must default to 2 replicas" >&2; exit 1; }
+echo "ok: a fixed count defaults to 2 replicas"
+
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"
