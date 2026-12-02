@@ -64,8 +64,10 @@ public static class Enrollment
         using (response)
         {
             var status = (int)response.StatusCode;
-            var text = await ReadAsync(response, ct);
-            if (response.StatusCode != HttpStatusCode.OK)
+            var ok = response.StatusCode == HttpStatusCode.OK;
+            // A refusal's body is read up to MaxRefusalBodyBytes; a longer one is not an error body of the protocol.
+            var text = await ReadAsync(response, ok ? ControlProtocol.MaxControlMessageBytes : ControlProtocol.MaxRefusalBodyBytes, ct);
+            if (!ok)
             {
                 string? code = null;
                 try
@@ -99,11 +101,11 @@ public static class Enrollment
     /// <summary>Whether the machine may connect: active, and nothing else.</summary>
     public static bool IsActive(EnrollAnswer answer) => answer.Status == EnrollStatuses.Active;
 
-    // At most MaxControlMessageBytes of the answer; more is cut off (and then does not parse).
-    private static async Task<string> ReadAsync(HttpResponseMessage response, CancellationToken ct)
+    // At most max bytes of the answer; more is cut off (and then does not parse).
+    private static async Task<string> ReadAsync(HttpResponseMessage response, int max, CancellationToken ct)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        var buffer = new byte[ControlProtocol.MaxControlMessageBytes];
+        var buffer = new byte[max];
         var read = 0;
         int n;
         while (read < buffer.Length && (n = await stream.ReadAsync(buffer.AsMemory(read), ct)) > 0) read += n;
