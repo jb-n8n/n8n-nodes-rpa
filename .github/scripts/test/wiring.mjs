@@ -37,8 +37,12 @@ export const testFiles = () => repositoryFiles().filter((p) => TEST_FILE.some((r
 /** A string that matches itself in a RegExp. */
 export const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
 
-/** A glob (*, **, ?, {a,b}) as a RegExp over whole repository paths. */
-export function globToRegExp(glob) {
+/**
+ * A glob (*, **, ?, {a,b}) as a RegExp over whole repository paths. With `dot: false` a wildcard does not match a name
+ * that starts with a dot, as Node's `node --test` globs do not.
+ */
+export function globToRegExp(glob, { dot = true } = {}) {
+  const name = dot ? '[^/]' : '(?!\\.)[^/]';
   let re = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];
@@ -46,9 +50,9 @@ export function globToRegExp(glob) {
       i++;
       if (glob[i + 1] === '/') {
         i++;
-        re += '(?:[^/]+/)*';
-      } else re += '.*';
-    } else if (c === '*') re += '[^/]*';
+        re += `(?:${name}+/)*`;
+      } else re += dot ? '.*' : `(?:${name}*(?:/${name}+)*)?`;
+    } else if (c === '*') re += dot ? '[^/]*' : `(?:${name}[^/]*)?`;
     else if (c === '?') re += '[^/]';
     else if (c === '{') {
       const end = glob.indexOf('}', i);
@@ -58,7 +62,7 @@ export function globToRegExp(glob) {
   }
   return new RegExp(`^${re}$`);
 }
-export const matches = (glob, path) => globToRegExp(glob).test(path);
+export const matches = (glob, path, options) => globToRegExp(glob, options).test(path);
 
 /**
  * A workflow read as text: its lines without comment lines (a command named only in a comment runs nowhere), the
@@ -87,23 +91,72 @@ export function workflow(file) {
 
 export const workflowFiles = () => readdirSync(join(ROOT, '.github/workflows')).filter((f) => /\.ya?ml$/.test(f)).sort();
 
-/** The `env:` names a job sets anywhere (job, step or service level): `NAME:` lines below an `env:` line. */
-export function envNames(jobLines) {
-  const names = new Set();
-  let envIndent = -1;
+/** A job's own lines (above `steps:`) and its steps, each step's lines starting with its `- ` line. */
+export function jobParts(jobLines) {
+  const own = [];
+  const steps = [];
   for (const line of jobLines) {
-    const indent = line.search(/\S/);
-    if (indent < 0) continue;
-    if (envIndent >= 0 && indent <= envIndent) envIndent = -1;
-    if (/^\s*(-\s+)?env:\s*$/.test(line)) {
-      envIndent = line.indexOf('env:');
-      continue;
-    }
-    const m = envIndent >= 0 && /^\s*([A-Za-z_][A-Za-z0-9_]*):/.exec(line);
-    if (m) names.add(m[1]);
+    if (/^ {6}- /.test(line)) steps.push([line]);
+    else if (steps.length && (line.trim() === '' || /^ {8}/.test(line))) steps.at(-1).push(line);
+    else own.push(line);
   }
-  return names;
+  return { own, steps };
 }
+
+const unquote = (v) => v.trim().replace(/^(["'])(.*)\1$/, '$2');
+
+/** The value of a key at `indent` spaces (a step's keys: 8, its first key after `- ` too; a job's: 4), or undefined. */
+export function keyValue(lines, key, indent) {
+  for (const line of lines) {
+    const m = new RegExp(`^(?: {${indent}}| {${indent - 2}}- )${escapeRegExp(key)}:(.*)$`).exec(line);
+    if (m) return unquote(m[1]);
+  }
+  return undefined;
+}
+
+/** The `env:` mapping at `indent` spaces in `lines` (a job's: 4, a step's: 8) as name -> value. */
+export function envMap(lines, indent) {
+  const out = new Map();
+  const start = lines.findIndex((l) => new RegExp(`^ {${indent}}env:\\s*$`).test(l));
+  if (start < 0) return out;
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() && line.search(/\S/) <= indent) break;
+    const m = new RegExp(`^ {${indent + 2}}([A-Za-z_][A-Za-z0-9_]*):(.*)$`).exec(line);
+    if (m) out.set(m[1], unquote(m[2]));
+  }
+  return out;
+}
+
+/** A step's commands: each line of its `run:` (inline, or the block below `run: |`), trimmed. */
+export function runLines(step) {
+  const i = step.findIndex((l) => /^(?: {8}| {6}- )run:/.test(l));
+  if (i < 0) return [];
+  const inline = step[i].replace(/^\s*(?:- )?run:\s*/, '');
+  if (!/^[|>][-+]?\s*$/.test(inline)) return [unquote(inline)];
+  const out = [];
+  for (const line of step.slice(i + 1)) {
+    if (line.trim() && line.search(/\S/) <= 8) break;
+    out.push(line.trim());
+  }
+  return out.filter(Boolean);
+}
+
+/** Every `permissions` text of a block of lines, inline (`permissions: { ... }`) or as the block below it. */
+export function permissionTexts(lines) {
+  const out = [];
+  lines.forEach((line, i) => {
+    const m = /^(\s*)permissions:(.*)$/.exec(line);
+    if (!m) return;
+    const parts = [m[2]];
+    for (const next of lines.slice(i + 1)) {
+      if (next.trim() && next.search(/\S/) <= m[1].length) break;
+      parts.push(next);
+    }
+    out.push(parts.join('\n'));
+  });
+  return out;
+}
+export const writesIssues = (text) => /\bissues\s*:\s*['"]?write\b|\bwrite-all\b/.test(text);
 
 // ---- the line scanner for skips (test-skips.test.mjs) and focus marks (test-focus.test.mjs)
 
@@ -183,9 +236,15 @@ function ifCondition(src, code) {
   return m ? inParens(src, m.index + m[0].length - 1) : null;
 }
 
+// A condition that reads the environment: process.env.X, process.env['X'], or env.X after `const { env } = process`.
+const READS_ENV = /\bprocess\.env\b|\benv\.[A-Za-z_]\w*|\benv\s*\[/;
+const RUNNER = '(?:describe|it|test|suite|bench)';
+// vitest's chainable modifiers between the runner and .only/.skip/.todo (it.concurrent.only, describe.sequential.skip).
+const CHAIN = '(?:\\.(?:concurrent|sequential|shuffle|fails|each))*';
+
 /**
- * The skips and focus marks of one test file, line by line. Comment lines are not read, and text inside string literals
- * matches nothing (a message may say "fit (" or "skip:"). Each finding is one of:
+ * The skips and focus marks of one test file. Comment lines are not read, nor a trailing comment, and text inside string
+ * literals matches nothing (a message may say "fit (" or "skip:"). Each finding is one of:
  *   { line, kind: 'conditional', cond }   a skip that depends on a condition (test-skips.test.mjs lists each);
  *   { line, kind: 'unconditional', what } a skip, todo, only or focus mark whatever the run (test-focus.test.mjs).
  */
@@ -199,28 +258,34 @@ export function scan(path, text) {
   };
   const ps1 = path.endsWith('.ps1');
   const cs = path.endsWith('.cs');
-  text.split('\n').forEach((src, i) => {
+  const srcs = text.split('\n');
+  // Strings blanked out, then a trailing comment cut off (a `//` or `#` that a string held is blank by now).
+  const codes = srcs.map((src) => (COMMENT.test(src) ? '' : mask(src).replace(ps1 ? /(^|\s)#.*$/ : /(^|\s)\/\/.*$/, '$1')));
+  /** The next line after `i` that holds code, trimmed. */
+  const nextCode = (i) => codes.slice(i + 1).find((c) => c.trim())?.trim() ?? '';
+  srcs.forEach((src, i) => {
     const line = i + 1;
-    if (COMMENT.test(src)) return;
-    // Strings blanked out, then a trailing comment cut off (a `//` or `#` that a string held is blank by now).
-    const code = mask(src).replace(ps1 ? /(^|\s)#.*$/ : /(^|\s)\/\/.*$/, '$1');
+    const code = codes[i];
+    if (!code.trim()) return;
     if (ps1) {
       if (/\bSet-ItResult\s+-(Skipped|Pending|Inconclusive)\b/.test(code)) {
         const cond = ifCondition(src, code);
         if (cond === null) found.push({ line, kind: 'unconditional', what: 'Set-ItResult without an if on its line' });
         else conditional(line, cond);
       }
-      for (const m of code.matchAll(/\s-Skip\b(?::\s*(\(|\$true\b|\$false\b))?/g)) {
+      for (const m of code.matchAll(/\s-Skip\b(?::\s*(\(|\$true\b|\$false\b))?/gi)) {
         if (m[1] === '(') conditional(line, inParens(src, m.index + m[0].length - 1));
-        else if (m[1] !== '$false') found.push({ line, kind: 'unconditional', what: `-Skip${m[1] ? `:${m[1]}` : ''}` });
+        else if (m[1]?.toLowerCase() !== '$false') found.push({ line, kind: 'unconditional', what: `-Skip${m[1] ? `:${m[1]}` : ''}` });
       }
       if (/\s-Pending\b/.test(code) && !/Set-ItResult/.test(code)) found.push({ line, kind: 'unconditional', what: '-Pending' });
       return;
     }
     if (cs) {
-      if (/\[(Fact|Theory)\s*\([^\]]*\bSkip\s*=/.test(code)) found.push({ line, kind: 'unconditional', what: '[Fact(Skip = …)]' });
-      const cond = /\)\s*return\s*;/.test(code) ? ifCondition(src, code) : null;
-      if (cond && /\b(OperatingSystem|Environment|RuntimeInformation)\./.test(cond)) conditional(line, cond);
+      // xUnit's Skip = on [Fact], [Theory] or [InlineData], on the attribute's line or a later one.
+      if (/\bSkip\s*=(?!=)/.test(code)) found.push({ line, kind: 'unconditional', what: 'Skip = … (xUnit)' });
+      const cond = ifCondition(src, code);
+      const returns = /\)\s*return\s*;/.test(code) || (/\)\s*\{?\s*$/.test(code) && /^return\s*;/.test(nextCode(i)));
+      if (cond && returns && /\b(OperatingSystem|Environment|RuntimeInformation)\./.test(cond)) conditional(line, cond);
       for (const m of code.matchAll(/\b(?:Assert\.Skip(?:When|Unless)?|Skip\.(?:If|IfNot))\s*\(/g)) conditional(line, inParens(src, m.index + m[0].length - 1));
       return;
     }
@@ -229,24 +294,35 @@ export function scan(path, text) {
       const cond = normalize(inParens(src, m.index + m[0].length - 1) ?? '');
       found.push({ line, kind: 'conditional', cond: m[1] === 'runIf' ? `runIf: ${cond}` : cond });
     }
-    // node:test's options object: { skip: <condition> } or { skip } (an import list is not one).
+    // node:test's options object: { skip: <condition> } or { skip } on one line, or `skip: <condition>` starting a line
+    // of an object written over several lines (an import list is not one).
     if (!/^\s*(import|export)\b/.test(code)) {
-      for (const m of code.matchAll(/[{,]\s*skip\s*([:,}])/g)) conditional(line, m[1] === ':' ? expressionAt(src, m.index + m[0].length) : 'skip');
+      for (const m of code.matchAll(/(^\s*|[{,]\s*)skip\s*([:,}])/g)) {
+        if (m[2] === ':') conditional(line, expressionAt(src, m.index + m[0].length));
+        else if (m[1].trim()) conditional(line, 'skip');
+      }
     }
-    for (const m of code.matchAll(/(^|[^.\w$])(describe|it|test|suite|bench)\.(only|skip|todo)\b/g)) found.push({ line, kind: 'unconditional', what: `${m[2]}.${m[3]}` });
+    for (const m of code.matchAll(new RegExp(`(^|[^.\\w$])(${RUNNER})(${CHAIN})\\.(only|skip|todo)\\b`, 'g'))) found.push({ line, kind: 'unconditional', what: `${m[2]}${m[3]}.${m[4]}` });
     for (const m of code.matchAll(/(^|[^.\w$])(fdescribe|fit|xdescribe|xit|xtest)\s*\(/g)) found.push({ line, kind: 'unconditional', what: m[2] });
-    for (const m of code.matchAll(/[{,]\s*(only|todo)\s*:\s*([^,}]*)/g)) {
-      const value = src.slice(m.index + m[0].length - m[2].length, m.index + m[0].length).trim();
-      if (value !== 'false') found.push({ line, kind: 'unconditional', what: `${m[1]}: ${value}` });
+    for (const m of code.matchAll(/(^\s*|[{,]\s*)(only|todo)\s*:\s*([^,}]*)/g)) {
+      const value = src.slice(m.index + m[0].length - m[3].length, m.index + m[0].length).trim();
+      if (value !== 'false') found.push({ line, kind: 'unconditional', what: `${m[2]}: ${value}` });
     }
-    // A skip from inside a running test (node:test `t.skip()`, vitest `ctx.skip()`): its condition is the if on its line.
-    for (const m of code.matchAll(/(^|[^.\w$])(?!(?:describe|it|test|suite|bench)\.)([A-Za-z_$][\w$]*)\.skip\s*\(/g)) {
-      const cond = ifCondition(src, code);
-      if (cond === null) found.push({ line, kind: 'unconditional', what: `${m[2]}.skip() without an if on its line` });
+    // From inside a running test (node:test `t.skip()`, vitest `ctx.skip()`): a skip's condition is the if on its line;
+    // a todo always counts.
+    for (const m of code.matchAll(new RegExp(`(^|[^.\\w$])(?!${RUNNER}\\.)([A-Za-z_$][\\w$]*)\\.(skip|todo)\\s*\\(`, 'g'))) {
+      const cond = m[3] === 'skip' ? ifCondition(src, code) : null;
+      if (cond === null) found.push({ line, kind: 'unconditional', what: `${m[2]}.${m[3]}()${m[3] === 'skip' ? ' without an if on its line' : ''}` });
       else conditional(line, cond);
     }
-    // An early return on an environment variable (one that ends in a skip is counted above).
-    if (/\bif\s*\([^)]*process\.env\.[A-Za-z_][\w]*[^)]*\)\s*return\b/.test(code) && !/\.skip\s*\(/.test(code)) conditional(line, ifCondition(src, code));
+    // An early return on the environment, with the return on the line or on the next one (one that ends in a skip is
+    // counted above).
+    const at = /\.(skip|todo)\s*\(/.test(code) ? null : /\bif\s*\(/.exec(code);
+    const cond = at && inParens(src, at.index + at[0].length - 1);
+    if (cond !== null && cond !== undefined && READS_ENV.test(mask(cond))) {
+      const after = code.slice(at.index + at[0].length + cond.length + 1).trim();
+      if (/^return\b/.test(after) || (/^\{?$/.test(after) && /^return\b/.test(nextCode(i)))) conditional(line, cond);
+    }
   });
   return found;
 }
