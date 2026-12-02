@@ -1,6 +1,6 @@
 // What the offline commands (every one but setup) share: reading their flags, answering --help, a failure envelope,
 // reading the file they are given and its JSON, unwrapping an n8n MCP tool's answer, and writing --out.
-import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import { usageError, type EnvelopeError, type Outcome } from './envelope.mjs';
 
@@ -37,10 +37,16 @@ export const failure = (command: string, code: string, message: string, fix: str
 
 /**
  * A file's text, or the command's answer when it was not read: `notFile` (a folder, say), `tooLarge` (over `maxBytes`),
- * or `unreadable` (no such file, or this user may not read it). The file is opened once and checked and read through
- * that handle, so a file put in its place meanwhile is never the one read; more than `maxBytes` read is `tooLarge`.
+ * or `unreadable` (no such file, or this user may not read it). What the path names is looked at first, and what is not
+ * a regular file is never opened. A file is then opened once, and checked and read through that handle, so a file put
+ * in its place meanwhile is never the one read; more than `maxBytes` read is `tooLarge`.
  */
 export function readTextFile(path: string, maxBytes: number, notRead: { notFile: Outcome; tooLarge: Outcome; unreadable: Outcome }): string | Outcome {
+  try {
+    if (!statSync(path).isFile()) return notRead.notFile;
+  } catch {
+    return notRead.unreadable;
+  }
   let fd: number;
   try {
     // Non-blocking, so that opening a named pipe does not wait for a writer (it is then not a file).
