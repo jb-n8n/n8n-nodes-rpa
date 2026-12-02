@@ -3,14 +3,21 @@
 // Parameter: jsonOutput
 //
 // What is set up and what is missing, each with the fix and who makes it. The browser, the Site Login and the One-Time
-// Code Workflow are what Try steps has (by name, never their values); approval by email, its approver and the mail to
+// Code Workflow are what Try steps has (by name, never their values), and so is the package version of the RPA node; approval by email, its approver and the mail to
 // the approvers for every signed version are what the setup command found when it last ran (Set by setup).
 
 ={{
   (
-    (s, f, wf) => ({
+    (s, f, wf, v) => ({
       envelope: ENVELOPE_OK('doctor', [
         { item: 'n8n MCP connection', ok: true, fix: '', decidedBy: 'person' },
+        {
+          item: 'RPA node version',
+          ok: v !== '',
+          fix: v !== '' ? '' : 'This RPA node is older than 0.3, or its version is not a plain version such as 0.3.0. Ask the person for the version (n8n: Settings → Community nodes), or to upgrade the node and run npx n8n-nodes-rpa setup again: the n8n-nodes-rpa command needs the version of the node that runs the steps.',
+          decidedBy: 'person',
+          version: v
+        },
         {
           item: 'browser service',
           ok: Boolean(s.browser),
@@ -49,5 +56,11 @@
         }
       ])
     })
-  )($json.setup ?? { }, $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? ''))
+  )(
+    $json.setup ?? { },
+    $('Set by setup').first().json,
+    String($('Send for approval').params.workflowId?.value ?? ''),
+    // The version goes into a command the agent runs (npx n8n-nodes-rpa@<version>): only a plain version passes, never another package spec.
+    ((x) => (typeof x === 'string' && x.length <= 40 && /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(x) ? x : ''))(($json.setup ?? { }).version)
+  )
 }}

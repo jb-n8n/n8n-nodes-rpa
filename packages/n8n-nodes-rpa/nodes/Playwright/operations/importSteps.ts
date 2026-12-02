@@ -7,6 +7,7 @@ import { browserConfig, ConfigError, CREDENTIALS, namedHosts, policyFor, siteLog
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { CHECKED_NOT_RUN, configNodeError, decisionFor, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
+import { PACKAGE_VERSION } from '../guidance.js';
 import { breakerFor, noteRepairRan, repairAlreadyRan, runGuarded, siteLoginGuard, type GuardedResult } from '../execute.js';
 import {
   DESKTOP_DOCUMENT_EVIDENCE_LINE, DESKTOP_EVIDENCE_LINE, DESKTOP_RECORDING_EVIDENCE_LINE, importAddedSteps, reviewSteps, reviewWrites,
@@ -530,7 +531,7 @@ const FIX = {
 
 /**
  * What this node has for a try, by name only (never a credential's data): its RPA Browser, its RPA Site Login, and
- * whether a One-Time Code Workflow is picked. The agent entry's doctor reads it.
+ * whether a One-Time Code Workflow is picked, and this package's version. The agent entry's doctor reads it.
  */
 function trySetup(ctx: NodeContext, p: ImportParams): IDataObject {
   const nameOf = (type: string): string | null => {
@@ -538,7 +539,7 @@ function trySetup(ctx: NodeContext, p: ImportParams): IDataObject {
     const name = ctx.getNode().credentials?.[type]?.name;
     return typeof name === 'string' ? name : '';
   };
-  return { browser: nameOf(CREDENTIALS.browser), siteLogin: nameOf(CREDENTIALS.siteLogin), codeWorkflow: p.codeWorkflowId !== '' };
+  return { browser: nameOf(CREDENTIALS.browser), siteLogin: nameOf(CREDENTIALS.siteLogin), codeWorkflow: p.codeWorkflowId !== '', version: PACKAGE_VERSION };
 }
 
 /**

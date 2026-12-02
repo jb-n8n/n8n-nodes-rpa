@@ -1,6 +1,7 @@
 // Import Steps with Options → Try Only (the agent entry's try): the engine's tryDraft behind the breaker and the run
 // lock, AI Repair off whatever the node says, Options → Allow Private Network as the person set it, nothing on Repaired Steps, every answer one
 // Data item, and Options → Sign-Ins Per Hour taken per account in the workflow's static data.
+import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { IDataObject } from 'n8n-workflow';
@@ -67,7 +68,7 @@ describe('Import Steps with Try Only', () => {
     expect(out[1]).toEqual([]);
     expect(out[0]).toHaveLength(1);
     expect(out[0][0].json).toMatchObject({
-      name: 'orders', setup: { browser: 'playwrightBrowserApi credential', siteLogin: expect.any(String), codeWorkflow: false },
+      name: 'orders', setup: { browser: 'playwrightBrowserApi credential', siteLogin: expect.any(String), codeWorkflow: false, version: PACKAGE_VERSION },
       try: { ran: 2, upTo: 2, notTried: [{ step: 3, why: 'it submits a form (submit)' }] },
     });
     expect(JSON.stringify(out)).not.toContain(SECRETS.password);
@@ -147,7 +148,7 @@ describe('Import Steps with Try Only', () => {
     const { engine, tries } = tryEngine();
     const { out } = await run(params(undefined), engine, { credentials: { playwrightBrowserApi: CREDS.playwrightBrowserApi } });
     expect(tries).toHaveLength(0);
-    expect(out[0].map((i) => i.json)).toEqual([{ setup: { browser: 'playwrightBrowserApi credential', siteLogin: null, codeWorkflow: false } }]);
+    expect(out[0].map((i) => i.json)).toEqual([{ setup: { browser: 'playwrightBrowserApi credential', siteLogin: null, codeWorkflow: false, version: PACKAGE_VERSION } }]);
   });
 
   it('says who acts when it cannot try: no browser (the person), a desktop or broken document (the agent)', async () => {

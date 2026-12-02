@@ -196,7 +196,7 @@ const OUTPUT: Record<string, string[]> = {
   status: ['state', 'version', 'signatureFits', 'waitingVersion'],
   list: ['name', 'version', 'state'],
   steps: ['steps'],
-  doctor: ['item', 'ok', 'fix', 'decidedBy'],
+  doctor: ['item', 'ok', 'fix', 'decidedBy', 'version'],
 };
 /** Every error code the entry answers with: its result nodes', and Try steps' refusals (Import Steps' Try Only). */
 const ENTRY_CODES = [
@@ -322,6 +322,94 @@ describe('AGENTS.md: the recipe after the entry', () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
+  it('finds the node\'s version: from the entry\'s doctor, used only when it is a plain version, else asked of the person', () => {
+    const command = oneLine(section(AGENTS, 'The n8n-nodes-rpa command'));
+    // The item's name and its version rule are read from the template source, not written again here.
+    const source = read('packages/n8n-nodes-rpa/template-src/coding-agent-access/doctor-result.jsonOutput.js');
+    const item = /item: '(RPA node version)'/.exec(source)?.[1];
+    expect(item).toBeDefined();
+    expect(command).toContain(`\`${item}\``);
+    expect(oneLine(subsection(section(AGENTS, 'The agent entry: RPA: Coding agent access'), '`doctor`'))).toContain(`the item \`${item}\``);
+    expect(OUTPUT.doctor).toContain('version');
+    expect(source).toMatch(/version: v\b/);
+    expect(command).toMatch(/holds it as `version`/);
+    expect(command).toMatch(/Use it only when it is a plain version such as `0\.3\.0` or `0\.3\.0-beta\.1`, and never paste it into a shell unchecked/);
+    expect(command).toMatch(/a version the person gives you is checked the same way/);
+    // The examples the text gives pass the rule the template applies.
+    const rule = /\/(\^\\d\+[^\n]*?\$)\/\.test/.exec(source)?.[1];
+    expect(rule).toBeDefined();
+    const plain = new RegExp(rule!);
+    expect(['0.3.0', '0.3.0-beta.1'].every((v) => plain.test(v))).toBe(true);
+    expect(['npm:x@1.0.0', 'latest', '0.3.0; echo x'].some((v) => plain.test(v))).toBe(false);
+    // An old entry or node: no item, an empty version, or an error answer.
+    expect(command).toMatch(/When `doctor` has no `RPA node version` item, or its `version` is empty, the node or the entry is older than 0\.3: ask the person for the version \(n8n shows it under \*\*Settings → Community nodes\*\*[^)]*\), and to run the setup command again after upgrading the node/);
+    expect(command).toMatch(/When `doctor` answers an error \(Try steps refused early[^)]*\), give the person its `fix` and ask them for the version meanwhile/);
+    // Try steps carries the version, and an error answer is one the entry's Try steps can give before Doctor?.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/importSteps.ts')).toMatch(/version: PACKAGE_VERSION/);
+    expect(AGENTS).toMatch(/Settings → Community nodes/);
+  });
+
+  it('desktop repairs arrive by email like browser ones; the first version goes through the import form', () => {
+    expect(oneLine(section(AGENTS, 'Repairs'))).toMatch(/Desktop bots repair the same way and arrive by email too \(\[Desktop bots\]\(#desktop-bots\)/);
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    expect(d).toMatch(/A desktop repair does arrive for approval by email, like a browser one: \*\*RPA: Approve by email\*\* mails the approver every step of the repaired version/);
+    expect(d).toMatch(/the approver ticks the writes again\. The ticks start from the approved version only while that version is still the one in use and its signature checks; otherwise no step starts ticked/);
+    // The ticks rule is the code's: the base is the active row of the version, with a signature that fits (DESKTOP_REPAIR_BASE).
+    const base = read('packages/n8n-nodes-rpa/template-src/snippets.js');
+    expect(base).toMatch(/only the ACTIVE row of\s+\/\/ that name and base version/);
+    expect(base).toMatch(/stored\.status === 'active'/);
+    expect(base).toMatch(/signatureFits === true/);
+    expect(d).toMatch(/The first version of a desktop bot goes through the import form: the person uploads the steps there, they are not run before approval, the approver ticks the steps that save, send or submit, and approves on the form's review page, or by email when the form's approval is set to by email/);
+    expect(d).not.toMatch(/still approved on the import form\./);
+    // The form sends desktop step lists to RPA: Approve by email when its approval is by email.
+    expect(read('packages/n8n-nodes-rpa/test/template-import-form.test.ts')).toMatch(/desktop/);
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/importSteps.ts')).toMatch(/TRY_ONLY_BROWSER_STEPS = 'Try Only takes one browser step document/);
+    expect(d).toMatch(/`try` refuses desktop steps: never send desktop steps with `approve` either/);
+    expect(d).not.toMatch(/`try` and `approve` take browser steps only/);
+  });
+
+  it('desktop repair is wired by hand from desktop-bot: no pattern does it, and nothing guards against a repair while one waits', () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    const pattern = (name: string) => read(`packages/n8n-nodes-rpa/template-src/patterns/${name}/workflow.js`);
+    const outputs = read('packages/n8n-nodes-rpa/nodes/Playwright/description/io.ts');
+    const display = read('packages/n8n-nodes-rpa/nodes/Playwright/description/runSteps.ts');
+    // The names the text uses are the pattern's and the node's own.
+    expect(d).toMatch(/\*\*Wiring a desktop repair\.\*\* No pattern does it for you: `bot-with-repair` is for browser steps\. Start from `desktop-bot`, turn on \*\*AI Repair\*\* on \*\*Run steps\*\* with a chat model on its \*\*Model\*\* input and a \*\*Goal\*\*, and connect its \*\*Repaired Steps\*\* output to an Execute Workflow node that calls \*\*RPA: Approve by email\*\*, as \*\*Approve steps\*\* does in `bot-with-repair`/);
+    expect(display).toContain("displayName: 'AI Repair'");
+    expect(display).toContain("displayName: 'Goal'");
+    expect(outputs).toContain("displayName: 'Model'");
+    expect(outputs).toContain("displayName: 'Repaired Steps'");
+    expect(pattern('bot-with-repair')).toMatch(/name: 'Approve steps'/);
+    expect(pattern('bot-with-repair')).toMatch(/type: 'n8n-nodes-base\.executeWorkflow'/);
+    expect(pattern('bot-with-repair')).toMatch(/name: 'Get pending'/);
+    expect(pattern('bot-with-repair')).toMatch(/aiRepair: expr\(`\{\{ \$\('Get pending'\)/);
+    expect(pattern('bot-with-repair')).not.toMatch(/runsOn: 'desktop'/);
+    // desktop-bot ships with AI Repair off, no model, no Approve steps and no Get pending.
+    expect(pattern('desktop-bot')).toMatch(/runsOn: 'desktop'/);
+    expect(pattern('desktop-bot')).toMatch(/aiRepair: false/);
+    expect(pattern('desktop-bot')).not.toMatch(/Approve steps|Get pending|lmChat/);
+    expect(d).toMatch(/`desktop-bot` ships with AI Repair off and nothing on Repaired Steps\. A hand-wired desktop bot also has no guard like `bot-with-repair`'s \*\*Get pending\*\*/);
+    // No guard in the node itself either: it never reads the waiting rows.
+    expect(read('packages/n8n-nodes-rpa/nodes/Playwright/operations/runDesktopSteps.ts')).not.toMatch(/pending/i);
+  });
+
+  it('a step that saves a file: no expectFile is needed for a repair, and only a save that is a write or looks like one is not run', async () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    expect(d).toMatch(/A step that saves a file needs no `expectFile` for a repair to work\./);
+    expect(d).toMatch(/up to the first step that is a declared write or looks like one \(a click whose control or intent names save, send, submit and the like, or a key that is not plain navigation\), and only find that step's control/);
+    expect(d).toMatch(/A save with neither \(for example "Click Export"\) does run in the proof, and when the proof completes, the file comes back\. So tick `write` on a step that saves over something or sends something; an export that only writes a new file may run in the proof/);
+    // The example and the words are the engine's: Export does not look like a write, Save does, a declared write always stops.
+    const { looksLikeWrite, firstStopIndex } = await import('../../engine/src/proposal/desktop.js');
+    const click = (intent: string, name: string, write?: boolean) => ({ intent, click: { uia: { window: { title: 'App' }, path: [{ controlType: 'Button', name }] } }, ...(write ? { write: true } : {}) }) as never;
+    expect(looksLikeWrite(click('Click Export', 'Export'))).toBe(false);
+    expect(looksLikeWrite(click('Click Save', 'Save'))).toBe(true);
+    const doc = (steps: unknown[]) => ({ surface: 'desktop', app: { exe: 'a.exe' }, steps }) as never;
+    expect(firstStopIndex(doc([click('Click Export', 'Export')]))).toBe(1);
+    expect(firstStopIndex(doc([click('Click Export', 'Export', true)]))).toBe(0);
+    expect(firstStopIndex(doc([click('Click Save', 'Save')]))).toBe(0);
+    expect(DESKTOP_VERBS).toContain('expectFile');
+  });
+
   it('repairs go through a new version a person approves', () => {
     const r = oneLine(section(AGENTS, 'Repairs'));
     for (const re of [/explain/, /`steps`/, /`try`/, /`approve`/, /bot-with-repair/, /never change the active row/i]) expect(r, String(re)).toMatch(re);
@@ -332,7 +420,7 @@ describe('AGENTS.md: the recipe after the entry', () => {
     const totp = d.search(/\*\*TOTP Secret\*\*/);
     expect(totp).toBeGreaterThan(-1);
     expect(totp).toBeLessThan(d.search(/`source` `app`/));
-    expect(d).toMatch(/`try` and `approve` take browser steps only/);
+    expect(d).toMatch(/`try` refuses desktop steps: never send desktop steps with `approve` either/);
     expect(d).toMatch(/workflow new --pattern desktop-bot/);
   });
 });
