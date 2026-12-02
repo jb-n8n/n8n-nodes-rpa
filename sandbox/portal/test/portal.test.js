@@ -158,6 +158,39 @@ test("the release's MFA and an expired password apply to summit-ops only", async
   assert.equal((await post('/acme/login', { username: SANDBOX.username, password: SANDBOX.password })).headers.get('location'), '/acme/mfa');
 });
 
+test('refuseReusedCode: a code signs in once, then it and older codes are refused as already used; off, a code signs in twice', async () => {
+  const { totp } = await import('../totp.js');
+  // Far enough from the end of a 30-second window that the codes below stay in the server's ±1 range.
+  const left = 30_000 - (Date.now() % 30_000);
+  if (left < 2000) await new Promise((resolve) => setTimeout(resolve, left + 50));
+  const codeSignIn = async (code) => {
+    const res = await post('/acme/login', { username: SANDBOX.username, password: SANDBOX.password });
+    assert.equal(res.headers.get('location'), '/acme/mfa');
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+    return { cookie, location: (await post('/acme/mfa', { code }, cookie)).headers.get('location') };
+  };
+  const now = Date.now();
+  const code = totp(SANDBOX.totpSecret, now);
+  portal.setState({ mfa: 'totp' });
+  assert.equal((await codeSignIn(code)).location, '/acme/home');
+  assert.equal((await codeSignIn(code)).location, '/acme/home');
+  assert.equal(portal.state().reusedCodeRefusals, 0);
+
+  portal.reset();
+  portal.setState({ mfa: 'totp', refuseReusedCode: true });
+  assert.equal((await codeSignIn(code)).location, '/acme/home');
+  const again = await codeSignIn(code);
+  assert.equal(again.location, '/acme/mfa?error=used');
+  assert.match(await (await fetch(`${portal.url}${again.location}`, { headers: { cookie: again.cookie } })).text(), /That code was already used/);
+  assert.equal((await codeSignIn(totp(SANDBOX.totpSecret, now - 30_000))).location, '/acme/mfa?error=used');
+  assert.equal((await codeSignIn(totp(SANDBOX.totpSecret, now + 30_000))).location, '/acme/home');
+  assert.deepEqual([portal.state().totpAccepts, portal.state().reusedCodeRefusals], [2, 2]);
+  // Each account has its own record: lakeside-ops signs in with its own code.
+  const { lakeside } = SANDBOX.accounts;
+  const res = await post('/acme/login', { username: lakeside.username, password: lakeside.password });
+  assert.equal((await post('/acme/mfa', { code: totp(lakeside.totpSecret) }, res.headers.get('set-cookie').split(';')[0])).headers.get('location'), '/acme/home');
+});
+
 test('a locked account refuses every sign-in with lockout wording', async () => {
   portal.setState({ locked: true });
   const res = await fetch(`${portal.url}/acme/login`, {

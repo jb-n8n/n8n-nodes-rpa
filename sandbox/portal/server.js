@@ -15,7 +15,7 @@ import http from 'node:http';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { verifyTotp } from './totp.js';
+import { codeStep } from './totp.js';
 import { notices, tsbs } from './notices.js';
 import { publicRoute, resetPublic } from './public.js';
 import { ERP_VARIANTS, shuffledErp } from './erp.js';
@@ -93,6 +93,10 @@ export const BASELINE = {
   // its own code (only the second one works); lateMail first sends the previous code mail again (to the account that
   // asked before), as a mail that arrives late, then this account's own.
   emailDelayMs: 0, emailTwice: false, lateMail: false,
+  // Test hook: the authenticator-code page refuses a code already accepted for the account (or an older one), as identity
+  // providers do: a code is good for one sign-in. Off by default, so the same code signs in twice. Counters: codes taken,
+  // codes refused as already used.
+  refuseReusedCode: false, totpAccepts: 0, reusedCodeRefusals: 0,
 };
 
 let state = loadState();
@@ -136,6 +140,7 @@ export function applyChange(change) {
   }
   if (change.emailTwice !== undefined) next.emailTwice = change.emailTwice === true || change.emailTwice === 'true' || change.emailTwice === 'on';
   if (change.lateMail !== undefined) next.lateMail = change.lateMail === true || change.lateMail === 'true' || change.lateMail === 'on';
+  if (change.refuseReusedCode !== undefined) next.refuseReusedCode = change.refuseReusedCode === true || change.refuseReusedCode === 'true' || change.refuseReusedCode === 'on';
   next.seed = change.seed ?? null;
   state = next;
   sessions.clear(); // a portal release signs everyone out
@@ -152,6 +157,7 @@ export function resetState() {
   resetSapSessions();
   resetIdp();
   lastCodeMail = undefined;
+  acceptedCodeSteps.clear();
   saveState();
   return state;
 }
@@ -225,6 +231,8 @@ function mfaStage(user) {
   return state.mfa === 'totp' ? 'mfa-totp' : state.mfa === 'sms' ? 'mfa-sms' : null;
 }
 const totpSecretOf = (user) => (user === USERNAME ? TOTP_SECRET : ACCOUNTS[user].totpSecret);
+/** Per account, the time step of the last authenticator code it signed in with (for the refuseReusedCode test hook). */
+const acceptedCodeSteps = new Map();
 
 /** The last code mail sent, for the lateMail test hook: sent again, late, when the next account asks. */
 let lastCodeMail;
@@ -449,13 +457,21 @@ async function portalRoute(req, res, rest, url) {
     if (!s || s.stage !== 'mfa-totp') return redirect(res, `/${BRAND}/login`);
     if (req.method === 'POST') {
       const f = await readBody(req);
-      if (verifyTotp(totpSecretOf(s.user), f.code || '')) {
+      const step = codeStep(totpSecretOf(s.user), f.code || '');
+      if (step !== null && state.refuseReusedCode && step <= (acceptedCodeSteps.get(s.user) ?? -Infinity)) {
+        state.reusedCodeRefusals++; saveState();
+        return redirect(res, `/${BRAND}/mfa?error=used`);
+      }
+      if (step !== null) {
+        acceptedCodeSteps.set(s.user, Math.max(step, acceptedCodeSteps.get(s.user) ?? -Infinity));
+        state.totpAccepts++; saveState();
         s.stage = afterSignIn(s.user);
         return redirect(res, s.stage === 'ok' ? landing(s) : `/${BRAND}/${s.stage === 'survey' ? 'survey' : 'change-password'}`);
       }
       return redirect(res, `/${BRAND}/mfa?error=1`);
     }
-    const err = url.searchParams.get('error') ? '<p class="error" id="otp-error">That code is not valid. Try again.</p>' : '';
+    const error = url.searchParams.get('error');
+    const err = !error ? '' : `<p class="error" id="otp-error">${error === 'used' ? 'That code was already used. Wait for the next code from your authenticator app.' : 'That code is not valid. Try again.'}</p>`;
     return send(res, 200, authPage('Two-step verification', `${err}
       <p>Enter the 6-digit code from your authenticator app.</p>
       <form method="post" action="/${BRAND}/mfa"><label for="otp">Authentication code</label><input id="otp" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
