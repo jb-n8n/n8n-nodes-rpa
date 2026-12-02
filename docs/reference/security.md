@@ -495,11 +495,13 @@ the gated keys and the export folder. n8n cannot switch it off.
   like a write or a destructive action. Enter with no target, OK and Submit are never exempt. AI repair never
   changes a declared write step and never moves a step that types a secret variable. The proof starts the app again
   and replays the steps up to that point. Its claims are the runner's, as for browser evidence (accepted risks below).
-  The write words are English: in an app in another language, or with buttons named otherwise ("Process",
-  "Finalize"), they catch nothing. Then the structure is what is left. Repair mode only opens menus and selects, and
+  The write and destructive words are those of five languages (English, German, French, Spanish and Japanese), read
+  from one file that the engine, the runner and the recorder share (`packages/engine/src/policy/language-words.json`;
+  each reads the same bytes and each runs the same shared test cases, so none can read a word differently): in an app in another language, or with buttons
+  named otherwise ("Process", "Finalize"), they catch nothing. Then the structure is what is left. Repair mode only opens menus and selects, and
   probe mode clicks a command only outside a dialog, in an app whose policy lists write controls. List all of an
   app's write controls in the runner's policy before you turn on AI repair: a command outside a dialog that the
-  policy does not list and whose name has no English write word is clicked once before approval.
+  policy does not list and whose name has no write word is clicked once before approval.
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
   runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports

@@ -10,6 +10,5 @@
     { "exe": "ErpDemo.exe", "automationId": "btnPost" }
   ],
   "gatedKeys": ["Ctrl+S", "F11"],
-  "maxFileBytes": 20971520,
-  "languages": ["en", "de", "fr", "es", "ja"]
+  "maxFileBytes": 20971520
 }

@@ -11,7 +11,8 @@
 // protocol's error codes. Targets resolve as the runner's
 // TargetResolver does: across every run window the window selector matches, each element counted once. Error messages
 // never contain typed values (unless a test turns on `echoTypedInErrors`, to prove the engine masks them anyway).
-import { looksDestructive } from '../src/desktop/repair/session.js';
+import { destructiveWordOf } from '../src/policy/destructive.js';
+import { findWriteWord, quoteHit } from '../src/policy/language-words.js';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,10 +61,10 @@ const PROBE_REFUSAL = 'policy_refused: probe mode allows only click and doubleCl
 const PROBE_ACTIONS = ['click', 'doubleClick'];
 const PROBE_CLICKABLE = ['Button', 'MenuItem', 'Hyperlink', 'SplitButton', 'TabItem', 'ListItem', 'TreeItem'];
 export const MAX_PROBES_PER_RUN = 12;
-/** WriteWords.Has: the engine's write words, read on the words of a name or id (btnPost -> btn Post). */
-const WRITE_WORDS = /\b(save|post|posting|submit|send|delete|remove|approve|release|book|pay|transfer|apply|confirm|commit|update|create|ok|yes)\b/i;
-const hasWriteWord = (text: string | undefined) => !!text && WRITE_WORDS.test(text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' '));
-const WRITE_LIKE = 'reads like a write (save, post, submit, confirm, ok and the like)';
+/** WriteWords.Has and the refusal sentences of RunnerService (the matched word and its text are named). */
+const writeWord = (name: string | undefined, id: string | undefined) => [name, id].flatMap((text) => { const word = text ? findWriteWord(text) : undefined; return word ? [quoteHit(word, text!)] : []; })[0];
+const destructiveWord = (name: string | undefined, id: string | undefined) => { const d = destructiveWordOf(name ?? '', id ?? ''); return d ? quoteHit(d.word, d.text) : undefined; };
+const windowWriteWord = (win: { title: string }, texts: string[]) => [win.title, ...texts].flatMap((text) => { const word = findWriteWord(text, true); return word ? [quoteHit(word, text)] : []; })[0];
 
 /** A key chord as the runner reads it (KeyChord.Parse): modifier flags in any order and spelling, then the key. */
 interface Chord { ctrl: boolean; alt: boolean; shift: boolean; win: boolean; key: string }
@@ -641,20 +642,19 @@ export class FakeRunner {
 
   /** RunnerService.CheckProbe. */
   private checkProbe(win: Win, e: El, action: string): void {
-    if (hasWriteWord(e.name) || hasWriteWord(e.automationId)) {
-      throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id ${WRITE_LIKE}; probe mode never acts on it`);
-    }
-    // DestructiveWords: the engine's denylist (plus discard) on the name and the id.
-    if (looksDestructive(e.name, e.automationId)) {
-      throw new RpcError(E.policy_refused, "policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it");
+    const write = writeWord(e.name, e.automationId);
+    if (write) throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id reads like a write ${write}; probe mode never acts on it`);
+    // DestructiveWords: the destructive list of the word file on the name and the id.
+    const destructive = destructiveWord(e.name, e.automationId);
+    if (destructive) {
+      throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out ${destructive}; probe mode never acts on it`);
     }
     if (!PROBE_CLICKABLE.includes(e.controlType)) {
       throw new RpcError(E.policy_refused, `policy_refused: probe mode may click only buttons, menu items, links, tabs, list items and tree items, not a ${e.controlType}`);
     }
     if (this.inComboBox(win, e)) throw new RpcError(E.policy_refused, 'policy_refused: probe mode never chooses an item of a combo box');
-    if (hasWriteWord(win.title) || descendants(win.root).some((t) => t.controlType === 'Text' && t.visible && hasWriteWord(t.name))) {
-      throw new RpcError(E.policy_refused, `policy_refused: the window's title or text ${WRITE_LIKE}, so probe mode clicks nothing in it`);
-    }
+    const inWindow = windowWriteWord(win, descendants(win.root).filter((t) => t.controlType === 'Text' && t.visible).map((t) => t.name));
+    if (inWindow) throw new RpcError(E.policy_refused, `policy_refused: the window's title or text reads like a write ${inWindow}, so probe mode clicks nothing in it`);
   }
 
   private runMenuOpen(run: Run): boolean {
@@ -903,11 +903,11 @@ export class FakeRunner {
       throw new RpcError(E.policy_refused, `policy_refused: repair mode may click only tabs, list items and tree items, not a ${e.controlType}`);
     }
     if (repair && (action === 'click' || action === 'expand')) {
-      if (hasWriteWord(e.name) || hasWriteWord(e.automationId)) {
-        throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id ${WRITE_LIKE}; repair mode never acts on it`);
-      }
-      if (looksDestructive(e.name, e.automationId)) {
-        throw new RpcError(E.policy_refused, "policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out; repair mode never acts on it");
+      const write = writeWord(e.name, e.automationId);
+      if (write) throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id reads like a write ${write}; repair mode never acts on it`);
+      const destructive = destructiveWord(e.name, e.automationId);
+      if (destructive) {
+        throw new RpcError(E.policy_refused, `policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out ${destructive}; repair mode never acts on it`);
       }
       if (action === 'click' && this.inComboBox(win, e)) throw new RpcError(E.policy_refused, 'policy_refused: repair mode never chooses an item of a combo box: that changes a form value');
     }

@@ -440,11 +440,11 @@ screenshot of the app's windows too, and fixes the steps from there:
   items only, nothing that reads like a write or like delete, cancel, reject or sign out, no combo box item, Escape
   only to close a menu). A changed click runs once in probe mode (at most 12 a run): a button, menu item, link, tab,
   list or tree item (no combo box item) whose name and id have no write word and do not read like delete, cancel,
-  reject or sign out, in a window whose title and text have no write word. The words are English, so probe mode also
-  reads the structure, in any language. A command (a link, a split button, or a button or menu item that does not
+  reject or sign out, in a window whose title and text have no write word. The words are those of five languages
+  (English, German, French, Spanish and Japanese), so probe mode also reads the structure, in any other language. A command (a link, a split button, or a button or menu item that does not
   open a submenu and whose label does not end in `...`) is never clicked in a dialog, and nowhere at all while the
   runner's policy lists no write control of the app. A command outside a dialog that the policy does not list and
-  whose name has no English write word is clicked once before approval: list all of the app's write controls in the
+  whose name has no write word (in those five languages) is clicked once before approval: list all of the app's write controls in the
   policy before you turn on AI repair ([Security](security.md#desktop-runs)). Anything else is added for the approver
   without being run.
 - The steps go on after a fix up to the first step that is a declared write or looks like one (what the review page

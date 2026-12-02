@@ -19,7 +19,6 @@ const MAIN_CLASS = 'WindowsForms10.Window.8.app.0.2bf8098_r6_ad1';
 const DROP_DOWN_CLASS = 'WindowsForms10.Window.808.app.0.2bf8098_r6_ad1';
 const REPAIR_REFUSAL = 'policy_refused: repair mode allows only expand, read, Escape without a target, and click on tabs, list items and tree items';
 const ESCAPE_REFUSAL = 'policy_refused: in repair mode Escape could press a cancel button of this window, so it is allowed only while a menu is open';
-const WRITE_LIKE = 'reads like a write (save, post, submit, confirm, ok and the like)';
 
 let runner: FakeRunner | undefined;
 let client: RunnerClient | undefined;
@@ -304,11 +303,11 @@ describe('ERP Demo v2 in the fake runner', () => {
     expect(await failure(key('Escape', { mode: 'repair' }))).toEqual({ code: -32003, message: ESCAPE_REFUSAL });
     // G4/G5: Continue's id, btnConfirmExport, and the title "Confirm export" have the write word "confirm".
     expect(await failure(act(t({ title: 'Confirm export' }, { controlType: 'Button', name: 'Continue' }), 'click', { mode: 'probe' }))).toEqual({
-      code: -32003, message: `policy_refused: the target's name or automation id ${WRITE_LIKE}; probe mode never acts on it`,
+      code: -32003, message: `policy_refused: the target's name or automation id reads like a write ("confirm" in "btnConfirmExport"); probe mode never acts on it`,
     });
     // Cancel reads destructive (the engine's denylist), checked before the window's words.
     expect(await failure(act(t({ title: 'Confirm export' }, { controlType: 'Button', name: 'Cancel' }), 'click', { mode: 'probe' }))).toEqual({
-      code: -32003, message: "policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it",
+      code: -32003, message: "policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out (\"cancel\" in \"Cancel\"); probe mode never acts on it",
     });
     await key('Escape');
     expect(await windows()).toEqual([{ title: 'ERP Demo - Line items', exe: ERP_EXE, automationId: 'MainForm', className: MAIN_CLASS, foreground: true }]);

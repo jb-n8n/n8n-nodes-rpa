@@ -10,10 +10,15 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The write and destructive word lists the engine reads too: one file, so the two cannot drift. -->
+    <!-- The write and destructive word lists: the engine's one file, embedded so the engine, the runner and the recorder
+         read one source and cannot drift. So the runner builds only from a full checkout: it needs packages/engine. A word
+         is added in that file and nowhere else (its `about` text describes the matching rules). -->
     <EmbeddedResource Include="..\..\..\..\packages\engine\src\policy\language-words.json" LogicalName="language-words.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Rpa.Runner.Core.Tests" />
   </ItemGroup>
+  <Target Name="NeedsEngineWordFile" BeforeTargets="BeforeBuild" Condition="!Exists('$(MSBuildThisFileDirectory)..\..\..\..\packages\engine\src\policy\language-words.json')">
+    <Error Text="The runner needs the engine's word file packages/engine/src/policy/language-words.json, which it embeds: build from a full checkout of the repository, not from desktop/ alone." />
+  </Target>
 </Project>

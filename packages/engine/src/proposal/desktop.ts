@@ -4,7 +4,7 @@
 // Write Steps): the import never sets `write: true`, and signDesktopSteps adds exactly the declared ones before signing.
 import { STEPS_CHANGED_AFTER_REVIEW, STEPS_HASH_MISMATCH, STEPS_NAME_MISMATCH, STEPS_VERSION_MISMATCH } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
-import { hasWriteWordIn, type Language } from '../policy/language-words.js';
+import { findWriteWord } from '../policy/language-words.js';
 import { normalizeForDenylist } from '../policy/destructive.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
@@ -34,16 +34,28 @@ export interface SignedDesktopRow {
 
 
 /**
- * Whether a text, read as words (`btnPost` → `btn Post`) and folded as the delete/cancel list folds it
- * (normalizeForDenylist: look-alike letters, accents, invisible characters, full-width forms), has a write word (save,
- * post, submit and the like) of the languages in policy/language-words.json (default: all five): the runner's probe and
- * repair-mode rule (WriteWords.Has reads the same file and folds the same way).
+ * Whether a text, read as words (`btnPost` → `btn Post`) and folded (look-alike letters, accents, invisible characters,
+ * full-width forms), has a write word (save, Speichern, Enregistrer, Guardar, 保存 and the like) of the five languages of
+ * policy/language-words.json, whose `about` text describes the matching: the runner's probe and repair-mode rule
+ * (WriteWords.Has reads the same file and folds the same way).
  */
-export function hasWriteWord(text: string, languages?: readonly Language[]): boolean {
-  return hasWriteWordIn(text, languages);
+export function hasWriteWord(text: string): boolean {
+  return findWriteWord(text) !== undefined;
 }
-/** `btnPost` → `btn Post`, `save_as` → `save as`: words a camel-case or snake-case id is made of. */
-const words = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
+
+/** The write word a control's name or automation id has, with the text it was found in, or undefined. */
+export function writeWordOf(name: string, automationId: string): { word: string; text: string } | undefined {
+  for (const text of [name, automationId]) {
+    const word = findWriteWord(text);
+    if (word) return { word, text };
+  }
+  return undefined;
+}
+
+/** The same for a window's title or static text, where a Japanese word counts only used as an action. */
+export function hasWriteWordInText(text: string): boolean {
+  return findWriteWord(text, true) !== undefined;
+}
 
 /**
  * Plain navigation, as the runner's IsNavigationKey reads a chord: Tab (Shift+Tab too), or an arrow, Home, End, PageUp,
@@ -59,10 +71,9 @@ export function isNavigationKey(chord: string): boolean {
   return !mods.includes('shift') && ['Up', 'Down', 'Left', 'Right', 'Home', 'End', 'PageUp', 'PageDown', 'Escape'].includes(key);
 }
 
-/** The text a locator names (names and automation ids of every condition, primary and fallbacks). */
-function locatorWords(loc: DesktopLocator): string {
-  const conds = [loc.uia, ...(loc.fallbacks ?? []).map((f) => f.uia)].flatMap((t) => t.path);
-  return conds.map((c) => `${c.name ?? ''} ${words(c.automationId ?? '')}`).join(' ');
+/** The texts a locator names: the name and the automation id of every condition, primary and fallbacks, each on its own. */
+function locatorTexts(loc: DesktopLocator): string[] {
+  return [loc.uia, ...(loc.fallbacks ?? []).map((f) => f.uia)].flatMap((t) => t.path).flatMap((c) => [c.name ?? '', c.automationId ?? '']);
 }
 
 /**
@@ -71,8 +82,9 @@ function locatorWords(loc: DesktopLocator): string {
  * hint for the reviewer, never a decision: nothing here sets `write`, and the runner's own policy is the floor.
  */
 export function looksLikeWrite(step: DesktopStep): boolean {
-  if ('click' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.click));
-  if ('doubleClick' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.doubleClick));
+  // Each name and each id on its own, as the runner reads a control: a whole-text word (Ja, はい) matches only alone.
+  if ('click' in step) return hasWriteWord(step.intent) || locatorTexts(step.click).some(hasWriteWord);
+  if ('doubleClick' in step) return hasWriteWord(step.intent) || locatorTexts(step.doubleClick).some(hasWriteWord);
   if ('key' in step) return !isNavigationKey(step.key.key);
   return false;
 }

@@ -6,7 +6,7 @@ namespace Rpa.Runner.Core.Policy;
 
 /// <summary>
 /// The local policy file (the floor n8n cannot lower): allowed applications, helper processes, write controls, gated
-/// keys, the file size limit, whether a run may read the clipboard and the languages of the write words. Read once at start. Unknown fields are refused
+/// keys, the file size limit and whether a run may read the clipboard. Read once at start. Unknown fields are refused
 /// so a misspelt key cannot silently switch a check off.
 /// </summary>
 public sealed class RunnerPolicy
@@ -22,14 +22,6 @@ public sealed class RunnerPolicy
     public IReadOnlyList<KeyChord> GatedKeys { get; init; } = [];
     public long MaxFileBytes { get; init; } = DefaultMaxFileBytes;
     public IReadOnlyList<HelperProcess> HelperProcesses { get; init; } = [];
-
-    /// <summary>
-    /// <c>languages</c>: the languages whose write and destructive words repair and probe modes read on a control's name
-    /// (<see cref="LanguageWords"/>; codes en, de, fr, es, ja). English is always on. The default, with no setting or an
-    /// empty list, is all five: a control named Speichern, Supprimer or 削除 is a write by default, and a setting can only
-    /// narrow the check to the languages the machine's applications use. A code that is not a language is refused.
-    /// </summary>
-    public IReadOnlyList<string> Languages { get; init; } = LanguageWords.All;
 
     /// <summary><c>clipboardRead</c> (default false): whether clipboard.read may read the clipboard's text.</summary>
     public bool ClipboardRead { get; init; }
@@ -83,7 +75,6 @@ public sealed class RunnerPolicy
         public long? MaxFileBytes { get; set; }
         public List<HelperShape>? HelperProcesses { get; set; }
         public bool? ClipboardRead { get; set; }
-        public List<string>? Languages { get; set; }
     }
 
     private sealed class HelperShape
@@ -126,6 +117,9 @@ public sealed class RunnerPolicy
 
     public static RunnerPolicy Parse(string json, string source = "policy")
     {
+        // The word lists are read now, so a broken word file stops the runner at start and not at the first act.
+        try { LanguageWords.EnsureLoaded(); }
+        catch (InvalidOperationException e) { throw new InvalidPolicyException($"{source}: {e.Message}"); }
         FileShape shape;
         try
         {
@@ -190,13 +184,8 @@ public sealed class RunnerPolicy
             helpers.Add(new HelperProcess(hp.Exe, full));
         }
 
-        foreach (var code in shape.Languages ?? [])
-            if (LanguageWords.Parse(code) is null)
-                throw new InvalidPolicyException($"{source}: languages has \"{code}\", which is not one of {string.Join(", ", LanguageWords.All)}");
-
         return new RunnerPolicy
         {
-            Languages = LanguageWords.Resolve(shape.Languages),
             AllowedApps = apps, WriteControls = writes, GatedKeys = keys, MaxFileBytes = max, HelperProcesses = helpers,
             ClipboardRead = shape.ClipboardRead ?? false,
         };

@@ -20,27 +20,37 @@ public class WriteRulesTests
         new(StepKind.Click, T0, label) { Target = new RecordedTarget(new RecordedWindow("app.exe", "App", null), path) };
 
     [Fact]
-    public void The_words_are_the_engines_word_for_word()
+    public void The_importers_label_rules_are_the_engines()
     {
-        // packages/engine/src/proposal/desktop.ts: the rule that pre-ticks the review page's "Which of these steps save,
-        // send or submit?". The recorder proposes to protect what that rule ticks, in English: the engine's rule reads the
-        // word lists of policy/language-words.json (English, German, French, Spanish, Japanese), so the review page ticks
-        // more than the recorder proposes, and every recorder word is one of the English words of that file.
-        var ts = RepoFile("packages", "engine", "src", "proposal", "desktop.ts");
-        using var lists = System.Text.Json.JsonDocument.Parse(RepoFile("packages", "engine", "src", "policy", "language-words.json"));
-        var english = lists.RootElement.GetProperty("languages").GetProperty("en").GetProperty("write").EnumerateArray().Select(e => e.GetString()).ToHashSet();
-        foreach (var word in WriteRules.Words.Split('|')) Assert.Contains(word, english);
-        Assert.Contains("const words = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\\-]+/g, ' ');", ts);
-        Assert.Contains("return conds.map((c) => `${c.name ?? ''} ${words(c.automationId ?? '')}`).join(' ');", ts);
-        // The engine folds the text (look-alike letters, accents, invisible characters) before it matches the words.
-        Assert.Contains("return hasWriteWordIn(text, languages);", ts);
-        Assert.Contains("if ('click' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.click));", ts);
-        Assert.Contains("if ('doubleClick' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.doubleClick));", ts);
         // The intent holds the label as cleanLabel leaves it (packages/engine/src/import/draft.ts).
         var draft = RepoFile("packages", "engine", "src", "import", "draft.ts");
         Assert.Contains($"export const MAX_LABEL = {WriteRules.MaxLabel};", draft);
         Assert.Contains("const FORMAT_CHARS = /[\\p{Cf}\\p{Cs}]/gu;", draft);
         Assert.Contains("const CONTROL_CHARS = /[\\p{Cc}\\u2028\\u2029]/gu;", draft);
+    }
+
+    [Fact]
+    public void The_recorder_judges_the_engines_shared_clicks_and_texts_as_the_engine_does()
+    {
+        // packages/engine/test/fixtures/: the engine's policy test runs the same fixtures against looksLikeWrite and
+        // hasWriteWord. The recorder compiles in the runner's matcher and the engine's word file, so it proposes what the
+        // engine ticks and the runner refuses, in all five languages.
+        var wrong = new List<string>();
+        using (var clicks = JsonDocument.Parse(RepoFile("packages", "engine", "test", "fixtures", "recorded-write-clicks.json")))
+            foreach (var c in clicks.RootElement.GetProperty("clicks").EnumerateArray())
+            {
+                var path = c.GetProperty("path").EnumerateArray()
+                    .Select(p => C(null, p.GetProperty("automationId").GetString() is { Length: > 0 } id ? id : null, p.GetProperty("name").GetString() is { Length: > 0 } n ? n : null)).ToArray();
+                var label = c.GetProperty("label").GetString()!;
+                if (WriteRules.LooksLikeWrite(ClickOn(label, path)) != c.GetProperty("write").GetBoolean()) wrong.Add(label);
+            }
+        using (var words = JsonDocument.Parse(RepoFile("packages", "engine", "test", "fixtures", "language-words.json")))
+            foreach (var c in words.RootElement.GetProperty("cases").EnumerateArray())
+            {
+                var text = c.GetProperty("text").GetString()!;
+                if (WriteRules.HasWriteWord(text) != c.GetProperty("write").GetBoolean()) wrong.Add("text " + text);
+            }
+        Assert.Empty(wrong);
     }
 
     [Theory]
@@ -59,12 +69,14 @@ public class WriteRulesTests
     [InlineData("Booking", false)]
     [InlineData("savebutton", false)]
     [InlineData("Continue", false)]
-    // JavaScript's \b and /i: a letter outside ASCII is no word character, and only ASCII letters match without case.
-    [InlineData("Post\u00E9", true)]
-    [InlineData("\u017Fave", false)]
-    [InlineData("boo\u212A", false)]
+    // Folded as the engine folds: the long s and the Kelvin sign are letters, an accent is dropped (posté is not post).
+    [InlineData("Post\u00E9", false)]
+    [InlineData("\u017Fave", true)]
+    [InlineData("boo\u212A", true)]
+    [InlineData("Speichern", true)]
+    [InlineData("Gespeichert", false)]
     public void A_text_looks_like_a_write_as_the_engine_reads_it(string text, bool write) =>
-        Assert.Equal(write, WriteRules.HasWriteWord(WriteRules.SplitWords(text)));
+        Assert.Equal(write, WriteRules.HasWriteWord(text));
 
     [Fact]
     public void A_click_looks_like_a_write_by_its_label_or_by_a_condition_of_its_path()
@@ -75,8 +87,8 @@ public class WriteRulesTests
         Assert.True(WriteRules.LooksLikeWrite(ClickOn("Send now", C("Button", null, null))));
         Assert.True(WriteRules.LooksLikeWrite(ClickOn("Post", C("Button", "btnPost", "Post")) with { Double = true }));
         Assert.False(WriteRules.LooksLikeWrite(ClickOn("Search", C("Button", "btnSearch", "Search"))));
-        // The name of a condition is read as it is (the engine splits only the id), the label as words.
-        Assert.False(WriteRules.LooksLikeWrite(ClickOn("x", C("Button", null, "quickSave"))));
+        // A name is read as words, as the engine reads it.
+        Assert.True(WriteRules.LooksLikeWrite(ClickOn("x", C("Button", null, "quickSave"))));
         Assert.True(WriteRules.LooksLikeWrite(ClickOn("quickSave", C("Button", null, null))));
         // The engine's intent holds at most 80 characters of the label.
         Assert.False(WriteRules.LooksLikeWrite(ClickOn(new string('x', 79) + " Save", C("Button", null, null))));

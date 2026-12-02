@@ -1,0 +1,26 @@
+{
+  "about": "Recorded clicks, each with its label and the name and automation id of every condition of its locator, and whether it looks like a write. Shared by the engine's policy test (looksLikeWrite) and the recorder's WriteRulesTests (LooksLikeWrite): they must agree. A name and an id are read each on its own, so a message box Ja with the id 6 is a write.",
+  "clicks": [
+    {"label": "Ja", "path": [{"name": "Ja", "automationId": "6"}], "write": true},
+    {"label": "Oui", "path": [{"name": "Oui", "automationId": "6"}], "write": true},
+    {"label": "S\u00ed", "path": [{"name": "S\u00ed", "automationId": "6"}], "write": true},
+    {"label": "\u306f\u3044(Y)", "path": [{"name": "\u306f\u3044(Y)", "automationId": "6"}], "write": true},
+    {"label": "\u4e86\u89e3", "path": [{"name": "\u4e86\u89e3", "automationId": "1"}], "write": true},
+    {"label": "Yes", "path": [{"name": "Yes", "automationId": "6"}], "write": true},
+    {"label": "OK", "path": [{"name": "OK", "automationId": "1"}], "write": true},
+    {"label": "Go", "path": [{"name": "Go", "automationId": "btnSpeichern"}], "write": true},
+    {"label": "Go", "path": [{"name": "Go", "automationId": "btnSubmitOrder"}], "write": true},
+    {"label": "Beleg", "path": [{"name": "Buchen", "automationId": "btnBuchen"}], "write": true},
+    {"label": "Enregistrer", "path": [{"name": "Enregistrer", "automationId": ""}], "write": true},
+    {"label": "Fertig stellen", "path": [{"name": "Fertig stellen", "automationId": "btnFinish"}], "write": true},
+    {"label": "quickSave", "path": [{"name": "", "automationId": ""}], "write": true},
+    {"label": "x", "path": [{"name": "quickSave", "automationId": ""}], "write": true},
+    {"label": "Suchen", "path": [{"name": "Suchen", "automationId": "btnSuchen"}], "write": false},
+    {"label": "Nein", "path": [{"name": "Nein", "automationId": "7"}], "write": false},
+    {"label": "Weiter", "path": [{"name": "Weiter", "automationId": "btnNext"}], "write": false},
+    {"label": "Annuler", "path": [{"name": "Annuler", "automationId": "2"}], "write": false},
+    {"label": "Gespeichert", "path": [{"name": "Gespeichert", "automationId": "lblStatus"}], "write": false},
+    {"label": "\u691c\u7d22", "path": [{"name": "\u691c\u7d22", "automationId": "btnSearch"}], "write": false},
+    {"label": "Go", "path": [{"name": "", "automationId": "pnlApprove"}, {"name": "Go", "automationId": "btnGo"}], "write": true}
+  ]
+}

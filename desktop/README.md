@@ -83,16 +83,6 @@ the ERP Demo. The keys:
   available through a Copy button (a desktop authenticator app). The runner returns only text the run's own app copied
   right after one of the run's acts (see `clipboard.read` below), never what another application or a person put
   there; still, turn it on only for runners whose step sets need it.
-- `languages` (default: all five): the languages whose write and destructive words the runner reads on a control's name
-  and automation id, a list of `en`, `de`, `fr`, `es` and `ja` (`"languages": ["en", "de"]`). In repair and probe modes
-  the runner refuses a control named Speichern, Enregistrer, Guardar or 保存 as it refuses Save, and Löschen, Supprimer,
-  Eliminar or 削除 as it refuses Delete. English is always on, so a list can only narrow the other four. No setting or an
-  empty list means all five; a code that is not one of the five stops the runner from starting with that policy. Latin
-  words match as whole words, ignoring case and accents (`ß` as `ss`, an umlaut also as `ae`, `oe` or `ue`), so
-  Gespeichert and Postfach are not writes. Japanese has no spaces: a word matches anywhere in the name, with the
-  voicing marks kept (ホスト is not ポスト), and はい (yes) counts only as the whole name. The words are in
-  [`packages/engine/src/policy/language-words.json`](../packages/engine/src/policy/language-words.json), the file the
-  engine's write check reads too.
 
 Each launched app runs in its own Windows job object: the run's windows are those of processes in it, and the run's end
 (or its expired lease, or the runner exiting) ends the whole process tree. The data, log and export directories get an
@@ -106,7 +96,7 @@ AI Repair on and a chat model connected):
 - `mode: "repair"` explores. It allows only `expand`, `read`, `key` with the value `Escape` and no target, and
   `click` on tabs, list items and tree items. It never moves the focus (a focus change runs the app's leave and
   validation code, which some apps use to save). It never expands or clicks a control whose name or automation id has a
-  write word (save, post, submit, confirm, ok and the like: the engine's list) or that reads like it deletes, cancels,
+  write word (save, post, submit, confirm, ok and the like, in English, German, French, Spanish and Japanese: the engine's list) or that reads like it deletes, cancels,
   rejects or signs out (the deny list below), never chooses an item of a combo box (a form value), and never acts on a
   declared write control. Escape is allowed only while a popup menu of its window is
   open (a top-level menu window it owns; a menu bar does not count), so it only closes that menu: in a dialog it would
@@ -117,8 +107,8 @@ AI Repair on and a chat model connected):
   deletes, cancels, rejects or signs out (the engine's denylist, plus discard, matched after the engine's normalization:
   invisible characters, accents and look-alike letters do not hide a word). The control must be
   a button, menu item, link, tab, list item or tree item (not a combo box item), in a window whose title and static
-  text have no write word: a dialog's default button does whatever the dialog says. The words are English, so probe
-  mode also reads the structure, in any language. A command is a link, a split button, or a button or menu item
+  text have no write word: a dialog's default button does whatever the dialog says. The words are the five languages'
+  (English, German, French, Spanish and Japanese), so probe mode also reads the structure, in any other language. A command is a link, a split button, or a button or menu item
   unless it opens a submenu or a drop-down (UI Automation's ExpandCollapse pattern) or its label ends in an ellipsis
   (`...` or `…`, Windows' sign for "opens a dialog"). Probe mode clicks no command in a dialog: a `Window` with an owner window
   (WinForms `ShowDialog` and Win32 dialogs set one) or of class `#32770` (message boxes, file dialogs), the target's
@@ -300,8 +290,8 @@ run whether a user is signed in or not), or with input that comes from a file or
 
 ### What a change may do
 
-A change only adds. Entries the policy already has are skipped, `clipboardRead` may only be `true`, and `maxFileBytes`,
-`languages` or an unknown key is refused: to remove an entry or change the file size limit or the languages, edit the policy file by hand. A change
+A change only adds. Entries the policy already has are skipped, `clipboardRead` may only be `true`, and `maxFileBytes`
+or an unknown key is refused: to remove an entry or change the file size limit, edit the policy file by hand. A change
 whose result the runner would refuse is refused, and nothing is written.
 
 An `allowedApps` entry with the same `exe` and `path` as an existing one (in any letter case) is merged into the

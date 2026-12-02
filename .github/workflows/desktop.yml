@@ -53,7 +53,11 @@ on:
       - "packages/engine/src/policy/language-words.json"
       - "packages/engine/src/policy/language-words.ts"
       - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/src/policy/fold.ts"
       - "packages/engine/test/fixtures/language-words.json"
+      - "packages/engine/test/fixtures/language-words-inventory.json"
+      - "packages/engine/test/fixtures/invisible-ranges.json"
+      - "packages/engine/test/fixtures/recorded-write-clicks.json"
       # The install guide's sample policy change, which the runner's tests apply with the real parser.
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.
@@ -83,7 +87,11 @@ on:
       - "packages/engine/src/policy/language-words.json"
       - "packages/engine/src/policy/language-words.ts"
       - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/src/policy/fold.ts"
       - "packages/engine/test/fixtures/language-words.json"
+      - "packages/engine/test/fixtures/language-words-inventory.json"
+      - "packages/engine/test/fixtures/invisible-ranges.json"
+      - "packages/engine/test/fixtures/recorded-write-clicks.json"
       # The install guide's sample policy change, which the runner's tests apply with the real parser.
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.

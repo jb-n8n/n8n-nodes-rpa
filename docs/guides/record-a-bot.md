@@ -147,6 +147,6 @@ recording), in an administrator PowerShell:
 
 The tool copies the file into its own folder, shows what it allows, and asks. The change file allows the app at its
 path, pins the file's fingerprint, and lists the arguments you gave. It also lists the buttons you clicked that look
-like they save, post or submit (the steps the review page ticks) to protect as write controls, and names the ones it
+like they save, post or submit, in English, German, French, Spanish or Japanese (the steps the review page ticks) to protect as write controls, and names the ones it
 left out, a dialog's standard buttons such as OK, which every dialog of the app shares; for keys and other buttons,
 see the [Windows guide](../install/windows.md#8-allow-your-own-app).
