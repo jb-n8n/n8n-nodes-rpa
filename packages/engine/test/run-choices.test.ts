@@ -149,7 +149,7 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(await posted('/public/api/search')).toBe(0);
   });
 
-  it('a request a step starts 50 ms after its click is recorded against that step (M3), and allowed on it, it is sent', async () => {
+  it('a request a step starts 50 ms after its click is recorded against that step, and allowed on it, it is sent', async () => {
     const late: Step[] = [open('/public/search-late'), { intent: 'Search', click: { css: '#go' } }, open('/public/files'), csv];
     const r = await adoptDraft({ draft: { name: 'late', startUrl: `${portal.url}/public/search-late`, steps: late }, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
     if (!r.ok) throw new Error(r.message);
@@ -162,7 +162,7 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(await posted('/public/api/search')).toBe(1);
   });
 
-  it('a page that posts 60 different requests: 50 listed, 10 counted, none sent (M2)', async () => {
+  it('a page that posts 60 different requests: 50 listed, 10 counted, none sent', async () => {
     const draft: Script = { name: 'many', startUrl: `${portal.url}/public/many-posts`, steps: [open('/public/many-posts'), open('/public/files'), csv] };
     const r = await adoptDraft({ draft, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
     if (!r.ok) throw new Error(r.message);

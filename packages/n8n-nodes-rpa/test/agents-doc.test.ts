@@ -235,7 +235,7 @@ describe('AGENTS.md: the agent entry', () => {
     expect(call).toMatch(/"webhookData": \{ "method": "POST", "body": \{/);
     expect(call).toMatch(/"includeData": true, "nodeNames": \["Result"\]/);
     expect(call).toMatch(/\{ envelope \}/);
-    // n8n 2.45, seen live (J20): a publish takes a moment to reach production runs, and the MCP limits requests.
+    // n8n 2.45, seen live: a publish takes a moment to reach production runs, and the MCP limits requests.
     expect(call).toMatch(/After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s/);
     expect(call).toMatch(/100 requests from one address in 5 minutes/);
     expect(call).toMatch(/`get_workflow_execution` every 5 s or more/);
@@ -281,12 +281,12 @@ describe('AGENTS.md: the agent entry', () => {
     for (const re of [
       /`create_workflow_from_code` with `data.code`, in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i,
       /`publish_workflow`/, /RPA: Approve by email/,
-      // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
+      // n8n's json-to-code drops a branch: the command makes the code, and the agent checks every node is there.
       /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
       /must have `data.nodes` nodes, named as in `data.nodeNames`/,
       // n8n's create_workflow_from_code fills an empty slot (the rehearsal: RPA Step Signing): the read-back compares credentials too.
       /each node exactly the credentials of `data.credentials`, compared by type and id, with no other/, /`data.open`/, /`data.filled`/,
-      // A second site's approvals (J20): RPA: Approve by email signs for one Site Login; the copy's approve says so.
+      // A second site's approvals: RPA: Approve by email signs for one Site Login; the copy's approve says so.
       /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
       /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
       // F3: the copy names its Site Login in Set by setup, so approve answers before the import signs in.

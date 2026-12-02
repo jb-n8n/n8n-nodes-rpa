@@ -58,7 +58,7 @@ describe('RPA Redis credential', () => {
   });
 });
 
-describe('v2 credential types', () => {
+describe('credential types', () => {
   it('have the CREDENTIALS names, and package.json registers each compiled file', () => {
     expect(V2.map((c) => c.name)).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables]);
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] } };
@@ -94,7 +94,7 @@ describe('v2 credential types', () => {
       expect(() => new URL(String(c.documentationUrl))).not.toThrow();
     }
   });
-  it('no text in the v2 credential dialogs uses a use-case word', () => {
+  it('no text in the credential dialogs uses a use-case word', () => {
     for (const c of V2) for (const t of texts(c)) expect({ credential: c.name, text: t, match: USE_CASE_WORDS.test(t) }).toMatchObject({ match: false });
   });
   it('RPA Browser: fields, defaults and a start command per mode', () => {
@@ -286,7 +286,7 @@ describe('v2 credential types', () => {
     );
     expect(rest.filter((p) => p.type === 'notice')).toEqual([]);
   });
-  it('package.json registers exactly the v2 credentials', () => {
+  it('package.json registers exactly the credentials', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] }; homepage?: string };
     expect(pkg.n8n.credentials).toEqual([
       'dist/credentials/PlaywrightBrowserApi.credentials.js',
@@ -300,7 +300,7 @@ describe('v2 credential types', () => {
   });
 });
 
-describe('v2 credential tests', () => {
+describe('credential tests', () => {
   it('Browser: a closed port fails at once with the golden message, without the token or the query string', async () => {
     const port = await closedPort();
     const r = await browserTestResult({ mode: 'playwright', wsUrl: `ws://127.0.0.1:${port}/?token=abc123`, token: 'tok-7f3a9c' }, engine);

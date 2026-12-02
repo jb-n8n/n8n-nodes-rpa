@@ -160,7 +160,7 @@ function lint(w: WorkflowJson): void {
     expect(data.at(-1), n.name).toBe('Log run');
     expect(data.length, n.name).toBeLessThanOrEqual(2);
     expect(error, n.name).toEqual(['Log failed run']);
-    // DR13: a desktop Run steps gets the same how-to, for the app instead of the site (repair stays off as generated).
+    // A desktop Run steps gets the same how-to, for the app instead of the site (repair stays off as generated).
     expect(n.notes, n.name).toContain(n.credentials?.rpaDesktopRunnerApi ? REPAIR_NOTE.replace('when the site changes', 'when the app changes') : REPAIR_NOTE);
   }
   // The run log is there exactly when a Run steps is.
@@ -867,7 +867,7 @@ describe('buildWorkflow', () => {
     expect(content(byName(approved, 'Fill in the variables (d)'))).toBe(
       '### Fill in the variables (gold)\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **d** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: App.exe\n```',
     );
-    // Made by a Site Login's own form (IB-4): the notes name that form and its address, not the default form.
+    // Made by a Site Login's own form: the notes name that form and its address, not the default form.
     const formOpts = { name: 'RPA: Import and approve a bot (Sample *accounts*)', address: 'http://localhost:5720/form/rpa-import-sample-accounts' };
     const fromForm = buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [desktop(['password'], ['password'])], source: 'recording', importForm: formOpts });
     expect(content(byName(fromForm, 'Fill in the variables (d)'))).toContain('import the recording with **RPA: Import and approve a bot (Sample \\*accounts\\*)** at `http://localhost:5720/form/rpa-import-sample-accounts` and approve `d`');

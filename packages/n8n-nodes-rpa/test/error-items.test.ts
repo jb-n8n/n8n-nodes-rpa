@@ -94,7 +94,7 @@ function runSteps(over: Record<string, unknown> = {}, options: Record<string, un
   return executeRunSteps(nodeContext({ params, rawParameters: params, items: INPUT, credentials: credentialsV2(SITE), continueOnFail: true, model: STUB_MODEL }), fakeEngine(onEngine));
 }
 
-describe('v2 error items keep their structured fields through n8n', () => {
+describe('error items keep their structured fields through n8n', () => {
   it('a drift failure with AI Repair on reaches the error output at index 2 with details.code, name, version, hash, lane and log, and the trace', async () => {
     const out = await runSteps({ aiRepair: true });
     expect(out).toHaveLength(2);

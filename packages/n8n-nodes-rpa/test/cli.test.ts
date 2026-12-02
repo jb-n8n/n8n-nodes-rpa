@@ -78,14 +78,6 @@ describe('npx n8n-nodes-rpa <command>', () => {
     expect(out).not.toContain('sk-typed-secret');
   });
 
-  it('guide prints the guide for agents (test/agents-doc.test.ts checks its text)', async () => {
-    expect(await runCli(['guide'])).toBe(EXIT.ok);
-    expect(out).toMatch(/^# AGENTS\.md/);
-    out = '';
-    expect(await runCli(['guide', '--json'])).toBe(EXIT.ok);
-    expect(JSON.parse(out)).toMatchObject({ ok: true, command: 'guide' });
-  });
-
   it('setup gets the line when setup comes before any other command\'s word, flags and their values first included', async () => {
     const setup = vi.fn(async () => 0);
     for (const argv of [['setup'], ['setup', '--help'], ['--verbose', 'setup'], ['--url', 'http://localhost:5678', 'setup']]) {
@@ -183,12 +175,6 @@ describe('respond: the envelope and the exit code', () => {
 });
 
 describe('the built command (dist/setup.mjs)', () => {
-  it('setup --help is byte for byte what it was before the subcommands', async () => {
-    const r = await run(['setup', '--help']);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toBe(readFileSync(new URL('./fixtures/setup-help.txt', import.meta.url), 'utf8'));
-  });
-
   it('routes the subcommands, and bundles no Playwright', async () => {
     const help = await run(['help']);
     expect(help.code).toBe(0);

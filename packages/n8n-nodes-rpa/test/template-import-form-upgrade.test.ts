@@ -109,7 +109,7 @@ describe('the import form after the upgrade from 0.1.0', () => {
     // The bot's name on the first page, Bot file empty: Sign steps checks the version that runs now. It fits: on to the
     // change page, never the question page.
     const { ran } = changePath('feed', [ROW_010]);
-    // (Import steps has not run then: the check's own input only, as template-import-form-change's IB-4 test takes it.)
+    // (Import steps has not run then: the check's own input only, as the test of a bot from another Site Login's form in template-import-form-change takes it.)
     const { 'Import steps': _i, 'Compared with the running version': _r, ...first } = await check({ ...ran, 'Import steps': [[], []] });
     expect(first['Sign steps'][0][0].json).toMatchObject({ checkOnly: true, siteLogin: 'RPA Site Login account', approvedVersion: { version: 3, signatureFits: true } });
     expect(evaluate(cond('Change page next?'), { $: nodesRan(first) })).toBe(true);

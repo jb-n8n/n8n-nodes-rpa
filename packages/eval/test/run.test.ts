@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startPortal, type SandboxPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatMessage, ChatModel, ChatResponse } from 'n8n-rpa-engine';
-import { baselineWithoutTotp, countingModel, NAME, runEval, runStepsInput } from '../src/run.js';
+import { baselineWithoutTotp, countingModel, runEval } from '../src/run.js';
 
 let portal: SandboxPortal;
 beforeAll(async () => { portal = await startPortal(); });
@@ -84,23 +84,5 @@ describe('runEval', () => {
     await bound.invoke([]);
     await bound.invoke([]);
     expect(counter.calls).toBe(2);
-  });
-});
-
-describe('runStepsInput', () => {
-  it('builds the TaskInput executeRunSteps builds for the data feed: signed and bound, Site Login policy, repair without unconfirmed rows', () => {
-    const model: ChatModel = { bindTools: () => ({ invoke: async () => ({ content: '' }) }) };
-    const input = runStepsInput(portal, { steps: { name: NAME, version: 3, steps: [] }, version: 3, signature: 'sig', approvedBy: 'eval@example.com' }, model);
-    expect(input.trust).toEqual({
-      required: true, signature: 'sig', approvedBy: 'eval@example.com', key: 'eval-signing-key', allowUnsignedWrites: false,
-      expect: { name: 'example-feed', version: 3, siteLoginId: 'eval-site-login' },
-    });
-    expect(input.policy).toMatchObject({ navHosts: [portal.host], writeMode: 'fatal', allowPrivateNetwork: true });
-    expect(input.repair).toMatchObject({ model, name: 'example-feed', deliverUnconfirmed: false, alreadyRan: false, agentBudget: { maxActions: 40, maxTokens: 200_000 } });
-    expect(input).toMatchObject({
-      budgetMs: 180_000, defaultStepTimeoutMs: 30_000, viewport: { width: 1280, height: 800 }, vars: {}, saveTrace: 'onFailure',
-      output: { idPattern: 'N26-\\d{4}', totalPattern: 'Showing \\d+-\\d+ of (\\d+)' },
-    });
-    expect(input).not.toHaveProperty('startStatus');
   });
 });

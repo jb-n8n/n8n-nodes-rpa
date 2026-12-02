@@ -30,7 +30,7 @@ const NOT_RUN = () => ({ isExecuted: false, all: () => [] });
 describe('approve-by-email.json', () => {
   const t = load('approve-by-email.json');
   const conditions = (name: string) => table(byName(t, name)).filters?.conditions ?? [];
-  it('says "version N" in its note, subjects and texts, never "vN", and an import is not always version 1 (IB-8)', () => {
+  it('says "version N" in its note, subjects and texts, never "vN", and an import is not always version 1', () => {
     const t = load('approve-by-email.json');
     const text = JSON.stringify(t);
     expect(text).not.toMatch(/[Ss]teps v\{\{/);
@@ -61,7 +61,7 @@ describe('approve-by-email.json', () => {
     expect(targets(t, 'The active version')).toEqual([]);
     // Desktop steps: one email (its form asks for the writes). Browser steps: the review email with the screenshots, then Approve / Reject.
     expect(targets(t, 'Desktop steps?')).toEqual([['Higher than the version in use?'], ['Partly replayed?']]);
-    // Browser steps the import's test run stopped in (partly replayed) are approved on the import form only (R3).
+    // Browser steps the import's test run stopped in (partly replayed) are approved on the import form only.
     expect(targets(t, 'Partly replayed?')).toEqual([['Record refusal'], ['Email repaired steps']]);
     expect(String(JSON.stringify(byName(t, 'Partly replayed?').parameters))).toContain('evidence?.stoppedAt !== undefined');
     expect(String(byName(t, 'Not a higher version').parameters.errorMessage)).toContain('Approve it on the import form, where the requests it needs can be ticked');
@@ -303,7 +303,7 @@ describe('approve-by-email.json', () => {
     const started = fromNode.reviewSteps.map((r, i) => (i === 2 ? { ...r, marks: ['variable username, starts as jdoe'] } : r));
     expect(shownSteps({ ...fromNode, reviewSteps: started })).toContain('\n3. Type into User name (variable username)');
     expect(shownSteps({ ...fromNode, reviewSteps: started })).not.toContain('jdoe');
-    // A step found by its row says so, as on the review page (IW-6).
+    // A step found by its row says so, as on the review page.
     const byRow = [{ intent: 'Click Vendor Row 1', click: { uia: { path: [{ controlType: 'DataItem', name: 'Vendor Row 1' }] } } }, misleading[0]];
     expect(shownSteps({ ...fromNode, steps: { ...received.steps, steps: byRow }, reviewSteps: reviewSteps(byRow, { desktop: true }) }))
       .toBe('1. Click Vendor Row 1 (found by its row: at each run it acts on whatever is in that row)\n2. Click Post ⚠ (described differently as: Read the total)');
@@ -325,7 +325,7 @@ describe('approve-by-email.json', () => {
     expect(jsonFormFields(String(ask.jsonOutput), { $: () => ({ item: { json: { ...received, safetyFlags: [] } } }) }).map((f) => f.fieldLabel)).toEqual(['Decision', 'Any other step that saves, sends or submits (its number)']);
     // Steps the steps given marked as writes that the rule does not flag (Import steps' writeCandidates, `marked`: a
     // stored row's marks when a bot is signed again after a new key) are tick boxes too, after the rule's, never ticked:
-    // this form cannot check such a mark. The text above the form says to tick them again (launch review I5).
+    // this form cannot check such a mark. The text above the form says to tick them again.
     const marked = { ...received, writeCandidates: [{ step: 2, intent: 'Click Save' }, { step: 4, intent: 'Type into Date <to>', marked: true }, { step: 5, intent: 'Read the count', marked: true }] };
     const markedFields = jsonFormFields(String(ask.jsonOutput), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) });
     expect(markedFields[1]).toEqual({ fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: [
@@ -910,7 +910,7 @@ describe('approve-by-email.json refuses a version another row of the name alread
   });
 });
 
-describe('approve-by-email.json: what cannot be approved by email, a signature Sign steps refuses, and a late approval (launch review 2026-11-30)', () => {
+describe('approve-by-email.json: what cannot be approved by email, a signature Sign steps refuses, and a late approval', () => {
   const t3 = load('approve-by-email.json');
   const NOW = Date.parse('2026-11-30T12:00:00.000Z');
   const cond = (name: string) => String((byName(t3, name).parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue);
