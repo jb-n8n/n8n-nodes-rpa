@@ -47,6 +47,7 @@ async function waitForNoBackends(admin, name, timeoutMs = 5000) {
 }
 
 /**
+ * createOptions is appended to CREATE DATABASE (a trusted literal: for example a locale).
  * Runs fn(pool, databaseName, admin) against a freshly created database (the test URL's server and role; the role
  * needs CREATEDB) and drops it by name afterwards.
  *
@@ -57,7 +58,7 @@ async function waitForNoBackends(admin, name, timeoutMs = 5000) {
  * 'error' listener from the start; while the test body runs every error counts, and during teardown only 57P01 (the
  * termination the backstop itself causes) is ignored. Any other recorded error fails the test.
  */
-export async function withDatabase(fn, afterCreate) {
+export async function withDatabase(fn, afterCreate, createOptions = '') {
   const admin = newPool(1);
   const name = `rpa_t_${randomBytes(6).toString('hex')}`;
   const errors = [];
@@ -71,7 +72,7 @@ export async function withDatabase(fn, afterCreate) {
   let failure;
   let failed = false;
   try {
-    await admin.query(`CREATE DATABASE "${name}"`);
+    await admin.query(`CREATE DATABASE "${name}" ${createOptions}`);
     if (afterCreate) await afterCreate(admin, name);
     const u = new URL(url);
     u.pathname = `/${name}`;
