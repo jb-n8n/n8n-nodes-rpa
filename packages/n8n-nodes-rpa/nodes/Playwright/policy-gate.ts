@@ -1,0 +1,98 @@
+import { NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
+import { browserConfig, type CredentialData } from './config.js';
+import { controlAddress, type RpaControlEndpoint } from './control.js';
+import type { NodeContext } from './context.js';
+import { nodeOutputs } from './description/io.js';
+import { errorJson } from './errors.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, POLICY_INVALID, readInstancePolicy, type PolicyState } from './policy.js';
+
+/**
+ * The instance policy (policy.ts) in a node run: read once per node execution, before its first item, and the same for
+ * every item and every check of that run.
+ */
+const isObject = (v: unknown): v is IDataObject => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A raw (unresolved) top-level parameter, as operations/common.ts rawParameter reads it (not imported: common.ts imports this file). */
+const rawParameter = (ctx: NodeContext, name: string): unknown => ctx.getNode().parameters[name];
+
+const READS = new WeakMap<object, Promise<PolicyState>>();
+
+/** The policy of this node execution, read on first use. */
+export function executionPolicy(ctx: object): Promise<PolicyState> {
+  let read = READS.get(ctx);
+  if (!read) {
+    read = readInstancePolicy();
+    READS.set(ctx, read);
+  }
+  return read;
+}
+
+/** What to do about policy_invalid: the error's description in n8n and `details.guidance` on its item. */
+export const POLICY_INVALID_GUIDANCE =
+  "The n8n instance's RPA policy file is set but cannot be used, so no RPA operation runs. The message says what is wrong; the administrator of the n8n instance fixes the file (docs/reference/instance-policy.md).";
+
+/**
+ * Runs an operation under the instance policy. A policy that is set but not valid stops the node before any item: the
+ * execution fails with `policy_invalid: …`, or under continue-on-fail every input item gets a policy_invalid error item.
+ * With a valid policy, Run Steps' Data items carry `policyHash`, and every error item carries `details.policyHash`.
+ */
+export async function underInstancePolicy(ctx: NodeContext, run: () => Promise<INodeExecutionData[][]>): Promise<INodeExecutionData[][]> {
+  const policy = await executionPolicy(ctx);
+  if (policy.state === 'invalid') return policyInvalidOutput(ctx, policy);
+  const out = await run();
+  if (policy.state === 'valid') stampPolicyHash(out, policy.hash, rawParameter(ctx, 'operation') === 'runSteps');
+  return out;
+}
+
+function policyInvalidOutput(ctx: NodeContext, policy: Extract<PolicyState, { state: 'invalid' }>): INodeExecutionData[][] {
+  const message = `${POLICY_INVALID}: ${policy.reason}`;
+  if (!ctx.continueOnFail()) {
+    const error = new NodeOperationError(ctx.getNode(), message, { description: POLICY_INVALID_GUIDANCE });
+    error.message = message;
+    Object.assign(error.context, { code: POLICY_INVALID });
+    throw error;
+  }
+  const details: IDataObject = {
+    code: POLICY_INVALID, name: null, version: null, hash: '', lane: null, log: [], submitted: false, guidance: POLICY_INVALID_GUIDANCE,
+    ...(policy.hash ? { policyHash: policy.hash } : {}),
+  };
+  const items = ctx.getInputData().map((_, item) => ({ json: errorJson(message, policy.reason, { ...details }), pairedItem: [{ item }] }));
+  const outputs = nodeOutputs(rawParameter(ctx, 'operation'), rawParameter(ctx, 'aiRepair')).length;
+  return [items, ...Array.from({ length: outputs - 1 }, () => [])];
+}
+
+/** An error item as errorJson makes it: `error` beside nothing but `message` and `details`. */
+const isErrorItem = (json: IDataObject): boolean =>
+  typeof json.error === 'string' && isObject(json.details) && Object.keys(json).every((k) => k === 'error' || k === 'message' || k === 'details');
+
+/**
+ * Error items get `details.policyHash` (n8n routes an error item only while it has nothing but error, message and
+ * details). Run Steps' Data items get `policyHash`; other success items are left as they are, since they are rows,
+ * pages or Data Table records a workflow passes on.
+ */
+function stampPolicyHash(out: INodeExecutionData[][], hash: string, runSteps: boolean): void {
+  out.forEach((items, output) => {
+    for (const item of items) {
+      if (isErrorItem(item.json)) (item.json.details as IDataObject).policyHash = hash;
+      else if (runSteps && output === 0) item.json.policyHash = hash;
+    }
+  });
+}
+
+/**
+ * The RPA Browser credential's data, after the policy's services.browser allowed its endpoint (InstancePolicyError
+ * when not, before anything connects). An endpoint the credential cannot describe throws its own ConfigError.
+ */
+export async function allowedBrowser<T extends CredentialData>(ctx: object, data: T): Promise<T> {
+  checkBrowserEndpoint(await executionPolicy(ctx), browserConfig(data));
+  return data;
+}
+
+/** Refuses a direct desktop runner when the policy turns them off (desktop.direct: false), before its credential is read. */
+export async function allowedDirectRunner(ctx: object): Promise<void> {
+  checkDirectRunner(await executionPolicy(ctx));
+}
+
+/** Refuses an RPA Control address the policy's services.control does not list (InstancePolicyError), before anything connects. */
+export async function allowedControl(ctx: object, data: CredentialData, endpoint: RpaControlEndpoint): Promise<void> {
+  checkControlAddress(await executionPolicy(ctx), controlAddress(data, endpoint));
+}

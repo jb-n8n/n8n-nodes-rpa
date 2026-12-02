@@ -10,6 +10,7 @@ import type { GuardStoreDeps } from '../guard-store.js';
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPUT_NOT_BUILT } from '../output.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
+import { allowedControl, allowedDirectRunner } from '../policy-gate.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import { readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type DesktopConnection, type RunStepsParams } from './runStepsParams.js';
@@ -22,10 +23,13 @@ export const DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL =
 /**
  * What the engine needs to reach a machine through RPA Control: the RPA Control credential as rpaControlConfig checks it
  * (the client key goes only to the address it belongs to, and the engine gets the bare key), the pool or machine and the
- * wait, and what the run declares about itself (the workflow and the execution).
+ * wait, and what the run declares about itself (the workflow and the execution). The instance policy must allow the
+ * credential's address (services.control) before anything connects.
  */
 async function controlInput(ctx: NodeContext, i: number, connection: Extract<DesktopConnection, { kind: 'control' }>): Promise<ControlEndpoint> {
-  const endpoint = rpaControlConfig(await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, i), await loadControlProtocol());
+  const data = await ctx.getCredentials(RPA_CONTROL_CREDENTIAL, i);
+  const endpoint = rpaControlConfig(data, await loadControlProtocol());
+  await allowedControl(ctx, data, endpoint);
   return {
     url: endpoint.origin, clientKey: endpoint.clientKey, ...(endpoint.ca ? { ca: endpoint.ca } : {}), ...connection.target, waitMs: connection.waitMs,
     run: { workflowId: ctx.getWorkflow?.().id ?? '', executionId: ctx.getExecutionId() },
@@ -84,9 +88,12 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     if (p.aiRepair && p.deliverUnconfirmed) throw new ConfigError(DESKTOP_NO_UNCONFIRMED);
     // Desktop steps read no rows, so a configured row check would silently never run.
     if (p.output) throw new ConfigError(DESKTOP_NO_ROW_CHECKS);
-    way = connection.kind === 'direct'
-      ? { runner: desktopRunnerConfig(await ctx.getCredentials(CREDENTIALS.desktopRunner, i)) }
-      : { control: await controlInput(ctx, i, connection) };
+    if (connection.kind === 'direct') {
+      await allowedDirectRunner(ctx);
+      way = { runner: desktopRunnerConfig(await ctx.getCredentials(CREDENTIALS.desktopRunner, i)) };
+    } else {
+      way = { control: await controlInput(ctx, i, connection) };
+    }
     if (credentialId(ctx, CREDENTIALS.signing) !== undefined) key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
   } catch (error) {
     return configError(errorMessage(error));

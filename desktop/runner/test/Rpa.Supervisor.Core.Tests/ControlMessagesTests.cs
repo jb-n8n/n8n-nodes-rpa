@@ -136,6 +136,13 @@ public sealed class ControlMessagesTests
     {
         var input = c["input"]!.AsObject();
         int? Int(string name) => input[name]?.GetValue<int>();
+        if (c["op"]!.GetValue<string>() == "retryAfter")
+        {
+            // A list that is not one of strings is passed as null, which RetryAfterSeconds refuses as the fixture says.
+            var values = input["values"] is JsonArray list && list.All(v => StringOrNull(v) is not null)
+                ? list.Select(v => StringOrNull(v)!).ToList() : null;
+            return JsonValue.Create(ControlReconnect.RetryAfterSeconds(values))!;
+        }
         if (c["op"]!.GetValue<string>() == "delay")
         {
             // A Retry-After that is not a whole number of seconds is ignored where the header is read: it never reaches
@@ -199,7 +206,10 @@ public sealed class ControlMessagesTests
             ["limits"] = new JsonObject
             {
                 ["authTimeoutMs"] = ControlProtocol.AuthTimeoutMs,
+                ["welcomeTimeoutMs"] = ControlProtocol.WelcomeTimeoutMs,
                 ["openTimeoutMs"] = ControlProtocol.OpenTimeoutMs,
+                ["maxChannelAttemptsPerMinute"] = ControlProtocol.MaxChannelAttemptsPerMinute,
+                ["rememberedChannelIds"] = ControlProtocol.RememberedChannelIds,
                 ["maxUnauthenticatedPerAddress"] = ControlProtocol.MaxUnauthenticatedPerAddress,
                 ["maxUnauthenticatedTotal"] = ControlProtocol.MaxUnauthenticatedTotal,
                 ["ipv6PrefixBits"] = ControlProtocol.Ipv6PrefixBits,
@@ -211,6 +221,8 @@ public sealed class ControlMessagesTests
                 ["offlineAfterMs"] = ControlProtocol.OfflineAfterMs,
                 ["pingIntervalMs"] = ControlProtocol.PingIntervalMs,
                 ["silenceTimeoutMs"] = ControlProtocol.SilenceTimeoutMs,
+                ["connectTimeoutMs"] = ControlProtocol.ConnectTimeoutMs,
+                ["closeHandshakeTimeoutMs"] = ControlProtocol.CloseHandshakeTimeoutMs,
                 ["duplicateProbeMs"] = ControlProtocol.DuplicateProbeMs,
                 ["maxMachineMessages"] = ControlProtocol.MaxMachineMessages,
                 ["machineMessageWindowMs"] = ControlProtocol.MachineMessageWindowMs,
@@ -221,11 +233,15 @@ public sealed class ControlMessagesTests
                 ["backoffInitialMs"] = ControlProtocol.BackoffInitialMs,
                 ["backoffMaxMs"] = ControlProtocol.BackoffMaxMs,
                 ["pendingRetryMs"] = ControlProtocol.PendingRetryMs,
+                ["parkedRetryMs"] = ControlProtocol.ParkedRetryMs,
+                ["retryJitterPercent"] = ControlProtocol.RetryJitterPercent,
                 ["stableAfterMs"] = ControlProtocol.StableAfterMs,
+                ["maxStartDelayMs"] = ControlProtocol.MaxStartDelayMs,
                 ["maxRunHeaderChars"] = ControlProtocol.MaxRunHeaderChars,
                 ["maxJsonDepth"] = ControlProtocol.MaxJsonDepth,
                 ["maxBotNameChars"] = ControlProtocol.MaxBotNameChars,
                 ["maxErrorMessageChars"] = ControlProtocol.MaxErrorMessageChars,
+                ["maxRefusalBodyBytes"] = ControlProtocol.MaxRefusalBodyBytes,
                 ["maxRunVersion"] = ControlProtocol.MaxRunVersion,
                 ["maxFeatures"] = ControlProtocol.MaxFeatures,
                 ["maxFragments"] = ControlProtocol.MaxFragments,
@@ -238,6 +254,11 @@ public sealed class ControlMessagesTests
             ["enums"] = new JsonObject(ControlProtocol.Enums.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)Strings(p.Value)))),
             ["purposes"] = new JsonObject(ControlSignatures.Purposes.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)Strings(p.Value)))),
             ["errors"] = errors,
+            ["machineCloses"] = new JsonObject
+            {
+                ["silence"] = MachineCloses.Silence, ["welcomeTimeout"] = MachineCloses.WelcomeTimeout, ["shutdown"] = MachineCloses.Shutdown,
+                ["signingFailed"] = MachineCloses.SigningFailed, ["afterRevoked"] = MachineCloses.AfterRevoked,
+            },
         };
     }
 
@@ -278,7 +299,7 @@ public sealed class ControlMessagesTests
             Assert.True(f["refuse"]!.AsArray().Count > 0, $"{name} has refuse samples");
         }
         // Also the sections the machine side does not use (queueNext, queueLimits, auditLimits): none may be emptied.
-        foreach (var section in new[] { "limits", "queueNext", "queueLimits", "auditLimits", "bytes" })
+        foreach (var section in new[] { "limits", "queueNext", "queueLimits", "auditLimits", "bytes", "machineCloses" })
             foreach (var (name, v) in k[section]!.AsObject())
                 Assert.True(v is JsonValue n && n.GetValueKind() == JsonValueKind.Number && n.GetValue<double>() is var d && d > 0 && d == Math.Floor(d), $"{section}.{name}");
     }
@@ -450,22 +471,35 @@ public sealed class ControlMessagesTests
     }
 
     [Fact]
-    public void Reconnecting_backs_off_with_full_jitter_and_honours_Retry_After()
+    public void Reconnecting_backs_off_with_jitter_and_honours_one_Retry_After()
     {
-        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410, authSent: true));
+        // Nothing stops a machine: revoked after its auth parks it; a worker still stops.
+        Assert.Equal(ControlReconnect.Parked, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410, authSent: true));
+        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("worker", ControlErrors.MachineRevoked, closeCode: 4410));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410));
+        Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, status: 410, authSent: true));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", status: 404));
         Assert.Equal(ControlReconnect.Retry, ControlReconnect.Action("machine", closeCode: 4408));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachinePending, closeCode: 4403));
         Assert.Equal(ControlReconnect.Retry, ControlReconnect.Action("machine", closeCode: 1006));
         Assert.Equal(45_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 1000, 0.75));
         Assert.Equal(2000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0, retryAfterSeconds: 2));
-        Assert.Equal(3_600_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0.5, retryAfterSeconds: 99_999_999_999));
+        Assert.Equal(4_500_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0.5, retryAfterSeconds: 99_999_999_999));
+        Assert.Equal(60_000, ControlReconnect.DelayMs(ControlReconnect.Pending, 0, 0));
+        Assert.Equal(89_999, ControlReconnect.DelayMs(ControlReconnect.Pending, 0, Math.BitDecrement(1.0)));
+        Assert.Equal(3_600_000, ControlReconnect.DelayMs(ControlReconnect.Parked, 0, 0));
+        Assert.Equal(5_399_999, ControlReconnect.DelayMs(ControlReconnect.Parked, 0, Math.BitDecrement(1.0)));
         // Task.Delay takes at most int.MaxValue milliseconds: the ceiling keeps every delay under it.
-        Assert.True(ControlReconnect.DelayMs(ControlReconnect.Pending, 0, 0.5, retryAfterSeconds: long.MaxValue) <= int.MaxValue);
+        Assert.True(ControlReconnect.DelayMs(ControlReconnect.Pending, 0, Math.BitDecrement(1.0), retryAfterSeconds: long.MaxValue) <= int.MaxValue);
+        Assert.Equal(7L, ControlReconnect.RetryAfterSeconds(["7"]));
+        Assert.Null(ControlReconnect.RetryAfterSeconds(["7", "9"]));
+        // char.IsDigit would take an Arabic-Indic three; the protocol takes 0 to 9 only.
+        Assert.Null(ControlReconnect.RetryAfterSeconds([new string((char)0x0663, 1)]));
         var e = Assert.Throws<ControlProtocolException>(() => ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 1));
         Assert.Equal(("invalid_message", "random"), (e.Code, e.Field));
         e = Assert.Throws<ControlProtocolException>(() => ControlReconnect.Action("browser"));
         Assert.Equal(("invalid_message", "side"), (e.Code, e.Field));
+        e = Assert.Throws<ControlProtocolException>(() => ControlReconnect.RetryAfterSeconds(null));
+        Assert.Equal(("invalid_message", "values"), (e.Code, e.Field));
     }
 }

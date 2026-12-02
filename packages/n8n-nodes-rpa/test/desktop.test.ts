@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { X509Certificate } from 'node:crypto';
+import type { Server } from 'node:https';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPROVER } from './fixtures.js';
 import type { ICredentialTestFunctions, IDataObject } from 'n8n-workflow';
 import * as engine from 'n8n-rpa-engine';
@@ -7,8 +9,9 @@ import { FakeControl } from '../../engine/test/fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from '../../engine/test/fake-runner.js';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
-import { rpaControlKeyElsewhere } from '../nodes/Playwright/control.js';
-import { desktopRunnerTestResult } from '../nodes/Playwright/credential-tests.js';
+import { loadControlProtocol, rpaControlKeyElsewhere } from '../nodes/Playwright/control.js';
+import { desktopRunnerTestResult, rpaControlTestResult } from '../nodes/Playwright/credential-tests.js';
+import { readInstancePolicy } from '../nodes/Playwright/policy.js';
 import { MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { DESKTOP_STEPS_NEED_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/runDesktopSteps.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
@@ -406,5 +409,53 @@ describe('desktop steps through RPA Control', () => {
     }
     expect(runner.requests.filter((q) => q.method === 'run.begin').map((q) => q.params.leaseMs)).toEqual([30_000, 30_000]);
     expect(control.requests).toHaveLength(0);
+  });
+
+  describe('the instance policy', () => {
+    afterEach(() => vi.unstubAllEnvs());
+    /** Counts the TCP connections the stand-in accepts. */
+    const connections = (c: FakeControl) => {
+      let n = 0;
+      (c as unknown as { server: Server }).server.on('connection', () => n++);
+      return () => n;
+    };
+    const listing = (url: string, fingerprints?: string[]) => JSON.stringify({ version: 1, services: { control: [{ url, ...(fingerprints ? { fingerprints } : {}) }] } });
+
+    it('refuses a run to an RPA Control address services.control does not list, before anything connects; a listed one runs', async () => {
+      const { control } = await service();
+      const connected = connections(control);
+      vi.stubEnv('RPA_POLICY', listing('https://control.example.com'));
+      const [refused] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(refused[0].json.error).toBe(
+        `instance policy: the RPA Control credential's address https://localhost:${control.port} is not one of the services.control addresses this n8n instance allows. Use an RPA Control credential for an allowed address, or ask the n8n administrator.`,
+      );
+      expect(details(refused[0].json)).toMatchObject({ configError: true });
+      // A listed address whose CA Certificate is not the one the policy pins.
+      vi.stubEnv('RPA_POLICY', listing(`https://localhost:${control.port}`, ['ab'.repeat(32)]));
+      const [pinned] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(pinned[0].json.error).toBe(`instance policy: the RPA Control credential must pin one of the certificate fingerprints services.control lists for https://localhost:${control.port}, and it pins another.`);
+      expect(connected()).toBe(0);
+      expect(control.requests).toHaveLength(0);
+      vi.stubEnv('RPA_POLICY', listing(`https://localhost:${control.port}`, [new X509Certificate(control.ca).fingerprint256]));
+      const [ran] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+      expect(ran[0].json.error).toBeUndefined();
+      expect(ran[0].json.machine).toBe('win-01');
+    });
+
+    it('refuses the RPA Control credential test to an address it does not list, and an invalid policy, before anything connects', async () => {
+      const { control } = await service();
+      const connected = connections(control);
+      const protocol = await loadControlProtocol();
+      const policy = (text?: string) => () => readInstancePolicy({ env: text === undefined ? {} : { RPA_POLICY: text } });
+      const refused = await rpaControlTestResult(credential(control), protocol, {}, policy(listing('https://control.example.com')));
+      expect(refused).toEqual({ status: 'Error', message: expect.stringContaining(`instance policy: the RPA Control credential's address https://localhost:${control.port} is not one of`) });
+      const invalid = await rpaControlTestResult(credential(control), protocol, {}, policy('{"version":2}'));
+      expect(invalid.message).toMatch(/^policy_invalid: /);
+      expect(connected()).toBe(0);
+      // Without a policy the test connects, as before (the stand-in is not a whole RPA Control, so it does not pass).
+      await rpaControlTestResult(credential(control), protocol, { resolve: async () => ({ address: '127.0.0.1', family: 4 }) }, policy());
+      expect(connected()).toBeGreaterThan(0);
+      for (const r of [refused, invalid]) expect(JSON.stringify(r)).not.toContain(control.clientKey);
+    });
   });
 });

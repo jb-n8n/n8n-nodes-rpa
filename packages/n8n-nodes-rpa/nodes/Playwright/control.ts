@@ -176,6 +176,15 @@ export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol
   return Object.defineProperty(endpoint, 'clientKey', { value: key, enumerable: false }) as RpaControlEndpoint;
 }
 
+/**
+ * The address the instance policy checks (services.control), from a credential rpaControlConfig accepted: its RPA
+ * Control URL as typed (the policy compares scheme, host and port), and the SHA-256 fingerprint of the first
+ * certificate of its CA Certificate, when it has one.
+ */
+export function controlAddress(data: CredentialData, endpoint: RpaControlEndpoint): { url: string; caFingerprint?: string } {
+  return { url: String(data.url).trim(), ...(endpoint.ca ? { caFingerprint: new X509Certificate(endpoint.ca).fingerprint256 } : {}) };
+}
+
 /** How long each request of the credential test waits for an answer. */
 export const RPA_CONTROL_TEST_TIMEOUT_MS = 10_000;
 /** How many times the test asks when a replica that does not lead answers (503 not_leader, Retry-After: 1). */

@@ -5,7 +5,7 @@
 // RunnerClient speaks JSON-RPC protocol 1 over it as it does over a direct connection.
 //
 // Before `ready`, a refusal or a close is retried or not as controlReconnectAction says, after controlReconnectDelayMs
-// (full jitter, Retry-After as the floor, read up to its ceiling), until the wait for a free machine or the run's time
+// (full jitter; a longer Retry-After decides, with the same jitter), until the wait for a free machine or the run's time
 // is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, leaves the
 // run's outcome unknown (task.ts says so and stops). The one exception is the runner refusing run.begin as busy before
 // any step was sent: busy() closes with 4423 runner_busy and the next open connects again. Resuming a channel is not in
@@ -19,7 +19,7 @@ import { createSecureContext, connect as tlsConnect, type TLSSocket } from 'node
 import { isIP } from 'node:net';
 import type { RunnerClient, RunnerTransport } from './client.js';
 import {
-  CONTROL_ERRORS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, matchesControlFormat,
+  CONTROL_ERRORS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, controlRetryAfterSeconds, matchesControlFormat,
   parseControlErrorAnswer, parseControlWorkerMessage, type ControlErrorCode, type ControlRunMetadata, type ControlRunMode, type ControlWorkerMessage,
 } from './control-protocol.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
@@ -98,7 +98,7 @@ export const CONTROL_READY_GRACE_MS = 10_000;
 /** The head of an answer to the upgrade, at most. */
 const MAX_ANSWER_HEAD = 16 * 1024;
 /** A refusal's body, read at most this far (an error body is a code and at most 2,000 characters). */
-const MAX_REFUSAL_BODY = 64 * 1024;
+const MAX_REFUSAL_BODY = CONTROL_WORKER_LIMITS.maxRefusalBodyBytes;
 /** RPA Control's own text in a message, at most this many characters. */
 const MAX_SHOWN_TEXT = 200;
 
@@ -234,7 +234,8 @@ function validUpgrade(headers: Map<string, string[]>, accept: string): boolean {
 }
 
 /** An answer to the upgrade that is not a 101: its status, its headers and its body. */
-interface Answer { status: number; headers: Map<string, string>; body: Buffer }
+/** headers: the last value of each; retryAfter: every Retry-After value as sent (controlRetryAfterSeconds reads them). */
+interface Answer { status: number; headers: Map<string, string>; retryAfter: string[]; body: Buffer }
 
 /** The connection to RPA Control for one run: connects until a machine is ready, again only after a busy runner. */
 export class ControlTransport implements RunnerTransport {
@@ -477,9 +478,10 @@ export class ControlTransport implements RunnerTransport {
       const unreachable = (why: string) => new ControlConnectError(`Could not connect to RPA Control at ${a.shown} (${why}).`, 'retry');
       const finishRefusal = (complete: boolean) => {
         const body = readBody(answer!, complete);
-        if (body === undefined) return false;
-        done(undefined, { upgraded: false, ...answer!, body });
-        return true;
+        if (body === undefined) return;
+        // A refusal that breaks off before its body ends is no answer.
+        if (body === null) done(unreachable('the refusal ended before its body did'));
+        else done(undefined, { upgraded: false, ...answer!, body });
       };
       const onData = (chunk: Buffer) => {
         if (answer) {
@@ -499,11 +501,13 @@ export class ControlTransport implements RunnerTransport {
         const version = /^HTTP\/(1\.[01]) (\d{3})(?: |$)/.exec(lines[0] ?? '');
         const status = Number(version?.[2] ?? 0);
         const all = new Map<string, string[]>();
+        const retryAfter: string[] = [];
         for (const l of lines.slice(1)) {
           const i = l.indexOf(':');
           if (i > 0) {
             const name = l.slice(0, i).trim().toLowerCase();
             all.set(name, [...(all.get(name) ?? []), l.slice(i + 1).trim()]);
+            if (name === 'retry-after') retryAfter.push(l.slice(i + 1));
           }
         }
         if (status === 0) { done(unreachable('the answer is not HTTP')); return; }
@@ -515,20 +519,22 @@ export class ControlTransport implements RunnerTransport {
           done(undefined, { upgraded: true, rest: head.subarray(end + 4) });
           return;
         }
-        // A refusal: of a header sent twice, the last counts (only the status, a code and Retry-After are read).
+        // A refusal: of a header sent twice, the last counts (only the status, a code and how the body is framed are read
+        // from them), except Retry-After, where two or more count as none (retryAfter keeps them all).
         const map = new Map([...all].map(([name, values]) => [name, values[values.length - 1]] as const));
-        answer = { status, headers: map, body: head.subarray(end + 4) };
+        answer = { status, headers: map, retryAfter, body: head.subarray(end + 4) };
         finishRefusal(false);
       };
       const onEnd = () => {
-        if (answer) { if (!finishRefusal(true)) done(undefined, { upgraded: false, ...answer, body: Buffer.alloc(0) }); return; }
+        if (answer) { finishRefusal(true); return; }
         done(unreachable('the connection closed during the upgrade'));
       };
       const onError = (e: Error) => done(unreachable(peerText(e.message.split('\n')[0], MAX_SHOWN_TEXT)));
       const onAbort = () => done(new Error('aborted'));
       const ms = Math.max(1, Math.min(CONTROL_HANDSHAKE_TIMEOUT_MS, deadline - clock.now()));
       cancels.push(clock.setTimer(() => {
-        if (answer) done(undefined, { upgraded: false, ...answer, body: Buffer.alloc(0) });
+        // A refusal whose body is still coming when the time is up is no answer either.
+        if (answer) done(unreachable(`the refusal's body did not arrive within ${Math.ceil(ms / 1000)} s`));
         else done(unreachable(`no answer to the upgrade within ${Math.ceil(ms / 1000)} s`));
       }, ms));
       socket.on('data', onData);
@@ -556,11 +562,9 @@ export class ControlTransport implements RunnerTransport {
     } catch {
       // Not RPA Control's error body (a proxy's page): the status decides.
     }
-    const retryAfter = answer.headers.get('retry-after');
-    // A whole number of seconds of any length, read as at most its ceiling; any other form (an HTTP date, a fraction)
-    // is ignored.
-    const retryAfterSeconds = retryAfter !== undefined && /^[0-9]+$/.test(retryAfter)
-      ? Math.min(Number(retryAfter), CONTROL_WORKER_LIMITS.maxRetryAfterSeconds) : undefined;
+    // Whole seconds of any length, read as at most its ceiling; any other form (an HTTP date, a fraction), and two or
+    // more Retry-After headers, count as none.
+    const retryAfterSeconds = controlRetryAfterSeconds(answer.retryAfter) ?? undefined;
     return this.#fail({ status: answer.status, ...(code !== undefined ? { code } : {}), ...(said ? { said } : {}), ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) });
   }
 
@@ -707,10 +711,10 @@ function closePayload(code: number, reason = ''): Buffer {
 
 /**
  * A refusal's body once it is all there, by Content-Length or chunked transfer coding; undefined while more is to come.
- * `complete`: the connection ended, so what arrived is all there is. Over MAX_REFUSAL_BODY: an empty body (the status
- * decides).
+ * `complete`: the connection ended, so what arrived is all there is; null when that is less than the body announced (a
+ * refusal that broke off). Over MAX_REFUSAL_BODY, or framed in a way it cannot read: an empty body (the status decides).
  */
-function readBody(answer: Answer, complete: boolean): Buffer | undefined {
+function readBody(answer: Answer, complete: boolean): Buffer | null | undefined {
   const length = answer.headers.get('content-length');
   if (answer.headers.get('transfer-encoding')?.toLowerCase() === 'chunked') {
     const out: Buffer[] = [];
@@ -718,11 +722,11 @@ function readBody(answer: Answer, complete: boolean): Buffer | undefined {
     const b = answer.body;
     for (;;) {
       const eol = b.indexOf('\r\n', at);
-      if (eol < 0) return complete ? Buffer.alloc(0) : undefined;
+      if (eol < 0) return complete ? null : undefined;
       const size = Number.parseInt(b.subarray(at, eol).toString('latin1').split(';')[0], 16);
       if (!Number.isInteger(size) || size < 0) return Buffer.alloc(0);
       if (size === 0) return Buffer.concat(out);
-      if (b.length < eol + 2 + size + 2) return complete ? Buffer.alloc(0) : undefined;
+      if (b.length < eol + 2 + size + 2) return complete ? null : undefined;
       out.push(b.subarray(eol + 2, eol + 2 + size));
       if (out.reduce((n, p) => n + p.length, 0) > MAX_REFUSAL_BODY) return Buffer.alloc(0);
       at = eol + 2 + size + 2;
@@ -732,7 +736,7 @@ function readBody(answer: Answer, complete: boolean): Buffer | undefined {
     const n = Number(length);
     if (n > MAX_REFUSAL_BODY) return Buffer.alloc(0);
     if (answer.body.length >= n) return answer.body.subarray(0, n);
-    return complete ? Buffer.alloc(0) : undefined;
+    return complete ? null : undefined;
   }
   return complete ? answer.body.subarray(0, MAX_REFUSAL_BODY) : undefined;
 }

@@ -1,8 +1,9 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
-import { checkRpaControl, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
+import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
@@ -47,14 +48,20 @@ export const CREDENTIAL_TEST_WAIT_MS = 10_000;
  * Connects to the RPA Browser endpoint and closes again. Errors are the engine's golden messages (token and query removed).
  * A browser service whose sessions stay busy for CREDENTIAL_TEST_WAIT_MS passes: its gate checks the token before it
  * looks for a free session, so the token and the address are proven even though no browser was opened.
+ * The instance policy comes first: n8n fills a blank secret field from the stored credential, so a test would otherwise
+ * send the stored token to whatever address the form holds. An invalid policy, or an endpoint it does not allow
+ * (Local Browser included), is refused before any connection or launch.
  */
 export async function browserTestResult(
   data: CredentialData, engine: Pick<Engine, 'openSession' | 'createMasker' | 'PLAYWRIGHT_VERSION'>,
-  waitMs: number = CREDENTIAL_TEST_WAIT_MS,
+  waitMs: number = CREDENTIAL_TEST_WAIT_MS, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
 ): Promise<INodeCredentialTestResult> {
   let hint = '';
   try {
+    const state = await policy();
+    if (state.state === 'invalid') throw new PolicyInvalidError(state.reason);
     const endpoint = browserConfig(data);
+    checkBrowserEndpoint(state, endpoint);
     hint = endpoint.wsUrl && urlCarriesToken(endpoint.wsUrl) ? `; ${TOKEN_IN_URL_HINT}` : '';
     const session = await engine.openSession({
       endpoint, policy: PROBE_POLICY, masker: engine.createMasker([endpoint.token]), deadlineMs: Date.now() + waitMs,
@@ -101,10 +108,14 @@ export function secretVariablesTestResult(data: CredentialData): INodeCredential
 
 /**
  * Connects to the RPA Desktop Runner (the certificate is checked against the fingerprint before the token is sent),
- * calls hello and closes. Errors are the engine's messages: unreachable, wrong fingerprint, refused token.
+ * calls hello and closes. Errors are the engine's messages: unreachable, wrong fingerprint, refused token. An invalid
+ * instance policy, or one that turns direct runners off, refuses the test before any connection.
  */
-export async function desktopRunnerTestResult(data: CredentialData, engine: Pick<Engine, 'probeRunner' | 'runnerConnected'>): Promise<INodeCredentialTestResult> {
+export async function desktopRunnerTestResult(
+  data: CredentialData, engine: Pick<Engine, 'probeRunner' | 'runnerConnected'>, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
+): Promise<INodeCredentialTestResult> {
   try {
+    checkDirectRunner(await policy());
     const hello = await engine.probeRunner(desktopRunnerConfig(data));
     return { status: 'OK', message: engine.runnerConnected(hello.runner?.session ?? {}) };
   } catch (error) {
@@ -115,14 +126,18 @@ export async function desktopRunnerTestResult(data: CredentialData, engine: Pick
 /**
  * The RPA Control test: the credential's fields as the node reads them (the address rule and the client key's format
  * are RPA Control's own, and the key must belong to the RPA Control URL's address), then /healthz and the
- * authenticated no-op at that address only (control.ts checkRpaControl). No message holds the client key.
+ * authenticated no-op at that address only (control.ts checkRpaControl). No message holds the client key. An invalid
+ * instance policy, or one whose services.control does not list the address, refuses the test before any connection.
  */
-export async function rpaControlTestResult(data: CredentialData, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<INodeCredentialTestResult> {
+export async function rpaControlTestResult(
+  data: CredentialData, protocol: ControlProtocol, options: RpaControlCheckOptions = {}, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
+): Promise<INodeCredentialTestResult> {
   let endpoint: RpaControlEndpoint;
   try {
     endpoint = rpaControlConfig(data, protocol);
+    checkControlAddress(await policy(), controlAddress(data, endpoint));
   } catch (error) {
-    // A ConfigError, whose message names the field and never shows its value.
+    // A ConfigError, whose message names the field and never shows its value, or the policy's refusal.
     return { status: 'Error', message: reason(error) };
   }
   return await checkRpaControl(endpoint, protocol, options);
