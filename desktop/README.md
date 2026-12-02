@@ -23,6 +23,7 @@ which uses the packages this folder builds (`installer/`, released as `rpa-windo
 | `recorder/test/Rpa.Recorder.Core.Tests` | Unit tests of the recorder's core with fakes (run anywhere). |
 | `recorder/test/Rpa.Recorder.Scenario` | The recorder scenario CI runs on Windows: a stand-in for a person drives the ERP Demo while `RpaRecorder.exe` records it, and the file is compared with a golden one. |
 | `erp-demo` | ERP Demo: a small "legacy ERP" WinForms app with a v1 and a v2 UI. |
+| `samples/wpf-demo`, `samples/webview2-demo` | A WPF app with a virtualizing DataGrid, and a WPF window that hosts a local page in WebView2 (the Evergreen runtime): the sample apps CI drives through the runner (`Rpa.Runner.Scenario --sample wpf` and `--sample webview2`). They are not part of the Windows package. What the runner can and cannot do with their controls is in [Desktop support](../docs/reference/desktop-support.md). |
 | `installer` | The Windows package: `Install-Rpa.ps1`, `Uninstall-Rpa.ps1` and their module (the package also holds the recorder, in `recorder\`), the start scripts and `Show-RpaConnection.ps1` (`scripts/`), the script that stages the two zips (`build/Stage.ps1`) and the Pester tests. |
 
 ## Running the runner

@@ -1,3 +1,4 @@
+using Rpa.Runner.Scenario;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -58,7 +59,8 @@ internal sealed partial class Scenario
                 var count = "";
                 for (var i = 0; i < 20 && count != s.CountText; i++)
                 {
-                    count = await Read(main(new { automationId = "lblCount" }));
+                    // An HTML text has no automation id (the page's span is a Text found by what it says); a WPF TextBlock has.
+                    count = (await Act(kind == "wpf" ? main(new { automationId = "lblCount" }) : main(new { controlType = "Text", name = s.CountText }), "read", timeoutMs: 1500))["text"]!.GetValue<string>();
                     if (count != s.CountText) await Task.Delay(250);
                 }
                 Expect(count == s.CountText, $"the count is \"{s.CountText}\" (got \"{count}\")");
@@ -74,15 +76,32 @@ internal sealed partial class Scenario
                 return "the row was found by its name and the form loaded";
             });
 
-            await Step($"{s.Tech}: fill the detail form (type, select, check)", async () =>
+            await Step($"{s.Tech}: fill the detail form (type, select)", async () =>
             {
                 await Act(main(new { automationId = "txtName" }), "type", new { value = "Ada Lovelace" });
                 await Act(main(new { automationId = "txtEmail" }), "type", new { value = "ada@example.test" });
                 await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
-                await Act(main(new { automationId = "chkVip" }), "check");
                 var name = await Read(main(new { automationId = "txtName" }));
                 Expect(name == "Ada Lovelace", $"the name box reads back (got \"{name}\")");
             });
+
+            // The check box: `check` reports success. The WebView2 page shows the state as text ("VIP: yes"), which tells
+            // whether the page really changed; the WPF app is checked through the file.
+            var vip = kind == "wpf";
+            await Act(main(new { automationId = "chkVip" }), "check");
+            if (kind == "webview2")
+            {
+                vip = await Shows(main(new { controlType = "Text", name = "VIP: yes" }));
+                _findings.Add((s.Tech, "check box: check", vip ? "works" : "does not work", vip ? "the page's state changed" : "the step succeeded, the page's check box stayed unchecked"));
+                Console.WriteLine($"FINDING WebView2 | check box: check | {(vip ? "works" : "does not work")}");
+                if (!vip)
+                {
+                    await Act(main(new { automationId = "chkVip" }), "click", timeoutMs: 5000);
+                    vip = await Shows(main(new { controlType = "Text", name = "VIP: yes" }));
+                    _findings.Add((s.Tech, "check box: click", vip ? "works" : "does not work", vip ? "the page's state changed" : "the page's check box stayed unchecked"));
+                    Console.WriteLine($"FINDING WebView2 | check box: click | {(vip ? "works" : "does not work")}");
+                }
+            }
 
             await Probe(s, "read the combo box and the check box back", async () =>
             {
@@ -116,7 +135,8 @@ internal sealed partial class Scenario
                 Expect(j["name"]?.GetValue<string>() == "Ada Lovelace", "name");
                 Expect(j["email"]?.GetValue<string>() == "ada@example.test", "email");
                 Expect(j["status"]?.GetValue<string>() == "Paused", "status");
-                Expect(j["vip"]?.GetValue<bool>() == true, "vip");
+                Expect(j["vip"]?.GetValue<bool>() == vip, $"vip is {vip}");
+                Expect(j["renewal"]?.GetValue<string>() == "2026-03-15", "renewal");
                 Observe($"renewal in the file: {j["renewal"]?.ToJsonString() ?? "null"} (typed: {renewal})");
             });
 
@@ -154,26 +174,52 @@ internal sealed partial class Scenario
         var rowNames = items.Where(n => n.StartsWith("Customer ", StringComparison.Ordinal)).Distinct().ToList();
         _findings.Add((s.Tech, "grid or table: rows as elements", rowNames.Count == 0 ? "does not work" : "partly",
             $"{rowNames.Count} row elements named like a customer in the snapshot, of {(kind == "wpf" ? "100 matching rows (500 in all)" : "60 matching rows")}"));
-        await Probe(s, "grid cell: read a cell by its name", async () =>
+        var matches = nodes.Where(n => Str(n, "name") == s.FirstRow).Select(n => $"{Str(n, "controlType")}/{Str(n, "className")}/depth {n["depth"]}").ToList();
+        Observe($"elements named \"{s.FirstRow}\": {string.Join("; ", matches)}");
+        var at = nodes.FindIndex(n => Str(n, "controlType") == "DataItem" && Str(n, "name") == s.FirstRow);
+        if (at >= 0) Observe("after the first named DataItem: " + string.Join(" | ", nodes.Skip(at).Take(10).Select(n => $"{n["depth"]} {Str(n, "controlType")} '{Str(n, "name")}' id='{Str(n, "automationId")}'")));
+        var grid = new { automationId = gridId };
+        await Probe(s, "grid cell: read a cell by its text", async () =>
         {
-            var cell = await Read(TW(s.MainTitle, new { automationId = gridId }, new { name = s.FirstRow }));
+            var cell = await Read(TW(s.MainTitle, grid, new { name = s.FirstRow }));
+            return $"read \"{cell}\"";
+        });
+        await Probe(s, "grid cell: read the Company cell of one row (row, then cell by its text)", async () =>
+        {
+            var cell = await Read(TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.FirstRow, index = 0 }, new { name = "Granite Tools" }));
             return $"read \"{cell}\"";
         });
         await Probe(s, "grid row far down: reachable without scrolling", async () =>
         {
-            await Call("resolve", new { runId = _runId, target = TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.LastRow }), timeoutMs = 1500 });
+            await Call("resolve", new { runId = _runId, target = TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.LastRow }), timeoutMs = 1500 });
             return "found";
         });
-        if (kind != "wpf") return;
-        await Probe(s, "grid: scroll with End on a focused row", async () =>
+        await Probe(s, "grid: scroll to a row far down with PageDown (a key a bot may press without write: true)", async () =>
         {
-            await Act(TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.FirstRow }), "click", timeoutMs: 5000);
-            await Act(TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.FirstRow }), "key", new { value = "Ctrl+End" }, timeoutMs: 5000);
-            await Task.Delay(500);
-            var after = Nodes(await SaveSnapshot($"snapshot-{kind}-scrolled.json", new { title = s.MainTitle }, 4000));
-            var names = after.Where(n => Str(n, "controlType") == "DataItem" && Str(n, "name").StartsWith("Customer ", StringComparison.Ordinal)).Select(n => Str(n, "name")).Distinct().ToList();
-            return $"after Ctrl+End the realized rows are {names.Count}, first {names.FirstOrDefault()}, last {names.LastOrDefault()}";
+            await Act(TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.FirstRow }), "click", timeoutMs: 5000);
+            for (var presses = 1; presses <= 40; presses++)
+            {
+                await Act(TW(s.MainTitle, grid), "key", new { value = "PageDown" }, timeoutMs: 5000);
+                if (await Shows(TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.LastRow })))
+                {
+                    var after = Nodes(await SaveSnapshot($"snapshot-{kind}-scrolled.json", new { title = s.MainTitle }, 4000));
+                    var names = after.Where(n => Str(n, "controlType") == "DataItem" && Str(n, "name").StartsWith("Customer ", StringComparison.Ordinal)).Select(n => Str(n, "name")).Distinct().ToList();
+                    return $"{s.LastRow} was reachable after {presses} presses; {names.Count} rows were in the tree then (first {names.FirstOrDefault()})";
+                }
+            }
+            throw new InvalidOperationException($"{s.LastRow} was still not in the tree after 40 presses");
         });
+    }
+
+    /// <summary>Whether the target appears within a moment.</summary>
+    private async Task<bool> Shows(object target)
+    {
+        try
+        {
+            await Call("resolve", new { runId = _runId, target, timeoutMs = 1500 });
+            return true;
+        }
+        catch (RunnerError e) when (e.Code == -32004) { return false; }
     }
 
     private async Task Probe(Sample s, string control, Func<Task<string>> body)

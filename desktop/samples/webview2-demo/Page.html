@@ -41,7 +41,7 @@
   <div class="row"><label for="txtEmail">Email</label><input id="txtEmail" type="text"></div>
   <div class="row"><label for="cmbStatus">Status</label>
     <select id="cmbStatus"><option>Active</option><option>Paused</option><option>Closed</option></select></div>
-  <div class="row"><label for="chkVip">VIP customer</label><input id="chkVip" type="checkbox"></div>
+  <div class="row"><label for="chkVip">VIP customer</label><input id="chkVip" type="checkbox"> <span id="lblVipState">VIP: no</span></div>
   <div class="row"><label for="dtRenewal">Renewal date</label><input id="dtRenewal" type="date"></div>
   <div class="row"><label for="txtOutDir">Save to</label><input id="txtOutDir" type="text" size="50"></div>
   <div class="row"><button id="btnSave" type="button">Save</button> <span id="lblSaved"></span></div>
@@ -81,6 +81,7 @@
     $("txtEmail").value = c.email;
     $("cmbStatus").value = c.status;
     $("chkVip").checked = false;
+    $("lblVipState").textContent = "VIP: no";
     $("dtRenewal").value = "";
     $("lblSaved").textContent = "";
   }
@@ -97,6 +98,7 @@
     const q = $("txtSearch").value.trim().toLowerCase();
     show(all.filter((c) => !q || c.name.toLowerCase().includes(q) || c.company.toLowerCase().includes(q)));
   });
+  $("chkVip").addEventListener("change", () => { $("lblVipState").textContent = $("chkVip").checked ? "VIP: yes" : "VIP: no"; });
   $("btnSave").addEventListener("click", () => {
     const dir = $("txtOutDir").value.trim();
     if (!dir) { $("lblSaved").textContent = "Enter a folder in Save to."; return; }
