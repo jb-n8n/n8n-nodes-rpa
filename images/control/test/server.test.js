@@ -220,6 +220,25 @@ test('main: a start that ends without a result (a lost promise) exits 1 with one
   assert.deepEqual(lines.map((l) => JSON.parse(l).msg), ['cannot start: the start ended without a result']);
 });
 
+test('main: a stop signal during the start stops the service once it has started, with exit code 0', { timeout: 5_000 }, async () => {
+  const { log, entries } = memoryLog();
+  const proc = fakeProcess();
+  let finishStart;
+  let closed = false;
+  runMain({
+    env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'postgres://u@127.0.0.1/d' },
+    log,
+    proc,
+    startControl: () => new Promise((resolve) => (finishStart = resolve)),
+  });
+  proc.emit('SIGTERM', 'SIGTERM');
+  assert.equal(closed, false);
+  finishStart({ close: async () => (closed = true) });
+  assert.equal(await proc.exited, 0);
+  assert.equal(closed, true, 'the control was closed');
+  assert.deepEqual(entries().map((e) => e.msg), ['stopping']);
+});
+
 test('main: unknown settings are logged at error level and the start goes on', async () => {
   const { log, entries } = memoryLog();
   const proc = fakeProcess();

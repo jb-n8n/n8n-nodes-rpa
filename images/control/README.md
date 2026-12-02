@@ -42,7 +42,8 @@ the service at start with one log line and exit code 1.
 taking connections and requests in progress get 5 seconds, then the HTTP connections left are closed; the long-lived
 connections (WebSockets) are closed by their parts, each part within 5 seconds; whatever is still open after 1 more
 second is cut; the database pool is closed (5 seconds at most); it exits 0. A second signal during the stop exits at
-once with code 1, and a stop that has not finished after 20 seconds exits with code 1. `SIGUSR1` does nothing.
+once with code 1, and a stop that has not finished after 20 seconds exits with code 1. A stop signal that arrives
+while the service starts stops it as soon as it has started. `SIGUSR1` does nothing.
 
 **Request limits.** Each listener closes a connection whose request head has not arrived within 10 s, whose request has
 not arrived within 30 s, or that stays idle between requests for 5 s (checked every second). A request head is at most

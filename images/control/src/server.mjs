@@ -307,8 +307,12 @@ export const STOP_SIGNALS = Object.freeze(['SIGTERM', 'SIGINT', 'SIGHUP']);
 export function runMain({ env = process.env, log = createLogger(), startControl = start, proc = process, stopDeadlineMs = STOP_LIMITS.deadlineMs } = {}) {
   proc.exitCode = 1;
   let state = 'starting';
+  let exiting = false;
   // Exits once the log lines have left the process (a pipe can be asynchronous), or after flushMs whatever stdout does.
+  // The first exit counts: a stop that finishes after a second signal's exit changes nothing.
   const exit = (code) => {
+    if (exiting) return;
+    exiting = true;
     const timer = setTimeout(() => proc.exit(code), STOP_LIMITS.flushMs);
     log.flush(() => {
       clearTimeout(timer);
@@ -333,40 +337,46 @@ export function runMain({ env = process.env, log = createLogger(), startControl 
     return;
   }
   for (const warning of config.warnings) log.error(warning);
-  startControl(config, { log }).then(
-    (control) => {
-      state = 'running';
-      let stopping = false;
-      const stop = (signal) => {
-        if (stopping) {
-          log.error('stopping now: a second signal arrived during the stop', { signal });
-          exit(1);
-          return;
-        }
-        stopping = true;
-        log.info('stopping', { signal });
-        const deadline = setTimeout(() => {
-          log.error('the stop did not finish in time');
-          exit(1);
-        }, stopDeadlineMs);
-        control.close().then(
-          () => {
-            clearTimeout(deadline);
-            state = 'stopped';
-            proc.exitCode = 0;
-            exit(0);
-          },
-          (err) => {
-            clearTimeout(deadline);
-            log.error('error while stopping', { error: err });
-            exit(1);
-          },
-        );
-      };
-      for (const signal of STOP_SIGNALS) proc.on(signal, stop);
+  const started = startControl(config, { log });
+  started.then(
+    () => {
+      if (state === 'starting') state = 'running';
     },
     (err) => fail('cannot start', { error: err }),
   );
+  // The stop signals are handled from before the start, so one that arrives while it starts (or just after its
+  // "started" line) stops the service once it has started, instead of ending the process unannounced.
+  let stopping = false;
+  const stop = (signal) => {
+    if (stopping) {
+      log.error('stopping now: a second signal arrived during the stop', { signal });
+      exit(1);
+      return;
+    }
+    stopping = true;
+    log.info('stopping', { signal });
+    const deadline = setTimeout(() => {
+      log.error('the stop did not finish in time');
+      exit(1);
+    }, stopDeadlineMs);
+    started
+      .then((control) => control.close())
+      .then(
+        () => {
+          clearTimeout(deadline);
+          state = 'stopped';
+          proc.exitCode = 0;
+          exit(0);
+        },
+        (err) => {
+          clearTimeout(deadline);
+          // A start that failed has logged it already.
+          if (state !== 'failed') log.error('error while stopping', { error: err });
+          exit(1);
+        },
+      );
+  };
+  for (const signal of STOP_SIGNALS) proc.on(signal, stop);
 }
 
 // The loader resolves symlinks in the entry path; argv[1] keeps them, so compare real paths.
