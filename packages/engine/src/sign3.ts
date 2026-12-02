@@ -784,7 +784,9 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
   const literals: Literals = { texts: [], hostFields: [] };
   const form = formOf(raw, origin, host, literals);
   const named = startHost(hostname);
-  if (literals.texts.some((t) => refersToHost(t, named, false)) || literals.hostFields.some((t) => refersToHost(t, named, true))) {
+  // A start host holding a token stop (a quote the parser keeps) is never a whole token: such a document is bound.
+  const stopInHost = named.name.replace(TOKEN, '') !== '';
+  if (stopInHost || literals.texts.some((t) => refersToHost(t, named, false)) || literals.hostFields.some((t) => refersToHost(t, named, true))) {
     return portableDigest(['u', origin, portableForm(raw)]);
   }
   return portableDigest(['p', protocol, form]);
@@ -818,6 +820,8 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  *   candidate counts only after `/`, `\`, `@` or `:`, or at the start of a `host` field's value: a bare number
  *   elsewhere (`10.5`, `2026.12`) is a relative path or plain text to the parser, while the address written out in
  *   full still binds as a word.
+ * - or always, when N itself holds a stop (a quote, which the parser accepts in a host): the token rule could never
+ *   see N whole, so such a document is bound whatever it holds.
  * So `//host/…`, `\\host\…`, `HTTPS://HOST/…`, `user@host`, `host:443`, `ho%73t`, a code point the parser ignores
  * inside the host, full-width letters or stops, the Unicode form of an IDN start, a numeric form of an IP start and the
  * host in a sentence all bind: every doubt resolves to bound, and a bound document never matches one on another origin.

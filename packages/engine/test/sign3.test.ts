@@ -1229,6 +1229,18 @@ describe('portableHash', () => {
       expect(checked + movedAway).toBe(WRAPPERS.length * POSITIONS.length);
     });
 
+    it('binds every document whose start host holds a token stop (a quote), which the token rule could never see whole', () => {
+      for (const start of ["http://o'brien.example", 'http://o"brien.example', 'http://o`brien.example']) {
+        expect(new URL(start).hostname, start).toContain(start.charAt(8));
+        const plain = { name: 'orders', version: 1, startUrl: `${start}/login`, steps: [{ intent: 'Open', goto: `${start}/orders` }] };
+        expect(portableHash(plain), start).toBe(sha256(`pw-steps/3 portable\n${canonicalize(['u', new URL(start).origin, portableForm(plain)])}`));
+        // A soft hyphen inside the name, which the word rule misses: bound in any case.
+        const hidden = { ...plain, steps: [...plain.steps, { intent: 'Admin', goto: `//o${start.charAt(8)}bri­en.example/admin` }] };
+        const moved = { ...hidden, startUrl: 'http://erp.example.com/login', steps: [{ intent: 'Open', goto: 'http://erp.example.com/orders' }, hidden.steps[1]] };
+        expect(portableHash(moved), start).not.toBe(portableHash(hidden));
+      }
+    });
+
     it('splits a literal only where no host the parser accepts goes on', () => {
       // JavaScript white space but U+FEFF, DEL and the quotes: a host with one inside is refused, or keeps it.
       const stops = [0x7f, 0x22, 0x27, 0x60];
