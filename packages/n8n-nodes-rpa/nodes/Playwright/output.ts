@@ -77,7 +77,8 @@ export async function dataItem(
     lane: r.lane,
     confirmed: r.confirmed,
     llmCalls: r.lane === 'agent' ? r.llmCalls : 0,
-    // The run log columns (template 2): wall time of the whole run, and chat model tokens (script lane: none).
+    // The run log columns (the scheduled bot example): wall time of the whole run, and chat model tokens (script lane:
+    // none).
     durationMs: r.durationMs,
     llmTokens: r.lane === 'agent' ? r.tokens : 0,
     log: shownLog(r.log),

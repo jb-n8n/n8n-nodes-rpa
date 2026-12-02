@@ -14,6 +14,7 @@ import type { DesktopDraft, Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../rows.js';
+import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
 
 /**
  * The Run steps note's how-to for self-repair (repair stays off as generated: a chat model must be connected and a Goal
@@ -85,7 +86,7 @@ export interface BuildWorkflowOptions {
   /**
    * The import form that made this file: its workflow's name and, when known, its address. The notes send the reader
    * there to change the steps or sign them again (a form of each Site Login signs for its own). Without it they name
-   * the default form, RPA: 5 Import a bot.
+   * the default form, RPA: Import and approve a bot.
    */
   importForm?: { name?: string; address?: string };
   /**
@@ -114,7 +115,7 @@ const SECRET_VARIABLES = '**RPA Secret Variables**';
 export const PRIVATE_NETWORK_OFF = 'For a site on your own network, turn on Options → Allow Private Network here.';
 export const PRIVATE_NETWORK_ON = 'Options → Allow Private Network is on because the import had it on: the steps may open addresses on your own network.';
 /** Where the steps get approved by default. */
-const IMPORT_FORM = 'RPA: 5 Import a bot';
+const IMPORT_FORM = SHIPPED_WORKFLOWS.importForm.name;
 /**
  * The import form as the notes name it: in bold, its workflow's name (the default form's without one), then its address
  * as code when it is an http(s) address. Both come from the workflow that ran the import, never from the steps.
@@ -183,7 +184,7 @@ const STEP = 240;
 const BRANCH = 200;
 const HTTP_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
 const MAX_NAME = 95;
-const APPROVE_WORKFLOW = 'RPA: 3 Approve steps';
+const APPROVE_WORKFLOW = SHIPPED_WORKFLOWS.approveByEmail.name;
 /** The nodes one browser pair draws: Get active steps and Run steps (and Get accounts with its note, for many accounts). */
 const PAIR_NODES = 2;
 const ACCOUNTS_NODES = 2;
@@ -387,7 +388,7 @@ export const LOG_FAILED_ROW = rowExpression([
   'confirmed: null', 'rowCount: null', 'durationMs: $json.details?.lane ? ($json.details?.durationMs ?? null) : null',
   'llmTokens: $json.details?.lane ? ($json.details?.llmTokens ?? null) : null', 'executionId: $execution.id',
 ].join(', '));
-/** One failure as a sentence, from a row Log failed run shaped (template 2's Stop and Error words a failure with it too). */
+/** One failure as a sentence, from a row Log failed run shaped (the scheduled bot example's Stop and Error words a failure with it too). */
 export const FAILURE_SENTENCE =
   `(r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.')`;
 /**

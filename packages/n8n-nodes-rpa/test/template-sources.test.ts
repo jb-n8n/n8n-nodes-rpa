@@ -54,7 +54,7 @@ describe('template-src: the long expressions of the templates', () => {
   });
 
   it('a changed source replaces only its own JSON string', () => {
-    const s = sources.find((x) => x.template === '5-import-a-bot.json' && x.node === 'Review and approve' && x.parameter === 'jsonOutput');
+    const s = sources.find((x) => x.template === 'import-and-approve-a-bot.json' && x.node === 'Review and approve' && x.parameter === 'jsonOutput');
     if (!s) throw new Error('no source file for Review and approve');
     const [{ before, after }] = build([{ ...s, text: `${s.text} ` }]);
     expect(after).toBe(before.replace(JSON.stringify(s.text), () => JSON.stringify(`${s.text} `)));

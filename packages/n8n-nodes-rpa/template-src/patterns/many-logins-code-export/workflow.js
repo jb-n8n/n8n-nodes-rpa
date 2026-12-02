@@ -113,8 +113,9 @@ const runSteps = node({
       options: {
         name: BOT,
         expectedVersion: expr(`{{ $('Get active steps').first().json.version }}`),
-        // The workflow that returns each login's one-time code (RPA: 6 One-time code), picked by its id: never an expression.
-        codeWorkflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: 6 One-time code' },
+        // The workflow that returns each login's one-time code (RPA: One-time sign-in code), picked by its id: never an
+        // expression.
+        codeWorkflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: One-time sign-in code' },
         // An optional export runs only for a login whose item says true: the group's variable, named on the review page.
         variables: { values: [{ name: 'exportSales', value: expr('{{ $json.exportSales }}') }] },
       },
@@ -237,7 +238,7 @@ const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
 - **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.
-- **Run steps → Options → One-Time Code Workflow**: RPA: 6 One-time code, picked from the list.
+- **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.
 - **Run steps → Options → Variables**: one per optional export, true or false from the login's row.
 - **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.
 Executions are not saved: the passwords are in their items. Read failures from playwright_runs.`, [], { name: 'Fill in', color: 4, width: 520, height: 340, position: [0, -420] });

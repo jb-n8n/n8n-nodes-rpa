@@ -16,6 +16,7 @@ import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?r
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
+import { nameAndWas } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
 
@@ -65,7 +66,7 @@ const SIGNING: Fill = {
 const CODE_WORKFLOW: Fill = {
   node: 'Run steps',
   field: 'options.codeWorkflowId',
-  why: 'Only when the site sends a one-time code at sign-in (by email, or one a person types) and the RPA Site Login has no TOTP Secret: add Options → One-Time Code Workflow, RPA: 6 One-time code, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Typed, never an expression. Without it, a sign-in that asks for a code cannot finish. Leave it out otherwise.',
+  why: `Only when the site sends a one-time code at sign-in (by email, or one a person types) and the RPA Site Login has no TOTP Secret: add Options → One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Without it, a sign-in that asks for a code cannot finish. Leave it out otherwise.`,
   decidedBy: 'agent',
 };
 
@@ -96,7 +97,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Run steps',
         field: 'options.codeWorkflowId',
-        why: 'The One-Time Code Workflow, RPA: 6 One-time code, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Typed, never an expression. Leave it empty when each login\'s TOTP Secret makes the code.',
+        why: `The One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Leave it empty when each login's TOTP Secret makes the code.`,
         decidedBy: 'agent',
       },
       {
@@ -133,7 +134,7 @@ export const PATTERNS: readonly Pattern[] = [
   {
     name: 'bot-with-repair',
     summary:
-      'one browser bot on a schedule that repairs itself with AI; repaired steps go to RPA: 3 Approve steps for a person, with a run log. '
+      'one browser bot on a schedule that repairs itself with AI; repaired steps go to RPA: Approve by email for a person, with a run log. '
       + 'AI repair repairs a download only in steps with one download step (steps check warns otherwise): steps with several run, but without repair.',
     code: repairCode,
     json: repairJson,
@@ -153,7 +154,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Approve steps',
         field: 'workflowId',
-        why: 'RPA: 3 Approve steps, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Never run it yourself.',
+        why: `${nameAndWas('approveByEmail')}, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself.`,
         decidedBy: 'agent',
       },
     ],

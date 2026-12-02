@@ -51,23 +51,23 @@ Site Login an import form of its own, beside the one you have, with one command 
 docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --new-workflow --site-login "Sample accounts" --allow-private-network
 ```
 
-It makes and publishes **RPA: 5 Import a bot (Sample accounts)**, with this Site Login on **Import steps** and **Sign
-steps**, and prints its address: `/form/rpa-import-sample-accounts`. It does not ask about a Windows machine: a Site
-Login's own form uses your project's RPA Desktop Runner when the project has exactly one. Run again, also after the Site Login was renamed,
-it finds that form by the Site Login it holds and makes no second one. It signs with the same **RPA Step Signing** key
-and leaves your first form as it is. Leave out `--allow-private-network` for a site on the internet. Use this form for
-the bots of this Site Login: the workflow it hands over has the Site Login on its RPA node, and its note names this form
-and its address. A bot is changed or signed again on the form it was approved on. Every form lists every approved
-bot, so a bot opened on another Site Login's form gets a red warning on its review page: change it on its own form.
-Approved there, it would run only with that form's Site Login, and its own runs would stop.
+It makes and publishes **RPA: Import and approve a bot (Sample accounts)**, with this Site Login on **Import steps** and
+**Sign steps**, and prints its address: `/form/rpa-import-sample-accounts`. It does not ask about a Windows machine: a
+Site Login's own form uses your project's RPA Desktop Runner when the project has exactly one. Run again, also after the
+Site Login was renamed, it finds that form by the Site Login it holds and makes no second one. It signs with the same
+**RPA Step Signing** key and leaves your first form as it is. Leave out `--allow-private-network` for a site on the
+internet. Use this form for the bots of this Site Login: the workflow it hands over has the Site Login on its RPA node,
+and its note names this form and its address. A bot is changed or signed again on the form it was approved on. Every
+form lists every approved bot, so a bot opened on another Site Login's form gets a red warning on its review page:
+change it on its own form. Approved there, it would run only with that form's Site Login, and its own runs would stop.
 
-**Approval by email for this form.** Approval by email goes through **RPA: 3 Approve steps**, and its **Sign steps**
+**Approval by email for this form.** Approval by email goes through **RPA: Approve by email**, and its **Sign steps**
 holds one Site Login: the one the signature binds. So each Site Login whose form approves by email needs its own copy.
-Import `packages/n8n-nodes-rpa/templates/3-approve-steps.json` once more and rename it, for example **RPA: 3 Approve
-steps (Sample accounts)**. Follow its **Set once** note, with **Sample accounts** on its **Sign steps**, and publish
-it. Then on **RPA: 5 Import a bot (Sample accounts)**, choose that copy in **Approve steps**, turn the node on, and set
-`approval` to `by email` in **Settings**, as the form's **Approval by email** note says. A copy with another Site Login
-on its **Sign steps** signs for that one, and the bot then does not run with this Site Login.
+Import `packages/n8n-nodes-rpa/templates/approve-by-email.json` once more and rename it, for example **RPA: Approve by
+email (Sample accounts)**. Follow its **Set once** note, with **Sample accounts** on its **Sign steps**, and publish it.
+Then on **RPA: Import and approve a bot (Sample accounts)**, choose that copy in **Approve steps**, turn the node on,
+and set `approval` to `by email` in **Settings**, as the form's **Approval by email** note says. A copy with another
+Site Login on its **Sign steps** signs for that one, and the bot then does not run with this Site Login.
 
 ## Try it on the sample site
 
@@ -104,13 +104,13 @@ Some sites ask for a one-time code at each sign-in. Choose where the bot gets it
 | The code comes | Use | What it needs |
 |---|---|---|
 | From an authenticator app whose secret key you have | the Site Login's **TOTP Secret** | the key behind the app's QR code |
-| By email | template 6, `source` `email` | a mail account n8n can read: Outlook, Gmail, or a mail API (Mailpit, in the compose stack, for a try) |
-| From an authenticator app on the Windows machine | template 6, `source` `app` | the RPA Desktop Runner, and the app on that machine with an entry per account |
-| To a person, by text message or a phone app | template 6, `source` `typed` | a person who types it on a form while the bot waits |
+| By email | the one-time sign-in code workflow, `source` `email` | a mail account n8n can read: Outlook, Gmail, or a mail API (Mailpit, in the compose stack, for a try) |
+| From an authenticator app on the Windows machine | the one-time sign-in code workflow, `source` `app` | the RPA Desktop Runner, and the app on that machine with an entry per account |
+| To a person, by text message or a phone app | the one-time sign-in code workflow, `source` `typed` | a person who types it on a form while the bot waits |
 
 With a TOTP Secret the run makes the code itself, and you are done (see **Codes without Windows** below). For the other three:
 
-1. Import `packages/n8n-nodes-rpa/templates/6-one-time-code.json` (**RPA: 6 One-time code**).
+1. Import `packages/n8n-nodes-rpa/templates/one-time-sign-in-code.json` (**RPA: One-time sign-in code**).
 2. In its **Settings**, set `source`.
    - `email`: open **Read new mail**, pick your mail account and turn the node on. In **Settings**, set `sender` to
      the address the code mail comes from, and `subjectHas` to a word of its subject. The check is by that address, so
@@ -125,8 +125,8 @@ With a TOTP Secret the run makes the code itself, and you are done (see **Codes 
 4. On your bot's RPA node, choose it in **Options → One-Time Code Workflow**. Pick it from the list: an expression is
    refused. Choose it on your import form's **Import steps** node too, then publish the form again: an import replays
    the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this on the import
-   form and on the agent entry's **Try steps** and **Import for approval**, made or already there: add
-   `--code-workflow "RPA: 6 One-time code"` (the workflow's name). It replaces another one picked there, and says so.
+   form and on the agent entry's **Try steps** and **Import for approval**, made or already there: add `--code-workflow
+   "RPA: One-time sign-in code"` (the workflow's name). It replaces another one picked there, and says so.
 5. In the bot's sign-in step, `totp` needs `"source": "workflow"`. A recording imported with **One-Time Code
    Workflow** set on **Import steps** gets it. In a step document you write it yourself.
 
@@ -134,16 +134,17 @@ When the bot signs in, the workflow gets the account's user name as `account`. W
 `/form/rpa-one-time-code` on your n8n, and type the code the site sent within 100 seconds. With many accounts, one
 code workflow serves them all. For `app`, `appEntry` is the account's user name: change it in **Settings** when the
 app names its entries differently. `source` may also differ per account, as an expression on `$json.account`
-([Templates](../reference/templates.md#rpa-6-one-time-code)).
+([Templates](../reference/templates.md#rpa-one-time-sign-in-code)).
 
 **One mailbox, many logins.** When the code mails of several logins arrive in one mailbox, a mail that comes late could
-be taken for the next login's, and on many sites each wrong code counts against the account. Template 6 takes a mail
-only when it came after this login asked for its code, is for this login (`mailFor`: the user name in the mail, or the
-address it goes to) and was not used before. A mail that names another login counts for that login too, so when user
-names are short or common words (`ops`, `admin`), set `mailFor` to the address each login's mail goes to. When two mails fit in the same read with different codes, it takes none and stops,
-and the run fails `auth_blocked` with `Several code mails arrived for this sign-in`. If the site's mails do not name
-the user and go to one address, empty `mailFor` and let these logins sign in one after another, never in two workflows
-at the same time. After a rejected code the RPA node asks once for a new code, and never types the rejected one again.
+be taken for the next login's, and on many sites each wrong code counts against the account. The one-time sign-in code
+workflow takes a mail only when it came after this login asked for its code, is for this login (`mailFor`: the user name
+in the mail, or the address it goes to) and was not used before. A mail that names another login counts for that login
+too, so when user names are short or common words (`ops`, `admin`), set `mailFor` to the address each login's mail goes
+to. When two mails fit in the same read with different codes, it takes none and stops, and the run fails `auth_blocked`
+with `Several code mails arrived for this sign-in`. If the site's mails do not name the user and go to one address,
+empty `mailFor` and let these logins sign in one after another, never in two workflows at the same time. After a
+rejected code the RPA node asks once for a new code, and never types the rejected one again.
 
 ## Codes without Windows: the authenticator's key
 
@@ -177,9 +178,9 @@ reads from. Choose the way your security team can control best.
 
 ## Codes by email on the sample site
 
-The sample site can send its one-time code by email, so you can try template 6's `email` source with the stack alone.
-Mailpit, in the stack already, is the mailbox: it keeps every mail, whatever the address, as a shared mailbox would.
-This try also writes each account's report into the stack's exports folder.
+The sample site can send its one-time code by email, so you can try the one-time sign-in code workflow's `email` source
+with the stack alone. Mailpit, in the stack already, is the mailbox: it keeps every mail, whatever the address, as a
+shared mailbox would. This try also writes each account's report into the stack's exports folder.
 
 1. Open the sample site's admin page, http://localhost:8080/admin (user `admin`, password `change-me`), and set
    **Sign-in MFA** to **Code by email**. Every account now gets a page after its password where **Send me the code**
@@ -188,14 +189,14 @@ This try also writes each account's report into the stack's exports folder.
    code` and the text `Hello <user name>,`. Only the newest code works. The mails show in Mailpit, http://localhost:8025.
 2. On the **Sample accounts** Site Login, add `sandbox:8080/acme/verify-email` to **Pages Where the Password May Be
    Typed**: the code is typed there, and **Send me the code** posts there.
-3. Import template 6 as in **When the site sends a one-time code** above. In its **Settings**: `source` `email`,
-   `sender` `no-reply@acme-portal.example`, `subjectHas` `sign-in code`, and `mailFor` as it comes (the user name,
-   which the mails hold). Delete **Read new mail** and add an **HTTP Request** node in its place, named **Read new
-   mail**, Method GET, URL `http://mailpit:8025/api/v1/messages`. Connect it as the old one was: from the `email`
-   output of **Which source?** and from **Wait, then read again**, to **Find the code in the mail**. Set saving as step
-   3 above says, and **Publish**.
-4. Open **RPA: 5 Import a bot (Sample accounts)**, choose that workflow on **Import steps → Options → One-Time Code
-   Workflow**, and **Publish** the form again.
+3. Import the one-time sign-in code workflow as in **When the site sends a one-time code** above. In its **Settings**:
+   `source` `email`, `sender` `no-reply@acme-portal.example`, `subjectHas` `sign-in code`, and `mailFor` as it comes
+   (the user name, which the mails hold). Delete **Read new mail** and add an **HTTP Request** node in its place, named
+   **Read new mail**, Method GET, URL `http://mailpit:8025/api/v1/messages`. Connect it as the old one was: from the
+   `email` output of **Which source?** and from **Wait, then read again**, to **Find the code in the mail**. Set saving
+   as step 3 above says, and **Publish**.
+4. Open **RPA: Import and approve a bot (Sample accounts)**, choose that workflow on **Import steps → Options → One-Time
+   Code Workflow**, and **Publish** the form again.
 5. On that form, upload `docs/samples/sandbox-email-code.steps.json` with the name `sandbox-email-code`. Its sign-in
    clicks **Send me the code** and takes the code from the code workflow (`"source": "workflow"`). The import signs in
    as the Site Login's fallback account, with a code from Mailpit. Choose **Approve and sign**, and import the workflow

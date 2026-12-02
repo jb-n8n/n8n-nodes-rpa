@@ -1,8 +1,9 @@
-// The acceptance criteria, on the shipped templates, through the RPA node's Run Steps and Sign
-// Steps operations, the real engine and the sandbox. Templates 2 (data feed) and 3 (approve steps) are emulated in process:
-// every node the emulator runs is read from the template file, every expression in it must be one the emulator implements
-// (any other fails the test, so template and emulation cannot drift apart), and the Data Table is an in-memory table with
-// n8n's get / upsert / update semantics. Live-model parts need ANTHROPIC_API_KEY; the compose stack part needs ACCEPTANCE_COMPOSE=1.
+// The acceptance criteria, on the shipped templates, through the RPA node's Run Steps and Sign Steps operations, the
+// real engine and the sandbox. The scheduled bot example and RPA: Approve by email are emulated in process: every node
+// the emulator runs is read from the template file, every expression in it must be one the emulator implements (any
+// other fails the test, so template and emulation cannot drift apart), and the Data Table is an in-memory table with
+// n8n's get / upsert / update semantics. Live-model parts need ANTHROPIC_API_KEY; the compose stack part needs
+// ACCEPTANCE_COMPOSE=1.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -58,22 +59,24 @@ interface TemplateNode { name: string; type: string; parameters: Record<string, 
 interface Template { name: string; nodes: TemplateNode[] }
 const load = (file: string): Template =>
   JSON.parse(readFileSync(new URL(`../../n8n-nodes-rpa/templates/${file}`, import.meta.url), 'utf8')) as Template;
-const DATA_FEED = load('2-data-feed.json');
-const APPROVE = load('3-approve-steps.json');
+const DATA_FEED = load('example-scheduled-bot.json');
+const APPROVE = load('approve-by-email.json');
 function byName(t: Template, name: string): TemplateNode {
   const node = t.nodes.find((n) => n.name === name);
   if (!node) throw new Error(`${t.name} has no node "${name}"`);
   return node;
 }
 
-// ---- expressions: the ones templates 2 and 3 use in the nodes the emulator runs, each implemented in code ----
+// ---- expressions: the ones the scheduled bot example and the approval-by-email workflow use in the nodes the emulator
+// runs, each implemented in code ----
 interface Scope { now: number; settings: IDataObject; pending: IDataObject[]; active: IDataObject; repaired: IDataObject; approval: IDataObject; json: IDataObject; inUse?: IDataObject[] }
 const emptyScope = (now = Date.now()): Scope => ({ now, settings: {}, pending: [], active: {}, repaired: {}, approval: {}, json: {} });
 const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
 const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Settings').item.json.name }}": (s) => s.settings.name,
   "={{ $('Settings').item.json.approvalTimeoutHours }}": (s) => s.settings.approvalTimeoutHours,
-  // Template 3's Settings holds the approver once: Sign steps' Approved By and the rejection's approvedBy read it.
+  // The approval-by-email workflow's Settings holds the approver once: Sign steps' Approved By and the rejection's
+  // approvedBy read it.
   "={{ $('Settings').item.json.approver }}": (s) => s.settings.approver,
   "={{ $('Get active steps').item.json.steps ?? '' }}": (s) => s.active.steps ?? '',
   "={{ $('Get active steps').item.json.signature }}": (s) => s.active.signature,
@@ -271,7 +274,7 @@ beforeEach(() => {
 const feedA = (): Feed => ({ template: DATA_FEED, site: portal, siteLoginId: 'site-login-a' });
 
 interface FeedRun { data: INodeExecutionData[]; repaired: INodeExecutionData[]; outputs: number; aiRepair: unknown }
-/** Template 2, one scheduled execution: Settings → Get pending → Get active steps → Run steps. Traces are always kept for the leak scan. */
+/** The scheduled bot example, one scheduled execution: Settings → Get pending → Get active steps → Run steps. Traces are always kept for the leak scan. */
 async function feedRun(table: MemoryTable, feed: Feed, o: {
   model?: ChatModel; now?: number; engine?: Engine; options?: Record<string, unknown>;
   /** Run steps parameters set directly instead of the template's (e.g. AI Repair off for steps with captures). */
@@ -301,10 +304,11 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
 
 type Decision = 'approve' | 'reject' | 'timeout' | 'pending';
 /**
- * Template 3 for one Repaired steps item (browser steps: Desktop steps? is false): Settings → Mark pending → Ask for
- * approval (the decision; 'pending' stops there unanswered) → Timed out? → Record expiry, or Versions in use now → Still
- * higher than the version in use? → Record failure, or Repaired steps to sign → Sign steps → Signed? → Save signed steps
- * / Record rejection; Sign steps' error → Approved, not signed? → Record failure / Record rejection.
+ * The approval-by-email workflow for one Repaired steps item (browser steps: Desktop steps? is false): Settings → Mark
+ * pending → Ask for approval (the decision; 'pending' stops there unanswered) → Timed out? → Record expiry, or Versions
+ * in use now → Still higher than the version in use? → Record failure, or Repaired steps to sign → Sign steps → Signed?
+ * → Save signed steps / Record rejection; Sign steps' error → Approved, not signed? → Record failure / Record
+ * rejection.
  */
 async function approvalRun(
   table: MemoryTable, repaired: INodeExecutionData, decision: Decision, feed: Feed,
@@ -376,7 +380,7 @@ async function approvalRun(
   return { outcome: 'rejected' as const };
 }
 
-/** The signed version 1 a user starts from: the baseline steps as a Repaired steps item, approved through template 3. */
+/** The signed version 1 a user starts from: the baseline steps as a Repaired steps item, approved through the approval-by-email workflow. */
 async function signedV1(table: MemoryTable, feed: Feed, edit: (steps: Script) => void = () => undefined): Promise<void> {
   const steps: Script = { ...baselineScript(feed.site.url, 1), name: feedName(feed) };
   edit(steps);
@@ -433,8 +437,9 @@ function diffPaths(a: unknown, b: unknown, path = ''): string[] {
   return [...keys].flatMap((k) => diffPaths((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${path}/${k}`));
 }
 /**
- * Template 2 copied for another site: the "Change per site" edits. Four are in the workflow (name, Goal, ID Pattern, and
- * Approve steps pointing at the copy of workflow 3); the fifth, the Site Login, is a credential (here: the feed's id).
+ * The scheduled bot example copied for another site: the "Change per site" edits. Four are in the workflow (name, Goal,
+ * ID Pattern, and Approve steps pointing at the copy of workflow 3); the fifth, the Site Login, is a credential (here:
+ * the feed's id).
  */
 function copyFeed(change: { name: string; goal: string; idPattern: string; approveWorkflow: { id: string; name: string } }): Template {
   const copy = structuredClone(DATA_FEED);
@@ -459,7 +464,7 @@ describe('ACCEPTANCE_SEEDS', () => {
 });
 
 describe('the templates the suite emulates', () => {
-  it('template 2 needs at most 11 working nodes (stickies, the chat model, the two table creations and the destination placeholder not counted)', () => {
+  it('the scheduled bot example needs at most 11 working nodes (stickies, the chat model, the two table creations and the destination placeholder not counted)', () => {
     // The table creations run once in a branch of their own; the in-memory table needs no creating. Two of the eleven end
     // a failure as the handed-over workflow does: the run row written as the table's columns allow, then Stop and Error.
     const working = DATA_FEED.nodes.filter((n) => !['n8n-nodes-base.stickyNote', '@n8n/n8n-nodes-langchain.lmChatAnthropic', 'n8n-nodes-base.noOp'].includes(n.type) && n.parameters.operation !== 'create');
@@ -486,7 +491,7 @@ function comparable(input: TaskInput): unknown {
 }
 
 describe('the eval drives Run Steps', () => {
-  it('runStepsInput is the TaskInput executeRunSteps builds for template 2 (model, signal and key aside)', async () => {
+  it('runStepsInput is the TaskInput executeRunSteps builds for the scheduled bot example (model, signal and key aside)', async () => {
     const table = new MemoryTable();
     const feed: Feed = { ...feedA(), siteLoginId: SITE_LOGIN_ID };
     await signedV1(table, feed);
@@ -506,7 +511,7 @@ describe('the eval drives Run Steps', () => {
   });
 });
 
-describe('the data feed from template 2', () => {
+describe('the scheduled bot example', () => {
   it('bootstraps from an empty table, gets approved, heals drift, gets approved again, and the next run makes 0 LLM calls', async () => {
     const table = new MemoryTable();
     const feed = feedA();
@@ -544,8 +549,8 @@ describe('the data feed from template 2', () => {
   });
 });
 
-describe('approving imported desktop steps through template 3 (I1)', () => {
-  /** The sample UiPath desktop project's Repaired steps item, as Import Steps sends it to template 3. */
+describe('approving imported desktop steps through the approval-by-email workflow (I1)', () => {
+  /** The sample UiPath desktop project's Repaired steps item, as Import Steps sends it to the approval-by-email workflow. */
   function desktopRepaired(): INodeExecutionData {
     const dir = fileURLToPath(new URL('../../engine/test/fixtures/import/uipath-erp-desktop/', import.meta.url));
     const entries: Record<string, Uint8Array> = {};
@@ -586,7 +591,7 @@ describe('approving imported desktop steps through template 3 (I1)', () => {
   });
 });
 
-describe('a desktop AI repair through Run Steps and template 3 (deterministic, DR11)', () => {
+describe('a desktop AI repair through Run Steps and the approval-by-email workflow (deterministic, DR11)', () => {
   it('v1 approved, v2 drifts, repairs, is approved with its writes ticked again, and the next run makes 0 LLM calls', async () => {
     const table = new MemoryTable();
     const feed: Feed = { template: DATA_FEED, site: portal };
@@ -614,7 +619,7 @@ describe('a desktop AI repair through Run Steps and template 3 (deterministic, D
       expect(data).toEqual([]);
       expect(repaired).toHaveLength(1);
       expect(repaired[0]!.json).toMatchObject({ name: 'erp-1', baseVersion: 1, version: 2 });
-      // Template 3: Continue (14) and Save (17) ticked again.
+      // The approval-by-email workflow: Continue (14) and Save (17) ticked again.
       const approved = await approvalRun(table, repaired[0]!, 'approve', feed, { ticked: ['Step 14: Click Continue', 'Step 17: Click Save'] });
       expect(approved).toMatchObject({ outcome: 'active', signed: { version: 2, writeLine: 'Signed as writes: step 14 (Click Continue), step 17 (Click Save)' } });
       expect(table.rows.filter((r) => r.status === 'active').map((r) => r.version)).toEqual([2]);
@@ -715,7 +720,7 @@ describe('steps are bound to the Site Login credential id', () => {
 
 describe('the feed copied for a second site', () => {
   it('changes only name, Goal, ID Pattern and the Approve steps target (plus its Site Login), heals after one rejection and one approval, and never runs the first feed\'s steps', async () => {
-    const approveCopy = { id: 'approve-steps-second-site', name: 'RPA: 3 Approve steps (second site)' };
+    const approveCopy = { id: 'approve-steps-second-site', name: 'RPA: Approve by email (second site)' };
     const copy = copyFeed({
       name: 'second-site', goal: 'Read every current bulletin for the second site, across all pages. Bulletin IDs look like N26-0417.', idPattern: 'N\\d{2}-\\d{4}',
       approveWorkflow: approveCopy,

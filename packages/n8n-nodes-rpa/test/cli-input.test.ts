@@ -43,7 +43,7 @@ async function envelope(argv: string[]) {
 }
 const failed = (command: string, code: string, message: string, fix: string, decidedBy = 'agent') => ({ ok: false, command, error: { code, message, fix, decidedBy } });
 
-const COPY_ARGS = ['--name', 'RPA: 7 Agent entry (Lakeside)', '--site-login-id', 'Site2bbbbbbbbbbb', '--site-login-name', 'Lakeside'];
+const COPY_ARGS = ['--name', 'RPA: Coding agent access (Lakeside)', '--site-login-id', 'Site2bbbbbbbbbbb', '--site-login-name', 'Lakeside'];
 
 describe('the file a command reads', () => {
   it('steps check: a folder, a missing file, a file too large', async () => {
@@ -88,7 +88,7 @@ describe('the file a command reads', () => {
       code: EXIT.problems, env: failed('site-login sheet', 'FILE_NOT_READ', 'The --from file could not be read: there is no such file, or this user may not read it.', fix),
     });
     expect(await envelope(['site-login', 'sheet', '--from', sized(1024 * 1024 + 1)])).toEqual({
-      code: EXIT.problems, env: failed('site-login sheet', 'FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it."),
+      code: EXIT.problems, env: failed('site-login sheet', 'FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: Coding agent access returned it."),
     });
   });
 
@@ -111,7 +111,7 @@ describe('the file a command reads', () => {
 describe('an MCP tool\'s answer without usable text', () => {
   it('workflow copy-entry says which: no text, or text that is not JSON', async () => {
     const fix = 'Read the entry with get_workflow_details({ workflowId: "<the entry\'s id>" }), save its whole answer to a file, and give that file.';
-    const notEntry = (why: string) => failed('workflow copy-entry', 'NOT_THE_ENTRY', `This is not RPA: 7 Agent entry as get_workflow_details returns it: ${why}.`, fix);
+    const notEntry = (why: string) => failed('workflow copy-entry', 'NOT_THE_ENTRY', `This is not RPA: Coding agent access as get_workflow_details returns it: ${why}.`, fix);
     expect(await envelope(['workflow', 'copy-entry', file(JSON.stringify({ content: [{ type: 'image' }] })), ...COPY_ARGS])).toEqual({ code: EXIT.problems, env: notEntry('it holds no workflow') });
     expect(await envelope(['workflow', 'copy-entry', file(JSON.stringify({ content: [{ type: 'text', text: 'not json' }] })), ...COPY_ARGS])).toEqual({ code: EXIT.problems, env: notEntry('its text is not JSON') });
   });

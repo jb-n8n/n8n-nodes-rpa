@@ -194,7 +194,7 @@ describe('the patterns run only approved steps', () => {
         expect(o, `${n.name}: options.${key}`).not.toHaveProperty(key);
       }
       // The One-Time Code Workflow, where it is: the workflow picker, typed, empty until it is filled in.
-      if ('codeWorkflowId' in o) expect(o.codeWorkflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: 6 One-time code' });
+      if ('codeWorkflowId' in o) expect(o.codeWorkflowId).toEqual({ __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: One-time sign-in code' });
       // No setting at all is an expression where n8n refuses one (noDataExpression).
       const literalOnly = description.properties.filter((p) => p.noDataExpression).map((p) => p.name);
       for (const key of literalOnly) if (key in n.parameters) expect(String(n.parameters[key]), key).not.toMatch(/^=/);
@@ -285,13 +285,13 @@ describe('desktop-bot and bot-with-repair', () => {
     expect(built.find((p) => p.name === 'desktop-bot')!.code).not.toMatch(/playwrightBrowserApi|playwrightSiteLoginApi/);
   });
 
-  it('bot-with-repair: a chat model on Run steps, AI Repair off while a repaired version waits, repairs to RPA: 3 Approve steps without waiting', () => {
+  it('bot-with-repair: a chat model on Run steps, AI Repair off while a repaired version waits, repairs to RPA: Approve by email without waiting', () => {
     const w = flowOf('bot-with-repair');
     expect(targets(w, 'Chat model', 0, 'ai_languageModel')).toEqual(['Run steps']);
     expect(byName(w, 'Run steps').parameters.aiRepair).toBe("={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}");
     expect(byName(w, 'Get pending').parameters).toMatchObject({ filters: { conditions: [{ keyName: 'name', keyValue: BOT }, { keyName: 'status', keyValue: 'pending' }] } });
     expect(targets(w, 'Run steps', 1)).toEqual(['Approve steps']);
-    expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: 3 Approve steps' }, options: { waitForSubWorkflow: false } });
+    expect(byName(w, 'Approve steps').parameters).toMatchObject({ workflowId: { value: '', cachedResultName: 'RPA: Approve by email' }, options: { waitForSubWorkflow: false } });
     // n8n gives Run steps three outputs here: Data, Repaired Steps and error.
     expect(Object.keys(w.connections['Run steps'].main)).toHaveLength(3);
   });
