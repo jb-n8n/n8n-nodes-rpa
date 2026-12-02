@@ -89,7 +89,7 @@ describe('the import\'s replay reports every missing control on the page', () =>
     if (r.ok) throw new Error('expected a drift');
     expect(r.code).toBe('drift_detected');
     expect(r.message).toContain('Choose 1000 in Company: No element found for Form Label "Company" on ');
-    // On the form nobody sets Find by: the replay says to change the step's control name, as JSON or in the file (B6-1).
+    // On the form nobody sets Find by: the replay says to change the step's control name, as JSON or in the file.
     expect(r.message).toContain(` after 1 s. The page shows these fields and lists: "Company Code", "From", "To". ${IMPORT_CONTROL_GONE}`);
     expect(r.message).not.toContain('Find by');
     expect(r.failure?.message).toContain('Check the spelling or try Find by');

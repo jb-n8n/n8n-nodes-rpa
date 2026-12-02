@@ -20,7 +20,7 @@ describe('retargetStep', () => {
     expect(retargetStep(dbl, 'target', loc('DataItem', 'Line'))).toEqual({ intent: 'Double-click Row', doubleClick: loc('DataItem', 'Line') });
   });
 
-  it('never retargets a declared write step or a secret fill (DR2)', () => {
+  it('never retargets a declared write step or a secret fill', () => {
     const click = { intent: 'Click Save', click: loc('Button', 'Save'), write: true } as DesktopStep;
     expect(() => retargetStep(click, 'target', loc('Button', 'Store'))).toThrow(WRITE_STEP_NOT_REPAIRED);
     const secret = { intent: 'Type the password', fill: { field: loc('Edit', 'Password'), value: '{{var.pw}}' } } as DesktopStep;
@@ -87,7 +87,7 @@ describe('compileFix', () => {
     expect(d).toEqual(EXPECTED);
   });
 
-  it('opening another top-level menu folds the stale menu opener before the range (B7)', () => {
+  it('opening another top-level menu folds the stale menu opener before the range', () => {
     // v2: Click File opened File; Click Export... failed; the model opens Reports without closing File first.
     const out = compileFix(doc(), fixAt(12, [top('Reports')], { loc: loc('MenuItem', 'Export line items...'), targetName: 'Export line items...' }), same);
     expect(out.from).toBe(11);
@@ -172,7 +172,7 @@ describe('compileFix', () => {
     expect(out.doc.steps.length).toBe(EXPECTED.steps.length + 1);
   });
 
-  it('never repairs a failed write step, not even with a step inserted before it (DR2)', () => {
+  it('never repairs a failed write step, not even with a step inserted before it', () => {
     const d = doc();
     (d.steps[15] as DesktopStep).write = true;
     expect(() => compileFix(d, fixAt(15, [], { loc: loc('Button', 'Store'), targetName: 'Store' }), same)).toThrow(WRITE_STEP_NOT_REPAIRED);
