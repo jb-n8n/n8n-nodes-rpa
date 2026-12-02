@@ -79,6 +79,48 @@ public sealed class InstallFileTests
         Assert.Null(Read(install));
     }
 
+    [Theory]
+    [InlineData("unattended")]
+    [InlineData("signedIn")]
+    public void Connection_outbound_turns_the_connector_on_in_any_mode(string mode)
+    {
+        var install = Unattended();
+        install["mode"] = mode;
+        install["connection"] = "outbound";
+
+        Assert.True(InstallFile.IsOutbound(install.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("inbound")]
+    [InlineData(null)]
+    public void Connection_inbound_or_null_turns_no_connector_on(string? connection)
+    {
+        var install = Unattended();
+        install["connection"] = connection;
+
+        Assert.False(InstallFile.IsOutbound(install.ToJsonString()));
+    }
+
+    [Fact]
+    public void Without_connection_there_is_no_connector()
+    {
+        Assert.False(InstallFile.IsOutbound(Unattended().ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("\"Outbound\"")]
+    [InlineData("\"relay\"")]
+    [InlineData("true")]
+    public void Any_other_connection_is_refused(string connection)
+    {
+        var install = Unattended();
+        install["connection"] = JsonNode.Parse(connection);
+
+        Assert.Equal("install.json: connection must be \"outbound\" or \"inbound\".",
+            Assert.Throws<InvalidDataException>(() => InstallFile.IsOutbound(install.ToJsonString())).Message);
+    }
+
     [Fact]
     public void A_file_that_is_not_JSON_is_refused()
     {
