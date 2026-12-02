@@ -1,0 +1,41 @@
+# The RPA Control image: the service (src/, its migrations), the one dependency (pg) installed from package-lock.json, and
+# the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp, so the root file system can be
+# read-only. The protocol fixtures and the tests are not in the image (.dockerignore; nothing below copies them).
+# npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
+# Build context: this directory (images/control). Compose and Kubernetes run this same image; a database is not in it.
+# Base image pinned by digest (the tag is kept for readability); Dependabot proposes digest updates. The service needs
+# Node 22.14 or later (package.json engines).
+
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+
+WORKDIR /opt/rpa-control
+COPY --chmod=0644 package.json package-lock.json ./
+# --ignore-scripts: nothing needs to run at install. Root owns the install and the code, so they are read-only to `node`.
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+
+# COPY --chmod would give the directories it creates the files' mode (0644, not traversable): directories are
+# made 0755 afterwards, files stay 0644.
+COPY --chmod=0644 src ./src
+COPY --chmod=0644 migrations ./migrations
+COPY --chmod=0644 healthcheck.mjs ./healthcheck.mjs
+COPY --chmod=0755 entrypoint.sh ./entrypoint.sh
+RUN chmod 0755 src migrations
+
+# The service listener. The admin listener is on 127.0.0.1:8081 unless RPA_CONTROL_ADMIN_LISTEN says otherwise, and is
+# not exposed here. Every other setting is an RPA_CONTROL_* variable with no default that holds a secret.
+ENV RPA_CONTROL_SERVICE_LISTEN=8080
+EXPOSE 8080
+
+# /tmp is the only place anything is written. Declared a volume so that a read-only root file system still has a
+# writable /tmp (as the rpa-browser image does): on ECS a bind mount at a VOLUME path gets the image's owner and mode.
+# Root-owned 1777, like a normal /tmp. Kubernetes ignores VOLUME; the chart mounts an emptyDir there.
+RUN chown root:root /tmp && chmod 1777 /tmp
+VOLUME ["/tmp"]
+
+# Healthy when /healthz on the service listener answers 200: the process runs and has a database connection.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 CMD ["node", "/opt/rpa-control/healthcheck.mjs"]
+
+USER node
+WORKDIR /tmp
+ENTRYPOINT ["/opt/rpa-control/entrypoint.sh"]
+CMD ["serve"]
