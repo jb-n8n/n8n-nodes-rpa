@@ -1,31 +1,47 @@
 // Desktop runs through RPA Control (the worker leg of rpa-control/1): the engine's transport against the fake service
 // (fake-control.ts, in front of fake runners), and against a scripted service for what the fake never does (a close
-// after ready, Retry-After forms, frames that break the rules). Also the frame rules of ws.ts and the cleaning of text
-// a peer sends. No test sleeps: the transport's clock, timers and random source are injected where a wait matters.
+// after ready, Retry-After forms, answers and frames that break the rules, pings without end). Also the direct
+// connection's RunnerClient against a scripted runner, the frame rules of ws.ts and the cleaning of text a peer sends.
+// No test sleeps: the transport's clock, timers and random source are injected where a wait matters. One test waits
+// for a call's own limit (about 6 s), because that limit is the rule it checks.
 import { createServer as createHttpsServer, type Server } from 'node:https';
 import type { IncomingMessage } from 'node:http';
-import type { Duplex } from 'node:stream';
+import { createServer as createNetServer, type Socket } from 'node:net';
+import { Writable, type Duplex } from 'node:stream';
+import { createServer as createTlsServer, TLSSocket } from 'node:tls';
 import { inspect } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { connectRunner } from '../src/desktop/client.js';
 import {
-  CONTROL_OUTCOME_UNKNOWN, CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint,
+  CONTROL_OUTCOME_UNKNOWN, CONTROL_READY_GRACE_MS, CONTROL_TARGET_INVALID, CONTROL_URL_INVALID, CONTROL_URL_TRAILING_DOT, ControlConnectError, ControlTransport,
+  type ControlClock, type ControlEndpoint,
 } from '../src/desktop/control-client.js';
-import { CONTROL_BOT_NAME_REFUSED, CONTROL_LIMITS, controlErrorAnswer, controlReadyMessage, parseRunMetadata } from '../src/desktop/control-protocol.js';
+import {
+  CONTROL_BOT_NAME_REFUSED, CONTROL_ERRORS, CONTROL_LIMITS, controlErrorAnswer, controlReadyMessage, parseRunMetadata, type ControlRunMode,
+} from '../src/desktop/control-protocol.js';
 import { peerText } from '../src/desktop/peer-text.js';
 import { RunnerDisconnectedError, runnerError, RUNNER_ERROR_CODES } from '../src/desktop/protocol.js';
-import { DEFAULT_CONTROL_LEASE_MS, DESKTOP_ONE_CONNECTION, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
-import { acceptKey, encodeFrame, FrameReader, MAX_FRAGMENTS, OPCODE, WS_CLOSE, WsProtocolError } from '../src/desktop/ws.js';
+import {
+  DEFAULT_CONTROL_LEASE_MS, DESKTOP_ONE_CONNECTION, runDesktopTask, type DesktopControlFacts, type DesktopTaskInput, type DesktopTaskResult,
+} from '../src/desktop/task.js';
+import {
+  acceptKey, encodeFrame, FrameReader, MAX_FRAGMENTS, MAX_PINGS_WHILE_UNSENT, MAX_UNSENT_BYTES, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError,
+} from '../src/desktop/ws.js';
 import { scriptHash, signScript } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { FakeControl, type FakeControlMachine } from './fake-control.js';
 import { DEMO_PASSWORD, DEMO_USER, FakeRunner } from './fake-runner.js';
-import { selfSignedCert } from './fake-runner-cert.js';
+import { selfSignedCert, type TestCert } from './fake-runner-cert.js';
 
 const ch = (code: number) => String.fromCharCode(code);
+const cp = (code: number) => String.fromCodePoint(code);
 const ESC = ch(0x1b);
 const RLO = ch(0x202e);
 const BELL = ch(0x07);
+const hasControlChar = (text: string) => [...text].some((c) => c.charCodeAt(0) < 0x20);
+/** A client key no other text holds by accident (43 characters of canonical base64url: the last one ends in zero bits). */
+const KEY_B = `rpa_ck_${'K7'.repeat(21)}A`;
+const KEY_A = `rpa_ck_${'A'.repeat(43)}`;
 
 // ---- frames
 
@@ -72,6 +88,13 @@ describe('WebSocket frame rules of a received message', () => {
     expect(thrown(() => new FrameReader(false, 1 << 20).push(frame(OPCODE.ping, Buffer.from('x'), false))).message).toBe('invalid control frame');
   });
 
+  it('reads a control frame of 125 bytes and a message of exactly its limit; one byte more closes', () => {
+    expect(new FrameReader(false, 10).push(encodeFrame(OPCODE.ping, Buffer.alloc(125), false))[0].payload).toHaveLength(125);
+    expect(thrown(() => new FrameReader(false, 1000).push(encodeFrame(OPCODE.ping, Buffer.alloc(126), false))).closeCode).toBe(WS_CLOSE.protocolError);
+    expect(new FrameReader(false, 10).push(encodeFrame(OPCODE.text, Buffer.alloc(10, 0x61), false))[0].payload).toHaveLength(10);
+    expect(thrown(() => new FrameReader(false, 10).push(encodeFrame(OPCODE.text, Buffer.alloc(11, 0x61), false))).closeCode).toBe(WS_CLOSE.tooBig);
+  });
+
   it('closes with 1009 at the header of the fragment that would take the message over its limit', () => {
     const reader = new FrameReader(false, 10);
     expect(reader.push(frame(OPCODE.text, Buffer.alloc(6, 0x61), false))).toEqual([]);
@@ -93,23 +116,89 @@ describe('WebSocket frame rules of a received message', () => {
   });
 });
 
+describe('answering pings', () => {
+  it('answers only the latest ping while an answer is unsent, and says to end the connection at a flood', async () => {
+    const held: (() => void)[] = [];
+    const written: Buffer[] = [];
+    const sink = new Writable({ write(chunk: Buffer, _encoding, callback) { written.push(chunk); held.push(() => callback()); } });
+    const pings = new PingAnswers(sink, false);
+    expect(pings.answer(Buffer.from('first'))).toBe(true);
+    for (let i = 0; i < MAX_PINGS_WHILE_UNSENT - 1; i++) expect(pings.answer(Buffer.from(`p${i}`))).toBe(true);
+    expect(pings.answer(Buffer.from('latest'))).toBe(true);
+    expect(pings.answer(Buffer.from('one too many'))).toBe(false);
+    // One answer at a time: what waits is one frame, however many pings came.
+    expect(written).toHaveLength(1);
+    expect(sink.writableLength).toBeLessThan(32);
+    held.shift()!();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(written.map((w) => new FrameReader(false, 100).push(w)[0].payload.toString())).toEqual(['first', 'one too many']);
+  });
+
+  it('says to end the connection when the socket holds more than 64 KiB unsent', () => {
+    const stalled = (bytes: number) => {
+      const sink = new Writable({ highWaterMark: 1 << 20, write: () => undefined });
+      sink.write(Buffer.alloc(bytes));
+      return sink;
+    };
+    expect(MAX_UNSENT_BYTES).toBe(64 * 1024);
+    expect(new PingAnswers(stalled(MAX_UNSENT_BYTES), false).answer(Buffer.alloc(0))).toBe(true);
+    expect(new PingAnswers(stalled(MAX_UNSENT_BYTES + 1), false).answer(Buffer.alloc(0))).toBe(false);
+  });
+});
+
 describe('text a peer sends, on its way into a message', () => {
+  /** The removed characters that separate words: a run of removed characters holding one reads as a space. */
+  const SEPARATORS = new Set([0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x85, 0x2028, 0x2029]);
+
   it('loses every character of the refused ranges, lone surrogates, and is cut', () => {
     for (const [from, to] of CONTROL_BOT_NAME_REFUSED) {
-      for (const c of new Set([from, to, Math.floor((from + to) / 2)])) expect(peerText(`a${ch(c)}b`, 10), c.toString(16)).toBe('ab');
+      for (const c of new Set([from, to, Math.floor((from + to) / 2)])) expect(peerText(`a${ch(c)}b`, 10), c.toString(16)).toBe(SEPARATORS.has(c) ? 'a b' : 'ab');
     }
     expect(peerText(`x${ch(0xd800)}y${ch(0xdc00)}`, 10)).toBe('xy');
     expect(peerText('abcdef', 3)).toBe('abc');
     const pair = `${ch(0xd83d)}${ch(0xde00)}`;
     expect(peerText(`ab${pair}`, 3)).toBe('ab');
+    expect(peerText(`a${pair}b`, 10)).toBe(`a${pair}b`);
+  });
+
+  it('drops every invisible, private and unassigned character, one row per class', () => {
+    const rows: [string, number][] = [
+      ['format (Cf)', 0x0600], ['private use (Co)', 0xe000], ['private use, plane 15 (Co)', 0xf0000], ['unassigned (Cn)', 0x0378], ['lone surrogate (Cs)', 0xdc00],
+      ['tag block, first', 0xe0000], ['tag block, a tag letter', 0xe0041], ['tag block, last', 0xe007f], ['variation selector', 0xfe0f], ['variation selector supplement', 0xe0100],
+      ['variation selector supplement, last', 0xe01ef], ['combining grapheme joiner', 0x034f], ['Hangul choseong filler', 0x115f], ['Hangul jungseong filler', 0x1160],
+      ['Hangul filler', 0x3164], ['halfwidth Hangul filler', 0xffa0], ['blank braille pattern', 0x2800], ['interlinear annotation anchor', 0xfff9],
+      ['interlinear annotation terminator', 0xfffb],
+    ];
+    expect(rows.filter(([, c]) => peerText(`a${cp(c)}b`, 10) !== 'ab').map(([name]) => name)).toEqual([]);
+  });
+
+  it('puts one space where a removed separator stood between two visible characters, and none at an edge', () => {
+    expect(peerText(`amount${ch(0x09)}120.00`, 50)).toBe('amount 120.00');
+    expect(peerText(`total${ch(0x0d)}${ch(0x0a)}due`, 50)).toBe('total due');
+    expect(peerText(`a ${ch(0x0a)}b`, 50)).toBe('a b');
+    expect(peerText(`${ch(0x0a)}ab${ch(0x0a)}`, 50)).toBe('ab');
+    expect(peerText(`a${ESC}b`, 50)).toBe('ab');
   });
 
   it('a runner\'s error message keeps its first line, cleaned and cut to 500 characters', () => {
     const e = runnerError(RUNNER_ERROR_CODES.policy_refused, `bad${ESC}[31m${RLO}${BELL} app${'x'.repeat(2000)}\nsecond`);
     expect(e.message.startsWith('bad[31m app')).toBe(true);
     expect(e.message).toHaveLength(500);
-    expect(e.message).not.toMatch(/[\x00-\x1f]/);
+    expect(hasControlChar(e.message)).toBe(false);
     expect(e.message.includes(RLO)).toBe(false);
+  });
+});
+
+describe('the types the node fills and reads', () => {
+  it('are pinned, and the close codes this end sends are the protocol\'s', () => {
+    expectTypeOf<ControlEndpoint>().toEqualTypeOf<{
+      url: string; clientKey: string; ca?: string; machine?: string; pool?: string; waitMs?: number; policyHash?: string;
+      run: { workflowId: string; executionId: string; mode?: ControlRunMode; keyFingerprint?: string };
+    }>();
+    expectTypeOf<DesktopControlFacts>().toEqualTypeOf<{ machine?: string; channel?: string; controlError?: string; outcomeUnknown?: true }>();
+    expectTypeOf<DesktopTaskInput>().not.toHaveProperty('controlClock');
+    expect(WS_CLOSE.tooBig).toBe(CONTROL_ERRORS.too_large.close);
+    expect(WS_CLOSE.goingAway).toBe(1001);
   });
 });
 
@@ -166,9 +255,10 @@ function manualClock(random = 0) {
   };
   return { clock, delays, timers };
 }
+const live = (timers: { ms: number; live: boolean }[]) => timers.filter((x) => x.live).map((x) => x.ms);
 
-function run(more: Partial<DesktopTaskInput>): Promise<DesktopTaskResult> {
-  return runDesktopTask({ script: SIGN_IN, trust: signed(SIGN_IN), vars: { user: DEMO_USER, password: DEMO_PASSWORD }, defaultStepTimeoutMs: 2000, ...more });
+function run(more: Partial<DesktopTaskInput>, internal: Parameters<typeof runDesktopTask>[1] = {}): Promise<DesktopTaskResult> {
+  return runDesktopTask({ script: SIGN_IN, trust: signed(SIGN_IN), vars: { user: DEMO_USER, password: DEMO_PASSWORD }, defaultStepTimeoutMs: 2000, ...more }, internal);
 }
 const failed = (r: DesktopTaskResult) => {
   if (r.ok) throw new Error('expected a failure');
@@ -181,6 +271,7 @@ describe('a desktop run through RPA Control', () => {
     const r = await run({ control: endpoint(control) });
     if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
     expect(r).toMatchObject({ machine: 'win-01', channel: control.channels[0].channel });
+    expect(r.outcomeUnknown).toBeUndefined();
     expect(runners[0].requests.find((q) => q.method === 'run.begin')?.params.leaseMs).toBe(DEFAULT_CONTROL_LEASE_MS);
     expect(DEFAULT_CONTROL_LEASE_MS).toBe(60_000);
     const [req] = control.requests;
@@ -220,6 +311,7 @@ describe('a desktop run through RPA Control', () => {
     runners[0].holdLock();
     const r = failed(await run({ control: endpoint(control, { waitMs: 0 }) }));
     expect(r).toMatchObject({ code: 'busy', controlError: 'no_free_machine' });
+    expect(r.outcomeUnknown).toBeUndefined();
     expect(r.message).toContain('pool "erp"');
     expect(control.refusals).toEqual([{ status: 409, code: 'no_free_machine' }]);
     expect(control.requests).toHaveLength(1);
@@ -230,6 +322,7 @@ describe('a desktop run through RPA Control', () => {
     runners[0].holdLock();
     const r = failed(await run({ control: endpoint(control, { waitMs: 200 }) }));
     expect(r).toMatchObject({ code: 'busy', controlError: 'no_free_machine' });
+    expect(r.outcomeUnknown).toBeUndefined();
     expect(control.refusals).toEqual([{ close: 4503, code: 'no_free_machine' }]);
     expect(control.requests).toHaveLength(1);
   });
@@ -246,7 +339,9 @@ describe('a desktop run through RPA Control', () => {
     const pending = run({ control: endpoint(c2, { pool: undefined, machine: 'win-02' }) });
     await vi.waitFor(() => expect(c2.waiting).toBe(1));
     c2.revoke('win-02');
-    expect(failed(await pending)).toMatchObject({ code: 'runner_unavailable', controlError: 'machine_revoked' });
+    const r3 = failed(await pending);
+    expect(r3).toMatchObject({ code: 'runner_unavailable', controlError: 'machine_revoked' });
+    expect(r3.outcomeUnknown).toBeUndefined();
     expect(c2.refusals).toEqual([{ close: 4410, code: 'machine_revoked' }]);
     expect(c2.requests).toHaveLength(1);
     expect(runners[0].tcpConnections).toBe(0);
@@ -256,7 +351,7 @@ describe('a desktop run through RPA Control', () => {
     const { control, runners } = await service(['win-01', 'win-02']);
     runners[0].errorFor['run.begin'] = { code: RUNNER_ERROR_CODES.runner_busy, message: 'another run holds the runner' };
     const { clock, delays } = manualClock(0.5);
-    const r = await run({ control: endpoint(control), controlClock: clock });
+    const r = await run({ control: endpoint(control) }, { controlClock: clock });
     if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
     expect(r.machine).toBe('win-02');
     // The fake skips a machine only after a close with 4423 from the worker.
@@ -264,6 +359,24 @@ describe('a desktop run through RPA Control', () => {
     expect(runners[0].methods()).toEqual(['hello', 'run.begin']);
     expect(delays).toEqual([500]);
     expect(control.requests).toHaveLength(2);
+  });
+
+  it('does not connect again when the runner answers busy after a step ran: the step\'s failure is the result', async () => {
+    const { control, runners } = await service(['win-01']);
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      // The second act (step 2) is answered busy; the first ran.
+      if (requests.filter((q) => q.method === 'act').length === 2) runners[0].errorFor.act = { code: RUNNER_ERROR_CODES.runner_busy, message: 'another run holds the runner' };
+      return n;
+    };
+    const r = failed(await run({ control: endpoint(control) }));
+    expect(r.code).toBe('busy');
+    expect(r.message).toContain('Type the password');
+    expect(r.outcomeUnknown).toBeUndefined();
+    expect(control.requests).toHaveLength(1);
+    expect(control.opens).toEqual(['win-01']);
   });
 
   it('does not connect again when the connection closes during the run: the outcome is unknown', async () => {
@@ -276,12 +389,23 @@ describe('a desktop run through RPA Control', () => {
       return n;
     };
     const r = failed(await run({ control: endpoint(control) }));
-    expect(r.code).toBe('runner_unavailable');
+    expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01' });
     expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
-    expect(r.machine).toBe('win-01');
     expect(control.requests).toHaveLength(1);
     expect(control.channels).toHaveLength(1);
   });
+
+  it('gives an act the machine never answers an unknown outcome, and does not connect again', async () => {
+    const { control, runners } = await service(['win-01']);
+    const runner = runners[0] as unknown as { answer(method: string, params: Record<string, unknown>): Promise<unknown> };
+    const answer = runner.answer.bind(runner);
+    runner.answer = (method, params) => (method === 'act' ? new Promise(() => undefined) : answer(method, params));
+    const r = failed(await run({ control: endpoint(control), defaultStepTimeoutMs: 100 }));
+    expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01' });
+    expect(r.message).toContain('did not answer act');
+    expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
+    expect(control.requests).toHaveLength(1);
+  }, 20_000);
 
   it('backs off from 503 not_leader with Retry-After as the floor, then connects', async () => {
     const { control } = await service(['win-01'], { notLeaderTimes: 2 });
@@ -306,16 +430,18 @@ describe('a desktop run through RPA Control', () => {
     expect((err as Error).message).toContain('Gave up after 4 attempts');
   });
 
-  it('stops at unauthorized and never puts the client key in a message or a printed object', async () => {
-    const { control } = await service(['win-01']);
+  it('stops at unauthorized; the client key reaches no result, also when the runner echoes it', async () => {
+    const { control, runners } = await service(['win-01']);
     const wrong = `rpa_ck_${'Q'.repeat(43)}`;
     const r = failed(await run({ control: endpoint(control, { clientKey: wrong }) }));
     expect(r).toMatchObject({ code: 'runner_unavailable', controlError: 'unauthorized', configError: true });
     expect(control.refusals).toEqual([{ status: 401, code: 'unauthorized' }]);
     const bad = failed(await run({ control: endpoint(control, { url: `https://localhost:${control.port}/${control.clientKey}` }) }));
     expect(bad.message).toBe(CONTROL_URL_INVALID);
-    const t = new ControlTransport(endpoint(control), { hash: 'a'.repeat(64) });
-    for (const text of [JSON.stringify(r), JSON.stringify(bad), inspect(t, { depth: 5, showHidden: true }), JSON.stringify(t)]) {
+    runners[0].errorFor['run.begin'] = { code: RUNNER_ERROR_CODES.desktop_unavailable, message: `the workstation is locked for ${control.clientKey}` };
+    const echoed = failed(await run({ control: endpoint(control) }));
+    expect(echoed.message).toContain('the workstation is locked for [secret]');
+    for (const text of [JSON.stringify(r), JSON.stringify(bad), JSON.stringify(echoed)]) {
       expect(text).not.toContain(wrong);
       expect(text).not.toContain(control.clientKey);
       expect(text).not.toContain('rpa_ck_');
@@ -328,16 +454,33 @@ describe('a desktop run through RPA Control', () => {
     expect(r).toMatchObject({ message: CONTROL_TARGET_INVALID, configError: true });
     expect(control.requests).toHaveLength(0);
   });
+
+  it('refuses a URL with port 0 or a host with a final dot before connecting', () => {
+    const ca = selfSignedCert('localhost').cert;
+    const rows: [string, string | undefined][] = [
+      ['https://control.example:0', CONTROL_URL_INVALID],
+      ['https://control.example.', CONTROL_URL_TRAILING_DOT],
+      ['wss://control.example.:8443', CONTROL_URL_TRAILING_DOT],
+      ['https://control.example:8443', undefined],
+      ['wss://control.example', undefined],
+    ];
+    for (const [url, message] of rows) {
+      const make = () => new ControlTransport(endpoint({ url, clientKey: KEY_A, ca }), { hash: 'a'.repeat(64) });
+      if (message === undefined) expect(make, url).not.toThrow();
+      else expect(make, url).toThrow(message);
+    }
+  });
 });
 
 // ---- a scripted service, for what the fake does not do
 
 interface Upgrade { req: IncomingMessage; socket: Duplex; n: number }
+interface Scripted { url: string; ca: string; clientKey: string; port: number; fingerprint: string; upgrades: IncomingMessage[]; sockets: Set<Duplex>; close(): Promise<void> }
+type Frames = { opcode: number; payload: Buffer }[];
 const CHANNEL = '0123456789abcdef0123456789abcdef';
 const READY = controlReadyMessage({ machine: 'win-01', channel: CHANNEL });
 
-async function scripted(handle: (u: Upgrade) => void) {
-  const cert = selfSignedCert('localhost');
+async function scripted(handle: (u: Upgrade) => void, cert: TestCert = selfSignedCert('localhost')): Promise<Scripted> {
   const upgrades: IncomingMessage[] = [];
   const sockets = new Set<Duplex>();
   const server: Server = createHttpsServer({ key: cert.key, cert: cert.cert }, (_q, res) => { res.writeHead(404); res.end(); });
@@ -351,42 +494,92 @@ async function scripted(handle: (u: Upgrade) => void) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as { port: number };
   return track({
-    url: `wss://localhost:${port}`, ca: cert.cert, clientKey: `rpa_ck_${'A'.repeat(43)}`, upgrades,
+    url: `wss://localhost:${port}`, ca: cert.cert, clientKey: KEY_A, port, fingerprint: cert.fingerprint, upgrades, sockets,
     // An upgraded socket is no longer the server's to close: each is destroyed here.
     close: () => new Promise<void>((resolve) => { for (const s of sockets) s.destroy(); server.closeAllConnections(); server.close(() => resolve()); }),
   });
 }
-const accept = (u: Upgrade) => u.socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(u.req.headers['sec-websocket-key']))}\r\n\r\n`);
+const acceptOf = (u: Upgrade) => acceptKey(String(u.req.headers['sec-websocket-key']));
+const ANSWER_101 = (u: Upgrade) => ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${acceptOf(u)}`];
+const accept = (u: Upgrade) => u.socket.write(`${ANSWER_101(u).join('\r\n')}\r\n\r\n`);
 const send = (u: Upgrade, opcode: number, payload: Buffer | string) => u.socket.write(encodeFrame(opcode, Buffer.from(payload), false));
 const closeFrame = (code: number, reason = '') => { const p = Buffer.alloc(2 + reason.length); p.writeUInt16BE(code, 0); p.write(reason, 2, 'latin1'); return p; };
 function refuse(u: Upgrade, status: number, headers: string, body: string): void {
   u.socket.end(`HTTP/1.1 ${status} X\r\n${headers}Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
 }
+const forbidden = (u: Upgrade) => refuse(u, 403, '', controlErrorAnswer('forbidden', 'no'));
 /** The worker's frames on an accepted upgrade. */
-function framesOf(u: Upgrade): { opcode: number; payload: Buffer }[] {
-  const got: { opcode: number; payload: Buffer }[] = [];
+function framesOf(u: Upgrade): Frames {
+  const got: Frames = [];
   const reader = new FrameReader(true, 1 << 20);
   u.socket.on('data', (c: Buffer) => { got.push(...reader.push(c)); });
   return got;
 }
+const closeSent = (got: Frames) => got.find((f) => f.opcode === OPCODE.close)?.payload;
 const transportFor = (s: { url: string; ca: string; clientKey: string }, clock: ControlClock, more: Partial<ControlEndpoint> = {}) => new ControlTransport(endpoint(s, more), { hash: 'a'.repeat(64) }, clock);
 const openError = (t: ControlTransport, timeoutMs = 60_000) => t.open({ timeoutMs }).then(() => { throw new Error('expected a refusal'); }, (e: unknown) => e as ControlConnectError);
+/** Resolves when the other end of a server socket is gone: its FIN, a reset, or the close. */
+const peerEnded = (sock: Duplex) => new Promise<void>((resolve) => {
+  if (sock.destroyed || sock.readableEnded) { resolve(); return; }
+  sock.once('end', () => resolve());
+  sock.once('close', () => resolve());
+  sock.once('error', () => resolve());
+  sock.resume();
+});
+/** The first upgrade as `first` scripts it, every later one refused (403 forbidden): what open() made of it. */
+async function firstAttempt(first: (u: Upgrade) => void): Promise<{ upgrades: number; ready: boolean }> {
+  const s = await scripted((u) => (u.n === 1 ? first(u) : forbidden(u)));
+  const ready = await transportFor(s, manualClock(0).clock).open({ timeoutMs: 60_000 }).then((o) => { o.socket.destroy(); return true; }, () => false);
+  return { upgrades: s.upgrades.length, ready };
+}
+/** Pings without end, reading nothing: 64 KiB of empty pings each time the socket drains. */
+function flood(u: Upgrade): void {
+  u.socket.pause();
+  const pings = Buffer.alloc(64 * 1024);
+  for (let i = 0; i < pings.length; i += 2) pings[i] = 0x89;
+  const pump = () => {
+    while (!u.socket.destroyed && u.socket.writable && u.socket.write(pings));
+    if (!u.socket.destroyed) u.socket.once('drain', pump);
+  };
+  pump();
+}
+/** The most the worker's sockets to `port` held unsent after any write, while watching. */
+function largestUnsent(port: number) {
+  let max = 0;
+  const write = TLSSocket.prototype.write;
+  const spy = vi.spyOn(TLSSocket.prototype, 'write').mockImplementation(function (this: TLSSocket, ...args: unknown[]) {
+    const ok = Reflect.apply(write, this, args) as boolean;
+    if (this.remotePort === port) max = Math.max(max, this.writableLength);
+    return ok;
+  } as never);
+  return { get max() { return max; }, restore: () => spy.mockRestore() };
+}
 
 describe('the worker leg against a scripted RPA Control', () => {
-  it('reads Retry-After as whole seconds up to 3,600, ignores any other form, and sends the wait that is left', async () => {
+  it('reads Retry-After of any length up to 3,600 s, ignores any other form, and stops once the wait for a machine is over', async () => {
     const s = await scripted((u) => {
-      if (u.n === 1) refuse(u, 503, 'Retry-After: 99999\r\n', controlErrorAnswer('not_leader', 'not here'));
-      else if (u.n === 2) refuse(u, 503, 'Retry-After: 1.5\r\n', controlErrorAnswer('not_leader', 'not here'));
-      else { accept(u); send(u, OPCODE.text, READY); }
+      if (u.n === 1) refuse(u, 503, 'Retry-After: 1.5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else refuse(u, 503, 'Retry-After: 99999999999\r\n', controlErrorAnswer('not_leader', 'not here'));
     });
     const { clock, delays } = manualClock(0);
-    const t = transportFor(s, clock);
-    const opened = await t.open({ timeoutMs: 10_000_000 });
-    opened.socket.destroy();
-    // Attempt 1: random 0 and no usable Retry-After, so no wait.
+    const err = await openError(transportFor(s, clock, { waitMs: 3_600_000 }), 10_000_000);
+    // Attempt 1: random 0 and no usable Retry-After, so no wait; attempt 2: 99999999999 read as 3,600 s, which ends
+    // exactly when the wait for a machine does, so no third attempt.
     expect(delays).toEqual([3_600_000]);
-    expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['30000', '0', '0']);
+    expect(s.upgrades).toHaveLength(2);
+    expect(err).toMatchObject({ action: 'stop', detail: { code: 'not_leader', retryAfterSeconds: 3600 } });
+    expect(err.message).toContain('the wait for a free machine (3600 s) was over');
+    expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['3600000', '3600000']);
     expect(s.upgrades.every((q) => !(q.url ?? '').includes('resume'))).toBe(true);
+  });
+
+  it('does not wait past the wait for a machine: a Retry-After that ends after it stops at once', async () => {
+    const s = await scripted((u) => refuse(u, 503, 'Retry-After: 60\r\n', controlErrorAnswer('not_leader', 'not here')));
+    const { clock, delays } = manualClock(0);
+    const err = await openError(transportFor(s, clock, { waitMs: 30_000 }), 600_000);
+    expect(delays).toEqual([]);
+    expect(s.upgrades).toHaveLength(1);
+    expect(err).toMatchObject({ action: 'stop', detail: { code: 'not_leader' } });
   });
 
   it('goes by the status when the body is not RPA Control\'s: a proxy\'s 502 is retried, its 404 stops', async () => {
@@ -413,9 +606,31 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.code).toBe('another_new_code');
     expect(s.upgrades).toHaveLength(2);
     expect(err.message).toContain('evil[2J');
-    expect(err.message).not.toMatch(/[\x00-\x1f]/);
+    expect(hasControlChar(err.message)).toBe(false);
     expect(err.message.includes(RLO)).toBe(false);
     expect(err.message.length).toBeLessThan(400);
+  });
+
+  it('masks the client key a refusal echoes, in the error open() throws and in the run\'s result', async () => {
+    const s = await scripted((u) => refuse(u, 400, '', controlErrorAnswer('brand_new_code', `you sent ${String(u.req.headers.authorization)}`)));
+    const err = await openError(transportFor(s, manualClock(0).clock, { clientKey: KEY_B }));
+    expect(s.upgrades[0].headers.authorization).toBe(`Bearer ${KEY_B}`);
+    expect(err.message).toContain('you sent Bearer [secret]');
+    for (const text of [err.message, JSON.stringify(err.detail), inspect(err, { depth: 5, showHidden: true })]) expect(text).not.toContain(KEY_B);
+    const r = failed(await run({ control: endpoint(s, { clientKey: KEY_B }) }));
+    expect(r.controlError).toBe('brand_new_code');
+    expect(JSON.stringify(r)).not.toContain(KEY_B);
+  });
+
+  it('masks a machine name RPA Control sends that equals the client key', async () => {
+    const s = await scripted((u) => {
+      accept(u);
+      send(u, OPCODE.text, controlReadyMessage({ machine: KEY_B, channel: CHANNEL }));
+      u.socket.once('data', () => send(u, OPCODE.close, closeFrame(1000)));
+    });
+    const r = failed(await run({ control: endpoint(s, { clientKey: KEY_B }) }));
+    expect(r).toMatchObject({ machine: '[secret]', channel: CHANNEL, outcomeUnknown: true });
+    expect(JSON.stringify(r)).not.toContain(KEY_B);
   });
 
   it('reads an error body sent in chunks', async () => {
@@ -428,20 +643,44 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.detail.config).toBe(true);
   });
 
-  it('treats a close after ready as an unknown outcome and never connects again, also for 1012', async () => {
-    const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); send(u, OPCODE.close, closeFrame(1012)); });
-    const r = failed(await run({ control: endpoint(s) }));
-    expect(r.code).toBe('runner_unavailable');
-    expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
-    expect(r.machine).toBe('win-01');
-    expect(s.upgrades).toHaveLength(1);
+  it('after ready, a broken connection and closes 1000, 1011 and 1012 each end the run once with an unknown outcome', async () => {
+    const rows: [string, (u: Upgrade) => void][] = [
+      ['the connection breaks without a close frame', (u) => u.socket.destroy()],
+      ['close 1000', (u) => send(u, OPCODE.close, closeFrame(1000))],
+      ['close 1011', (u) => send(u, OPCODE.close, closeFrame(1011))],
+      ['close 1012', (u) => send(u, OPCODE.close, closeFrame(1012))],
+    ];
+    const got: unknown[] = [];
+    for (const [name, end] of rows) {
+      // The end comes once the worker sent its first call through the machine.
+      const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); u.socket.once('data', () => end(u)); });
+      const r = failed(await run({ control: endpoint(s) }));
+      got.push({ name, code: r.code, outcomeUnknown: r.outcomeUnknown, said: r.message.includes(CONTROL_OUTCOME_UNKNOWN), machine: r.machine, upgrades: s.upgrades.length });
+    }
+    expect(got).toEqual(rows.map(([name]) => ({ name, code: 'runner_unavailable', outcomeUnknown: true, said: true, machine: 'win-01', upgrades: 1 })));
   });
 
   it('treats a frame that breaks the rules after ready as an unknown outcome too', async () => {
     const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); u.socket.write(frame(0x3, Buffer.from('x'), true)); });
     const r = failed(await run({ control: endpoint(s) }));
+    expect(r.outcomeUnknown).toBe(true);
     expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
     expect(s.upgrades).toHaveLength(1);
+  });
+
+  it('decides a known close code without a reason as its row: the engine code, controlError, one connection', async () => {
+    const rows: [number, string, string, boolean][] = [
+      [4503, 'busy', 'no_free_machine', false],
+      [4410, 'runner_unavailable', 'machine_revoked', false],
+      [4401, 'runner_unavailable', 'unauthorized', true],
+    ];
+    const got: unknown[] = [];
+    for (const [close] of rows) {
+      const s = await scripted((u) => { accept(u); send(u, OPCODE.close, closeFrame(close)); });
+      const r = failed(await run({ control: endpoint(s) }));
+      got.push([close, r.code, r.controlError, r.configError === true, s.upgrades.length, r.outcomeUnknown]);
+    }
+    expect(got).toEqual(rows.map((row) => [...row, 1, undefined]));
   });
 
   it('a connection after ready is the runner\'s: a close from RPA Control ends its calls', async () => {
@@ -452,7 +691,7 @@ describe('the worker leg against a scripted RPA Control', () => {
   });
 
   it('answers pings and ignores a message of a type it does not know while it waits', async () => {
-    let got: { opcode: number; payload: Buffer }[] = [];
+    let got: Frames = [];
     const s = await scripted((u) => {
       accept(u);
       got = framesOf(u);
@@ -467,12 +706,38 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(got[0]).toMatchObject({ opcode: OPCODE.pong, payload: Buffer.from('p1') });
   });
 
+  it('ends a connection that floods pings before ready, holding at most one answer, and connects again', async () => {
+    const s = await scripted((u) => { if (u.n === 1) { accept(u); flood(u); } else forbidden(u); });
+    const unsent = largestUnsent(s.port);
+    try {
+      const err = await openError(transportFor(s, manualClock(0).clock));
+      expect(err.code).toBe('forbidden');
+      expect(s.upgrades).toHaveLength(2);
+      expect(unsent.max).toBeLessThan(MAX_UNSENT_BYTES);
+    } finally {
+      unsent.restore();
+    }
+  });
+
+  it('ends a connection that floods pings after ready, holding at most one answer: the outcome is unknown', async () => {
+    const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); flood(u); });
+    const unsent = largestUnsent(s.port);
+    try {
+      const r = failed(await run({ control: endpoint(s) }));
+      expect(r).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true });
+      expect(s.upgrades).toHaveLength(1);
+      expect(unsent.max).toBeLessThan(MAX_UNSENT_BYTES);
+    } finally {
+      unsent.restore();
+    }
+  });
+
   it('closes with invalid_message (4400) at a message that does not parse, and stops', async () => {
-    let got: { opcode: number; payload: Buffer }[] = [];
+    let got: Frames = [];
     const s = await scripted((u) => { accept(u); got = framesOf(u); send(u, OPCODE.text, '{"type":"ready","machine":"bad name"}'); });
     const err = await openError(transportFor(s, manualClock(0).clock));
     expect(err.action).toBe('stop');
-    await vi.waitFor(() => expect(got.find((f) => f.opcode === OPCODE.close)?.payload).toEqual(closeFrame(4400, 'invalid_message')));
+    await vi.waitFor(() => expect(closeSent(got)).toEqual(closeFrame(4400, 'invalid_message')));
     expect(s.upgrades).toHaveLength(1);
   });
 
@@ -485,18 +750,61 @@ describe('the worker leg against a scripted RPA Control', () => {
   });
 
   it('answers a close code no peer may send with 1002 and retries; a known close code decides without its reason', async () => {
-    let first: { opcode: number; payload: Buffer }[] = [];
+    let first: Frames = [];
     const s = await scripted((u) => {
       accept(u);
       if (u.n === 1) { first = framesOf(u); send(u, OPCODE.close, closeFrame(1005)); } else send(u, OPCODE.close, closeFrame(4410, `x${BELL}y`));
     });
     const err = await openError(transportFor(s, manualClock(0).clock));
-    await vi.waitFor(() => expect(first.find((f) => f.opcode === OPCODE.close)?.payload).toEqual(closeFrame(1002)));
+    await vi.waitFor(() => expect(closeSent(first)).toEqual(closeFrame(1002)));
     expect(err.detail).toMatchObject({ closeCode: 4410 });
-    expect(err.code).toBeUndefined();
+    expect(err.code).toBe('machine_revoked');
     expect(err.message).toContain('machine_revoked');
     expect(err.message).not.toContain(BELL);
     expect(s.upgrades).toHaveLength(2);
+  });
+
+  it('retries or stops before ready as the reconnect rule says, one row per way the first connection fails', async () => {
+    const message = (text: string) => (u: Upgrade) => { accept(u); send(u, OPCODE.text, text); };
+    const rows: [string, (u: Upgrade) => void, 'retry' | 'stop' | 'ready'][] = [
+      ['the connection ends after the 101', (u) => { accept(u); u.socket.end(); }, 'retry'],
+      ['the connection breaks after the 101', (u) => { accept(u); u.socket.destroy(); }, 'retry'],
+      ['the connection breaks before an answer', (u) => u.socket.destroy(), 'retry'],
+      ['a wrong Sec-WebSocket-Accept', (u) => { u.socket.write(`${[...ANSWER_101(u).slice(0, 3), 'Sec-WebSocket-Accept: x'].join('\r\n')}\r\n\r\n`); send(u, OPCODE.text, READY); }, 'stop'],
+      ['a binary message', (u) => { accept(u); send(u, OPCODE.binary, READY); }, 'stop'],
+      ['a ready without its channel', message(JSON.stringify({ type: 'ready', machine: 'win-01' })), 'stop'],
+      ['an array', message('[]'), 'stop'],
+      ['a number', message('1'), 'stop'],
+      ['null', message('null'), 'stop'],
+      ['a message of a type it does not know, then ready', (u) => { accept(u); send(u, OPCODE.text, JSON.stringify({ type: 'later' })); send(u, OPCODE.text, READY); }, 'ready'],
+    ];
+    const got: unknown[] = [];
+    for (const [name, first] of rows) got.push({ name, ...(await firstAttempt(first)) });
+    expect(got).toEqual(rows.map(([name, , outcome]) => ({ name, upgrades: outcome === 'retry' ? 2 : 1, ready: outcome === 'ready' })));
+  });
+
+  it('takes only a strict 101: each header once, HTTP/1.1, the upgrade token, no extension or sub-protocol, a head within 16 KiB', async () => {
+    const answer = (lines: (u: Upgrade) => string[]) => (u: Upgrade) => { u.socket.write(`${lines(u).join('\r\n')}\r\n\r\n`); send(u, OPCODE.text, READY); };
+    const [status, upgrade, connection, acceptLine] = [0, 1, 2, 3];
+    const rows: [string, (u: Upgrade) => void, 'retry' | 'stop' | 'ready'][] = [
+      ['a valid 101 with more connection tokens', answer((u) => ANSWER_101(u).map((l, i) => (i === connection ? 'Connection: keep-alive, Upgrade' : l))), 'ready'],
+      ['HTTP/1.0', answer((u) => ANSWER_101(u).map((l, i) => (i === status ? 'HTTP/1.0 101 Switching Protocols' : l))), 'stop'],
+      ['Upgrade twice', answer((u) => [...ANSWER_101(u), ANSWER_101(u)[upgrade]]), 'stop'],
+      ['Connection twice', answer((u) => [...ANSWER_101(u), ANSWER_101(u)[connection]]), 'stop'],
+      ['the right Sec-WebSocket-Accept, then a wrong one', answer((u) => [...ANSWER_101(u), 'Sec-WebSocket-Accept: x']), 'stop'],
+      ['a wrong Sec-WebSocket-Accept, then the right one', answer((u) => [...ANSWER_101(u).slice(0, acceptLine), 'Sec-WebSocket-Accept: x', ANSWER_101(u)[acceptLine]]), 'stop'],
+      ['Connection without the upgrade token', answer((u) => ANSWER_101(u).map((l, i) => (i === connection ? 'Connection: keep-alive' : l))), 'stop'],
+      ['an extension', answer((u) => [...ANSWER_101(u), 'Sec-WebSocket-Extensions: permessage-deflate']), 'stop'],
+      ['a sub-protocol', answer((u) => [...ANSWER_101(u), 'Sec-WebSocket-Protocol: rpa']), 'stop'],
+      ['a head over 16 KiB, sent in two parts', (u) => {
+        const [first, ...rest] = ANSWER_101(u);
+        u.socket.write(`${first}\r\nX-Pad: ${'a'.repeat(10_000)}\r\n`);
+        setImmediate(() => { u.socket.write(`X-Pad: ${'a'.repeat(10_000)}\r\n${rest.join('\r\n')}\r\n\r\n`); send(u, OPCODE.text, READY); });
+      }, 'retry'],
+    ];
+    const got: unknown[] = [];
+    for (const [name, first] of rows) got.push({ name, ...(await firstAttempt(first)) });
+    expect(got).toEqual(rows.map(([name, , outcome]) => ({ name, upgrades: outcome === 'retry' ? 2 : 1, ready: outcome === 'ready' })));
   });
 
   it('connects again after RPA Control sent nothing for the silence time while the run waited', async () => {
@@ -515,6 +823,23 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(s.upgrades).toHaveLength(2);
   });
 
+  it('ends the wait for ready at the wait for a machine plus its grace, though pings keep coming, and stops', async () => {
+    const s = await scripted((u) => { accept(u); send(u, OPCODE.ping, 'p'); });
+    const { clock, timers } = manualClock(0);
+    const opening = openError(transportFor(s, clock, { waitMs: 30_000 }), 600_000);
+    let limit: { fn: () => void } | undefined;
+    await vi.waitFor(() => {
+      limit = timers.find((x) => x.live && x.ms === 30_000 + CONTROL_READY_GRACE_MS);
+      expect(limit).toBeDefined();
+    });
+    limit!.fn();
+    const err = await opening;
+    expect(err.action).toBe('stop');
+    expect(err.message).toContain('No machine was ready');
+    expect(s.upgrades).toHaveLength(1);
+    expect(live(timers)).toEqual([]);
+  });
+
   it('never sends the client key to a service whose certificate the credential does not trust, and does not retry', async () => {
     const s = await scripted((u) => accept(u));
     const other = selfSignedCert('localhost');
@@ -525,8 +850,25 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.message).not.toContain('rpa_ck_');
   });
 
+  it('refuses a certificate the CA trusts but issued for another name, before a byte of the request is written', async () => {
+    const cert = selfSignedCert('other.example');
+    let bytes = 0;
+    const conns: Socket[] = [];
+    const server = createTlsServer({ key: cert.key, cert: cert.cert }, (sock) => { sock.on('data', (d: Buffer) => { bytes += d.length; }); });
+    server.on('connection', (sock: Socket) => { conns.push(sock); sock.on('error', () => undefined); });
+    server.on('tlsClientError', () => undefined);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    track({ close: () => new Promise<void>((resolve) => { for (const c of conns) c.destroy(); server.close(() => resolve()); }) });
+    const { port } = server.address() as { port: number };
+    const err = await openError(transportFor({ url: `https://localhost:${port}`, ca: cert.cert, clientKey: KEY_A }, manualClock(0).clock));
+    expect(err).toMatchObject({ action: 'stop', detail: { config: true } });
+    expect(err.message).toContain('not trusted');
+    expect(conns.length).toBeGreaterThanOrEqual(1);
+    expect(bytes).toBe(0);
+  });
+
   it('declares the run metadata and the policy hash on the upgrade, and the key only as the bearer', async () => {
-    const s = await scripted((u) => refuse(u, 403, '', controlErrorAnswer('forbidden', 'no')));
+    const s = await scripted((u) => forbidden(u));
     await openError(transportFor(s, manualClock(0).clock));
     const h = s.upgrades[0].headers;
     expect(h.authorization).toBe(`Bearer ${s.clientKey}`);
@@ -535,5 +877,116 @@ describe('the worker leg against a scripted RPA Control', () => {
       workflowId: 'wf-7', executionId: '1234', mode: 'run', hash: 'a'.repeat(64), keyFingerprint: FINGERPRINT,
     });
     expect(s.upgrades[0].url).toBe('/v1/connect?pool=erp&waitMs=30000');
+  });
+});
+
+describe('cancelling the wait for a machine', () => {
+  it('before it starts: rejects and connects nowhere', async () => {
+    const s = await scripted((u) => accept(u));
+    const { clock, timers } = manualClock(0);
+    const ac = new AbortController();
+    ac.abort();
+    await expect(transportFor(s, clock).open({ timeoutMs: 60_000, signal: ac.signal })).rejects.toThrow('aborted');
+    expect(s.upgrades).toHaveLength(0);
+    expect(live(timers)).toEqual([]);
+  });
+
+  it('while TLS is not answered: rejects, leaves no timer, and the connection ends', async () => {
+    const held: Socket[] = [];
+    const server = createNetServer((sock) => { held.push(sock); sock.on('error', () => undefined); });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    track({ close: () => new Promise<void>((resolve) => { for (const h of held) h.destroy(); server.close(() => resolve()); }) });
+    const { port } = server.address() as { port: number };
+    const { clock, timers } = manualClock(0);
+    const ac = new AbortController();
+    const opening = transportFor({ url: `https://127.0.0.1:${port}`, ca: selfSignedCert('localhost').cert, clientKey: KEY_A }, clock).open({ timeoutMs: 60_000, signal: ac.signal });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    ac.abort();
+    await expect(opening).rejects.toThrow('aborted');
+    expect(live(timers)).toEqual([]);
+    await peerEnded(held[0]);
+  });
+
+  it('while the upgrade is not answered: rejects, leaves no timer, and the connection ends', async () => {
+    const s = await scripted(() => undefined);
+    const { clock, timers } = manualClock(0);
+    const ac = new AbortController();
+    const opening = transportFor(s, clock).open({ timeoutMs: 60_000, signal: ac.signal });
+    await vi.waitFor(() => expect(s.upgrades).toHaveLength(1));
+    ac.abort();
+    await expect(opening).rejects.toThrow('aborted');
+    expect(live(timers)).toEqual([]);
+    await peerEnded([...s.sockets][0]);
+  });
+
+  it('while it backs off: rejects and connects no more', async () => {
+    const s = await scripted((u) => refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here')));
+    const { clock, timers } = manualClock(0);
+    const slept: number[] = [];
+    const waiting: ControlClock = {
+      ...clock,
+      sleep: (ms, signal) => new Promise<void>((_resolve, reject) => {
+        slept.push(ms);
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }),
+    };
+    const ac = new AbortController();
+    const opening = transportFor(s, waiting).open({ timeoutMs: 60_000, signal: ac.signal });
+    await vi.waitFor(() => expect(slept).toEqual([5000]));
+    ac.abort();
+    await expect(opening).rejects.toThrow('aborted');
+    expect(s.upgrades).toHaveLength(1);
+    expect(live(timers)).toEqual([]);
+  });
+
+  it('while it waits for ready: rejects, closes with 1001, leaves no timer, and the connection ends', async () => {
+    let got: Frames = [];
+    const s = await scripted((u) => { accept(u); got = framesOf(u); });
+    const { clock, timers } = manualClock(0);
+    const ac = new AbortController();
+    const opening = transportFor(s, clock).open({ timeoutMs: 60_000, signal: ac.signal });
+    await vi.waitFor(() => expect(live(timers)).toContain(CONTROL_LIMITS.silenceTimeoutMs));
+    ac.abort();
+    await expect(opening).rejects.toThrow('aborted');
+    expect(live(timers)).toEqual([]);
+    await vi.waitFor(() => expect(closeSent(got)).toEqual(closeFrame(WS_CLOSE.goingAway)));
+    await peerEnded([...s.sockets][0]);
+  });
+});
+
+describe('the direct connection (RunnerClient) against a scripted runner', () => {
+  const direct = (s: Scripted) => ({ url: s.url, token: 'tok-direct', fingerprint: s.fingerprint });
+
+  it('answers a close code no peer may send with 1002', async () => {
+    let got: Frames = [];
+    const s = await scripted((u) => { accept(u); got = framesOf(u); u.socket.once('data', () => send(u, OPCODE.close, closeFrame(1005))); });
+    const client = await connectRunner(direct(s), { timeoutMs: 10_000 });
+    await expect(client.hello()).rejects.toBeInstanceOf(RunnerDisconnectedError);
+    await vi.waitFor(() => expect(closeSent(got)).toEqual(closeFrame(WS_CLOSE.protocolError)));
+    expect(client.endedByPeer).toEqual({});
+  });
+
+  it('sends a close frame, 1002 or 1009, when the runner breaks the frame rules, then ends the connection', async () => {
+    const rows: [string, Buffer, number][] = [
+      ['an opcode the protocol does not define', frame(0x3, Buffer.from('x'), true), WS_CLOSE.protocolError],
+      ['a frame header declaring 2^40 bytes', Buffer.from([0x81, 127, 0, 0, 1, 0, 0, 0, 0, 0]), WS_CLOSE.tooBig],
+    ];
+    for (const [name, bad, code] of rows) {
+      let got: Frames = [];
+      const s = await scripted((u) => { accept(u); got = framesOf(u); u.socket.once('data', () => u.socket.write(bad)); });
+      const client = await connectRunner(direct(s), { timeoutMs: 10_000 });
+      await expect(client.hello(), name).rejects.toBeInstanceOf(RunnerDisconnectedError);
+      await vi.waitFor(() => expect(closeSent(got), name).toEqual(closeFrame(code)));
+      expect(client.endedByPeer, name).toEqual({});
+    }
+  });
+
+  it('fails pending calls at the runner\'s close frame, while the connection is still open', async () => {
+    // The runner sends its close and then reads nothing more, so its side of the connection never ends.
+    const s = await scripted((u) => { accept(u); u.socket.once('data', () => { send(u, OPCODE.close, closeFrame(1000)); u.socket.pause(); }); });
+    const client = await connectRunner(direct(s), { timeoutMs: 10_000 });
+    await expect(client.hello()).rejects.toBeInstanceOf(RunnerDisconnectedError);
+    expect(client.closed).toBe(true);
+    expect(client.endedByPeer).toEqual({ code: 1000 });
   });
 });

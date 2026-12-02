@@ -5,14 +5,15 @@
 // RunnerClient speaks JSON-RPC protocol 1 over it as it does over a direct connection.
 //
 // Before `ready`, a refusal or a close is retried or not as controlReconnectAction says, after controlReconnectDelayMs
-// (full jitter, Retry-After as the floor, read up to its ceiling), until the run's time is up. After `ready`, nothing is
-// retried here: a close this end did not send leaves the run's outcome unknown (task.ts says so and stops). The one
-// exception is the runner refusing run.begin as busy before any step was sent: busy() closes with 4423 runner_busy and
-// the next open connects again. Resuming a channel is not in version 1: no `resume` is ever sent.
+// (full jitter, Retry-After as the floor, read up to its ceiling), until the wait for a free machine or the run's time
+// is over. After `ready`, nothing is retried here: a close this end did not send, or a call with no answer, leaves the
+// run's outcome unknown (task.ts says so and stops). The one exception is the runner refusing run.begin as busy before
+// any step was sent: busy() closes with 4423 runner_busy and the next open connects again. Resuming a channel is not in
+// version 1: no `resume` is ever sent.
 //
 // The client key is held in a private field: it is written only into the upgrade request, after the TLS handshake
 // verified the service's certificate, and never into a message. Text RPA Control sends (an error message, a close
-// reason) reaches a message only cut and cleaned (peerText), or not at all.
+// reason) reaches a message only cut and cleaned (peerText) with the key masked, or not at all.
 
 import { createSecureContext, connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { isIP } from 'node:net';
@@ -21,9 +22,10 @@ import {
   CONTROL_ERRORS, CONTROL_WORKER_LIMITS, controlConnectRequest, ControlProtocolError, controlReconnectAction, controlReconnectDelayMs, matchesControlFormat,
   parseControlErrorAnswer, parseControlWorkerMessage, type ControlErrorCode, type ControlRunMetadata, type ControlRunMode, type ControlWorkerMessage,
 } from './control-protocol.js';
+import { createMasker, type Masker } from '../secrets/mask.js';
 import { peerText } from './peer-text.js';
 import { RunnerConnectError } from './protocol.js';
-import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, WS_CLOSE, WsProtocolError } from './ws.js';
+import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError } from './ws.js';
 
 /**
  * How a desktop run reaches its machine through RPA Control: the RPA Control credential (url, clientKey, ca) and the
@@ -40,7 +42,12 @@ export interface ControlEndpoint {
   machine?: string;
   /** The pool's name, taken literally. Exactly one of machine and pool. */
   pool?: string;
-  /** Wait for a Free Machine, in ms: 0 to 3,600,000 (default 300,000). It covers the whole search, reconnects included. */
+  /**
+   * Wait for a Free Machine, in ms: 0 to 3,600,000 (default 300,000). It covers the whole search, reconnects included:
+   * once it is over no new connection is made, and a connection that has not had `ready` gets CONTROL_READY_GRACE_MS
+   * more. The wait is part of the run's budget (budgetMs), not added to it: a `ready` that comes with less than the
+   * lease left still starts the run, and no time is kept back for the steps.
+   */
   waitMs?: number;
   /** X-RPA-Policy-Hash: the SHA-256 of the instance's RPA policy, 64 lowercase hex digits. Declared, not verified. */
   policyHash?: string;
@@ -53,6 +60,7 @@ export interface ControlEndpoint {
 
 /** The clock, timers and random source of the transport: tests replace them, so nothing waits for real. */
 export interface ControlClock {
+  /** Milliseconds on a clock that only moves forward (not the wall clock). */
   now(): number;
   /** Waits `ms`; rejects when the signal aborts. */
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
@@ -63,7 +71,7 @@ export interface ControlClock {
 }
 
 export const REAL_CONTROL_CLOCK: ControlClock = Object.freeze({
-  now: () => Date.now(),
+  now: () => performance.now(),
   random: () => Math.random(),
   setTimer: (fn: () => void, ms: number) => {
     const t = setTimeout(fn, ms);
@@ -82,6 +90,11 @@ export const REAL_CONTROL_CLOCK: ControlClock = Object.freeze({
  * A choice of this engine, not of the protocol.
  */
 export const CONTROL_HANDSHAKE_TIMEOUT_MS = 10_000;
+/**
+ * How long past the end of the wait for a free machine (waitMs) a connection may still wait for `ready`: RPA Control
+ * ends a wait with no_free_machine itself, and this covers its message on the way. A choice of this engine.
+ */
+export const CONTROL_READY_GRACE_MS = 10_000;
 /** The head of an answer to the upgrade, at most. */
 const MAX_ANSWER_HEAD = 16 * 1024;
 /** A refusal's body, read at most this far (an error body is a code and at most 2,000 characters). */
@@ -96,7 +109,10 @@ export class ControlConnectError extends RunnerConnectError {
     /** What the worker does next: 'retry' (back off, connect again) or 'stop'. */
     public readonly action: 'retry' | 'stop',
     public readonly detail: {
-      /** RPA Control's error code (from a JSON body or a close reason), known to this version or not. */
+      /**
+       * RPA Control's error code (from a JSON body or a close reason), known to this version or not; without one, the
+       * code a close code of the protocol stands for (4503: no_free_machine).
+       */
       code?: string;
       status?: number;
       closeCode?: number;
@@ -115,14 +131,15 @@ export class ControlConnectError extends RunnerConnectError {
 /** The address of RPA Control from the credential's URL. `shown` is safe for messages. */
 interface ControlAddress { host: string; port: number; servername?: string; hostHeader: string; shown: string }
 
-export const CONTROL_URL_INVALID = 'The RPA Control URL must be https:// (or wss://) with a host and an optional port, and nothing after it: no path, user name, query or fragment.';
+export const CONTROL_URL_INVALID = 'The RPA Control URL must be https:// (or wss://) with a host and an optional port (1 to 65535), and nothing after it: no path, user name, query or fragment.';
+export const CONTROL_URL_TRAILING_DOT = 'Write the host of the RPA Control URL without the final dot.';
 export const CONTROL_KEY_INVALID = 'The RPA Control client key is not a client key: it starts with rpa_ck_ and has 50 characters. Paste it again from RPA Control.';
 export const CONTROL_CA_INVALID = 'The RPA Control CA certificate is not a PEM certificate (-----BEGIN CERTIFICATE-----).';
 export const CONTROL_TARGET_INVALID = 'Name exactly one machine or one pool for RPA Control: 1 to 63 letters, digits, dots, hyphens and underscores, starting with a letter or digit.';
 export const CONTROL_WAIT_INVALID = 'Wait for a Free Machine must be a whole number of milliseconds from 0 to 3,600,000.';
 export const CONTROL_RUN_INVALID = 'The run cannot be described to RPA Control: the workflow and execution ids must be 1 to 64 letters, digits, hyphens and underscores.';
-/** Appended to a failure after `ready` when this end did not close the connection. */
-export const CONTROL_OUTCOME_UNKNOWN = 'the connection through RPA Control closed during the run, so its outcome is unknown; it is not run again by itself';
+/** Appended to a failure after `ready` when this end did not close the connection, or a call got no answer. */
+export const CONTROL_OUTCOME_UNKNOWN = 'the connection through RPA Control ended or stopped answering during the run, so its outcome is unknown; it is not run again by itself';
 
 function controlAddress(url: string): ControlAddress {
   const raw = String(url ?? '').trim();
@@ -131,6 +148,9 @@ function controlAddress(url: string): ControlAddress {
   if (u.protocol !== 'https:' && u.protocol !== 'wss:') throw new Error(CONTROL_URL_INVALID);
   if (u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '') || !u.hostname) throw new Error(CONTROL_URL_INVALID);
   const port = u.port ? Number(u.port) : 443;
+  if (port === 0) throw new Error(CONTROL_URL_INVALID);
+  // A host with a final dot names the same host, but the certificate is checked against the name without it.
+  if (u.hostname.endsWith('.')) throw new Error(CONTROL_URL_TRAILING_DOT);
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const hostHeader = port === 443 ? u.hostname : `${u.hostname}:${port}`;
   return { host, port, ...(isIP(host) ? {} : { servername: host }), hostHeader, shown: `https://${u.hostname}:${port}` };
@@ -181,8 +201,10 @@ function refusal(where: string, target: string, waitSeconds: number, input: { co
     default:
       message = `RPA Control refused the connection (${known}, ${how}).`;
   }
+  // The code that decided: RPA Control's own, else the one its close code stands for.
+  const code = input.code ?? known;
   const detail: ControlConnectError['detail'] = {
-    ...(input.code !== undefined ? { code: input.code } : {}), ...(input.status !== undefined ? { status: input.status } : {}),
+    ...(code !== undefined ? { code } : {}), ...(input.status !== undefined ? { status: input.status } : {}),
     ...(input.closeCode !== undefined ? { closeCode: input.closeCode } : {}), ...(input.retryAfterSeconds !== undefined ? { retryAfterSeconds: input.retryAfterSeconds } : {}),
     ...(config ? { config } : {}),
   };
@@ -194,6 +216,23 @@ const CODE_OF_CLOSE = new Map((Object.keys(CONTROL_ERRORS) as ControlErrorCode[]
   return close === null ? [] : [[close as number, c] as const];
 }));
 
+/**
+ * A 101's headers as RFC 6455 section 4.1 wants them, read strictly: Upgrade (websocket), Connection (with the upgrade
+ * token) and Sec-WebSocket-Accept (the key's) each exactly once; no extension and no sub-protocol, since none was asked
+ * for. Anything else is not an answer to this request.
+ */
+function validUpgrade(headers: Map<string, string[]>, accept: string): boolean {
+  const one = (name: string): string | undefined => {
+    const values = headers.get(name);
+    return values?.length === 1 ? values[0] : undefined;
+  };
+  if (one('upgrade')?.toLowerCase() !== 'websocket') return false;
+  const connection = one('connection');
+  if (connection === undefined || !connection.split(',').some((t) => t.trim().toLowerCase() === 'upgrade')) return false;
+  if (one('sec-websocket-accept') !== accept) return false;
+  return !headers.has('sec-websocket-extensions') && !headers.has('sec-websocket-protocol');
+}
+
 /** An answer to the upgrade that is not a 101: its status, its headers and its body. */
 interface Answer { status: number; headers: Map<string, string>; body: Buffer }
 
@@ -201,6 +240,8 @@ interface Answer { status: number; headers: Map<string, string>; body: Buffer }
 export class ControlTransport implements RunnerTransport {
   readonly kind = 'control';
   readonly #key: string;
+  /** Masks the client key in text RPA Control sends back (a service that echoes the request). */
+  readonly #masker: Masker;
   readonly #address: ControlAddress;
   readonly #ca: string | undefined;
   readonly #target: { machine: string } | { pool: string };
@@ -237,6 +278,7 @@ export class ControlTransport implements RunnerTransport {
     };
     if (typeof endpoint.clientKey !== 'string') throw new Error(CONTROL_KEY_INVALID);
     this.#key = endpoint.clientKey;
+    this.#masker = createMasker([endpoint.clientKey]);
     // The request as it will be sent, checked now: each refusal names its field and never its value.
     this.#request(this.#waitMs);
     if (endpoint.ca !== undefined) {
@@ -276,26 +318,32 @@ export class ControlTransport implements RunnerTransport {
 
   /**
    * Connects until RPA Control sends `ready`, backing off between attempts as the protocol says, within `timeoutMs`
-   * (the run's time). Resolves with the socket, paused, positioned at the first pass-through byte. Throws
+   * (the run's time) and the wait for a free machine (waitMs, from the first attempt on): after a refusal, no attempt
+   * starts once that wait is over. Resolves with the socket, paused, positioned at the first pass-through byte. Throws
    * ControlConnectError (refused, not reachable, out of time) or, when the signal aborts, an Error.
    */
   async open({ timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: TLSSocket; rest: Buffer }> {
     const clock = this.#clock;
     const deadline = clock.now() + timeoutMs;
-    this.#waitUntil ??= clock.now() + this.#waitMs;
+    const waitUntil = this.#waitUntil ??= clock.now() + this.#waitMs;
     this.#ready = undefined;
     for (;;) {
       if (signal?.aborted) throw new Error('aborted');
       if (this.#delayMs > 0) {
         if (clock.now() + this.#delayMs >= deadline) throw this.#gaveUp();
+        // A wait that would end after the wait for a free machine is not waited: the last refusal stands.
+        if (this.#last && clock.now() + this.#delayMs > waitUntil) throw this.#waitedOut();
         await clock.sleep(this.#delayMs, signal);
         this.#delayMs = 0;
       }
+      if (this.#last && clock.now() >= waitUntil) throw this.#waitedOut();
       const left = deadline - clock.now();
       if (left <= 0) throw this.#gaveUp();
-      const waitMs = Math.max(0, Math.floor(Math.min(this.#waitUntil - clock.now(), left)));
+      const waitMs = Math.max(0, Math.floor(Math.min(waitUntil - clock.now(), left)));
+      // The wait for `ready` on this connection: the run's time, and at most a little past the wait for a machine.
+      const readyBy = Math.min(deadline, waitUntil + CONTROL_READY_GRACE_MS);
       try {
-        return await this.#once(waitMs, deadline, signal);
+        return await this.#once(waitMs, deadline, readyBy, signal);
       } catch (e) {
         if (!(e instanceof ControlConnectError) || e.action !== 'retry' || signal?.aborted) throw e;
         this.#retryAfter(e);
@@ -330,12 +378,27 @@ export class ControlTransport implements RunnerTransport {
     return new ControlConnectError(`${last.message} Gave up after ${tries}: the run's time was up.`, 'stop', { ...last.detail });
   }
 
-  #fail(input: Parameters<typeof refusal>[3]): ControlConnectError {
-    return refusal(this.#address.shown, this.target, Math.round(this.#waitMs / 1000), input);
+  /** The wait for a free machine is over after a refusal: the last refusal, with the attempts made. */
+  #waitedOut(): ControlConnectError {
+    const last = this.#last!;
+    const tries = `${this.attempts} attempt${this.attempts === 1 ? '' : 's'}`;
+    return new ControlConnectError(`${last.message} Gave up after ${tries}: the wait for a free machine (${Math.round(this.#waitMs / 1000)} s) was over.`, 'stop', { ...last.detail });
   }
 
-  /** One attempt: TLS, the upgrade, and the wait for `ready`. */
-  async #once(waitMs: number, deadline: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
+  /** Text RPA Control sent, for a message: cleaned, the client key masked (a service may echo the request), and cut. */
+  #shown(text: string): string {
+    return peerText(this.#masker.mask(peerText(text, MAX_REFUSAL_BODY)), MAX_SHOWN_TEXT);
+  }
+
+  #fail(input: Parameters<typeof refusal>[3]): ControlConnectError {
+    // An error code that holds the client key is not RPA Control's: it is dropped, and the status or close code decides.
+    const { code, ...rest } = input;
+    const usable = code !== undefined && !this.#masker.containsSecret(code) ? { code } : {};
+    return refusal(this.#address.shown, this.target, Math.round(this.#waitMs / 1000), { ...rest, ...usable });
+  }
+
+  /** One attempt: TLS, the upgrade, and the wait for `ready` (until readyBy at most). */
+  async #once(waitMs: number, deadline: number, readyBy: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
     const { path, headers } = this.#request(waitMs);
     this.attempts++;
     const socket = await this.#tls(deadline, signal);
@@ -351,7 +414,7 @@ export class ControlTransport implements RunnerTransport {
       socket.destroy();
       throw this.#refused(answer);
     }
-    return this.#waitForReady(socket, answer.rest, deadline, signal);
+    return this.#waitForReady(socket, answer.rest, readyBy, signal);
   }
 
   /** TLS to RPA Control, its certificate verified against the system's CAs or the credential's CA. Nothing is written. */
@@ -375,7 +438,8 @@ export class ControlTransport implements RunnerTransport {
       };
       const onSecure = () => done();
       const onError = (e: NodeJS.ErrnoException) => {
-        const why = peerText(e.message.split('\n')[0], MAX_SHOWN_TEXT);
+        // A certificate error can name what the certificate holds: the service's text, so cleaned like it.
+        const why = this.#shown(e.message.split('\n')[0]);
         if (typeof e.code === 'string' && CERTIFICATE_ERROR.test(e.code)) {
           done(new ControlConnectError(`The certificate of RPA Control at ${a.shown} is not trusted (${why}): check the RPA Control credential's URL and CA certificate.`, 'stop', { config: true }));
         } else {
@@ -388,6 +452,7 @@ export class ControlTransport implements RunnerTransport {
       socket.once('secureConnect', onSecure);
       socket.on('error', onError);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
@@ -424,27 +489,34 @@ export class ControlTransport implements RunnerTransport {
           return;
         }
         head = Buffer.concat([head, chunk]);
-        const end = head.indexOf('\r\n\r\n');
+        // The end of the head is looked for within the bound only, however the answer arrives in chunks.
+        const end = head.subarray(0, MAX_ANSWER_HEAD).indexOf('\r\n\r\n');
         if (end < 0) {
-          if (head.length > MAX_ANSWER_HEAD) done(unreachable('the answer is not HTTP'));
+          if (head.length >= MAX_ANSWER_HEAD) done(unreachable('the answer is not HTTP'));
           return;
         }
         const lines = head.subarray(0, end).toString('latin1').split('\r\n');
-        const status = Number(/^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(lines[0] ?? '')?.[1] ?? 0);
-        const map = new Map<string, string>();
+        const version = /^HTTP\/(1\.[01]) (\d{3})(?: |$)/.exec(lines[0] ?? '');
+        const status = Number(version?.[2] ?? 0);
+        const all = new Map<string, string[]>();
         for (const l of lines.slice(1)) {
           const i = l.indexOf(':');
-          if (i > 0) map.set(l.slice(0, i).trim().toLowerCase(), l.slice(i + 1).trim());
+          if (i > 0) {
+            const name = l.slice(0, i).trim().toLowerCase();
+            all.set(name, [...(all.get(name) ?? []), l.slice(i + 1).trim()]);
+          }
         }
         if (status === 0) { done(unreachable('the answer is not HTTP')); return; }
         if (status === 101) {
-          if (map.get('upgrade')?.toLowerCase() !== 'websocket' || map.get('sec-websocket-accept') !== acceptKey(key)) {
+          if (version?.[1] !== '1.1' || !validUpgrade(all, acceptKey(key))) {
             done(new ControlConnectError(`RPA Control at ${a.shown}, or a proxy in front of it, answered with a WebSocket upgrade that is not valid.`, 'stop'));
             return;
           }
           done(undefined, { upgraded: true, rest: head.subarray(end + 4) });
           return;
         }
+        // A refusal: of a header sent twice, the last counts (only the status, a code and Retry-After are read).
+        const map = new Map([...all].map(([name, values]) => [name, values[values.length - 1]] as const));
         answer = { status, headers: map, body: head.subarray(end + 4) };
         finishRefusal(false);
       };
@@ -464,6 +536,7 @@ export class ControlTransport implements RunnerTransport {
       socket.once('close', onEnd);
       socket.once('error', onError);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
       // The header values are checked by controlConnectRequest: none can hold a line break.
       const lines = [`GET ${path} HTTP/1.1`, `Host: ${a.hostHeader}`, 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Key: ${key}`, 'Sec-WebSocket-Version: 13'];
       for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
@@ -479,14 +552,15 @@ export class ControlTransport implements RunnerTransport {
     try {
       const body = parseControlErrorAnswer(new TextDecoder('utf-8', { fatal: true }).decode(answer.body));
       code = body.error;
-      said = peerText(body.message, MAX_SHOWN_TEXT);
+      said = this.#shown(body.message);
     } catch {
       // Not RPA Control's error body (a proxy's page): the status decides.
     }
     const retryAfter = answer.headers.get('retry-after');
-    // A whole number of seconds; any other form (an HTTP date, a fraction) is ignored. The ceiling is applied by
-    // controlReconnectDelayMs.
-    const retryAfterSeconds = retryAfter !== undefined && /^[0-9]{1,10}$/.test(retryAfter) ? Number(retryAfter) : undefined;
+    // A whole number of seconds of any length, read as at most its ceiling; any other form (an HTTP date, a fraction)
+    // is ignored.
+    const retryAfterSeconds = retryAfter !== undefined && /^[0-9]+$/.test(retryAfter)
+      ? Math.min(Number(retryAfter), CONTROL_WORKER_LIMITS.maxRetryAfterSeconds) : undefined;
     return this.#fail({ status: answer.status, ...(code !== undefined ? { code } : {}), ...(said ? { said } : {}), ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}) });
   }
 
@@ -495,11 +569,12 @@ export class ControlTransport implements RunnerTransport {
    * the bytes after it. Closes with invalid_message on a message that does not parse; a close from RPA Control, a
    * silence of silenceTimeoutMs or a broken connection rejects with what the reconnect table says.
    */
-  #waitForReady(socket: TLSSocket, first: Buffer, deadline: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
+  #waitForReady(socket: TLSSocket, first: Buffer, readyBy: number, signal: AbortSignal | undefined): Promise<{ socket: TLSSocket; rest: Buffer }> {
     const clock = this.#clock;
     const a = this.#address;
     // Before ready only control messages: 1 MiB. After it the runner's messages, read by RunnerClient with its own limit.
     const reader = new FrameReader(false, CONTROL_WORKER_LIMITS.maxControlMessageBytes);
+    const pings = new PingAnswers(socket, true);
     return new Promise((resolve, reject) => {
       let settled = false;
       const cancels: (() => void)[] = [];
@@ -526,7 +601,7 @@ export class ControlTransport implements RunnerTransport {
       let silence: () => void = () => undefined;
       const heard = () => {
         silence();
-        silence = clock.setTimer(() => closeWith(1001, '', new ControlConnectError(
+        silence = clock.setTimer(() => closeWith(WS_CLOSE.goingAway, '', new ControlConnectError(
           `RPA Control at ${a.shown} sent nothing for ${CONTROL_WORKER_LIMITS.silenceTimeoutMs / 1000} s while the run waited for a machine.`, 'retry',
         )), CONTROL_WORKER_LIMITS.silenceTimeoutMs);
       };
@@ -547,7 +622,13 @@ export class ControlTransport implements RunnerTransport {
         }
         for (const f of frames) {
           if (settled) return;
-          if (f.opcode === OPCODE.ping) { send(OPCODE.pong, f.payload); continue; }
+          if (f.opcode === OPCODE.ping) {
+            if (pings.answer(f.payload)) continue;
+            // Pings faster than they are answered, or a service that reads nothing: this connection ends, and the next
+            // attempt goes by the reconnect rule for a broken connection.
+            finish(new ControlConnectError(`RPA Control at ${a.shown} sent pings faster than it read the answers before a machine was ready.`, 'retry'));
+            return;
+          }
           if (f.opcode === OPCODE.pong) continue;
           if (f.opcode === OPCODE.close) { onCloseFrame(f.payload); return; }
           if (f.opcode !== OPCODE.text) { invalid('a binary message'); return; }
@@ -579,12 +660,15 @@ export class ControlTransport implements RunnerTransport {
       const onData = (chunk: Buffer) => { heard(); onFrames(chunk); };
       const onClose = () => finish(this.#fail({}));
       const onError = () => undefined;
-      const onAbort = () => closeWith(1001, '', new Error('aborted'));
-      cancels.push(clock.setTimer(() => closeWith(1001, '', new ControlConnectError(`No machine was ready in RPA Control at ${a.shown} before the run's time was up.`, 'stop')), Math.max(1, deadline - clock.now())));
+      const onAbort = () => closeWith(WS_CLOSE.goingAway, '', new Error('aborted'));
+      cancels.push(clock.setTimer(() => closeWith(WS_CLOSE.goingAway, '', new ControlConnectError(
+        `No machine was ready in RPA Control at ${a.shown} within the wait for a free machine (${Math.round(this.#waitMs / 1000)} s) and the run's time.`, 'stop',
+      )), Math.max(1, readyBy - clock.now())));
       socket.on('data', onData);
       socket.once('close', onClose);
       socket.on('error', onError);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
       heard();
       if (first.length) onData(first);
       if (!settled) socket.resume();

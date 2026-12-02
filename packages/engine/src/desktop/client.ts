@@ -12,7 +12,7 @@ import {
 import {
   DEFAULT_RUNNER_PORT, FingerprintMismatchError, NoRunError, RUNNER_PATH, RunnerConnectError, RunnerDisconnectedError, runnerError, RunnerTokenRefusedError, type HelloResult, type RunnerMethod, type RunnerMethods,
 } from './protocol.js';
-import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, WS_CLOSE, WsProtocolError } from './ws.js';
+import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError } from './ws.js';
 
 /** The RPA Desktop Runner credential: where the runner listens, its token, and its certificate's SHA-256 fingerprint. */
 export interface RunnerEndpoint {
@@ -247,8 +247,12 @@ export class RunnerClient {
   private peerClose: { code?: number } | undefined;
   private closeError: Error | undefined;
   private readonly closedPromise: Promise<void>;
+  private readonly pings: PingAnswers;
+  /** A call other than run.heartbeat and run.end got no answer in time. */
+  private unansweredCall = false;
 
   constructor(private readonly socket: TLSSocket, rest: Buffer) {
+    this.pings = new PingAnswers(socket, true);
     this.closedPromise = new Promise((resolve) => socket.once('close', () => { this.ended(); resolve(); }));
     socket.on('data', (chunk: Buffer) => this.onData(chunk));
     socket.on('error', (e: Error) => { this.closeError ??= e; });
@@ -270,6 +274,14 @@ export class RunnerClient {
     return this.peerClose ?? {};
   }
 
+  /**
+   * A call got no answer within its wait (run.heartbeat and run.end not counted): the runner may have done what it was
+   * asked, or not.
+   */
+  get unanswered(): boolean {
+    return this.unansweredCall;
+  }
+
   /** Resolves when the connection has closed, however it ended. */
   whenClosed(): Promise<void> {
     return this.closedPromise;
@@ -287,8 +299,13 @@ export class RunnerClient {
       return;
     }
     for (const f of frames) {
-      if (f.opcode === OPCODE.ping) this.send(OPCODE.pong, f.payload);
-      else if (f.opcode === OPCODE.close) {
+      if (f.opcode === OPCODE.ping) {
+        if (this.pings.answer(f.payload)) continue;
+        // The peer sends pings and does not read the answers: the connection ends, not by this end's choice.
+        this.closeError = new Error('the peer sent pings faster than it read the answers');
+        this.socket.destroy();
+        return;
+      } else if (f.opcode === OPCODE.close) {
         const code = f.payload.length >= 2 ? f.payload.readUInt16BE(0) : undefined;
         this.peerClose ??= code === undefined || !isValidCloseCode(code) ? {} : { code };
         // A one-byte payload or a close code no peer may send is answered with 1002; any other is echoed.
@@ -344,6 +361,7 @@ export class RunnerClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (method !== 'run.heartbeat' && method !== 'run.end') this.unansweredCall = true;
         // No answer at all is a runner fault, not the runner's own `timeout` (an element that did not settle in time).
         reject(new RunnerDisconnectedError(`the desktop runner did not answer ${method} within ${Math.ceil(waitMs / 1000)} s`));
       }, waitMs);

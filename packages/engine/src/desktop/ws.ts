@@ -6,15 +6,26 @@
 // to a runner too: every size limit is checked on a frame's declared length when its header arrives, before the payload
 // is buffered; a control frame over 125 bytes or fragmented closes with 1002 at its header; a message has at most
 // MAX_FRAGMENTS frames (more: 1009) and no empty fragment but the last (1002). RPA Control's test double has its own
-// copy of these rules: images/control/protocol/ws.mjs.
+// copy of these rules: images/control/protocol/ws.mjs. Pings are answered through PingAnswers, which bounds what a peer
+// that sends pings and reads nothing can make this end hold.
 
 import { createHash, randomBytes } from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 export const OPCODE = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, ping: 0x9, pong: 0xa } as const;
-/** The close codes a peer's breach of the frame rules ends the connection with. */
-export const WS_CLOSE = { protocolError: 1002, invalidData: 1007, tooBig: 1009 } as const;
+/** Close codes this end sends: going away (cancel, a timeout of its own), and a peer's breach of the frame rules. */
+export const WS_CLOSE = { goingAway: 1001, protocolError: 1002, invalidData: 1007, tooBig: 1009 } as const;
+/**
+ * Bytes a socket may hold unsent when a ping arrives, at most. More means the peer does not read what it is sent: the
+ * connection ends, so a peer cannot grow this process's memory by sending pings and reading nothing.
+ */
+export const MAX_UNSENT_BYTES = 64 * 1024;
+/**
+ * Pings that may arrive while the answer to an earlier one is still unsent, at most. Only the latest of them is answered
+ * (RFC 6455 section 5.5.3 allows that); more is a flood, and the connection ends.
+ */
+export const MAX_PINGS_WHILE_UNSENT = 1024;
 /**
  * Frames of one fragmented message, at most (rpa-control/1's maxFragments; the engine's control-protocol.ts has the same
  * value, and test/desktop-control.test.ts keeps the two equal: this file cannot import that one, which imports client.ts).
@@ -55,6 +66,50 @@ export function encodeFrame(opcode: number, payload: Buffer, mask: boolean): Buf
 }
 
 export interface Frame { fin: boolean; opcode: number; payload: Buffer }
+
+/** What PingAnswers writes to: a socket, or any Writable. */
+export interface PongSink {
+  readonly writableLength: number;
+  readonly destroyed: boolean;
+  readonly writable: boolean;
+  write(chunk: Buffer, callback: (err?: Error | null) => void): boolean;
+}
+
+/**
+ * Answers a peer's pings without letting them pile up: while one answer is unsent (its write has not called back), a
+ * new ping only replaces the payload to answer next, so at most one pong waits at a time. answer() returns false when
+ * the peer is not reading (the socket holds more than MAX_UNSENT_BYTES unsent) or floods (more than
+ * MAX_PINGS_WHILE_UNSENT pings while an answer is unsent): the caller ends the connection.
+ */
+export class PingAnswers {
+  #unsent = false;
+  #next: Buffer | undefined;
+  #waiting = 0;
+
+  constructor(private readonly sink: PongSink, private readonly mask: boolean) {}
+
+  answer(payload: Buffer): boolean {
+    if (this.sink.writableLength > MAX_UNSENT_BYTES) return false;
+    if (this.#unsent) {
+      this.#next = payload;
+      return ++this.#waiting <= MAX_PINGS_WHILE_UNSENT;
+    }
+    this.#send(payload);
+    return true;
+  }
+
+  #send(payload: Buffer): void {
+    if (this.sink.destroyed || !this.sink.writable) return;
+    this.#unsent = true;
+    this.sink.write(encodeFrame(OPCODE.pong, payload, this.mask), () => {
+      this.#unsent = false;
+      this.#waiting = 0;
+      const next = this.#next;
+      this.#next = undefined;
+      if (next) this.#send(next);
+    });
+  }
+}
 
 /** The peer broke the frame rules; `closeCode` is what the connection is closed with (1002, or 1009 for a size). */
 export class WsProtocolError extends Error {

@@ -50,8 +50,6 @@ export interface DesktopTaskInput {
   runner?: RunnerEndpoint;
   /** Through RPA Control: its credential and the run's machine or pool. Exactly one of runner and control. */
   control?: ControlEndpoint;
-  /** Tests: the clock, timers and random source of the RPA Control transport. */
-  controlClock?: Partial<ControlClock>;
   vars?: Record<string, string>;
   /**
    * The names in `vars` whose values are secrets (in n8n, the RPA Secret Variables credential): masked from the run start
@@ -140,9 +138,12 @@ export interface DesktopRepairSuccess {
 }
 /**
  * Through RPA Control: the machine the run reached (its name from RPA Control's `ready`) and the channel (the id in RPA
- * Control's audit record of the run); on a refusal, RPA Control's error code (no_free_machine, machine_revoked, ...).
+ * Control's audit record of the run); on a refusal, RPA Control's error code (no_free_machine, machine_revoked, ...);
+ * `outcomeUnknown` when, after the machine was ready, the connection ended without this end ending it or a call got no
+ * answer: the steps may have run, in part or in full, so the run must not be repeated without a person checking. Each
+ * is masked like the run's messages.
  */
-export interface DesktopControlFacts { machine?: string; channel?: string; controlError?: string }
+export interface DesktopControlFacts { machine?: string; channel?: string; controlError?: string; outcomeUnknown?: true }
 export type DesktopTaskResult = (LaneSuccess | DesktopRepairSuccess | TaskFailure) & DesktopControlFacts;
 
 /** Why a desktop repair is not attempted (appended to the drift message). */
@@ -352,15 +353,28 @@ function declared(script: DesktopScript): { bot?: string; version?: number } {
  * path once the run began. One budget and one cancel signal cover everything. Never throws. Messages, log notes and
  * read outputs are masked for secrets and typed variable values; file names are masked for secrets. Through RPA
  * Control the result names the machine and the channel; a connection that RPA Control closes after the machine was
- * ready is never connected again, and the failure says the outcome is unknown.
+ * ready, or a call it leaves unanswered, is never connected again, and the failure says the outcome is unknown and sets
+ * `outcomeUnknown`. `internal` is for tests: the RPA Control transport's clock, timers and random source.
  */
-export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTaskResult> {
+export async function runDesktopTask(input: DesktopTaskInput, internal: { controlClock?: Partial<ControlClock> } = {}): Promise<DesktopTaskResult> {
   const via: DesktopControlFacts = {};
-  const result = await runDesktop(input, via);
-  return { ...result, ...via };
+  const held: RunSecrets = {};
+  const result = await runDesktop(input, via, held, internal.controlClock);
+  // What RPA Control sent goes through the run's masker like every message: a machine's name may equal a secret.
+  const m = createMasker(held.secrets ?? [input.runner?.token, input.control?.clientKey, input.trust.key]);
+  const facts: DesktopControlFacts = {
+    ...(via.machine !== undefined ? { machine: m.mask(via.machine) } : {}),
+    ...(via.channel !== undefined ? { channel: m.mask(via.channel) } : {}),
+    ...(via.controlError !== undefined ? { controlError: m.mask(via.controlError) } : {}),
+    ...(via.outcomeUnknown ? { outcomeUnknown: true as const } : {}),
+  };
+  return { ...result, ...facts };
 }
 
-async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
+/** The run's secrets, once runDesktop knows them all (the secret variables included). */
+interface RunSecrets { secrets?: (string | undefined)[] }
+
+async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, held: RunSecrets, controlClock: Partial<ControlClock> | undefined): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
   const t0 = Date.now();
   const vars = input.vars ?? {};
   // The step context's masker: the token, the client key, the signing key and the secret variables, which only a signed
@@ -374,17 +388,22 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts): Pr
     return (input.secretVars ?? []).includes(name) || (typeof v === 'string' && v !== '' && stepMasker.containsSecret(v));
   };
   const secrets: (string | undefined)[] = [...stepMasker.secrets];
+  held.secrets = secrets;
   let surface: DesktopSurface | undefined;
-  /** Through RPA Control, once connected: the connection ended and this end did not end it. */
-  let endedByPeer = (): boolean => false;
+  /**
+   * Through RPA Control, once connected: the connection ended and this end did not end it, or a call got no answer.
+   * Either way the machine may have done what it was asked.
+   */
+  let outcomeUnknown = (): boolean => false;
   /**
    * A failure. `message` is masked for secrets here; a message that can carry runner text is masked for typed values
-   * first. Through RPA Control, a connection the service closed after `ready` makes the outcome unknown: said here.
+   * first. Through RPA Control, an outcome made unknown after `ready` is said here and set in the result.
    */
   const fail = (code: ErrorCode, message: string, extra: Partial<TaskFailure> = {}): TaskFailure => {
     const m = createMasker(secrets);
-    const unknown = endedByPeer() ? ` (${CONTROL_OUTCOME_UNKNOWN})` : '';
-    return { ...laneFailure(t0, m, code, m.mask(`${message}${unknown}`), extra), lane: 'script' };
+    const unknown = outcomeUnknown();
+    if (unknown) via.outcomeUnknown = true;
+    return { ...laneFailure(t0, m, code, m.mask(`${message}${unknown ? ` (${CONTROL_OUTCOME_UNKNOWN})` : ''}`), extra), lane: 'script' };
   };
   if (!input.runner === !input.control) return fail('runner_unavailable', DESKTOP_ONE_CONNECTION, { configError: true });
   const gate = checkDesktopTrust(input.script, input.trust);
@@ -410,7 +429,7 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts): Pr
   let transport: ControlTransport | undefined;
   if (input.control) {
     try {
-      transport = new ControlTransport(input.control, { hash, ...declared(script) }, input.controlClock);
+      transport = new ControlTransport(input.control, { hash, ...declared(script) }, controlClock);
     } catch (err) {
       return fail('runner_unavailable', (err as Error).message, { ...ids, configError: true });
     }
@@ -433,12 +452,12 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts): Pr
     const config = !(err instanceof RunnerConnectError);
     return fail('runner_unavailable', (err as Error).message, { ...ids, ...(config ? { configError: true } : {}) });
   };
-  /** Records the machine RPA Control made ready, and makes a close from its side mean "outcome unknown". */
+  /** Records the machine RPA Control made ready; from now on a close from its side or a lost answer is "outcome unknown". */
   const connected = (c: RunnerClient) => {
     if (!transport?.ready) return;
     via.machine = transport.ready.machine;
     via.channel = transport.ready.channel;
-    endedByPeer = () => c.endedByPeer !== undefined;
+    outcomeUnknown = () => c.endedByPeer !== undefined || c.unanswered;
   };
   let client: RunnerClient;
   try {
