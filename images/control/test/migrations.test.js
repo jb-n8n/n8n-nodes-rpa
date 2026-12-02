@@ -533,7 +533,7 @@ test('the unique indexes serve a lookup written with the helper', { skip: dbSkip
   });
 });
 
-test('the migration works with the previous release: its statements still run, before and after', { skip: dbSkip }, async () => {
+test('the previous release's statements and data work on the migrated schema', { skip: dbSkip }, async () => {
   await withSchema(async (pool, schema) => {
     const previous = await releaseUpTo(2);
     await migrate(pool, { schema, dir: previous });
@@ -561,8 +561,8 @@ test('the migration works with the previous release: its statements still run, b
       await old.query(`SET LOCAL search_path TO "${schema}"`);
       const [byColumn, byConstraint, queueInsert] = OLD_RELEASE_STATEMENTS.map(([s]) => s);
       assert.equal((await old.query(byColumn, ['Beta-Bot'])).rowCount, 1);
-      assert.equal((await old.query(byColumn, ['Beta-Bot'])).rowCount, 0, 'ON CONFLICT (name) still arbitrates on the exact name');
-      assert.equal((await old.query(byConstraint, ['Beta-Bot'])).rowCount, 0, 'the old constraint name still exists');
+      assert.equal((await old.query(byColumn, ['Beta-Bot'])).rowCount, 0, 'ON CONFLICT (name) arbitrates on the exact name');
+      assert.equal((await old.query(byConstraint, ['Beta-Bot'])).rowCount, 0, 'the constraint machines_name_unique exists');
       assert.equal((await old.query(queueInsert, ['Orders'])).rowCount, 1);
       assert.equal((await old.query(queueInsert, ['Orders'])).rowCount, 0);
       await old.query("INSERT INTO items (queue, reference) VALUES ('Orders', 'r2')");
