@@ -8,11 +8,14 @@
 // at a time whose answer is reused for cacheMs.
 import { sendJson } from './http.mjs';
 
+/** The probe's time limit and how long its answer is reused. */
+export const HEALTH_DEFAULTS = Object.freeze({ timeoutMs: 2_000, cacheMs: 1_000 });
+
 /**
  * @param {{ pool: { query(text: string): Promise<unknown> }, timeoutMs?: number, cacheMs?: number }} options
  * @returns {{ check(): Promise<{ ok: boolean, database: boolean, stopping: boolean }>, stopping(): void }}
  */
-export function createHealth({ pool, timeoutMs = 2000, cacheMs = 1000 }) {
+export function createHealth({ pool, timeoutMs = HEALTH_DEFAULTS.timeoutMs, cacheMs = HEALTH_DEFAULTS.cacheMs }) {
   let isStopping = false;
   let last; // { database, at }
   let inFlight;

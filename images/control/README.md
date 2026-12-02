@@ -11,8 +11,9 @@ API are added to it in later releases.
 node --disable-sigusr1 src/server.mjs
 ```
 
-`--disable-sigusr1` (Node 22.14 or later) keeps `SIGUSR1` from opening the Node inspector, which would let anything
-that can signal the process run code in it; `npm start` passes it.
+RPA Control needs Node 22.14 or later (`engines` in `package.json`). `--disable-sigusr1` keeps `SIGUSR1` from opening
+the Node inspector, which would let anything that can signal the process run code in it; `npm start` passes it. An
+older Node stops at once with "bad option", before any log line.
 
 At start it reads its settings, checks the database schema as the runtime role (it never migrates: run the migration
 step first, see below) and opens two listeners:
@@ -26,14 +27,22 @@ step first, see below) and opens two listeners:
 
 Each listener serves only its own paths: an admin path is `404` on the service listener and the reverse. `GET /healthz`
 is on both: `200 {"status":"ok"}` while the process runs and has a database connection, `503 {"status":"unavailable"}`
-with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not.
+with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not. Every answer of
+both listeners carries `Cache-Control: no-store`, so no cache in between serves one client's answer to another.
+
+**On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
+default): the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. To scrape
+`/metrics`, set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address (`$(POD_IP):8081` from the downward API, or `8081` for
+every address) and add a NetworkPolicy that admits only the metrics scraper to that port.
 
 A setting that is missing or wrong, a database that does not answer, or a schema that does not match the build stops
 the service at start with one log line and exit code 1.
 
-**Signals.** `SIGTERM`, `SIGINT` and `SIGHUP` stop it: `/healthz` fails at once, the listeners stop taking
-connections, requests in progress get 5 seconds, then everything is closed and it exits 0. A second signal during the
-stop exits at once with code 1, and a stop that has not finished after 20 seconds exits with code 1.
+**Signals.** `SIGTERM`, `SIGINT` and `SIGHUP` stop it, in this order: `/healthz` fails at once; the listeners stop
+taking connections and requests in progress get 5 seconds, then the HTTP connections left are closed; the long-lived
+connections (WebSockets) are closed by their parts, each part within 5 seconds; whatever is still open after 1 more
+second is cut; the database pool is closed (5 seconds at most); it exits 0. A second signal during the stop exits at
+once with code 1, and a stop that has not finished after 20 seconds exits with code 1. `SIGUSR1` does nothing.
 
 **Request limits.** Each listener closes a connection whose request head has not arrived within 10 s, whose request has
 not arrived within 30 s, or that stays idle between requests for 5 s (checked every second). A request head is at most
@@ -60,8 +69,7 @@ An `RPA_CONTROL_` name that is not a setting is refused at start when it is clos
 underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
 names the setting meant, so a misspelt switch cannot quietly leave its default in place. Any other unknown name is
 logged at error level and ignored, so the previous release still starts with the next release's settings during a
-rollback. The variables Kubernetes adds for a Service named `rpa-control` (`RPA_CONTROL_SERVICE_HOST`,
-`RPA_CONTROL_PORT`, ...) are ignored; no setting has a name of that form.
+rollback.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -78,6 +86,16 @@ rollback. The variables Kubernetes adds for a Service named `rpa-control` (`RPA_
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 
 Switches take `1` or `0`; anything else is refused.
+
+`RPA_CONTROL_TRUSTED_PROXIES` lists only the proxies' own addresses (the ingress controller's or load balancer's),
+never a pod, node or office network: every peer in a listed range can state its own client address in
+`X-Forwarded-For` and so choose the address the per-address limits count it under. With a pod network listed, any pod,
+an n8n worker running a Code node included, could step around those limits.
+
+Names such as `RPA_CONTROL_ADMIN_PORT`, `RPA_CONTROL_SERVICE_PORT`, `RPA_CONTROL_SERVICE_HOST` or `RPA_CONTROL_PORT`
+are what Kubernetes injects for a Service named `rpa-control`, `rpa-control-admin` or `rpa-control-service`; they are
+ignored and do not change where RPA Control listens. The listen settings are `RPA_CONTROL_SERVICE_LISTEN` and
+`RPA_CONTROL_ADMIN_LISTEN`.
 
 ### Metrics
 

@@ -74,17 +74,18 @@ test('/healthz is 503 when the database cannot be reached, and says nothing abou
   }
 });
 
-test('a database that stops answering: ten hung probes do not use up the pool, and health is ok again within a second of its return', { timeout: 20_000 }, async () => {
+test('a database that stops answering: ten hung probes do not pile up in the pool, and health is ok again within a second of its return', { timeout: 20_000 }, async () => {
   const stub = await startPgStub();
   const { log } = memoryLog();
-  const config = testConfig({ RPA_CONTROL_DATABASE_POOL_MAX: '2' }, stub.url());
+  // A pool with room for all ten: if a hung probe kept its connection, the pool would hold ten.
+  const config = testConfig({ RPA_CONTROL_DATABASE_POOL_MAX: '10' }, stub.url());
   const pool = createPool(config.database, { log, timeouts: { connectMs: 300, queryMs: 300 } });
-  const health = createHealth({ pool, timeoutMs: 200, cacheMs: 0 });
+  const health = createHealth({ pool, timeoutMs: 50, cacheMs: 0 });
   try {
     assert.equal((await health.check()).ok, true);
     stub.mode = 'hang';
     for (let i = 0; i < 10; i++) assert.equal((await health.check()).ok, false, `hung probe ${i + 1}`);
-    assert.ok(pool.totalCount <= 2, `the pool holds ${pool.totalCount} connections`);
+    assert.ok(pool.totalCount <= 2, `a hung probe's connection is destroyed: the pool holds ${pool.totalCount}`);
     stub.mode = 'ok';
     const back = Date.now();
     let ok = false;

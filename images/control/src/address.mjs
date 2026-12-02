@@ -33,11 +33,18 @@ export function isIpv4Mapped(ip) {
   return g !== undefined && g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff;
 }
 
-/** An address without the IPv4-mapped IPv6 form, lowercase, or undefined when it is not an IP address. */
+/**
+ * An address as the limits count it: an IPv4-mapped IPv6 address in any spelling ("::ffff:10.1.1.1", "::ffff:a01:101",
+ * "0:0:0:0:0:ffff:10.1.1.1") as its IPv4 address, anything else lowercase; undefined when it is not an IP address.
+ */
 export function normalizeIp(text) {
   if (typeof text !== 'string') return undefined;
   const t = text.trim();
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(t);
-  if (mapped && isIP(mapped[1]) === 4) return mapped[1];
-  return isIP(t) ? t.toLowerCase() : undefined;
+  const kind = isIP(t);
+  if (kind === 0) return undefined;
+  if (kind === 6 && isIpv4Mapped(t)) {
+    const g = ipv6Groups(t);
+    return [g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff].join('.');
+  }
+  return t.toLowerCase();
 }

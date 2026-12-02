@@ -116,33 +116,87 @@ test('a handler that throws or rejects: 500 internal_error, no detail in the ans
   });
 });
 
-test('logs: successful /healthz and /metrics write nothing; other requests write method, path, status, never a secret', async () => {
+test('logs: successful /healthz and /metrics write nothing; other requests write method, path, status, never a query, a header or a secret', async () => {
   const secret = 'rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const run = Buffer.from(JSON.stringify({ bot: 'payroll' })).toString('base64');
   await withControl(async ({ service, admin, lines, text, waitFor }) => {
-    await get(service, `/healthz?token=${secret}`, {
-      headers: { authorization: `Bearer ${secret}`, 'x-rpa-run': Buffer.from(JSON.stringify({ bot: 'payroll' })).toString('base64') },
-    });
+    await get(service, '/healthz');
     await get(admin, '/healthz');
     await get(admin, '/metrics');
-    await get(admin, `/v1/nope/${secret}`, { headers: { authorization: `Bearer ${secret}` } });
+    await get(service, `/v1/nope/${secret}?account=acme-7&sig=zz9`, { headers: { authorization: `Bearer ${secret}`, 'x-rpa-run': run } });
     await waitFor((l) => l.length >= 1);
     assert.equal(lines.length, 1, `only the 404 is logged:\n${text()}`);
     assert.deepEqual(
       (({ msg, listener, method, path, status }) => ({ msg, listener, method, path, status }))(JSON.parse(lines[0])),
-      { msg: 'request', listener: 'admin', method: 'GET', path: '/v1/nope/[redacted]', status: 404 },
+      { msg: 'request', listener: 'service', method: 'GET', path: '/v1/nope/[redacted]', status: 404 },
+      'the path without its query',
     );
+    assert.ok(!lines[0].includes('acme-7') && !lines[0].includes('zz9') && !lines[0].includes('?'), 'no query');
+    assert.ok(!lines[0].includes(run) && !lines[0].includes('payroll') && !/bearer/i.test(lines[0]), 'no header value');
 
     await raw(service, `GET /healthz HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer ${secret}\r\nBad Header\r\n\r\n`);
-    await raw(service, upgradeRequest('/v1/elsewhere', `Authorization: Bearer ${secret}\r\n`));
+    await raw(service, upgradeRequest('/v1/elsewhere?account=acme-7', `Authorization: Bearer ${secret}\r\nX-RPA-Run: ${run}\r\n`));
     await waitFor((l) => l.length >= 3);
     const all = text();
     for (const line of lines) JSON.parse(line);
     assert.match(all, /"msg":"bad request","listener":"service","status":400,"code":"HPE_[A-Z_]+"/);
+    assert.match(all, /"msg":"upgrade refused","listener":"service","path":"\/v1\/elsewhere","status":404/);
     assert.ok(!all.includes(secret) && !/bearer/i.test(all), 'no secret, no Authorization');
-    assert.ok(!all.includes('token='), 'no query');
-    assert.ok(!all.includes('payroll') && !all.includes('eyJ'), 'no run metadata, decoded or not');
+    assert.ok(!all.includes('acme-7'), 'no query');
+    assert.ok(!all.includes('payroll') && !all.includes(run), 'no run metadata, decoded or not');
     assert.ok(!all.includes('Bad Header'), 'no raw bytes of a malformed request');
   });
+});
+
+test('every answer of both listeners carries Cache-Control: no-store, refusals and handlers\' own answers included', async () => {
+  const mode = { state: 'ok' };
+  await withControl(
+    async ({ control, service, admin }) => {
+      control.service.route('POST', '/v1/enroll', () => {
+        throw new Error('fails');
+      });
+      control.service.route('GET', '/v1/audit', (req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('its own head');
+      });
+      control.admin.route('GET', '/v1/admin/fails', () => {
+        throw new Error('fails');
+      });
+      control.service.upgrade('/v1/machine', (req, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\n\r\n'));
+      const close = 'Host: x\r\nConnection: close\r\n';
+      const fields = Array.from({ length: 100 }, (_, i) => `X-F${i}: v\r\n`).join('');
+      const cases = [
+        [service, 200, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
+        [service, 200, `GET /v1/audit HTTP/1.1\r\n${close}\r\n`],
+        [service, 404, `GET /v1/nothing HTTP/1.1\r\n${close}\r\n`],
+        [service, 405, `POST /healthz HTTP/1.1\r\n${close}Content-Length: 0\r\n\r\n`],
+        [service, 431, `GET /healthz HTTP/1.1\r\n${close}${fields}\r\n`],
+        [service, 431, `GET /healthz HTTP/1.1\r\n${close}X-Big: ${'a'.repeat(17 * 1024)}\r\n\r\n`],
+        [service, 400, `GET /healthz HTTP/1.1\r\n${close}Bad Header\r\n\r\n`],
+        [service, 500, `POST /v1/enroll HTTP/1.1\r\n${close}Content-Length: 0\r\n\r\n`],
+        [service, 404, upgradeRequest('/v1/elsewhere')],
+        [service, 405, upgradeRequest('/v1/machine', '', 'POST')],
+        [service, 431, upgradeRequest('/v1/machine', fields)],
+        [admin, 200, `GET /healthz HTTP/1.1\r\n${close}\r\n`],
+        [admin, 200, `GET /metrics HTTP/1.1\r\n${close}\r\n`],
+        [admin, 404, `GET /v1/nothing HTTP/1.1\r\n${close}\r\n`],
+        [admin, 405, `DELETE /metrics HTTP/1.1\r\n${close}\r\n`],
+        [admin, 400, `GET /healthz HTTP/1.1\r\n${close}Bad Header\r\n\r\n`],
+        [admin, 500, `GET /v1/admin/fails HTTP/1.1\r\n${close}\r\n`],
+      ];
+      const check = async ([base, status, request]) => {
+        const name = `${base === service ? 'service' : 'admin'} ${status} ${request.slice(0, request.indexOf(' HTTP/'))}`;
+        const r = await raw(base, request, { waitMs: 3000 });
+        assert.match(r.data, new RegExp(`^HTTP/1\\.1 ${status} `), name);
+        assert.match(r.data.slice(0, r.data.indexOf('\r\n\r\n')), /\r\nCache-Control: no-store(\r\n|$)/i, name);
+      };
+      for (const c of cases) await check(c);
+      mode.state = 'fail';
+      await check([service, 503, `GET /healthz HTTP/1.1\r\n${close}\r\n`]);
+      await check([admin, 503, `GET /healthz HTTP/1.1\r\n${close}\r\n`]);
+    },
+    { pool: fakePool(mode) },
+  );
 });
 
 test('limits: a head over 16 KiB or with more than 100 fields is 431 and closed', async () => {

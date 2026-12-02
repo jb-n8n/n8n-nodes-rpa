@@ -9,17 +9,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
-import { migrate, MigrationError } from '../src/db.mjs';
+import { loadMigrations, migrate, MigrationError } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createControl, createPool, runMain, start } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
-import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig } from './service-helpers.js';
+import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
 
 const SERVER = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 const POSIX = process.platform !== 'win32';
@@ -94,7 +94,7 @@ test('start: with a database at the schema of this build, both listeners serve /
     control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
     for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
     const started = entries().find((e) => e.msg === 'started');
-    assert.equal(started.schema, 2);
+    assert.equal(started.schema, (await loadMigrations()).at(-1).version, 'the last migration of this build');
     assert.deepEqual(started.publicHosts, ['rpa.example.com']);
   } finally {
     await control?.close(100);
@@ -240,6 +240,77 @@ test('main: unknown settings are logged at error level and the start goes on', a
   assert.equal(await proc.exited, 0);
 });
 
+/** Opens an upgraded connection: resolves with the socket and a promise of its close, once the 101 arrived. */
+function upgraded(base, path) {
+  const { hostname, port } = new URL(base);
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), hostname, () => socket.write(upgradeRequest(path)));
+    const closed = new Promise((r) => socket.on('close', () => r(Date.now())));
+    let data = '';
+    socket.on('error', () => {});
+    socket.setEncoding('latin1').on('data', (d) => {
+      data += d;
+      if (data.includes('\r\n\r\n')) (/^HTTP\/1\.1 101 /.test(data) ? resolve({ socket, closed }) : reject(new Error(data)));
+    });
+  });
+}
+
+test('stop: upgraded sockets held open do not hold it: the closers run, what is left is destroyed, the pool is closed, exit code 0', { timeout: 15_000 }, async () => {
+  const stub = await startPgStub();
+  const urlFile = join(mkdtempSync(join(tmpdir(), 'rpa-control-stop-')), 'db-url');
+  writeFileSync(urlFile, stub.url());
+  const { log, entries } = memoryLog();
+  const proc = fakeProcess();
+  const legSockets = [];
+  let control;
+  let closerRan = false;
+  let started;
+  const running = new Promise((resolve) => (started = resolve));
+  try {
+    runMain({
+      env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: urlFile },
+      log,
+      proc,
+      stopDeadlineMs: 5000,
+      startControl: async (config, options) => {
+        control = await start(config, { ...options, listen: LOOPBACK });
+        const accept = (track) => (req, socket) => {
+          if (track) legSockets.push(socket);
+          socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+        };
+        // A leg that closes its sockets at the stop, and one that forgets to.
+        control.service.upgrade('/v1/machine', accept(true));
+        control.service.upgrade('/v1/connect', accept(false));
+        control.onClose(() => {
+          closerRan = true;
+          for (const socket of legSockets) socket.destroy();
+        });
+        started();
+        return control;
+      },
+    });
+    await running;
+    const closedByLeg = await upgraded(control.address('service'), '/v1/machine');
+    const forgotten = await upgraded(control.address('service'), '/v1/connect');
+    assert.ok(stub.connections >= 1, 'the pool holds a connection');
+    assert.equal(proc.listenerCount('SIGTERM'), 1, 'running: the stop signals are handled');
+    const t0 = Date.now();
+    proc.emit('SIGTERM', 'SIGTERM');
+    assert.equal(await proc.exited, 0, entries().map((e) => e.msg).join(', '));
+    const took = Date.now() - t0;
+    assert.ok(took < 3000, `stopped after ${took} ms (no requests in progress; 1 s for the connections left)`);
+    assert.equal(closerRan, true, 'the closer ran');
+    assert.ok((await closedByLeg.closed) - t0 < 500, 'the closer closed its socket at once');
+    assert.ok((await forgotten.closed) - t0 < took + 100, 'the socket no closer closed was destroyed');
+    for (let i = 0; i < 50 && stub.connections > 0; i++) await sleep(20);
+    assert.equal(stub.connections, 0, 'the pool was closed');
+    assert.deepEqual(entries().map((e) => e.msg), ['started', 'stopping']);
+  } finally {
+    await control?.close(100); // the same close when the stop ran; a stop for a test that failed before it
+    await stub.close();
+  }
+});
+
 // ---- The real process, in a child ----
 
 /** Starts `node --disable-sigusr1 src/server.mjs` with the stub as its database; resolves once it logged "started". */
@@ -312,17 +383,19 @@ test('process: a second signal during the stop exits at once with code 1', { ski
   }
 });
 
-test('process: SIGUSR1 does not open the inspector', { skip: !POSIX && 'POSIX signals', timeout: 20_000 }, async () => {
+test('process: SIGUSR1 neither opens the inspector nor ends the process', { skip: !POSIX && 'POSIX signals', timeout: 20_000 }, async () => {
   const stub = await startPgStub();
   try {
     const c = await child(stub);
     assert.ok(c.ready);
     c.p.kill('SIGUSR1');
-    await Promise.race([c.exited, sleep(1000)]);
-    // Node announces an inspector it opens on stderr; the port itself may be another process's on a shared machine.
-    assert.ok(!/Debugger listening/.test(c.out.stderr), c.out.stderr);
-    c.p.kill('SIGKILL');
-    await c.exited;
+    // Still serving after the signal, and it then stops normally on SIGTERM.
+    assert.equal((await get(c.service, '/healthz')).status, 200);
+    c.p.kill('SIGTERM');
+    assert.deepEqual(await c.exited, { code: 0, signal: null });
+    // Node announces an inspector it opens, or fails to open, on stderr; the port may be another process's.
+    assert.ok(!/Debugger listening|inspector/i.test(c.out.stderr), c.out.stderr);
+    assert.deepEqual(c.lines().map((l) => JSON.parse(l).msg), ['started', 'stopping']);
   } finally {
     await stub.close();
   }

@@ -9,12 +9,18 @@
 // JSON ({ error, message }, the protocol's error shape). A `message` names only what the caller already knows: no
 // path, query or header is echoed. A refusal before the body is read (404, 405, 413, 431) closes the connection, so a
 // declared body is never read. Requests are logged by method, path (redacted), status and duration only, never a
-// header or a query (see log.mjs); /healthz and /metrics are logged only when they fail.
+// header or a query (see log.mjs); /healthz and /metrics are logged only when they fail. Every answer carries
+// Cache-Control: no-store, so no cache in between serves it to another client: the answer helpers (sendJson, sendError,
+// refuseUpgrade) set it after the caller's headers, and a handler that writes its own head starts with it set.
 //
 // Limits (DEFAULT_LIMITS): the request head within 10 s, the whole request within 30 s, an idle keep-alive connection
 // closed after 5 s, all checked every second; a head of at most 16 KiB and 100 header fields (more: 431, closed). The
 // service listener holds at most a configured number of connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS); past it
 // a new connection is closed at once. Per-address limits are the legs' own.
+//
+// The stop has two parts, so that the legs can close their upgraded sockets in between (server.mjs): drain(graceMs)
+// takes no new connections and lets requests in progress finish, then closes the HTTP connections left; after the legs'
+// closers, closeRemaining(waitMs) waits for the connections still open and destroys what is left.
 import { createServer, STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import { ipv6Groups, normalizeIp } from './address.mjs';
@@ -50,6 +56,10 @@ const CLOSING_STATUSES = new Set([404, 405, 413, 431]);
 
 const JSON_TYPE = 'application/json; charset=utf-8';
 const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+/** Headers the answer helpers set themselves: a caller's header of the same name (in any case) is dropped. */
+const FIXED_HEADERS = new Set(['cache-control', 'x-content-type-options', 'content-type', 'content-length', 'connection']);
+/** A caller's headers without those the helpers set, so that no caller can make an answer cacheable. */
+const callerHeaders = (headers) => Object.fromEntries(Object.entries(headers).filter(([name]) => !FIXED_HEADERS.has(name.toLowerCase())));
 
 export const MESSAGES = Object.freeze({
   not_found: 'There is nothing at this path on this listener.',
@@ -58,11 +68,15 @@ export const MESSAGES = Object.freeze({
   internal_error: 'RPA Control could not answer this request.',
 });
 
-/** Writes a JSON answer. A HEAD request gets the headers only (Node drops the body). */
+/**
+ * Writes a JSON answer. A HEAD request gets the headers only (Node drops the body). headers adds to the answer's own
+ * (Retry-After, Allow); Cache-Control, Content-Type, Content-Length, Connection and X-Content-Type-Options are the
+ * helper's and cannot be replaced.
+ */
 export function sendJson(res, status, body, headers = {}) {
   const text = JSON.stringify(body);
   const closing = CLOSING_STATUSES.has(status) ? { Connection: 'close' } : {};
-  res.writeHead(status, { ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(text), ...headers, ...closing });
+  res.writeHead(status, { ...callerHeaders(headers), ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(text), ...closing });
   res.end(text);
 }
 
@@ -73,14 +87,15 @@ export function sendError(res, status, code, message = MESSAGES[code] ?? '', hea
 
 /**
  * Refuses a WebSocket upgrade with an HTTP answer in the protocol's error shape and closes the connection. For the
- * legs: 429 rate_limited and too_many_connections, 503 not_leader (each with Retry-After), 401, 403.
+ * legs: 429 rate_limited and too_many_connections, 503 not_leader (each with Retry-After), 401, 403. headers as for
+ * sendJson: the helper's own cannot be replaced.
  * @param {import('node:net').Socket} socket
  */
 export function refuseUpgrade(socket, status, code, message = MESSAGES[code] ?? '', headers = {}) {
   if (!Number.isInteger(status) || status < 400 || status > 599) throw new TypeError('refuseUpgrade takes a 4xx or 5xx status');
   const body = JSON.stringify({ error: code, message });
   const lines = [`HTTP/1.1 ${status} ${STATUS_CODES[status] ?? 'Error'}`];
-  const all = { ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(body), ...headers, Connection: 'close' };
+  const all = { ...callerHeaders(headers), ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(body), Connection: 'close' };
   for (const [k, v] of Object.entries(all)) {
     // Throws on a name or value with CR, LF, NUL or another character a header cannot hold: no answer splitting.
     validateHeaderName(k);
@@ -145,8 +160,12 @@ export function clientAddress(req, proxies) {
   return last;
 }
 
-/** The key a per-address limit counts under: an IPv4 address as it is, an IPv6 address by its /64. */
-export function addressBucket(ip) {
+/**
+ * The key a per-address limit counts under: an IPv4 address as it is (an IPv4-mapped IPv6 address in any spelling as
+ * its IPv4 address), an IPv6 address by its /64.
+ */
+export function addressBucket(address) {
+  const ip = normalizeIp(address) ?? address;
   if (isIP(ip) === 4) return ip;
   const groups = ipv6Groups(ip);
   if (groups === undefined) return ip;
@@ -265,10 +284,28 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   if (maxConnections !== undefined) server.maxConnections = maxConnections;
   const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
 
+  // Every connection, and those still speaking HTTP (an upgraded socket leaves that set: it is its leg's).
+  const sockets = new Set();
+  const httpSockets = new Set();
+  let draining = false;
+  let socketClosed;
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    httpSockets.add(socket);
+    socket.on('close', () => {
+      sockets.delete(socket);
+      httpSockets.delete(socket);
+      socketClosed?.();
+    });
+  });
+
   server.on('request', (req, res) => {
     const started = process.hrtime.bigint();
     const path = targetPath(req.url);
+    res.setHeader('Cache-Control', 'no-store');
     res.on('finish', () => {
+      // During the stop a keep-alive connection is closed once its answer is out.
+      if (draining) setImmediate(() => server.closeIdleConnections());
       if (res.statusCode < 400 && QUIET_PATHS.has(path)) return;
       log.info('request', {
         listener: kind,
@@ -300,6 +337,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   });
 
   server.on('upgrade', (req, socket, head) => {
+    httpSockets.delete(socket);
     socket.on('error', () => {});
     const path = targetPath(req.url);
     if (tooManyHeaders(req)) {
@@ -338,8 +376,42 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
     }
     const status = err.code === 'HPE_HEADER_OVERFLOW' ? 431 : err.code === 'ERR_HTTP_REQUEST_TIMEOUT' ? 408 : 400;
     log.info('bad request', { listener: kind, status, code: typeof err.code === 'string' ? err.code : 'error' });
-    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
   });
 
-  return { kind, server, route, upgrade, limits };
+  /** Resolves once `set` is empty (checked on every closed socket) or after ms, whichever is first. */
+  function emptied(set, ms) {
+    if (set.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        socketClosed = undefined;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      socketClosed = () => set.size === 0 && done();
+    });
+  }
+
+  /**
+   * The stop, first part: takes no new connections, closes idle keep-alive connections at once and the others once
+   * their answer is out, waits up to graceMs for them, then closes every HTTP connection left. Upgraded sockets are not
+   * touched.
+   */
+  async function drain(graceMs) {
+    draining = true;
+    if (server.listening) server.close();
+    server.closeIdleConnections();
+    await emptied(httpSockets, graceMs);
+    server.closeAllConnections();
+    for (const s of httpSockets) s.destroy();
+  }
+
+  /** The stop, last part: waits up to waitMs for the connections still open, then destroys what is left. */
+  async function closeRemaining(waitMs) {
+    await emptied(sockets, waitMs);
+    for (const s of sockets) s.destroy();
+  }
+
+  return { kind, server, route, upgrade, limits, drain, closeRemaining };
 }

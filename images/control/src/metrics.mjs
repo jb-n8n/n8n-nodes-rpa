@@ -59,10 +59,13 @@ const num = (v) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/** The database numbers are read at most once per cacheMs; each query of the read gets timeoutMs, the read twice that. */
+export const METRICS_DEFAULTS = Object.freeze({ cacheMs: 5_000, timeoutMs: 3_000 });
+
 /**
  * @param {{ pool: { query(text: string, values?: unknown[]): Promise<{ rows: any[] }> }, cacheMs?: number, timeoutMs?: number }} options
  */
-export function createMetrics({ pool, cacheMs = 5000, timeoutMs = 3000 }) {
+export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeoutMs = METRICS_DEFAULTS.timeoutMs }) {
   const live = Object.fromEntries(Object.keys(SOURCES).map((k) => [k, () => 0]));
   let last; // { at, db }
   let inFlight;

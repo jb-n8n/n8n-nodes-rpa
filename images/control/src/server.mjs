@@ -12,13 +12,20 @@
 // with SET LOCAL where a statement could run long, because a pooler in transaction mode refuses it as a connection
 // setting; the README shows how to also set one on the database role.
 //
-// Signals: SIGTERM, SIGINT and SIGHUP stop gracefully (health fails at once, requests in progress get the grace
-// period, then everything is closed); a second signal during the stop exits at once with code 1. The exit code is 1
-// from the start until a clean stop, so a start that ends in any unforeseen way is not taken for success.
+// Signals: SIGTERM, SIGINT and SIGHUP stop gracefully; a second signal during the stop exits at once with code 1, and
+// a stop that has not finished within STOP_LIMITS.deadlineMs exits with code 1. The exit code is 1 from the start until
+// a clean stop, so a start that ends in any unforeseen way is not taken for success. SIGUSR1 opens no inspector: the start
+// script runs Node with --disable-sigusr1 (Node 22.14 or later).
+//
+// The stop, in order (close()): /healthz fails at once; the listeners take no new connections and requests in progress
+// get graceMs, then the HTTP connections left are closed; the onClose functions run, last registered first, each for
+// at most closeStepMs (they close the upgraded sockets, which are not the servers' any more); the connections still
+// open get remainingMs, then are destroyed; last, the database pool is closed (DATABASE_TIMEOUTS.closeMs at most).
 //
 // Later parts plug in through what createControl returns: service.route / service.upgrade and admin.route for their
 // paths (http.mjs keeps each listener to its own paths), metrics.provide for their live numbers, onClose for what
-// must be closed on shutdown (upgraded sockets are not the servers' any more), pool for the database, config, log.
+// must be closed on shutdown (their upgraded sockets, which the stop does not close before the onClose functions ran),
+// pool for the database, config, log.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
@@ -44,6 +51,20 @@ export const DATABASE_TIMEOUTS = Object.freeze({
   startMs: 20_000,
   /** Closing the pool at shutdown. */
   closeMs: 5_000,
+});
+
+/** Time limits on the stop, in milliseconds. */
+export const STOP_LIMITS = Object.freeze({
+  /** Requests in progress finish within this; then their connections are closed. */
+  graceMs: 5_000,
+  /** Each onClose function. */
+  closeStepMs: 5_000,
+  /** Connections still open after the onClose functions; then they are destroyed. */
+  remainingMs: 1_000,
+  /** The whole stop: past it the process exits with code 1. */
+  deadlineMs: 20_000,
+  /** The last log lines leaving the process before it exits. */
+  flushMs: 1_000,
 });
 
 /** Settles with the promise, or rejects with an error of `code` after ms. The promise's late rejection is swallowed. */
@@ -129,10 +150,21 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
  * The listeners and their routes, without starting them.
  * @param {{ config: ReturnType<typeof loadConfig>, pool: any, log: ReturnType<typeof createLogger>,
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
- *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number }} options
- *   closeTimeoutMs: how long close() waits for each onClose function
+ *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number, remainingMs?: number, closePool?: boolean }} options
+ *   closeTimeoutMs: how long close() waits for each onClose function; remainingMs: how long it then waits for the
+ *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own)
  */
-export function createControl({ config, pool, log, health: healthOptions = {}, metrics: metricsOptions = {}, limits = {}, closeTimeoutMs = DATABASE_TIMEOUTS.closeMs }) {
+export function createControl({
+  config,
+  pool,
+  log,
+  health: healthOptions = {},
+  metrics: metricsOptions = {},
+  limits = {},
+  closeTimeoutMs = STOP_LIMITS.closeStepMs,
+  remainingMs = STOP_LIMITS.remainingMs,
+  closePool = false,
+}) {
   const proxies = proxyList(config.trustedProxies);
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections });
   const admin = createListener('admin', { log, proxies, limits });
@@ -164,33 +196,23 @@ export function createControl({ config, pool, log, health: healthOptions = {}, m
     });
   }
 
+  /** One step of the stop, bounded; a failure or a timeout is logged and the stop goes on. */
+  async function step(fn, ms) {
+    try {
+      await within(Promise.resolve().then(fn), ms, 'ETIMEDOUT', 'a close step did not finish in time');
+    } catch (err) {
+      log.error('error while stopping', { error: err });
+    }
+  }
+
   async function doClose(graceMs) {
     health.stopping();
-    const stopped = Object.values(servers).map(
-      (s) =>
-        new Promise((resolve) => {
-          if (!s.listening) return resolve();
-          s.close(() => resolve());
-          s.closeIdleConnections();
-        }),
-    );
-    let timer;
-    await Promise.race([
-      Promise.all(stopped),
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, graceMs);
-      }),
-    ]);
-    clearTimeout(timer);
-    for (const s of Object.values(servers)) s.closeAllConnections();
-    await Promise.all(stopped);
-    for (const fn of [...closers].reverse()) {
-      try {
-        await within(Promise.resolve().then(fn), closeTimeoutMs, 'ETIMEDOUT', 'a close step did not finish in time');
-      } catch (err) {
-        log.error('error while stopping', { error: err });
-      }
-    }
+    // An upgraded socket is still a connection of its server, so nothing here waits for the servers' own close: it
+    // would wait for the sockets only the onClose functions close.
+    await Promise.all([service.drain(graceMs), admin.drain(graceMs)]);
+    for (const fn of [...closers].reverse()) await step(fn, closeTimeoutMs);
+    await Promise.all([service.closeRemaining(remainingMs), admin.closeRemaining(remainingMs)]);
+    if (closePool) await step(() => pool.end(), closeTimeoutMs);
   }
 
   return {
@@ -219,16 +241,20 @@ export function createControl({ config, pool, log, health: healthOptions = {}, m
       const host = a.family === 'IPv6' ? `[${a.address}]` : a.address;
       return `http://${host}:${a.port}`;
     },
-    /** fn runs at close, after the listeners stop taking connections: close upgraded sockets, stop timers. */
+    /**
+     * fn runs at close, after the listeners stopped taking connections and requests in progress finished, and before
+     * the connections still open are destroyed: close the upgraded sockets (with a close frame), stop timers.
+     */
     onClose(fn) {
       closers.push(fn);
     },
     /**
-     * Fails /healthz, stops taking connections, lets requests in progress finish for up to graceMs, then closes what
-     * is left and runs the onClose functions, last registered first, each for at most closeTimeoutMs (a failure or a
-     * timeout is logged and the next one runs). Calling it again returns the same promise.
+     * The stop, in the order the header of this file gives: /healthz fails; no new connections, requests in progress
+     * finish within graceMs, then the HTTP connections left are closed; the onClose functions, last registered first,
+     * each for at most closeTimeoutMs (a failure or a timeout is logged and the next one runs); the connections still
+     * open get remainingMs, then are destroyed; the pool, when closePool. Calling it again returns the same promise.
      */
-    close(graceMs = 5000) {
+    close(graceMs = STOP_LIMITS.graceMs) {
       closing ??= doClose(graceMs);
       return closing;
     },
@@ -252,8 +278,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       'ETIMEDOUT',
       `the database did not answer the schema check within ${startTimeoutMs} ms`,
     );
-    const control = createControl({ config, pool, log });
-    control.onClose(() => pool.end());
+    const control = createControl({ config, pool, log, closePool: true });
     await control.listen(listen);
     log.info('started', {
       service: control.address('service'),
@@ -279,12 +304,12 @@ export const STOP_SIGNALS = Object.freeze(['SIGTERM', 'SIGINT', 'SIGHUP']);
  *   proc?: NodeJS.Process, stopDeadlineMs?: number }} [options]
  *   stopDeadlineMs: a stop that has not finished by then exits with code 1
  */
-export function runMain({ env = process.env, log = createLogger(), startControl = start, proc = process, stopDeadlineMs = 20_000 } = {}) {
+export function runMain({ env = process.env, log = createLogger(), startControl = start, proc = process, stopDeadlineMs = STOP_LIMITS.deadlineMs } = {}) {
   proc.exitCode = 1;
   let state = 'starting';
-  // Exits once the log lines have left the process (a pipe can be asynchronous), or after a second whatever stdout does.
+  // Exits once the log lines have left the process (a pipe can be asynchronous), or after flushMs whatever stdout does.
   const exit = (code) => {
-    const timer = setTimeout(() => proc.exit(code), 1000);
+    const timer = setTimeout(() => proc.exit(code), STOP_LIMITS.flushMs);
     log.flush(() => {
       clearTimeout(timer);
       proc.exit(code);

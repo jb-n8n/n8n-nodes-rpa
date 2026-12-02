@@ -10,6 +10,9 @@
     "./config": "./src/config.mjs",
     "./server": "./src/server.mjs"
   },
+  "engines": {
+    "node": ">=22.14"
+  },
   "scripts": {
     "start": "node --disable-sigusr1 src/server.mjs",
     "test": "node --test \"test/**/*.test.js\""
