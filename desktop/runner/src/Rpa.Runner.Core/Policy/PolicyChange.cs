@@ -74,7 +74,7 @@ public static class PolicyChange
     private const string TaskButton = "CommandButton_";
 
     // The keys of a policy file and of the entries in its lists, as RunnerPolicy reads them.
-    private static readonly string[] PolicyKeys = ["allowedApps", "writeControls", "gatedKeys", "maxFileBytes", "helperProcesses", "clipboardRead"];
+    private static readonly string[] PolicyKeys = ["allowedApps", "writeControls", "gatedKeys", "maxFileBytes", "helperProcesses", "clipboardRead", "languages"];
 
     private static readonly Dictionary<string, string[]> EntryKeys = new()
     {
@@ -107,7 +107,7 @@ public static class PolicyChange
 
     // Keys in the order of policy.example.json; an entry's unset options are left out.
     private sealed record FileOut(List<AppOut> AllowedApps, List<RunnerPolicy.WriteControl> WriteControls, List<string> GatedKeys,
-        long MaxFileBytes, List<HelperOut>? HelperProcesses, bool? ClipboardRead);
+        long MaxFileBytes, List<HelperOut>? HelperProcesses, bool? ClipboardRead, List<string>? Languages);
 
     private sealed record AppOut(string Exe, string Path, string? Sha256, IReadOnlyList<IReadOnlyList<string>>? AllowedArgs, bool? AllowUserWritable);
 
@@ -265,7 +265,9 @@ public static class PolicyChange
             keys.Select(k => k.ToString()).ToList(),
             current.MaxFileBytes,
             helpers.Count > 0 ? helpers.Select(h => new HelperOut(h.Exe, h.PathPattern)).ToList() : null,
-            current.ClipboardRead || change.ClipboardRead ? true : null), OutOptions) + Environment.NewLine;
+            current.ClipboardRead || change.ClipboardRead ? true : null,
+            // A setting the file already has is kept as it is (a change cannot set it); no setting stays no setting.
+            current.Languages.SequenceEqual(LanguageWords.All) ? null : current.Languages.ToList()), OutOptions) + Environment.NewLine;
         RunnerPolicy.Parse(json, "the changed policy");
         return new PolicyChangeResult(json, lines) { Notes = notes };
     }
@@ -515,6 +517,7 @@ public static class PolicyChange
             foreach (var property in document.RootElement.EnumerateObject())
             {
                 if (property.NameEquals("maxFileBytes")) throw Refused("the change: maxFileBytes cannot be changed by a change (edit the policy file)");
+                if (property.NameEquals("languages")) throw Refused("the change: languages cannot be changed by a change (edit the policy file)");
                 if (property.NameEquals("clipboardRead") && property.Value.ValueKind != JsonValueKind.True)
                     throw Refused("the change: clipboardRead may only be true (a change only adds)");
                 if (property.Value.ValueKind != JsonValueKind.Array) continue;

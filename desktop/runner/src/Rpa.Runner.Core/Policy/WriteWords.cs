@@ -5,18 +5,16 @@ using System.Text.RegularExpressions;
 namespace Rpa.Runner.Core.Policy;
 
 /// <summary>
-/// The engine's write words (WRITE_WORDS in packages/engine/src/proposal/desktop.ts, the recorder's WriteRules.Words):
-/// a name or automation id that reads like save, post, submit and the like. Repair and probe acts are refused on such a
-/// control, and a probe click is refused in a window whose title or static text has one. A hint, not a proof, and an
-/// English one: a write control named otherwise is caught by the policy's writeControls, and in probe mode by the
-/// structure (RunnerService.CheckProbe: no command in a dialog, none at all before the policy lists the app's writes).
+/// The engine's write words (hasWriteWord in packages/engine/src/proposal/desktop.ts): a name or automation id that reads
+/// like save, post, submit and the like, in the languages of <see cref="LanguageWords"/> (English, German, French, Spanish
+/// and Japanese; the engine's language-words.json, embedded). Repair and probe acts are refused on such a control, and a
+/// probe click is refused in a window whose title or static text has one. A hint, not a proof: a write control named
+/// otherwise is caught by the policy's writeControls, and in probe mode by the structure (RunnerService.CheckProbe: no
+/// command in a dialog, none at all before the policy lists the app's writes).
 /// </summary>
 public static partial class WriteWords
 {
-    public const string Words = "save|post|posting|submit|send|delete|remove|approve|release|book|pay|transfer|apply|confirm|commit|update|create|ok|yes";
-
-    // ECMAScript: \b and the classes as JavaScript reads them (a word character is [A-Za-z0-9_]).
-    [GeneratedRegex(@"\b(" + Words + @")\b", RegexOptions.ECMAScript)] private static partial Regex WriteWord();
+    // ECMAScript: the classes as JavaScript reads them (a word character is [A-Za-z0-9_]).
     [GeneratedRegex("([a-z0-9])([A-Z])", RegexOptions.ECMAScript)] private static partial Regex Hump();
     [GeneratedRegex(@"[_.\-]+", RegexOptions.ECMAScript)] private static partial Regex Separators();
 
@@ -25,12 +23,8 @@ public static partial class WriteWords
 
     /// <summary>Whether the text, read as words (<see cref="SplitWords"/>) and folded as the destructive list folds it
     /// (<see cref="DestructiveWords.Normalize"/>: look-alike letters, accents, invisible characters, full-width forms,
-    /// lower case), has a write word: the engine's hasWriteWord does the same.</summary>
-    public static bool Has(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return false;
-        return WriteWord().IsMatch(DestructiveWords.Normalize(SplitWords(text)));
-    }
+    /// lower case), has a write word of the languages (default: all five): the engine's hasWriteWord does the same.</summary>
+    public static bool Has(string? text, IReadOnlyList<string>? languages = null) => LanguageWords.HasWrite(text, languages);
 }
 
 /// <summary>
@@ -55,11 +49,13 @@ public static partial class DestructiveWords
 
     /// <summary>Whether the text names a destructive action: the text, and the text read as words (<see
     /// cref="WriteWords.SplitWords"/>), each normalized as the engine's normalizeForDenylist does (<see cref="Normalize"/>),
-    /// so a zero-width character, a soft hyphen, a homoglyph, an accent or a full-width letter does not hide the word.</summary>
-    public static bool Has(string? text)
+    /// so a zero-width character, a soft hyphen, a homoglyph, an accent or a full-width letter does not hide the word; or
+    /// a destructive word of the languages (<see cref="LanguageWords"/>, default all five).</summary>
+    public static bool Has(string? text, IReadOnlyList<string>? languages = null)
     {
         if (string.IsNullOrEmpty(text)) return false;
-        return Destructive().IsMatch(Normalize(text)) || Destructive().IsMatch(Normalize(WriteWords.SplitWords(text)));
+        return Destructive().IsMatch(Normalize(text)) || Destructive().IsMatch(Normalize(WriteWords.SplitWords(text)))
+               || LanguageWords.HasDestructive(text, languages);
     }
 
     /// <summary>The engine's INVISIBLE (packages/engine/src/policy/destructive.ts): soft hyphen, zero-width space, joiners,
@@ -86,6 +82,9 @@ public static partial class DestructiveWords
     [GeneratedRegex("[_\\-\u2010-\u2015]+")] private static partial Regex Dashes();
     // JavaScript's \s, character for character (.NET's own \s also takes U+0085 and leaves out U+FEFF).
     [GeneratedRegex("[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")] private static partial Regex Spaces();
+
+    /// <summary>Runs of whitespace (JavaScript's <c>\s</c>) as one space.</summary>
+    internal static string CollapseSpaces(string s) => Spaces().Replace(s, " ");
 
     /// <summary>
     /// The engine's normalizeForDenylist: per code point NFKC then NFD with combining marks dropped, invisible characters

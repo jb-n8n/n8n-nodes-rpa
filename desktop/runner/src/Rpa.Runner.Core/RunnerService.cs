@@ -413,10 +413,10 @@ public sealed class RunnerService
     }
 
     /// <summary>Whether the element's name or automation id has a write word (<see cref="WriteWords"/>).</summary>
-    private static bool ReadsLikeWrite(IUiNode element) => WriteWords.Has(element.Name) || WriteWords.Has(element.AutomationId);
+    private bool ReadsLikeWrite(IUiNode element) => WriteWords.Has(element.Name, _policy.Languages) || WriteWords.Has(element.AutomationId, _policy.Languages);
 
     /// <summary>Whether the element's name or automation id is on the destructive deny list (<see cref="DestructiveWords"/>).</summary>
-    private static bool ReadsDestructive(IUiNode element) => DestructiveWords.Has(element.Name) || DestructiveWords.Has(element.AutomationId);
+    private bool ReadsDestructive(IUiNode element) => DestructiveWords.Has(element.Name, _policy.Languages) || DestructiveWords.Has(element.AutomationId, _policy.Languages);
 
     /// <summary>Whether the element is an item of a combo box: a ComboBox above it in its window, a Win32 combo list
     /// (class ComboLBox) above it, or the window itself is such a list. Fails closed: an element that goes away counts.</summary>
@@ -529,11 +529,11 @@ public sealed class RunnerService
         && (node.ClassName == "#32770" || _desktop.GetOwnerWindow(node) is not null);
 
     /// <summary>Whether a window's title or any of its static texts has a write word. Fails closed: an unreadable window counts.</summary>
-    private static bool WindowReadsLikeWrite(IUiNode window)
+    private bool WindowReadsLikeWrite(IUiNode window)
     {
         try
         {
-            return WriteWords.Has(window.Name) || window.FindDescendants(new Cond("Text", null, null, null, null)).Any(t => WriteWords.Has(t.Name));
+            return WriteWords.Has(window.Name, _policy.Languages) || window.FindDescendants(new Cond("Text", null, null, null, null)).Any(t => WriteWords.Has(t.Name, _policy.Languages));
         }
         catch (ElementGoneException)
         {

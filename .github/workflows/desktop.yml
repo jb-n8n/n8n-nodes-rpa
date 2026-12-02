@@ -49,6 +49,11 @@ on:
       # The rule that ticks the review page's writes, which the recorder's proposed write controls follow.
       - "packages/engine/src/proposal/desktop.ts"
       - "packages/engine/src/import/draft.ts"
+      # The write and destructive word lists the runner embeds, the engine's code that reads them, and the cases both read.
+      - "packages/engine/src/policy/language-words.json"
+      - "packages/engine/src/policy/language-words.ts"
+      - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/test/fixtures/language-words.json"
       # The install guide's sample policy change, which the runner's tests apply with the real parser.
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.
@@ -74,6 +79,11 @@ on:
       # The rule that ticks the review page's writes, which the recorder's proposed write controls follow.
       - "packages/engine/src/proposal/desktop.ts"
       - "packages/engine/src/import/draft.ts"
+      # The write and destructive word lists the runner embeds, the engine's code that reads them, and the cases both read.
+      - "packages/engine/src/policy/language-words.json"
+      - "packages/engine/src/policy/language-words.ts"
+      - "packages/engine/src/policy/destructive.ts"
+      - "packages/engine/test/fixtures/language-words.json"
       # The install guide's sample policy change, which the runner's tests apply with the real parser.
       - "docs/install/samples/erp-demo-policy-change.json"
       # The connection lines the installer's Pester tests and the node's credential tests share.

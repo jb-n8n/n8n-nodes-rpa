@@ -250,4 +250,120 @@ public class KeyChordTests
     [Fact]
     public void A_policy_with_an_unparseable_gated_key_does_not_load() =>
         Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => RunnerPolicy.Parse("""{ "gatedKeys": ["Alt+Alt"] }"""));
+
+    // ---- Languages: the write and destructive words are the engine's language-words.json, embedded. ----
+
+    private static string RepoFile(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "packages", "engine", "src", "policy", "language-words.json"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return Path.Combine(parts.Prepend(dir!.FullName).ToArray());
+    }
+
+    [Fact]
+    public void Languages_default_to_all_five_and_English_is_always_on()
+    {
+        Assert.Equal(new[] { "en", "de", "fr", "es", "ja" }, RunnerPolicy.Parse("{}").Languages);
+        Assert.Equal(new[] { "en", "de", "fr", "es", "ja" }, new RunnerPolicy().Languages);
+        Assert.Equal(new[] { "en", "de", "fr", "es", "ja" }, RunnerPolicy.Parse("""{ "languages": [] }""").Languages);
+        Assert.Equal(new[] { "en", "de" }, RunnerPolicy.Parse("""{ "languages": ["de"] }""").Languages);
+        Assert.Equal(new[] { "en", "de", "ja" }, RunnerPolicy.Parse("""{ "languages": ["JA", "de-DE", "en"] }""").Languages);
+    }
+
+    [Theory]
+    [InlineData("""{ "languages": ["xx"] }""")]
+    [InlineData("""{ "languages": ["de", "klingon"] }""")]
+    [InlineData("""{ "languages": [""] }""")]
+    [InlineData("""{ "language": ["de"] }""")]
+    public void Refuses_a_language_that_is_not_one_of_the_five(string json) =>
+        Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => RunnerPolicy.Parse(json));
+
+    [Fact]
+    public void An_unusable_setting_resolves_to_all_five_never_fewer()
+    {
+        Assert.Equal(LanguageWords.All, LanguageWords.Resolve(null));
+        Assert.Equal(LanguageWords.All, LanguageWords.Resolve(["xx"]));
+        Assert.Equal(LanguageWords.All, LanguageWords.Resolve(["de", null]));
+        Assert.Equal(new[] { "en" }, LanguageWords.Resolve(["en"]));
+    }
+
+    [Fact]
+    public void The_policy_file_keeps_the_languages_through_a_policy_change_and_a_change_cannot_set_them()
+    {
+        var current = """{ "languages": ["de"] }""";
+        var result = PolicyChange.Apply(current, """{ "clipboardRead": true }""");
+        Assert.Equal(new[] { "en", "de" }, RunnerPolicy.Parse(result.Json).Languages);
+        Assert.Equal(LanguageWords.All, RunnerPolicy.Parse(PolicyChange.Apply("{}", """{ "clipboardRead": true }""").Json).Languages);
+        Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => PolicyChange.Apply("{}", """{ "languages": ["en"] }"""));
+    }
+
+    [Fact]
+    public void The_word_lists_are_the_engines_file()
+    {
+        // The runner embeds the engine's file at build: a copy that drifts from it fails here.
+        var onDisk = File.ReadAllBytes(RepoFile("packages", "engine", "src", "policy", "language-words.json"));
+        using var embedded = typeof(LanguageWords).Assembly.GetManifestResourceStream(LanguageWords.ResourceName)!;
+        using var bytes = new MemoryStream();
+        embedded.CopyTo(bytes);
+        Assert.Equal(onDisk, bytes.ToArray());
+    }
+
+    [Fact]
+    public void Every_entry_of_every_list_matches_itself()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(RepoFile("packages", "engine", "src", "policy", "language-words.json")));
+        var languages = doc.RootElement.GetProperty("languages");
+        Assert.Equal(LanguageWords.All, languages.EnumerateObject().Select(l => l.Name).ToList());
+        foreach (var l in languages.EnumerateObject())
+        {
+            IReadOnlyList<string> only = [l.Name];
+            foreach (var w in l.Value.GetProperty("write").EnumerateArray()) Assert.True(LanguageWords.HasWrite(w.GetString(), only), $"{l.Name} write {w}");
+            foreach (var w in l.Value.GetProperty("writeWhole").EnumerateArray()) Assert.True(LanguageWords.HasWrite(w.GetString(), only), $"{l.Name} writeWhole {w}");
+            foreach (var w in l.Value.GetProperty("destructive").EnumerateArray()) Assert.True(LanguageWords.HasDestructive(w.GetString(), only), $"{l.Name} destructive {w}");
+        }
+    }
+
+    [Fact]
+    public void Words_read_as_the_engine_reads_them_the_shared_cases()
+    {
+        // packages/engine/test/fixtures/language-words.json: the engine's policy test runs the same cases, so a word one
+        // side reads as a write and the other does not fails on both.
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(RepoFile("packages", "engine", "test", "fixtures", "language-words.json")));
+        foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var text = c.GetProperty("text").GetString()!;
+            IReadOnlyList<string> languages = LanguageWords.Resolve(c.TryGetProperty("languages", out var l) ? l.EnumerateArray().Select(e => e.GetString()) : null);
+            Assert.True(c.GetProperty("write").GetBoolean() == WriteWords.Has(text, languages), $"write: {text} [{string.Join(',', languages)}]");
+            Assert.True(c.GetProperty("destructive").GetBoolean() == DestructiveWords.Has(text, languages), $"destructive: {text} [{string.Join(',', languages)}]");
+        }
+        foreach (var s in doc.RootElement.GetProperty("languageSettings").EnumerateArray())
+        {
+            var setting = s.GetProperty("setting");
+            IEnumerable<string?>? codes = setting.ValueKind == System.Text.Json.JsonValueKind.Array ? setting.EnumerateArray().Select(e => e.GetString()) : null;
+            // A setting that is not a list (null or text) reads as no setting: all five.
+            Assert.Equal(s.GetProperty("languages").EnumerateArray().Select(e => e.GetString()).ToList(), LanguageWords.Resolve(codes));
+        }
+    }
+
+    [Fact]
+    public void Speichern_is_a_write_and_a_longer_word_that_contains_a_write_word_is_not()
+    {
+        Assert.True(WriteWords.Has("Speichern"));
+        Assert.True(WriteWords.Has("btnSpeichern"));
+        Assert.True(WriteWords.Has("Loeschen"));
+        Assert.True(WriteWords.Has("ABSCHLIESSEN"));
+        Assert.False(WriteWords.Has("Gespeichert"));
+        Assert.False(WriteWords.Has("Speicherort"));
+        Assert.False(WriteWords.Has("Postfach"));
+        // Japanese: a substring, with the voicing marks kept: ホスト (host) is not ポスト (post); はい is the whole text only.
+        Assert.True(WriteWords.Has("\u4e00\u62ec\u524a\u9664"));
+        Assert.True(WriteWords.Has("\uff8e\uff9f\uff7d\uff84"));
+        Assert.False(WriteWords.Has("\u30db\u30b9\u30c8"));
+        Assert.True(WriteWords.Has("\u306f\u3044(Y)"));
+        Assert.False(WriteWords.Has("\u306f\u3044\u308b"));
+        // Narrowed to French (English stays): German is no longer read.
+        Assert.False(WriteWords.Has("Speichern", LanguageWords.Resolve(["fr"])));
+        Assert.True(WriteWords.Has("Save", LanguageWords.Resolve(["fr"])));
+    }
 }

@@ -23,18 +23,19 @@ public class WriteRulesTests
     public void The_words_are_the_engines_word_for_word()
     {
         // packages/engine/src/proposal/desktop.ts: the rule that pre-ticks the review page's "Which of these steps save,
-        // send or submit?". The recorder proposes to protect what that rule ticks.
+        // send or submit?". The recorder proposes to protect what that rule ticks, in English: the engine's rule reads the
+        // word lists of policy/language-words.json (English, German, French, Spanish, Japanese), so the review page ticks
+        // more than the recorder proposes, and every recorder word is one of the English words of that file.
         var ts = RepoFile("packages", "engine", "src", "proposal", "desktop.ts");
-        var words = Regex.Match(ts, @"const WRITE_WORDS = /\\b\((?<w>[a-z|]+)\)\\b/i;").Groups["w"].Value;
-        Assert.Equal(WriteRules.Words, words);
-        // The runner refuses repair and probe acts on the same words.
-        Assert.Equal(WriteRules.Words, WriteWords.Words);
+        using var lists = System.Text.Json.JsonDocument.Parse(RepoFile("packages", "engine", "src", "policy", "language-words.json"));
+        var english = lists.RootElement.GetProperty("languages").GetProperty("en").GetProperty("write").EnumerateArray().Select(e => e.GetString()).ToHashSet();
+        foreach (var word in WriteRules.Words.Split('|')) Assert.Contains(word, english);
         Assert.Contains("const words = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\\-]+/g, ' ');", ts);
         Assert.Contains("return conds.map((c) => `${c.name ?? ''} ${words(c.automationId ?? '')}`).join(' ');", ts);
         // The engine folds the text (look-alike letters, accents, invisible characters) before it matches the words.
-        Assert.Contains("const writeText = (s: string): string => normalizeForDenylist(words(s));", ts);
-        Assert.Contains("if ('click' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.click)));", ts);
-        Assert.Contains("if ('doubleClick' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.doubleClick)));", ts);
+        Assert.Contains("return hasWriteWordIn(text, languages);", ts);
+        Assert.Contains("if ('click' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.click));", ts);
+        Assert.Contains("if ('doubleClick' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.doubleClick));", ts);
         // The intent holds the label as cleanLabel leaves it (packages/engine/src/import/draft.ts).
         var draft = RepoFile("packages", "engine", "src", "import", "draft.ts");
         Assert.Contains($"export const MAX_LABEL = {WriteRules.MaxLabel};", draft);

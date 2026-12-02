@@ -1,0 +1,40 @@
+{
+  "about": "The words that make a desktop control read like a write (write) or like something destructive (destructive), per language. The one source of both the engine (policy/language-words.ts) and the desktop runner (Rpa.Runner.Core, embedded at build). Entries are matched after folding: case, accents and the German sharp s are ignored; an entry with an umlaut also matches its ae/oe/ue spelling. match=word: a whole word or phrase (a letter or digit next to it is a miss). match=substring (Japanese, which has no spaces): the entry anywhere in the text. writeWhole and destructiveWhole entries (short words such as yes) count only when they are the whole text of a control (an accelerator such as (Y) or punctuation around it is ignored). Entries are written by this project from the vocabulary of common business applications; add words, never remove them lightly: a word that is missing is a write nobody approves.",
+  "languages": {
+    "en": {
+      "match": "word",
+      "write": ["save", "post", "posting", "submit", "send", "delete", "remove", "approve", "release", "book", "pay", "transfer", "apply", "confirm", "commit", "update", "create", "ok", "yes", "overwrite", "replace", "publish", "finalize", "finalise", "authorize", "authorise", "accept", "execute", "dispatch", "checkout", "place order", "purchase", "buy", "refund", "cancel order"],
+      "writeWhole": [],
+      "destructive": ["delete", "remove", "acknowledge", "ack", "approve", "reject", "cancel", "archive", "confirm", "pay", "payment", "send", "transfer", "deactivate", "revoke", "purge", "destroy", "refund", "unsubscribe", "log out", "log off", "sign out", "cancel order", "submit order", "discard", "discard changes", "discard all", "void", "erase", "wipe", "overwrite"],
+      "destructiveWhole": []
+    },
+    "de": {
+      "match": "word",
+      "write": ["speichern", "abspeichern", "sichern", "buchen", "verbuchen", "einbuchen", "ausbuchen", "umbuchen", "abbuchen", "festschreiben", "absenden", "senden", "versenden", "abschicken", "weiterleiten", "einreichen", "übermitteln", "übertragen", "überweisen", "bezahlen", "zahlen", "auszahlen", "einzahlen", "genehmigen", "freigeben", "freischalten", "bestätigen", "übernehmen", "anwenden", "aktualisieren", "erstellen", "anlegen", "löschen", "entfernen", "überschreiben", "ersetzen", "veröffentlichen", "abschließen", "fertigstellen", "akzeptieren", "annehmen", "ausführen", "bestellen", "kaufen", "stornieren", "erstatten", "gutschreiben", "ok", "okay"],
+      "writeWhole": ["ja"],
+      "destructive": ["löschen", "entfernen", "bestätigen", "genehmigen", "freigeben", "ablehnen", "abbrechen", "stornieren", "storno", "archivieren", "bezahlen", "zahlen", "zahlung", "senden", "absenden", "versenden", "überweisen", "deaktivieren", "widerrufen", "zurückziehen", "vernichten", "bereinigen", "erstatten", "rückerstatten", "verwerfen", "änderungen verwerfen", "abmelden", "ausloggen", "abmeldung", "kündigen", "löschen bestätigen", "überschreiben", "zurücksetzen", "abonnement beenden", "newsletter abbestellen", "abbestellen"],
+      "destructiveWhole": []
+    },
+    "fr": {
+      "match": "word",
+      "write": ["enregistrer", "sauvegarder", "valider", "soumettre", "envoyer", "expédier", "poster", "publier", "supprimer", "effacer", "retirer", "enlever", "approuver", "autoriser", "libérer", "réserver", "payer", "régler", "virer", "transférer", "appliquer", "confirmer", "créer", "mettre à jour", "actualiser", "écraser", "remplacer", "comptabiliser", "imputer", "accepter", "commander", "passer la commande", "finaliser", "exécuter", "rembourser", "ok", "okay"],
+      "writeWhole": ["oui", "d'accord"],
+      "destructive": ["supprimer", "effacer", "retirer", "enlever", "approuver", "confirmer", "valider", "rejeter", "refuser", "annuler", "archiver", "payer", "paiement", "régler", "envoyer", "transférer", "virement", "désactiver", "révoquer", "détruire", "purger", "rembourser", "désabonner", "se désabonner", "désinscrire", "se désinscrire", "se déconnecter", "déconnexion", "fermer la session", "annuler la commande", "abandonner", "abandonner les modifications", "écraser", "réinitialiser"],
+      "destructiveWhole": []
+    },
+    "es": {
+      "match": "word",
+      "write": ["guardar", "grabar", "registrar", "contabilizar", "enviar", "mandar", "remitir", "publicar", "presentar", "someter", "eliminar", "borrar", "quitar", "suprimir", "remover", "aprobar", "autorizar", "liberar", "reservar", "pagar", "abonar", "transferir", "aplicar", "confirmar", "crear", "actualizar", "sobrescribir", "reemplazar", "aceptar", "finalizar", "ejecutar", "comprar", "hacer pedido", "realizar pedido", "anular", "reembolsar", "ok", "okay"],
+      "writeWhole": ["si", "sí"],
+      "destructive": ["eliminar", "borrar", "quitar", "suprimir", "remover", "aprobar", "confirmar", "rechazar", "cancelar", "anular", "archivar", "pagar", "pago", "abonar", "enviar", "transferir", "transferencia", "desactivar", "revocar", "destruir", "purgar", "reembolsar", "devolver", "darse de baja", "cancelar suscripción", "cerrar sesión", "descartar", "descartar cambios", "cancelar pedido", "anular pedido", "sobrescribir", "restablecer", "desuscribir", "cancelar la suscripción"],
+      "destructiveWhole": []
+    },
+    "ja": {
+      "match": "substring",
+      "write": ["保存", "上書き", "送信", "投稿", "提出", "申請", "登録", "更新", "作成", "承認", "決裁", "確定", "確認", "支払", "振込", "振替", "送金", "転記", "計上", "仕訳", "発行", "発注", "注文", "購入", "予約", "反映", "適用", "実行", "削除", "消去", "返金", "払い戻し", "払戻", "公開", "リリース", "コミット", "ポスト", "セーブ", "サブミット", "アップデート", "インポート実行", "確定する", "決済"],
+      "writeWhole": ["はい", "了解"],
+      "destructive": ["削除", "消去", "抹消", "取消", "取り消し", "取り下げ", "キャンセル", "破棄", "却下", "否認", "差戻", "差し戻し", "廃止", "無効化", "返金", "払戻", "払い戻し", "解約", "退会", "登録解除", "配信停止", "ログアウト", "サインアウト", "ログオフ", "承認", "支払", "送信", "振込", "送金", "アーカイブ", "初期化", "上書き", "決済", "確定"],
+      "destructiveWhole": []
+    }
+  }
+}

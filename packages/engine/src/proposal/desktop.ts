@@ -4,6 +4,7 @@
 // Write Steps): the import never sets `write: true`, and signDesktopSteps adds exactly the declared ones before signing.
 import { STEPS_CHANGED_AFTER_REVIEW, STEPS_HASH_MISMATCH, STEPS_NAME_MISMATCH, STEPS_VERSION_MISMATCH } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
+import { hasWriteWordIn, type Language } from '../policy/language-words.js';
 import { normalizeForDenylist } from '../policy/destructive.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
 import { DESKTOP_WRITE_VERBS } from '../steps/desktop-vocabulary.js';
@@ -32,20 +33,17 @@ export interface SignedDesktopRow {
 }
 
 
-/** Words that make a control look like it saves, posts or submits (matched on its name, automation id and the step's intent). */
-const WRITE_WORDS = /\b(save|post|posting|submit|send|delete|remove|approve|release|book|pay|transfer|apply|confirm|commit|update|create|ok|yes)\b/i;
 /**
  * Whether a text, read as words (`btnPost` → `btn Post`) and folded as the delete/cancel list folds it
- * (normalizeForDenylist: look-alike letters, accents, invisible characters, full-width forms), has a write word: the
- * runner's probe and repair-mode rule (WriteWords.Has folds the same way).
+ * (normalizeForDenylist: look-alike letters, accents, invisible characters, full-width forms), has a write word (save,
+ * post, submit and the like) of the languages in policy/language-words.json (default: all five): the runner's probe and
+ * repair-mode rule (WriteWords.Has reads the same file and folds the same way).
  */
-export function hasWriteWord(text: string): boolean {
-  return WRITE_WORDS.test(writeText(text));
+export function hasWriteWord(text: string, languages?: readonly Language[]): boolean {
+  return hasWriteWordIn(text, languages);
 }
 /** `btnPost` → `btn Post`, `save_as` → `save as`: words a camel-case or snake-case id is made of. */
 const words = (s: string): string => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
-/** A text as the write words are matched on: read as words, then folded. */
-const writeText = (s: string): string => normalizeForDenylist(words(s));
 
 /**
  * Plain navigation, as the runner's IsNavigationKey reads a chord: Tab (Shift+Tab too), or an arrow, Home, End, PageUp,
@@ -73,8 +71,8 @@ function locatorWords(loc: DesktopLocator): string {
  * hint for the reviewer, never a decision: nothing here sets `write`, and the runner's own policy is the floor.
  */
 export function looksLikeWrite(step: DesktopStep): boolean {
-  if ('click' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.click)));
-  if ('doubleClick' in step) return WRITE_WORDS.test(writeText(step.intent)) || WRITE_WORDS.test(writeText(locatorWords(step.doubleClick)));
+  if ('click' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.click));
+  if ('doubleClick' in step) return hasWriteWord(step.intent) || hasWriteWord(locatorWords(step.doubleClick));
   if ('key' in step) return !isNavigationKey(step.key.key);
   return false;
 }

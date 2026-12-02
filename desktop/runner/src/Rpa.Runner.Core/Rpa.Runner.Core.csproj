@@ -10,6 +10,10 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The write and destructive word lists the engine reads too: one file, so the two cannot drift. -->
+    <EmbeddedResource Include="..\..\..\..\packages\engine\src\policy\language-words.json" LogicalName="language-words.json" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Rpa.Runner.Core.Tests" />
   </ItemGroup>
 </Project>

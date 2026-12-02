@@ -83,6 +83,16 @@ the ERP Demo. The keys:
   available through a Copy button (a desktop authenticator app). The runner returns only text the run's own app copied
   right after one of the run's acts (see `clipboard.read` below), never what another application or a person put
   there; still, turn it on only for runners whose step sets need it.
+- `languages` (default: all five): the languages whose write and destructive words the runner reads on a control's name
+  and automation id, a list of `en`, `de`, `fr`, `es` and `ja` (`"languages": ["en", "de"]`). In repair and probe modes
+  the runner refuses a control named Speichern, Enregistrer, Guardar or 保存 as it refuses Save, and Löschen, Supprimer,
+  Eliminar or 削除 as it refuses Delete. English is always on, so a list can only narrow the other four. No setting or an
+  empty list means all five; a code that is not one of the five stops the runner from starting with that policy. Latin
+  words match as whole words, ignoring case and accents (`ß` as `ss`, an umlaut also as `ae`, `oe` or `ue`), so
+  Gespeichert and Postfach are not writes. Japanese has no spaces: a word matches anywhere in the name, with the
+  voicing marks kept (ホスト is not ポスト), and はい (yes) counts only as the whole name. The words are in
+  [`packages/engine/src/policy/language-words.json`](../packages/engine/src/policy/language-words.json), the file the
+  engine's write check reads too.
 
 Each launched app runs in its own Windows job object: the run's windows are those of processes in it, and the run's end
 (or its expired lease, or the runner exiting) ends the whole process tree. The data, log and export directories get an
@@ -290,8 +300,8 @@ run whether a user is signed in or not), or with input that comes from a file or
 
 ### What a change may do
 
-A change only adds. Entries the policy already has are skipped, `clipboardRead` may only be `true`, and `maxFileBytes`
-or an unknown key is refused: to remove an entry or change the file size limit, edit the policy file by hand. A change
+A change only adds. Entries the policy already has are skipped, `clipboardRead` may only be `true`, and `maxFileBytes`,
+`languages` or an unknown key is refused: to remove an entry or change the file size limit or the languages, edit the policy file by hand. A change
 whose result the runner would refuse is refused, and nothing is written.
 
 An `allowedApps` entry with the same `exe` and `path` as an existing one (in any letter case) is merged into the

@@ -568,6 +568,11 @@ public sealed class ServiceTests : IDisposable
     [InlineData("MenuItem", "Tools", "mnuApproveAll", "expand")]
     [InlineData("TabItem", "Approve", "", "click")]
     [InlineData("ListItem", "OK", "", "click")]
+    [InlineData("ListItem", "Speichern", "", "click")]
+    [InlineData("TabItem", "Enregistrer sous...", "", "click")]
+    [InlineData("MenuItem", "Guardar", "", "expand")]
+    [InlineData("ListItem", "保存(S)", "", "click")]
+    [InlineData("TabItem", "", "tabL\u00f6schen", "click")]
     public void Repair_mode_never_acts_on_what_reads_like_a_write(string type, string name, string id, string action)
     {
         var w = _h.BeginWithApp();
@@ -579,8 +584,30 @@ public sealed class ServiceTests : IDisposable
         Assert.Empty(_h.Desktop.Performed);
     }
 
+    [Fact]
+    public void The_policys_languages_choose_which_words_read_like_a_write()
+    {
+        // Default: all five languages, so the German word refuses. A machine that lists only French keeps English on
+        // (today's check) and no longer reads German.
+        var w = _h.BeginWithApp();
+        w.Child("ListItem", "Speichern", "");
+        _h.Err("act", Act(Harness.T(new { controlType = "ListItem", name = "Speichern" }), "click", new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
+        using var fr = new Harness(policyExtra: ", \"languages\": [\"fr\"]");
+        var wf = fr.BeginWithApp();
+        wf.Child("ListItem", "Speichern", "");
+        wf.Child("ListItem", "Enregistrer", "");
+        wf.Child("ListItem", "Save", "");
+        fr.Ok("act", Act(Harness.T(new { controlType = "ListItem", name = "Speichern" }), "click", new { mode = "repair" }));
+        fr.Err("act", Act(Harness.T(new { controlType = "ListItem", name = "Enregistrer" }), "click", new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
+        fr.Err("act", Act(Harness.T(new { controlType = "ListItem", name = "Save" }), "click", new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
+    }
+
     [Theory]
     [InlineData("TabItem", "Archive all", "", "click")]
+    [InlineData("TabItem", "Abbrechen", "", "click")]
+    [InlineData("TabItem", "Annuler tout", "", "click")]
+    [InlineData("MenuItem", "Cerrar sesi\u00f3n", "", "expand")]
+    [InlineData("ListItem", "\u30ad\u30e3\u30f3\u30bb\u30eb", "", "click")]
     [InlineData("ListItem", "", "lstRejected_reject", "click")]
     [InlineData("MenuItem", "Sign\u200b out", "", "expand")]
     [InlineData("MenuItem", "\u0421ancel order", "", "expand")]
@@ -966,7 +993,8 @@ public sealed class ServiceTests : IDisposable
     public void Probe_mode_in_a_dialog_still_clicks_what_selects_or_opens_something(string type, string name, string id, bool expandable)
     {
         var main = _h.BeginWithApp();
-        var d = Dialog(main, "Beleg buchen?", "AskForm");
+        // A neutral title: "Beleg buchen?" reads as a write (buchen), and probe mode clicks nothing in such a window.
+        var d = Dialog(main, "Beleg pr\u00fcfen?", "AskForm");
         d.Owner = main;
         d.Child(type, name, id, n => n.Expandable = expandable);
         _h.Ok("act", Probe(Id(id)));

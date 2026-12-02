@@ -1,4 +1,5 @@
 import type { PortalPolicy } from '../types.js';
+import { hasDestructiveWordIn, type Language } from './language-words.js';
 
 // The destructive-action denylist. The agent's tools refuse controls that match it (agent/tools.ts), and agent and prove
 // sessions refuse main-frame navigations whose path or query matches it (destructiveNavigation, via checkRequest).
@@ -61,13 +62,15 @@ const DISCARD = /(?<![a-z])discard(?: ?all| ?changes)?(?![a-z])/i;
 /**
  * A desktop control that reads destructive: DENYLIST or "discard" on its name and on its automation id read as words
  * (btnReject → btn Reject), each normalized first (normalizeForDenylist), so a zero-width character or a homoglyph does
- * not hide the word. The desktop runner's DestructiveWords is the same check (its parity test reads this file's fixtures).
+ * not hide the word; or a destructive word of the languages in language-words.json (default: all five; Löschen,
+ * Supprimer, Eliminar, 削除). The desktop runner's DestructiveWords is the same check (its parity test reads this
+ * file's fixtures and the same word file).
  */
-export function looksDestructive(name: string, automationId: string): boolean {
+export function looksDestructive(name: string, automationId: string, languages?: readonly Language[]): boolean {
   const words = (t: string) => t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
   return [name, words(automationId)].some((t) => {
     const n = normalizeForDenylist(t);
-    return DENYLIST.test(n) || DISCARD.test(n);
+    return DENYLIST.test(n) || DISCARD.test(n) || hasDestructiveWordIn(t, languages);
   });
 }
 

@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { isDestructive, looksDestructive } from '../src/policy/destructive.js';
+import { hasDestructiveWordIn, hasWriteWordIn, LANGUAGES, resolveLanguages, wordLists, type Language } from '../src/policy/language-words.js';
+import { hasWriteWord, looksLikeWrite } from '../src/proposal/desktop.js';
 import { SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, WINDOW_STEP_NOT_CLICK } from '../src/messages.js';
 import { loginBlockEnd, MAX_LITERAL_LOAD, MAX_LITERAL_PROPOSAL, MAX_SELECT_VALUES, MAX_SELECT_TOTAL, validateScript } from '../src/policy/validate.js';
 import { parseScript } from '../src/steps/parse.js';
@@ -335,5 +339,83 @@ describe('the start host taken from the first goto', () => {
     expect(validateScript(onList, { policy, mode: 'load' }).ok).toBe(true);
     const offList = parseScript([{ intent: 'Open', goto: 'https://elsewhere.example/table' }]);
     expect(validateScript(offList, { policy, mode: 'load' }).violations).toContain('startUrl host elsewhere.example is not in the allowed hosts');
+  });
+});
+
+// The write and destructive words per language: one file (src/policy/language-words.json) that the desktop runner embeds
+// too. The cases below are a fixture the runner's PolicyTests reads as well, so the two sides cannot read a word differently.
+const wordFixture = JSON.parse(readFileSync(new URL('./fixtures/language-words.json', import.meta.url), 'utf8')) as {
+  cases: { text: string; languages?: Language[]; write: boolean; destructive: boolean }[];
+  languageSettings: { setting: unknown; languages: Language[] }[];
+};
+
+describe('language word lists', () => {
+  it('reads a write in German, French, Spanish and Japanese, and a near miss as no write', () => {
+    for (const c of wordFixture.cases) {
+      const languages = resolveLanguages(c.languages);
+      expect(hasWriteWord(c.text, languages), `write: ${c.text} ${JSON.stringify(c.languages)}`).toBe(c.write);
+      expect(looksDestructive(c.text, '', languages), `destructive: ${c.text} ${JSON.stringify(c.languages)}`).toBe(c.destructive);
+      expect(looksDestructive('', c.text, languages), `destructive id: ${c.text}`).toBe(c.destructive);
+    }
+  });
+  it('"Speichern" is a write, as a name, an id and a step', () => {
+    expect(hasWriteWord('Speichern')).toBe(true);
+    expect(hasWriteWord('btnSpeichern')).toBe(true);
+    const locator = (name: string) => ({ uia: { window: { exe: 'erp.exe' }, path: [{ name }] } });
+    expect(looksLikeWrite({ intent: 'Weiter', click: locator('Speichern') } as never)).toBe(true);
+    expect(looksLikeWrite({ intent: 'Weiter', click: locator('Weiter') } as never)).toBe(false);
+  });
+  it('matches a Latin word as a whole word: a longer word that contains a write word is a miss', () => {
+    expect(hasWriteWord('Gespeichert')).toBe(false);
+    expect(hasWriteWord('Speicherort')).toBe(false);
+    expect(hasWriteWord('Postfach')).toBe(false);
+    expect(hasWriteWord('Japan')).toBe(false);
+    expect(hasWriteWord('Silla')).toBe(false);
+  });
+  it('folds case, accents and the German sharp s and umlauts, also in a spelling without them', () => {
+    for (const t of ['LÖSCHEN', 'löschen', 'Loeschen', 'Abschließen', 'Abschliessen', 'ABSCHLIESSEN', 'Bestätigen', 'BESTATIGEN', 'Créer', 'CREER', 'Libérer', 'Mettre à jour', 'Sobrescribir']) {
+      expect(hasWriteWord(t), t).toBe(true);
+    }
+  });
+  it('matches Japanese by substring after NFKC, keeps the voicing marks, and takes はい only as the whole text', () => {
+    // The rule: Japanese has no spaces, so an entry matches anywhere in the text (一括削除, 上書き保存); half-width katakana
+    // and full-width letters are folded; ホスト (host) is not ポスト (post): voicing marks are kept, not folded away.
+    expect(hasWriteWord('一括削除')).toBe(true);
+    expect(hasWriteWord('ﾎﾟｽﾄ')).toBe(true);
+    expect(hasWriteWord('ホスト')).toBe(false);
+    expect(hasWriteWord('はい(Y)')).toBe(true);
+    expect(hasWriteWord('はいる')).toBe(false);
+    expect(hasWriteWord('ＯＫ')).toBe(true);
+  });
+  it('turns languages on from a setting: English always, all five without a usable setting', () => {
+    for (const { setting, languages } of wordFixture.languageSettings) expect(resolveLanguages(setting), JSON.stringify(setting)).toEqual(languages);
+    expect(resolveLanguages(undefined)).toEqual([...LANGUAGES]);
+    expect(hasWriteWordIn('Speichern', resolveLanguages(['fr']))).toBe(false);
+    expect(hasWriteWordIn('Save', resolveLanguages(['fr']))).toBe(true);
+    expect(hasWriteWordIn('Speichern', resolveLanguages(['xx']))).toBe(true);
+  });
+  it('keeps every English word of today: the browser denylist and the old write words', () => {
+    const en = wordLists().find((l) => l.language === 'en')!;
+    for (const w of ['save', 'post', 'posting', 'submit', 'send', 'delete', 'remove', 'approve', 'release', 'book', 'pay', 'transfer', 'apply', 'confirm', 'commit', 'update', 'create', 'ok', 'yes']) {
+      expect(en.write, w).toContain(w);
+      expect(hasWriteWordIn(w, ['en']), w).toBe(true);
+    }
+    for (const w of en.destructive) {
+      expect(hasDestructiveWordIn(w, ['en']), w).toBe(true);
+      if (w !== 'void' && w !== 'erase' && w !== 'wipe' && w !== 'overwrite' && !w.startsWith('discard')) expect(isDestructive(w), w).toBe(true);
+    }
+  });
+  it('lists every language with words, and a destructive entry is a write unless it only cancels or rejects', () => {
+    const lists = wordLists();
+    expect(lists.map((l) => l.language)).toEqual([...LANGUAGES]);
+    for (const l of lists) {
+      expect(l.write.length, l.language).toBeGreaterThan(20);
+      expect(l.destructive.length, l.language).toBeGreaterThan(15);
+      for (const w of [...l.write, ...l.writeWhole, ...l.destructive, ...l.destructiveWhole]) expect(w, `${l.language}: ${JSON.stringify(w)}`).toBe(w.trim());
+      // Every entry matches itself, the proof that the loader reads it as the matcher expects.
+      for (const w of l.write) expect(hasWriteWordIn(w, [l.language]), `${l.language} write ${w}`).toBe(true);
+      for (const w of l.writeWhole) expect(hasWriteWordIn(w, [l.language]), `${l.language} writeWhole ${w}`).toBe(true);
+      for (const w of l.destructive) expect(hasDestructiveWordIn(w, [l.language]), `${l.language} destructive ${w}`).toBe(true);
+    }
   });
 });
