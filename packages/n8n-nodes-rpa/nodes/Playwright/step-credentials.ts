@@ -31,16 +31,19 @@ export type StepSigning = { keyType: 'hmac'; secretKey: string } | { keyType: 'e
 /** A public key of the verify credential. `pem` is what verifySignedSteps and verifyStatement take in `keys`. */
 export interface StepVerifyKey {
   kid: string;
-  /** instance: verifies runs here; rebind: only the source of approved steps brought from another instance. */
-  use: 'instance' | 'rebind';
   pem: string;
   /** keyFingerprintOf the key: what the instance policy lists in signing.trustedKeys. */
   fingerprint: string;
 }
 
+/**
+ * The verify credential. Its keys come in two lists that are never mixed: This Instance keys verify runs here; Re-Bind
+ * Source keys are only the source of approved steps brought from another instance, and never verify a run.
+ */
 export interface StepVerify {
-  keys: readonly StepVerifyKey[];
-  /** Revoked Versions: bot name → the lowest version that may run (versions below it are revoked). */
+  instanceKeys: readonly StepVerifyKey[];
+  rebindKeys: readonly StepVerifyKey[];
+  /** Revoked Versions: a bot name's plainBotName → the lowest version that may run (versions below it are revoked). */
   revokedBelow: ReadonlyMap<string, number>;
   /** The Legacy HMAC Key for pw-steps/2 approvals, '' when there is none. No operation signs with it, though it could make pw-steps/2 MACs. */
   legacyHmacKey: string;
@@ -79,38 +82,65 @@ export function stepSigningConfig(data: CredentialData, engine: StepKeyEngine): 
   return { keyType: 'ed25519', kid, key };
 }
 
-const REVOKED_LINE = /^(.*\S)\s*:\s*below\s+([0-9]+)$/;
+const REVOKED_LINE = /^(.*?)[ \t]*:[ \t]*below[ \t]+([0-9]+)$/;
+/** A bot name as Revoked Versions takes it: visible characters, with single spaces (U+0020) between them only. */
+const LISTED_NAME = /^[^\s\p{Cc}\p{Cf}]+(?: [^\s\p{Cc}\p{Cf}]+)*$/u;
 
-/** Revoked Versions: one `<bot name>: below <version>` per line, blank lines ignored, each bot once. */
+/**
+ * The plain form of a bot name, in which Revoked Versions compares names: NFC, format characters (zero-width, bidi
+ * marks) removed, leading and trailing white space removed, every inner run of white space as one space. A bot whose
+ * name differs from a listed one only by such characters is revoked by it. Letter case is kept: names are compared with
+ * their case everywhere.
+ */
+export const plainBotName = (name: string): string =>
+  name.normalize('NFC').replace(/\p{Cf}/gu, '').trim().replace(/\s+/g, ' ');
+
+/** Revoked Versions: one `<bot name>: below <version>` per line, blank lines ignored, each bot once; keyed by plainBotName. */
 function revokedVersions(value: unknown): Map<string, number> {
   const label = `Revoked Versions ${IN_VERIFY}`;
   const out = new Map<string, number>();
   literal(value, label)
     .split(/\r\n|\r|\n/)
     .forEach((raw, i) => {
-      const line = raw.trim();
+      // Only spaces and tabs around the line are dropped: any other white space or invisible character stays in the name.
+      const line = raw.replace(/^[ \t]+|[ \t]+$/g, '');
       if (!line) return;
       const m = REVOKED_LINE.exec(line);
       const below = m ? Number(m[2]) : NaN;
-      if (!m || !Number.isSafeInteger(below) || below < 1) {
+      if (!m || !m[1] || !Number.isSafeInteger(below) || below < 1) {
         throw new ConfigError(`Line ${i + 1} of ${label} must read <bot name>: below <version>, with a whole number from 1, for example orders-export: below 7.`);
       }
-      const name = m[1].trim();
+      if (!LISTED_NAME.test(m[1])) {
+        throw new ConfigError(
+          `Line ${i + 1} of ${label} has a bot name with an invisible character, or with white space other than one space between words: type the name with visible characters and single spaces.`,
+        );
+      }
+      const name = plainBotName(m[1]);
       if (out.has(name)) throw new ConfigError(`Line ${i + 1} of ${label} names a bot that an earlier line names: give each bot one line.`);
       out.set(name, below);
     });
   return out;
 }
 
+/** A Key ID or Public Key cell that holds something: a string that is not blank, or any other value (refused later). */
+const filled = (v: unknown) => v !== undefined && v !== null && (typeof v !== 'string' || v.trim() !== '');
+
 /**
- * RPA Step Verification → its public keys, Revoked Versions and Legacy HMAC Key. Refuses a credential that holds no key
- * at all, more keys than verification takes, a key or Key ID listed twice, and any field that is not as described.
+ * RPA Step Verification → its This Instance keys and its Re-Bind Source keys (two lists, never one), Revoked Versions
+ * and the Legacy HMAC Key. Refuses a credential that holds no key at all, more key rows than verification takes
+ * (counted before any key is read), a key or Key ID listed twice, and any field that is not as described.
  */
 export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): StepVerify {
-  const rows = (data.keys as { values?: unknown } | undefined)?.values;
-  const keys: StepVerifyKey[] = [];
-  (Array.isArray(rows) ? rows : []).forEach((entry: unknown, i) => {
-    const row = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+  const raw = (data.keys as { values?: unknown } | undefined)?.values;
+  const rows = (Array.isArray(raw) ? raw : []).map((entry: unknown) => (entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {}));
+  const count = rows.filter((row) => filled(row.keyId) || filled(row.publicKey)).length;
+  if (count > engine.MAX_CANDIDATE_KEYS) {
+    throw new ConfigError(`The RPA Step Verification credential lists ${count} public keys; Run Steps checks at most ${engine.MAX_CANDIDATE_KEYS}.`);
+  }
+  const instanceKeys: StepVerifyKey[] = [];
+  const rebindKeys: StepVerifyKey[] = [];
+  const seen: { n: number; kid: string; fingerprint: string }[] = [];
+  rows.forEach((row, i) => {
     const n = i + 1;
     const keyIdText = literal(row.keyId, `Key ID ${n} ${IN_VERIFY}`);
     const publicKeyText = literal(row.publicKey, `Public Key ${n} ${IN_VERIFY}`);
@@ -119,30 +149,36 @@ export function stepVerifyConfig(data: CredentialData, engine: StepKeyEngine): S
     const key = parsed(engine, () => engine.parseStepPublicKey(publicKeyText, `Public Key ${n} ${IN_VERIFY}`));
     const use = literal(row.use, `Use of key ${n} ${IN_VERIFY}`) || 'instance';
     if (use !== 'instance' && use !== 'rebind') throw new ConfigError(`Use of key ${n} ${IN_VERIFY} must be This Instance or Re-Bind Source.`);
-    const sameKey = keys.findIndex((k) => k.fingerprint === key.fingerprint);
-    if (sameKey >= 0) throw new ConfigError(`Public Key ${n} ${IN_VERIFY} is the same key as public key ${sameKey + 1}: list each key once.`);
-    const sameId = keys.findIndex((k) => k.kid === kid);
-    if (sameId >= 0) throw new ConfigError(`Key ID ${n} ${IN_VERIFY} is the Key ID of public key ${sameId + 1} as well: give each key its own.`);
-    keys.push({ kid, use, pem: key.pem, fingerprint: key.fingerprint });
+    const sameKey = seen.find((k) => k.fingerprint === key.fingerprint);
+    if (sameKey) throw new ConfigError(`Public Key ${n} ${IN_VERIFY} is the same key as public key ${sameKey.n}: list each key once.`);
+    const sameId = seen.find((k) => k.kid === kid);
+    if (sameId) throw new ConfigError(`Key ID ${n} ${IN_VERIFY} is the Key ID of public key ${sameId.n} as well: give each key its own.`);
+    seen.push({ n, kid, fingerprint: key.fingerprint });
+    (use === 'instance' ? instanceKeys : rebindKeys).push({ kid, pem: key.pem, fingerprint: key.fingerprint });
   });
-  if (keys.length > engine.MAX_CANDIDATE_KEYS) {
-    throw new ConfigError(`The RPA Step Verification credential lists ${keys.length} public keys; Run Steps checks at most ${engine.MAX_CANDIDATE_KEYS}.`);
+  const legacyLabel = `Legacy HMAC Key ${IN_VERIFY}`;
+  const legacyHmacKey = literal(data.legacySecretKey, legacyLabel);
+  if (legacyHmacKey && !legacyHmacKey.trim()) {
+    throw new ConfigError(`${legacyLabel} is only white space: paste the Signing Key of the HMAC (0.2) RPA Step Signing credential, or leave it empty.`);
   }
-  const legacyHmacKey = typeof data.legacySecretKey === 'string' ? data.legacySecretKey : '';
   if (legacyHmacKey && legacyHmacKey.length < MIN_SIGNING_KEY_LENGTH) {
-    throw new ConfigError(`Legacy HMAC Key ${IN_VERIFY} must be at least ${MIN_SIGNING_KEY_LENGTH} characters: the Signing Key of the HMAC (0.2) RPA Step Signing credential.`);
+    throw new ConfigError(`${legacyLabel} must be at least ${MIN_SIGNING_KEY_LENGTH} characters: the Signing Key of the HMAC (0.2) RPA Step Signing credential.`);
   }
-  if (keys.length === 0 && !legacyHmacKey) {
+  if (seen.length === 0 && !legacyHmacKey) {
     throw new ConfigError(`The RPA Step Verification credential holds no key: add the public key of your RPA Step Signing credential under Public Keys.`);
   }
-  return { keys, revokedBelow: revokedVersions(data.revokedVersions), legacyHmacKey };
+  return { instanceKeys, rebindKeys, revokedBelow: revokedVersions(data.revokedVersions), legacyHmacKey };
 }
 
-/** The public keys that verify runs on this instance: the `keys` of verifySignedSteps and verifyStatement. */
-export const instanceKeys = (v: StepVerify): string[] => v.keys.filter((k) => k.use === 'instance').map((k) => k.pem);
+/** The public keys that verify runs on this instance, as verifySignedSteps and verifyStatement take them in `keys`. */
+export const instanceKeyPems = (v: StepVerify): string[] => v.instanceKeys.map((k) => k.pem);
 
-/** True when Revoked Versions refuses this version of this bot (version_revoked). */
+/** True when Revoked Versions refuses this version of this bot (version_revoked); names compare in plainBotName form. */
 export function isVersionRevoked(v: StepVerify, name: string, version: number): boolean {
-  const below = v.revokedBelow.get(name);
+  const below = v.revokedBelow.get(plainBotName(name));
   return below !== undefined && version < below;
 }
+
+/** A name for a message: printable ASCII as it is, every other character as \u{hex}, so look-alike letters show. */
+export const shownName = (name: string): string =>
+  [...name].map((c) => (/^[\x20-\x7e]$/.test(c) ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`)).join('');

@@ -3,7 +3,7 @@ import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
 import type { Engine } from './engine.js';
 import { pingRedis } from './redis-store.js';
-import { stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
+import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
 const PROBE_POLICY: PortalPolicy = { startUrl: 'about:blank', navHosts: [], subresourceHosts: [], login: [], allowedSubmits: [] };
@@ -40,17 +40,25 @@ export function scriptSigningResult(data: CredentialData, engine: StepKeyEngine)
   }
 }
 
-/** RPA Step Verification: each key with its use and fingerprint, the revoked bots, and whether a Legacy HMAC Key is set. */
+/**
+ * RPA Step Verification: each key with its use and fingerprint, every revoked bot with its version (characters outside
+ * printable ASCII escaped, so a look-alike letter shows), and whether a Legacy HMAC Key is set.
+ */
 export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
   try {
     const v = stepVerifyConfig(data, engine);
-    const keys = v.keys.map((k) => `${k.kid} (${k.use === 'instance' ? 'this instance' : 're-bind source'}) ${k.fingerprint}`);
-    const parts = [
-      `${v.keys.length} public key(s)${keys.length ? `: ${keys.join('; ')}` : ''}`,
-      `${v.revokedBelow.size} bot(s) with revoked versions`,
-      v.legacyHmacKey ? 'a Legacy HMAC Key, which can also approve steps in the 0.2 format: empty it once no 0.2 approval remains' : 'no Legacy HMAC Key',
+    const keys = [
+      ...v.instanceKeys.map((k) => `${k.kid} (this instance) ${k.fingerprint}`),
+      ...v.rebindKeys.map((k) => `${k.kid} (re-bind source) ${k.fingerprint}`),
     ];
-    return { status: 'OK', message: `Valid: ${parts.join(', ')}` };
+    const revoked = [...v.revokedBelow].map(([name, below]) => `${shownName(name)}: below ${below}`);
+    const legacy = v.legacyHmacKey
+      ? 'A Legacy HMAC Key is set: it can also approve steps in the 0.2 format, so empty it once no 0.2 approval remains.'
+      : 'No Legacy HMAC Key.';
+    return {
+      status: 'OK',
+      message: `Valid. Public keys: ${keys.length ? keys.join('; ') : 'none'}. Revoked versions: ${revoked.length ? revoked.join('; ') : 'none'}. ${legacy}`,
+    };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }

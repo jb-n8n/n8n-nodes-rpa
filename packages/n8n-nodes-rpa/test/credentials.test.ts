@@ -356,7 +356,7 @@ describe('v2 credential types', () => {
     expect(revoked.description).toBe(
       'One bot per line, as <bot name>: below <version>. Run Steps refuses the versions of that bot below the number, even with a valid signature. Use it when an approved version must never run again.',
     );
-    expect(legacy).toMatchObject({ displayName: 'Legacy HMAC Key', default: '', typeOptions: { password: true } });
+    expect(legacy).toMatchObject({ displayName: 'Legacy HMAC Key', default: '', noDataExpression: true, typeOptions: { password: true } });
     expect(legacy.description).toBe(
       'The Signing Key of an HMAC (0.2) RPA Step Signing credential, so that bots approved with it keep running until they are approved again with a key pair. A key that checks these approvals can also make them: whoever can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Leave it empty once no 0.2 approval remains.',
     );

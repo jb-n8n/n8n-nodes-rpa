@@ -85,6 +85,7 @@ export class RpaStepVerifyApi implements ICredentialType {
       type: 'string',
       typeOptions: { password: true },
       default: '',
+      noDataExpression: true,
       description:
         'The Signing Key of an HMAC (0.2) RPA Step Signing credential, so that bots approved with it keep running until they are approved again with a key pair. A key that checks these approvals can also make them: whoever can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Leave it empty once no 0.2 approval remains.',
     },
