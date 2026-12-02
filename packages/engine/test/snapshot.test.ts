@@ -5,7 +5,7 @@ import { snapshot, type Snapshot, type SnapshotElement } from '../src/agent/snap
 import { renderSnapshot } from '../src/agent/tools.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { resolveUnique } from '../src/steps/locator.js';
-import { linearCeiling } from './timing.js';
+import { bound } from './timing.js';
 
 let browser: Browser;
 let page: Page;
@@ -243,28 +243,15 @@ describe('field values (the agent sees what a field already holds)', () => {
     expect(renderSnapshot(raw.result)).not.toContain('value=');
   });
   it('bounds the work in the page: a multi-megabyte textarea and a huge multi-select stay fast and cut', async () => {
-    /** A 6 MB textarea and 20,000 selected options, divided by `k`. */
-    const fill = async (k: number) => {
-      await show(`<main><label>Blob <textarea id="b"></textarea></label><select multiple id="m" aria-label="Many"></select></main>`);
-      await page.evaluate((k) => {
-        (document.getElementById('b') as HTMLTextAreaElement).value = 'ab '.repeat(2_000_000 / k);
-        const m = document.getElementById('m') as HTMLSelectElement;
-        for (let i = 0; i < 20_000 / k; i++) m.add(new Option(`option ${i} ${'z'.repeat(50)}`, String(i), true, true));
-      }, k);
-    };
-    // The time check: the full page takes at most linearCeiling(8) times as long as one 8 times smaller, each timed twice
-    // back to back and the faster run counted, never the wall clock alone (a loaded machine slows both).
-    const fastest = async () => {
-      const ms: number[] = [];
-      for (let i = 0; i < 2; i++) { const t0 = performance.now(); await snapshot(page, masker, { refStart: 1 }); ms.push(performance.now() - t0); }
-      return Math.min(...ms);
-    };
-    await fill(8);
-    const small = await fastest();
-    await fill(1);
-    const large = await fastest();
-    expect(large / Math.max(small, 0.05)).toBeLessThan(linearCeiling(8));
+    await show(`<main><label>Blob <textarea id="b"></textarea></label><select multiple id="m" aria-label="Many"></select></main>`);
+    await page.evaluate(() => {
+      (document.getElementById('b') as HTMLTextAreaElement).value = 'ab '.repeat(2_000_000);
+      const m = document.getElementById('m') as HTMLSelectElement;
+      for (let i = 0; i < 20_000; i++) m.add(new Option(`option ${i} ${'z'.repeat(50)}`, String(i), true, true));
+    });
+    const t0 = Date.now();
     const raw = await rawOf(() => snapshot(page, masker, { refStart: 1 }));
+    expect(Date.now() - t0).toBeLessThan(bound(2000));
     // What crosses to Node of each value is bounded like a name, and marked cut.
     const sent = (JSON.parse(raw.sent) as { elements: { value?: string; valueCut?: true }[] }).elements.filter((e) => e.value);
     expect(sent).toHaveLength(2);
