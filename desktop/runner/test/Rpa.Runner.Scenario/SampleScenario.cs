@@ -1,0 +1,194 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+// Drives a sample app (the WPF demo or the WebView2 demo) through the runner with the step vocabulary a bot uses: sign in,
+// search, pick a row, fill a detail form, Save, and read the file the app wrote. Steps are checks (they pass or fail the
+// scenario). Probes record what the runner can and cannot do with a control (a FINDING line each, never a failure), and
+// the findings are printed as a table at the end for docs/reference/desktop-support.md.
+internal sealed partial class Scenario
+{
+    private sealed record Sample(string Tech, string LoginTitle, string MainTitle, string SearchText, string CountText, string FirstRow, string LastRow, int Rows);
+
+    private readonly List<(string Tech, string Control, string Verdict, string Note)> _findings = [];
+
+    private async Task SampleFlow(string kind)
+    {
+        var s = kind switch
+        {
+            "wpf" => new Sample("WPF", "WPF Demo - Sign in", "WPF Demo - Customers", "Granite", "100 customers", "Customer 0005", "Customer 0500", 500),
+            "webview2" => new Sample("WebView2", "WebView2 Demo", "WebView2 Demo", "Granite", "60 customers", "Customer 0005", "Customer 0300", 300),
+            _ => throw new ArgumentException("--sample is wpf or webview2"),
+        };
+        _runId = $"{kind}-" + Guid.NewGuid().ToString("N")[..8];
+        string exportDir = "";
+        var begun = false;
+        var pid = 0;
+        var main = (params object[] path) => TW(s.MainTitle, path);
+        try
+        {
+            if (!await Step($"{s.Tech}: run.begin and app.launch", async () =>
+                {
+                    exportDir = (await BeginRun(_runId, 300000))["exportDir"]!.GetValue<string>();
+                    begun = true;
+                    pid = (await Call("app.launch", new { runId = _runId, app = new { exe = appPath } }))["pid"]!.GetValue<int>();
+                    Expect(pid > 0, "pid");
+                })) return;
+
+            if (!await Step($"{s.Tech}: the sign-in controls are found through UI Automation", async () =>
+                {
+                    // WebView2 builds the page's accessibility tree when a client first asks for it.
+                    await Call("resolve", new { runId = _runId, target = TW(s.LoginTitle, new { automationId = "txtUser" }), timeoutMs = 60000 });
+                    await SaveSnapshot($"snapshot-{kind}-login.json", new { title = s.LoginTitle }, 800);
+                })) return;
+
+            if (!await Step($"{s.Tech}: sign in (type user and password, click Sign in)", async () =>
+                {
+                    await Act(TW(s.LoginTitle, new { automationId = "txtUser" }), "type", new { value = "clerk" });
+                    await Act(TW(s.LoginTitle, new { automationId = "txtPassword" }), "type", new { value = Password });
+                    await Act(TW(s.LoginTitle, new { automationId = "btnSignIn" }), "click");
+                    await Call("resolve", new { runId = _runId, target = main(new { automationId = "txtSearch" }), timeoutMs = 20000 });
+                })) return;
+            await SaveSnapshot($"snapshot-{kind}-main.json", new { title = s.MainTitle }, 3000);
+
+            await Step($"{s.Tech}: search {s.SearchText}: type, click Search, read the count", async () =>
+            {
+                await Act(main(new { automationId = "txtSearch" }), "type", new { value = s.SearchText });
+                await Act(main(new { automationId = "btnSearch" }), "click");
+                var count = "";
+                for (var i = 0; i < 20 && count != s.CountText; i++)
+                {
+                    count = await Read(main(new { automationId = "lblCount" }));
+                    if (count != s.CountText) await Task.Delay(250);
+                }
+                Expect(count == s.CountText, $"the count is \"{s.CountText}\" (got \"{count}\")");
+            });
+
+            await GridProbes(s, kind);
+
+            await Probe(s, "row: click a row to load the detail form", async () =>
+            {
+                await Act(main(new { automationId = kind == "wpf" ? "gridCustomers" : "tblCustomers" }, new { controlType = "DataItem", name = s.FirstRow }), "click", timeoutMs: 5000);
+                var name = await Read(main(new { automationId = "txtName" }));
+                Expect(name == s.FirstRow, $"the form shows the row's name (got \"{name}\")");
+                return "the row was found by its name and the form loaded";
+            });
+
+            await Step($"{s.Tech}: fill the detail form (type, select, check)", async () =>
+            {
+                await Act(main(new { automationId = "txtName" }), "type", new { value = "Ada Lovelace" });
+                await Act(main(new { automationId = "txtEmail" }), "type", new { value = "ada@example.test" });
+                await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                await Act(main(new { automationId = "chkVip" }), "check");
+                var name = await Read(main(new { automationId = "txtName" }));
+                Expect(name == "Ada Lovelace", $"the name box reads back (got \"{name}\")");
+            });
+
+            await Probe(s, "read the combo box and the check box back", async () =>
+            {
+                var combo = await Read(main(new { automationId = "cmbStatus" }));
+                var check = await Read(main(new { automationId = "chkVip" }));
+                return $"combo box reads \"{combo}\", check box reads \"{check}\"";
+            });
+
+            var renewal = false;
+            await Probe(s, "date picker: type a date", async () =>
+            {
+                await Act(main(new { automationId = kind == "wpf" ? "dpRenewal" : "dtRenewal" }), "type", new { value = kind == "wpf" ? "3/15/2026" : "03152026" }, timeoutMs: 5000);
+                var shown = await Read(main(new { automationId = kind == "wpf" ? "dpRenewal" : "dtRenewal" }));
+                renewal = true;
+                return $"typed; the control reads \"{shown}\"";
+            });
+
+            await Step($"{s.Tech}: Save to the run's export folder (type the folder, click Save with write: true)", async () =>
+            {
+                await Act(main(new { automationId = "txtOutDir" }), "type", new { segments = new object[] { new { exportDir = true } } });
+                await Act(main(new { automationId = "btnSave" }), "click", new { write = true });
+            });
+
+            await Step($"{s.Tech}: the file the app wrote holds what the bot entered", async () =>
+            {
+                var f = await Call("file.retrieve", new { runId = _runId, pattern = @"^customer\.json$", timeoutMs = 15000, maxBytes = 1048576 });
+                var text = Encoding.UTF8.GetString(Convert.FromBase64String(f["base64"]!.GetValue<string>()));
+                File.WriteAllText(Path.Combine(outDir, $"customer-{kind}.json"), text);
+                var j = JsonNode.Parse(text)!;
+                Console.WriteLine($"    customer.json: {text}");
+                Expect(j["name"]?.GetValue<string>() == "Ada Lovelace", "name");
+                Expect(j["email"]?.GetValue<string>() == "ada@example.test", "email");
+                Expect(j["status"]?.GetValue<string>() == "Paused", "status");
+                Expect(j["vip"]?.GetValue<bool>() == true, "vip");
+                Observe($"renewal in the file: {j["renewal"]?.ToJsonString() ?? "null"} (typed: {renewal})");
+            });
+
+            await Probe(s, "screenshot of the window", async () =>
+            {
+                var png = Convert.FromBase64String((await Call("screenshot", new { runId = _runId }))["base64"]!.GetValue<string>());
+                Expect(png.Length > 100 && png[0] == 0x89 && png[1] == 'P', "PNG signature");
+                File.WriteAllBytes(Path.Combine(outDir, $"screenshot-{kind}.png"), png);
+                return $"a PNG of {png.Length} bytes";
+            });
+        }
+        finally
+        {
+            if (_results.Any(r => !r.Ok) && begun) await CaptureFailure(kind);
+            if (begun) await Step($"{s.Tech}: run.end", () => Call("run.end", new { runId = _runId }));
+            Console.WriteLine();
+            Console.WriteLine("| Technology | Control | Result | Note |");
+            Console.WriteLine("| --- | --- | --- | --- |");
+            foreach (var f in _findings) Console.WriteLine($"| {f.Tech} | {f.Control} | {f.Verdict} | {f.Note} |");
+        }
+    }
+
+    /// <summary>What the runner sees of the grid: how many rows exist as UI Automation elements, what their names are, and
+    /// whether a row far down is reachable without scrolling and after a key press.</summary>
+    private async Task GridProbes(Sample s, string kind)
+    {
+        var gridId = kind == "wpf" ? "gridCustomers" : "tblCustomers";
+        var snap = await SaveSnapshot($"snapshot-{kind}-search.json", new { title = s.MainTitle }, 4000);
+        var nodes = Nodes(snap);
+        var kinds = nodes.GroupBy(n => Str(n, "controlType")).OrderByDescending(g => g.Count()).Select(g => $"{g.Key}={g.Count()}");
+        Observe($"{s.Tech} snapshot after the search: {nodes.Count} nodes ({string.Join(", ", kinds)})");
+        var items = nodes.Where(n => Str(n, "controlType") == "DataItem").Select(n => Str(n, "name")).ToList();
+        Observe($"DataItem names: {items.Count}, first {string.Join(" | ", items.Take(8))}");
+        Observe($"last {string.Join(" | ", items.TakeLast(3))}");
+        var rowNames = items.Where(n => n.StartsWith("Customer ", StringComparison.Ordinal)).Distinct().ToList();
+        _findings.Add((s.Tech, "grid or table: rows as elements", rowNames.Count == 0 ? "does not work" : "partly",
+            $"{rowNames.Count} row elements named like a customer in the snapshot, of {(kind == "wpf" ? "100 matching rows (500 in all)" : "60 matching rows")}"));
+        await Probe(s, "grid cell: read a cell by its name", async () =>
+        {
+            var cell = await Read(TW(s.MainTitle, new { automationId = gridId }, new { name = s.FirstRow }));
+            return $"read \"{cell}\"";
+        });
+        await Probe(s, "grid row far down: reachable without scrolling", async () =>
+        {
+            await Call("resolve", new { runId = _runId, target = TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.LastRow }), timeoutMs = 1500 });
+            return "found";
+        });
+        if (kind != "wpf") return;
+        await Probe(s, "grid: scroll with End on a focused row", async () =>
+        {
+            await Act(TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.FirstRow }), "click", timeoutMs: 5000);
+            await Act(TW(s.MainTitle, new { automationId = gridId }, new { controlType = "DataItem", name = s.FirstRow }), "key", new { value = "Ctrl+End" }, timeoutMs: 5000);
+            await Task.Delay(500);
+            var after = Nodes(await SaveSnapshot($"snapshot-{kind}-scrolled.json", new { title = s.MainTitle }, 4000));
+            var names = after.Where(n => Str(n, "controlType") == "DataItem" && Str(n, "name").StartsWith("Customer ", StringComparison.Ordinal)).Select(n => Str(n, "name")).Distinct().ToList();
+            return $"after Ctrl+End the realized rows are {names.Count}, first {names.FirstOrDefault()}, last {names.LastOrDefault()}";
+        });
+    }
+
+    private async Task Probe(Sample s, string control, Func<Task<string>> body)
+    {
+        try
+        {
+            var note = await body();
+            _findings.Add((s.Tech, control, "works", note));
+            Console.WriteLine($"FINDING {s.Tech} | {control} | works | {note}");
+        }
+        catch (Exception e)
+        {
+            var note = e.Message.ReplaceLineEndings(" ");
+            _findings.Add((s.Tech, control, "does not work", note));
+            Console.WriteLine($"FINDING {s.Tech} | {control} | does not work | {note}");
+        }
+    }
+}

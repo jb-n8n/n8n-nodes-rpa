@@ -299,6 +299,89 @@ jobs:
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
 
+      # The WebView2 sample needs the Evergreen WebView2 Runtime. Hosted Windows images normally have it (it comes with
+      # Edge); when it is missing, the Evergreen bootstrapper from Microsoft installs it, after its signature is checked.
+      - name: The WebView2 Runtime (Evergreen) is installed
+        timeout-minutes: 10
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
+          if ($version) { Write-Host "the WebView2 Runtime $version is installed on this image"; exit 0 }
+          Write-Host '::notice title=WebView2::this image has no WebView2 Runtime; installing the Evergreen runtime'
+          $dir = Join-Path $env:RUNNER_TEMP 'webview2-setup'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $setup = Join-Path $dir 'MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+          $sig = Get-AuthenticodeSignature -FilePath $setup
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw "the WebView2 setup is not signed by Microsoft (status $($sig.Status))" }
+          $p = Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -Wait -PassThru
+          Write-Host "setup exit code $($p.ExitCode)"
+          $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
+          if (-not $version) { throw 'the WebView2 Runtime is still not installed' }
+          Write-Host "the WebView2 Runtime $version is installed"
+
+      # The WPF and the WebView2 sample apps (built with the solution) driven through the runner: sign in, search, read a
+      # grid, fill a detail form, Save, and read the file the app wrote. The scenario prints a FINDING line for each
+      # control it probes; the support page (docs/reference/desktop-support.md) records them. The policy of the protocol
+      # scenario is put back afterwards, as later steps expect.
+      - name: Start the runner and drive the WPF and WebView2 sample apps
+        timeout-minutes: 15
+        run: |
+          $data = Join-Path $env:ProgramData 'RPA Runner'
+          $policyFile = Join-Path $data 'policy.json'
+          New-Item -ItemType Directory -Force $data, "$env:OUT\logs", "$env:OUT\samples" | Out-Null
+          $saved = Get-Content -Raw -LiteralPath $policyFile
+          $wpf = "$env:GITHUB_WORKSPACE\desktop\samples\wpf-demo\bin\Release\net8.0-windows\WpfDemo.exe"
+          $web = "$env:GITHUB_WORKSPACE\desktop\samples\webview2-demo\bin\Release\net8.0-windows\WebView2Demo.exe"
+          @{
+            allowedApps   = @(@{ exe = 'WpfDemo.exe'; path = $wpf; allowUserWritable = $true },
+                              @{ exe = 'WebView2Demo.exe'; path = $web; allowUserWritable = $true })
+            writeControls = @(@{ exe = 'WpfDemo.exe'; automationId = 'btnSave' }, @{ exe = 'WebView2Demo.exe'; automationId = 'btnSave' })
+            gatedKeys     = @('Ctrl+S', 'F11')
+            maxFileBytes  = 20971520
+            helperProcesses = @(@{ exe = 'msedgewebview2.exe'; pathPattern = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe' })
+          } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $policyFile
+          $bytes = [byte[]]::new(32); [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $env:RPA_RUNNER_TOKEN = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+          Write-Host "::add-mask::$env:RPA_RUNNER_TOKEN"
+          $p = Start-Process -FilePath "$env:OUT\rpa-desktop-runner\RpaRunner.exe" -WindowStyle Hidden -PassThru `
+                 -RedirectStandardOutput "$env:OUT\logs\samples-runner-stdout.log" -RedirectStandardError "$env:OUT\logs\samples-runner-stderr.log"
+          try {
+            $line = $null
+            for ($i = 0; $i -lt 60 -and -not $line -and -not $p.HasExited; $i++) {
+              Start-Sleep -Milliseconds 500
+              $line = Get-Content "$env:OUT\logs\samples-runner-stdout.log" -ErrorAction SilentlyContinue | Select-String 'RPA runner listening on' | Select-Object -First 1
+            }
+            if (-not $line) { throw 'the runner did not start' }
+            if ($line.Line -notmatch 'fingerprint ((?:[0-9A-F]{2}:){31}[0-9A-F]{2})$') { throw "unexpected start line: $($line.Line)" }
+            $fingerprint = $Matches[1]
+            $failed = 0
+            foreach ($sample in @(@('wpf', $wpf), @('webview2', $web))) {
+              Write-Host "::group::sample scenario $($sample[0])"
+              dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
+                --url wss://127.0.0.1:8765/rpa/v1 --fingerprint $fingerprint `
+                --sample $sample[0] --app $sample[1] --out "$env:OUT\samples\$($sample[0])"
+              if ($LASTEXITCODE) { $failed++ }
+              Write-Host '::endgroup::'
+            }
+            if ($p.HasExited) { Write-Host "::error::the runner exited during the scenarios (code $($p.ExitCode))"; $failed++ }
+            exit $failed
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Set-Content -Encoding utf8 -LiteralPath $policyFile -Value $saved
+          }
+
+      - name: Upload the sample scenarios' snapshots and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-samples
+          path: |
+            out/samples
+            out/logs/samples-runner-*.log
+          retention-days: 14
+          if-no-files-found: ignore
+
       # The recorder records the reference flow that a stand-in for a person performs with synthetic input (the same
       # ERP Demo build, then with --ui v2), and the scenario checks the recording against the engine's golden file. A third
       # pass keeps the name the Save dialog offers, and checks that the recording still saves it into the export folder. A

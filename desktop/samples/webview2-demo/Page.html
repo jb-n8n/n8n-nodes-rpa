@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebView2 Demo</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; margin: 16px; }
+  label { display: inline-block; width: 110px; }
+  .row { margin: 6px 0; }
+  .scroll { height: 220px; overflow: auto; border: 1px solid #999; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: 2px 8px; text-align: left; }
+  tr.sel { background: #cde; }
+  [hidden] { display: none; }
+  .err { color: firebrick; }
+</style>
+</head>
+<body>
+<section id="login">
+  <h1>Sign in</h1>
+  <div class="row"><label for="txtUser">User</label><input id="txtUser" type="text"></div>
+  <div class="row"><label for="txtPassword">Password</label><input id="txtPassword" type="password"></div>
+  <div class="row"><button id="btnSignIn" type="button">Sign in</button></div>
+  <div id="lblError" class="err" role="alert"></div>
+</section>
+<section id="desk" hidden>
+  <h1>Customers</h1>
+  <div class="row">
+    <label for="txtSearch">Search</label><input id="txtSearch" type="text">
+    <button id="btnSearch" type="button">Search</button>
+    <span id="lblCount">300 customers</span>
+  </div>
+  <div class="scroll">
+    <table id="tblCustomers" aria-label="Customers">
+      <thead><tr><th>Id</th><th>Name</th><th>Company</th><th>Status</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <h2>Customer</h2>
+  <div class="row"><label for="txtName">Name</label><input id="txtName" type="text"></div>
+  <div class="row"><label for="txtEmail">Email</label><input id="txtEmail" type="text"></div>
+  <div class="row"><label for="cmbStatus">Status</label>
+    <select id="cmbStatus"><option>Active</option><option>Paused</option><option>Closed</option></select></div>
+  <div class="row"><label for="chkVip">VIP customer</label><input id="chkVip" type="checkbox"></div>
+  <div class="row"><label for="dtRenewal">Renewal date</label><input id="dtRenewal" type="date"></div>
+  <div class="row"><label for="txtOutDir">Save to</label><input id="txtOutDir" type="text" size="50"></div>
+  <div class="row"><button id="btnSave" type="button">Save</button> <span id="lblSaved"></span></div>
+</section>
+<script>
+  const companies = ["Granite Tools", "Harbor Foods", "Summit Energy", "Acme Paper Co", "Blue River Logistics"];
+  const statuses = ["Active", "Paused", "Closed"];
+  const all = Array.from({ length: 300 }, (_, k) => {
+    const i = k + 1;
+    return { id: i, name: "Customer " + String(i).padStart(4, "0"), company: companies[i % 5], status: statuses[i % 3],
+             email: "customer" + String(i).padStart(4, "0") + "@example.test" };
+  });
+  const $ = (id) => document.getElementById(id);
+  let current = null;
+
+  function show(rows) {
+    const body = $("rows");
+    body.textContent = "";
+    for (const c of rows) {
+      const tr = document.createElement("tr");
+      tr.id = "row" + c.id;
+      for (const v of [c.id, c.name, c.company, c.status]) {
+        const td = document.createElement("td");
+        td.textContent = v;
+        tr.appendChild(td);
+      }
+      tr.addEventListener("click", () => pick(c, tr));
+      body.appendChild(tr);
+    }
+    $("lblCount").textContent = rows.length + " customers";
+  }
+  function pick(c, tr) {
+    current = c;
+    document.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
+    tr.classList.add("sel");
+    $("txtName").value = c.name;
+    $("txtEmail").value = c.email;
+    $("cmbStatus").value = c.status;
+    $("chkVip").checked = false;
+    $("dtRenewal").value = "";
+    $("lblSaved").textContent = "";
+  }
+  $("btnSignIn").addEventListener("click", () => {
+    if ($("txtUser").value !== "clerk" || $("txtPassword").value !== "demo1234") {
+      $("lblError").textContent = "Unknown user or wrong password.";
+      return;
+    }
+    $("login").hidden = true;
+    $("desk").hidden = false;
+    show(all);
+  });
+  $("btnSearch").addEventListener("click", () => {
+    const q = $("txtSearch").value.trim().toLowerCase();
+    show(all.filter((c) => !q || c.name.toLowerCase().includes(q) || c.company.toLowerCase().includes(q)));
+  });
+  $("btnSave").addEventListener("click", () => {
+    const dir = $("txtOutDir").value.trim();
+    if (!dir) { $("lblSaved").textContent = "Enter a folder in Save to."; return; }
+    window.chrome.webview.postMessage(JSON.stringify({
+      dir,
+      customer: { id: current ? current.id : null, name: $("txtName").value, email: $("txtEmail").value,
+                  status: $("cmbStatus").value, vip: $("chkVip").checked, renewal: $("dtRenewal").value || null },
+    }));
+  });
+  window.chrome.webview.addEventListener("message", (e) => { if (e.data === "saved") $("lblSaved").textContent = "Saved customer.json"; });
+</script>
+</body>
+</html>
