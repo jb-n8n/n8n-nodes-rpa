@@ -20,13 +20,27 @@ export const bound = (ms: number, below = Number.POSITIVE_INFINITY): number => M
  */
 export const linearCeiling = (times: number): number => times ** 1.5;
 
+/** CPU time this process has used, in ms: unlike the wall clock, it does not grow while the process waits for a CPU. */
+export const cpuMs = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+
 /**
- * How many times longer `work(large)` takes than `work(small)`: each size runs twice, back to back, and the faster run
- * counts, so a burst of load during one run does not decide it. Compare with linearCeiling(large / small). Build the
- * inputs inside `work` only when building them is part of what is measured.
+ * How many times more CPU time `work` takes on `make(large)` than on `make(small)`. Both inputs are built first, then the
+ * sizes run in turn, three times each, and the fastest run of each counts. CPU time rather than the wall clock, so a
+ * loaded machine (other processes, other test files) does not count against the work. Compare with
+ * linearCeiling(large / small).
  */
-export function growth(work: (size: number) => unknown, small: number, large: number): number {
-  const fastest = (size: number) => Math.min(...[0, 1].map(() => { const t = performance.now(); work(size); return performance.now() - t; }));
-  const s = fastest(small);
-  return fastest(large) / Math.max(s, 0.05);
+export function growth<I>(make: (size: number) => I, work: (input: I) => unknown, small: number, large: number): number {
+  const inputs = [make(small), make(large)];
+  const best = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  for (let round = 0; round < 3; round++) {
+    inputs.forEach((input, i) => {
+      const t0 = cpuMs();
+      work(input);
+      best[i] = Math.min(best[i], cpuMs() - t0);
+    });
+  }
+  return best[1] / Math.max(best[0], 0.05);
 }

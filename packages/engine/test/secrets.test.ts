@@ -273,9 +273,9 @@ describe('masker encoding gaps', () => {
   it('stays fast on 5 MB of text (linear-ish), also once a TOTP step added its codes', () => {
     const m = createMasker(['summit-ops', 'P&ss\'w0rd! x', 'JBSWY3DPEHPK3PXP', 'tok-5d8e3a71', 'test-signing-key']);
     const chunk = '<p class="x">Lorem ipsum &amp; dolor %20 sit &#39;amet&#39; \\u0041 P&amp;ss   +++ %%% &&& </p>\n';
-    const texts = new Map([5 * 1024 * 1024, (5 * 1024 * 1024) / 8].map((n) => [n, chunk.repeat(Math.ceil(n / chunk.length))]));
-    // Linear: 5 MB takes at most linearCeiling(8) times as long as 640 KB, timed back to back (the same machine load).
-    const ratio = growth((n) => { const text = texts.get(n)!; m.mask(text); m.containsSecret(text); }, (5 * 1024 * 1024) / 8, 5 * 1024 * 1024);
+    const MB5 = 5 * 1024 * 1024;
+    // Linear: 5 MB takes at most linearCeiling(8) times the CPU time of 640 KB, timed back to back.
+    const ratio = growth((n) => chunk.repeat(Math.ceil(n / chunk.length)), (text) => { m.mask(text); m.containsSecret(text); }, MB5 / 8, MB5);
     expect(ratio).toBeLessThan(linearCeiling(8));
     // A run that typed a TOTP code adds three whole-number codes. In one alternation with the secrets
     // their lookbehinds took V8 off its fast path: 5 MB of trace text went from 10 ms to 380 ms per TOTP step.

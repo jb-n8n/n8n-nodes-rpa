@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { strToU8, zipSync } from 'fflate';
 import { checkFile, fileFacts } from '../src/steps/file-check.js';
-import { bound } from './timing.js';
+import { bound, growth, linearCeiling } from './timing.js';
 
 const CSV = 'text/csv';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -79,15 +79,17 @@ describe('bounded cost on page-controlled files', () => {
   const timed = <T>(f: () => T): { out: T; ms: number } => { const t = Date.now(); const out = f(); return { out, ms: Date.now() - t }; };
 
   it('80k unclosed rows and 20k unclosed <si> finish fast', () => {
-    const rows = timed(() => fileFacts(Buffer.from(sheetZip('<worksheet>' + '<row r="1">'.repeat(80_000))), XLSX));
-    expect(rows.ms).toBeLessThan(bound(100));
-    expect('error' in rows.out || Array.isArray(rows.out.columns)).toBe(true);
-    const si = timed(() => fileFacts(Buffer.from(sheetZip(
-      '<row><c t="s"><v>19999999</v></c></row>', '<sst>' + '<si>'.repeat(20_000))), XLSX));
-    expect(si.ms).toBeLessThan(bound(100));
-    expect(si.out).toEqual({ columns: [''], rows: 0 });
-    const cells = timed(() => fileFacts(Buffer.from(sheetZip('<row>' + '<c r="A1">'.repeat(80_000))), XLSX));
-    expect(cells.ms).toBeLessThan(bound(100));
+    const rows = (n: number) => Buffer.from(sheetZip('<worksheet>' + '<row r="1">'.repeat(n)));
+    const si = (n: number) => Buffer.from(sheetZip('<row><c t="s"><v>19999999</v></c></row>', '<sst>' + '<si>'.repeat(n)));
+    const cells = (n: number) => Buffer.from(sheetZip('<row>' + '<c r="A1">'.repeat(n)));
+    const facts = (data: Buffer) => fileFacts(data, XLSX);
+    const out = facts(rows(80_000));
+    expect('error' in out || Array.isArray(out.columns)).toBe(true);
+    expect(facts(si(20_000))).toEqual({ columns: [''], rows: 0 });
+    // Linear in the input: 8 times the input takes at most linearCeiling(8) times the CPU time, timed back to back.
+    expect(growth(rows, facts, 10_000, 80_000)).toBeLessThan(linearCeiling(8));
+    expect(growth(si, facts, 2_500, 20_000)).toBeLessThan(linearCeiling(8));
+    expect(growth(cells, facts, 10_000, 80_000)).toBeLessThan(linearCeiling(8));
   });
   it('does not count <rowBreaks> or <rows> as rows', () => {
     const s = '<row><c t="inlineStr"><is><t>A</t></is></c></row><rowBreaks count="1"/><rows/>';
@@ -281,12 +283,16 @@ describe('the header below a title line', () => {
 
   it('bounded on adversarial input', () => {
     const MiB = 1024 * 1024;
-    const unclosed = Buffer.from(('x,"' + 'a,'.repeat(MiB / 2) + '\n').repeat(10) + 'Document,Amount\n1,2\n');
-    const wide = Buffer.from((',;\t'.repeat(MiB / 3) + '\n').repeat(10) + 'Document,Amount\n1,2\n');
-    const quotes = Buffer.from(('"'.repeat(MiB) + '\n').repeat(10) + 'Document,Amount\n1,2\n');
-    for (const data of [unclosed, wide, quotes]) {
-      const { out, ms } = timed(() => fileFacts(data, CSV, { columns: ['Document', 'Missing'] }));
-      expect(ms).toBeLessThan(bound(200));
+    const shapes = [
+      (n: number) => Buffer.from(('x,"' + 'a,'.repeat(n / 2) + '\n').repeat(10) + 'Document,Amount\n1,2\n'),
+      (n: number) => Buffer.from((',;\t'.repeat(n / 3) + '\n').repeat(10) + 'Document,Amount\n1,2\n'),
+      (n: number) => Buffer.from(('"'.repeat(n) + '\n').repeat(10) + 'Document,Amount\n1,2\n'),
+    ];
+    const facts = (data: Buffer) => fileFacts(data, CSV, { columns: ['Document', 'Missing'] });
+    for (const shape of shapes) {
+      const out = facts(shape(MiB));
+      // Linear in the input: 8 times the input takes at most linearCeiling(8) times the CPU time, timed back to back.
+      expect(growth(shape, facts, MiB / 8, MiB)).toBeLessThan(linearCeiling(8));
       if ('error' in out) throw new Error(out.error);
       expect(out.columns!.length).toBeGreaterThan(0);
       expect(out.columns!.length).toBeLessThanOrEqual(200);

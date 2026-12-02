@@ -9,7 +9,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData, type INodeProperties, type INodePropertyOptions } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { AdoptInput, AdoptResult, Draft, ImportResult, Script } from 'n8n-rpa-engine';
-import { linearCeiling } from '../../engine/test/timing.js';
+import { cpuMs, linearCeiling } from '../../engine/test/timing.js';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import { OPERATIONS } from '../nodes/Playwright/description/index.js';
 import { nodeInputs, nodeOutputs } from '../nodes/Playwright/description/io.js';
@@ -440,9 +440,9 @@ describe('Import Steps: execution', () => {
     const MIB = 1024 * 1024;
     async function importBig(file: Buffer, fileName: string) {
       const engine = importEngine((input) => proved(input));
-      const started = performance.now();
+      const started = cpuMs();
       const [data, repaired] = await run(engine, { params: params({ source: 'uipath', stepsName: 'big-bot' }), items: [fileItem(file, fileName, 'application/zip')] });
-      const ms = performance.now() - started;
+      const ms = cpuMs() - started;
       const json = JSON.stringify(data[0].json);
       const workflow = binaryText(data[0], 'workflow');
       return { data, repaired, ms, jsonBytes: Buffer.byteLength(json, 'utf8'), workflowBytes: workflow.length, workflow: JSON.parse(workflow.toString('utf8')) as { nodes: { name: string; parameters: { content?: string } }[] } };
@@ -458,8 +458,8 @@ describe('Import Steps: execution', () => {
 
     it('8 workflows of 24,000 untranslated activities: a Data item and a workflow file each under 1 MiB, a clear report, in time linear in the size', async () => {
       const PER = 24_000;
-      // The time check compares sizes run back to back (linearCeiling), never the wall clock alone: a loaded machine slows both.
-      // Each size runs twice and the faster run counts, so a burst of load during one run alone does not decide it.
+      // The time check compares the CPU time of two sizes run back to back (linearCeiling), never the wall clock: a loaded
+      // machine does not count against the work. Each size runs twice and the faster run counts.
       const small = { ms: Math.min((await importBig(project(PER / 8), 'small.zip')).ms, (await importBig(project(PER / 8), 'small.zip')).ms) };
       const first = await importBig(project(PER), 'big.zip');
       const { data, repaired, jsonBytes, workflowBytes, workflow, ms: again } = await importBig(project(PER), 'big.zip');
@@ -477,7 +477,7 @@ describe('Import Steps: execution', () => {
       const more = workflow.nodes.find((n) => / more activities$/.test(n.name));
       expect(more?.parameters.content).toContain('more activities: see the report.');
       expect(ms / small.ms).toBeLessThan(linearCeiling(8));
-      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms (8x3k: ${Math.round(small.ms)} ms)\n`);
+      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms of CPU (8x3k: ${Math.round(small.ms)} ms)\n`);
     });
 
     it('one XAML with 20,000 Ifs stays bounded', async () => {
@@ -493,7 +493,7 @@ describe('Import Steps: execution', () => {
       expect(workflow.nodes.length).toBeLessThanOrEqual(510);
       expect(workflow.nodes.some((n) => / more activities$/.test(n.name))).toBe(true);
       expect(ms / small.ms).toBeLessThan(linearCeiling(8));
-      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms (2.5k: ${Math.round(small.ms)} ms)\n`);
+      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms of CPU (2.5k: ${Math.round(small.ms)} ms)\n`);
     });
   });
 
