@@ -2,6 +2,7 @@ import type { Page } from 'playwright-core';
 import { CARD_AUTOCOMPLETE, hidesValue, SNAPSHOT_HIDDEN_FIELD } from '../secrets/credential-field.js';
 import { maskClipped, type Masker } from '../secrets/mask.js';
 import { formTarget } from '../steps/form-target.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 export interface SnapshotElement {
   /** Engine-assigned reference (e1, e2, …), unique within one run and valid only until the next snapshot. */
@@ -111,7 +112,7 @@ type CollectArg = typeof PAGE_ARGS & { start: number; max: number; verify?: stri
  * pass a function).
  */
 function collectIn(page: Page, arg: CollectArg): Promise<RawSnapshot> {
-  return page.evaluate(`(${collect.toString()})(${JSON.stringify(arg)}, ${formTarget.toString()})`) as Promise<RawSnapshot>;
+  return evaluateWhileOpen(page, (p) => p.evaluate(`(${collect.toString()})(${JSON.stringify(arg)}, ${formTarget.toString()})`) as Promise<RawSnapshot>);
 }
 
 // Runs in the page (collectIn). Self-contained: no closures over module scope.

@@ -251,6 +251,8 @@ describe('field values (the agent sees what a field already holds)', () => {
     });
     const t0 = Date.now();
     const raw = await rawOf(() => snapshot(page, masker, { refStart: 1 }));
+    // Wall clock: the work runs in the browser, whose CPU time is not this process's, and a ratio of two page sizes
+    // (3 locally, 23.7 on a CI runner) was noise; about 0.6 s here.
     expect(Date.now() - t0).toBeLessThan(bound(2000));
     // What crosses to Node of each value is bounded like a name, and marked cut.
     const sent = (JSON.parse(raw.sent) as { elements: { value?: string; valueCut?: true }[] }).elements.filter((e) => e.value);

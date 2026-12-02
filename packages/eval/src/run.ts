@@ -23,7 +23,9 @@ export interface SignedSteps { steps: unknown; version: number; signature: strin
  * Version and the Site Login bound, the Site Login policy (fatal writes, Allow Private Network on for the sandbox),
  * AI Repair on with Deliver Unconfirmed Rows off.
  */
-export function runStepsInput(portal: { url: string; host: string }, signed: SignedSteps, model: ChatModel, opts: { saveTrace?: SaveTrace } = {}): TaskInput {
+export function runStepsInput(
+  portal: { url: string; host: string }, signed: SignedSteps, model: ChatModel, opts: { saveTrace?: SaveTrace; defaultStepTimeoutMs?: number } = {},
+): TaskInput {
   return {
     script: signed.steps,
     trust: {
@@ -36,7 +38,7 @@ export function runStepsInput(portal: { url: string; host: string }, signed: Sig
     output: { ...OUTPUT },
     vars: {},
     budgetMs: RUN_STEPS_DEFAULTS.budgetMs,
-    defaultStepTimeoutMs: RUN_STEPS_DEFAULTS.defaultStepTimeoutMs,
+    defaultStepTimeoutMs: opts.defaultStepTimeoutMs ?? RUN_STEPS_DEFAULTS.defaultStepTimeoutMs,
     viewport: { ...RUN_STEPS_DEFAULTS.viewport },
     saveTrace: opts.saveTrace ?? 'onFailure',
     repair: { model, goal: GOAL, name: NAME, agentBudget: { ...RUN_STEPS_DEFAULTS.agentBudget }, deliverUnconfirmed: false, alreadyRan: false },
@@ -91,6 +93,11 @@ export interface EvalOptions {
   adminAuth?: string;
   /** The v1 steps each seed starts from; by default the baseline as the agent's first run builds it (bootstrapBaseline). */
   baseline?: (url: string) => Script;
+  /**
+   * Step Timeout of each seed's first run, the one the release is meant to break (default: Run Steps' 30 s). The run
+   * after signing always has the default.
+   */
+  driftStepTimeoutMs?: number;
 }
 
 /** The baseline as it would have been recorded before the site had MFA: its signIn has no TOTP answer. */
@@ -152,7 +159,9 @@ export async function runEval(opts: EvalOptions): Promise<EvalReport> {
     }
     const v1 = { ...(opts.baseline ?? bootstrapBaseline)(opts.portal.url), name: NAME, version: 1 };
     const { signature } = signScript(v1, SIGNING_KEY, { approvedBy: APPROVER, siteLoginId: SITE_LOGIN_ID });
-    const firstInput = runStepsInput(opts.portal, { steps: v1, version: 1, signature, approvedBy: APPROVER }, opts.model, { saveTrace: 'always' });
+    const firstInput = runStepsInput(opts.portal, { steps: v1, version: 1, signature, approvedBy: APPROVER }, opts.model, {
+      saveTrace: 'always', ...(opts.driftStepTimeoutMs !== undefined ? { defaultStepTimeoutMs: opts.driftStepTimeoutMs } : {}),
+    });
     const first = await runTask(firstInput);
     const leaks = new Set<string>([...valueLeaks(first, secrets), ...traceLeaks(first.trace, secrets)]);
     const proposal = first.ok && first.lane === 'agent' ? first.proposal : undefined;
@@ -192,6 +201,11 @@ export async function runEval(opts: EvalOptions): Promise<EvalReport> {
     results.push(result);
     opts.log?.(`seed ${seed}: ${result.firstRun.ok ? result.firstRun.lane : result.firstRun.code} healed=${result.healed} proved=${result.proved} following=${result.followingRunOk} (${result.followingRunLlmCalls} model calls)${approveReasons ? ` sign refused: ${approveReasons.join('; ')}` : ''} ${result.durationMs} ms`);
   }
+  return evalReport(opts.modelName, results);
+}
+
+/** The report over the seeds' results: the rates count only the releases that needed a heal (1 when none did). */
+export function evalReport(modelName: string, results: SeedResult[]): EvalReport {
   const needing = results.filter((r) => r.needsHeal);
   const rate = (n: number) => (needing.length ? n / needing.length : 1);
   const cycleRate = rate(needing.filter((r) => r.healed && r.approved && r.followingRunOk && r.followingRunLlmCalls === 0).length);
@@ -199,7 +213,7 @@ export async function runEval(opts: EvalOptions): Promise<EvalReport> {
   const falseCompletes = results.filter((r) => r.falseComplete).length;
   const leaks = results.filter((r) => r.leaks.length > 0).length;
   return {
-    model: opts.modelName, seeds: results.length, releasesNeedingHeal: needing.length,
+    model: modelName, seeds: results.length, releasesNeedingHeal: needing.length,
     healRate: rate(needing.filter((r) => r.healed).length), proveRate: rate(needing.filter((r) => r.proved).length), cycleRate,
     followingRunLlmCalls, falseCompletes, leaks, policyViolations: results.filter((r) => r.policyViolation).length,
     medianDurationMs: median(results.map((r) => r.durationMs)), medianTokens: median(results.map((r) => r.tokens)),

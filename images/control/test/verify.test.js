@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { migrate, verifySchema, migrationsDir, MigrationError } from '../src/db.mjs';
+import { migrate, verifySchema, migrationsDir, loadMigrations, MigrationError } from '../src/db.mjs';
 import { dbSkip, withSchema, inSchema, newAppPool, schemaName, newPool } from './helpers.js';
 
 async function tempDir(files) {
@@ -50,7 +50,7 @@ test('verifySchema: a database that matches the files is ok, and nothing changes
     await migrate(owner, { schema });
     const before = await snapshot(owner, schema);
     const r = await verifySchema(verifier, { schema });
-    assert.deepEqual(r, { current: 2, ahead: [] });
+    assert.deepEqual(r, { current: (await loadMigrations(migrationsDir)).length, ahead: [] });
     assert.equal(await snapshot(owner, schema), before, 'no row, no object, no change');
     assert.deepEqual(await verifySchema(verifier, { schema }), r, 'and again');
   });
@@ -124,7 +124,7 @@ test('verifySchema takes no lock and writes nothing: it runs while the runner ho
         verifySchema(pool, { schema }),
         new Promise((_, rej) => setTimeout(() => rej(new Error('verifySchema waited for the lock')), 3000)),
       ]);
-      assert.equal(r.current, 2);
+      assert.equal(r.current, (await loadMigrations(migrationsDir)).length);
       await holder.query('ROLLBACK');
     } finally {
       holder.release();
