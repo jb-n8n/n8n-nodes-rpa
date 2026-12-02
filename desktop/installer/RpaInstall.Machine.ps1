@@ -1872,7 +1872,8 @@ function Unregister-RpaTask([string]$Name) {
 # RPA Supervisor reads (desktop/runner/src/Rpa.Supervisor.Core/InstallFile.cs): the idle time, the ports the runner and
 # the browser listen on behind it (their port + 10000, on 127.0.0.1), and the addresses it listens on, which are those
 # the runner and the browser listen on in the signed-in mode; without a browser there is no browser port. The user is
-# a local user's plain name there. signInChanges are the records of what -AutoSignIn and -Unattended changed;
+# a local user's plain name there. publisher is the signer of the installed package (Install-Rpa.ps1 passes it),
+# null for a package that is not code-signed. signInChanges are the records of what -AutoSignIn and -Unattended changed;
 # -Leftovers is the list an earlier uninstall left of what it could not put back, or nothing. No password goes in.
 function New-RpaInstallRecord {
   param([string]$Version, [hashtable]$Account, [hashtable]$Parameters, [hashtable]$Plan, $Previous, $Leftovers)
@@ -1930,6 +1931,9 @@ function New-RpaInstallRecord {
     $record.listenAddresses = @('0.0.0.0')
   }
   $record.signInChanges = $changes
+  # The publisher the package was signed by (subject, root, identity; null when it was not code-signed): the next
+  # Install-Rpa.ps1 refuses a package that is not signed by it unless -AllowPublisherChange is given.
+  if ($Parameters.ContainsKey('Publisher')) { $record.publisher = $Parameters.Publisher }
   $record
 }
 

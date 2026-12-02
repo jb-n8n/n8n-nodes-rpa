@@ -42,11 +42,14 @@
 #      holds another build of the version, one built before the release: it stops and says to remove it first.
 #   6. Starts rpa-windows-x64\Install-Rpa.ps1 from there, in this PowerShell, with the parameters it was given (a
 #      -UserPassword as the same SecureString). The installer then checks the package itself, as it always does. The
-#      copy published with a code-signed release names the publisher of its signatures, and passes it on as -Publisher
-#      when none is given (another one stops it before anything is downloaded): the installer then refuses any program
-#      or script of the package that this publisher did not sign, whatever the package's release.json says.
+#      copy published with a code-signed release names the publisher of its signatures (its subject, root
+#      certificate and Artifact Signing identity), and passes them on as -Publisher, -PublisherRoot and
+#      -PublisherIdentity when none is given (another one stops it before anything is downloaded): the installer then
+#      refuses any program, script or list of files of the package that this publisher did not sign, whatever the
+#      package's release.json says. -AllowDowngrade and -AllowPublisherChange are passed on as well.
 #
-# What it trusts: this script itself (check it before you run it: it prints its own SHA-256 first); the GitHub Release
+# What it trusts: this script itself (check it before you run it: it prints its own SHA-256 first, and a copy of a
+# code-signed release carries the publisher's signature, which Get-AuthenticodeSignature shows); the GitHub Release
 # for the .sha256 files (the hash shows only that a zip is the file published beside it); the attestation, when gh
 # checked it (otherwise nothing shows that this project's release workflow built the zip); Windows PowerShell and gh.exe
 # at their places under Windows and Program Files. It changes nothing on the machine before step 5, and nothing outside
@@ -73,22 +76,30 @@ param(
   [switch]$Unattended,
   [ValidateRange(0, 86400)][int]$IdleSeconds = 15,
   [string]$Publisher,
+  [string]$PublisherRoot,
+  [string[]]$PublisherIdentity,
+  [switch]$AllowDowngrade,
+  [switch]$AllowPublisherChange,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
 
 # Written into the published copy when the release is made (build\Stage.ps1); empty in the repository.
-# $ReleasePublisher: the subject of the certificate the release's programs and scripts are signed with; empty for a
-# release that is not code-signed.
+# $ReleasePublisher: the subject of the certificate the release's programs and scripts are signed with, empty for a
+# release that is not code-signed; $ReleasePublisherRoot: the SHA-256 of the root certificate its chain ends in;
+# $ReleasePublisherIdentity: its Artifact Signing identities (OIDs, separated by commas). This file is written as ASCII
+# and must stay ASCII: Windows PowerShell 5.1 reads a UTF-8 file without a byte order mark as the ANSI code page.
 $Version = ''
 $PackageSha256 = ''
 $BrowserPackageSha256 = ''
 $ReleasePublisher = ''
+$ReleasePublisherRoot = ''
+$ReleasePublisherIdentity = ''
 $Repository = 'jb-n8n/n8n-nodes-rpa'
 $PackageName = 'rpa-windows-x64'
 $BrowserPackageName = 'rpa-browser-windows-x64'
 # Install-Rpa.ps1's parameters, in its order: what is passed on, and how it is shown.
-$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'Publisher', 'Force')
+$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'Publisher', 'PublisherRoot', 'PublisherIdentity', 'AllowDowngrade', 'AllowPublisherChange', 'Force')
 
 # A path the person typed, as a full path: a relative one is resolved against PowerShell's current location (not the
 # process's folder, which .NET uses and which is not where the person is), as the file system would read what was
@@ -134,15 +145,22 @@ function Format-RpaInstallArguments($Arguments) {
   $parts -join ' '
 }
 
-# The publisher the installer is to require (Publisher: -Given, else the release's -Release, else nothing), or why this
-# run stops (Refusal): -Given names another publisher than the release this script belongs to.
-function Get-RpaPublisherChoice([string]$Given, [string]$Release) {
-  if ($Given -and $Release -and $Given -cne $Release) {
-    return @{ Publisher = $null; Refusal = ('-Publisher names {0}, and this Get-Rpa.ps1 is for a release signed by {1}. Leave -Publisher out, or use the Get-Rpa.ps1 of the release you mean.' -f $Given, $Release) }
-  }
-  $chosen = $Release
-  if ($Given) { $chosen = $Given }
-  @{ Publisher = $chosen; Refusal = $null }
+# The publisher the installer is to require: Publisher, Root and Identity (OIDs), each the one given (-Subject,
+# -Root, -Identity) else the release's (-ReleaseSubject, -ReleaseRoot, -ReleaseIdentity: what this copy names), or
+# nothing. Or why this run stops (Refusal): a value given that differs from the release this script belongs to.
+function Get-RpaPublisherChoice([string]$Subject, [string]$Root, [string[]]$Identity, [string]$ReleaseSubject, [string]$ReleaseRoot, [string[]]$ReleaseIdentity) {
+  $result = @{ Publisher = $null; Root = $null; Identity = [string[]]@(); Refusal = $null }
+  $release = 'this Get-Rpa.ps1 is for a release signed by {0} (root certificate SHA-256 {1}; identity {2}). Leave it out, or use the Get-Rpa.ps1 of the release you mean.' -f $ReleaseSubject, $ReleaseRoot, (@($ReleaseIdentity) -join ', ')
+  $givenIdentity = (@($Identity | Where-Object { $_ } | Sort-Object -Unique) -join ',')
+  $releaseIdentity = (@($ReleaseIdentity | Where-Object { $_ } | Sort-Object -Unique) -join ',')
+  if ($ReleaseSubject -and $Subject -and $Subject -cne $ReleaseSubject) { $result.Refusal = '-Publisher names {0}, and {1}' -f $Subject, $release; return $result }
+  if ($ReleaseSubject -and $Root -and $Root.ToUpperInvariant() -cne $ReleaseRoot.ToUpperInvariant()) { $result.Refusal = '-PublisherRoot is {0}, and {1}' -f $Root, $release; return $result }
+  if ($ReleaseSubject -and $givenIdentity -and $givenIdentity -cne $releaseIdentity) { $result.Refusal = '-PublisherIdentity is {0}, and {1}' -f $givenIdentity, $release; return $result }
+  if ($Subject) { $result.Publisher = $Subject; $result.Root = $Root; $result.Identity = [string[]]@($Identity | Where-Object { $_ }) }
+  elseif ($ReleaseSubject) { $result.Publisher = $ReleaseSubject; $result.Root = $ReleaseRoot; $result.Identity = [string[]]@($ReleaseIdentity | Where-Object { $_ }) }
+  if ($Subject -and -not $Root -and $ReleaseSubject) { $result.Root = $ReleaseRoot }
+  if ($Subject -and -not $givenIdentity -and $ReleaseSubject) { $result.Identity = [string[]]@($ReleaseIdentity | Where-Object { $_ }) }
+  $result
 }
 
 # The SHA-256 of what -Stream holds, read from its start, after it is compared with the .sha256 file -ShaPath and with
@@ -417,9 +435,9 @@ $self = (Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash.ToLowe
 if ($Version) { Write-Host ('Get-Rpa.ps1 for the RPA Windows package {0} (the SHA-256 of this script: {1})' -f $Version, $self) }
 else { Write-Host ('Get-Rpa.ps1 from the repository, for a zip given with -Zip (the SHA-256 of this script: {0})' -f $self) }
 if (-not $Zip -and -not $Version) { Stop-Rpa 'This Get-Rpa.ps1 names no release: use the one published beside rpa-windows-x64.zip, or give the zip with -Zip <path>.' }
-$publisherChoice = Get-RpaPublisherChoice $Publisher $ReleasePublisher
+$publisherChoice = Get-RpaPublisherChoice $Publisher $PublisherRoot $PublisherIdentity $ReleasePublisher $ReleasePublisherRoot ($ReleasePublisherIdentity -split ',')
 if ($publisherChoice.Refusal) { Stop-Rpa ('{0} Nothing was downloaded or unpacked.' -f $publisherChoice.Refusal) }
-if ($ReleasePublisher) { Write-Host ('This release is code-signed by {0}: the installer refuses any program or script of it that this publisher did not sign.' -f $ReleasePublisher) }
+if ($ReleasePublisher) { Write-Host ('This release is code-signed by {0} (root certificate SHA-256 {1}; identity {2}): the installer refuses any program, script or list of files of it that this publisher did not sign.' -f $ReleasePublisher, $ReleasePublisherRoot, $ReleasePublisherIdentity.Replace(',', ', ')) }
 elseif ($Version) { Write-Host 'This release is not code-signed: the SHA-256 and the build attestation below are what show which zip it is.' }
 
 # The GitHub CLI where its installer puts it, never one found along PATH.
@@ -551,7 +569,11 @@ Get-ChildItem -LiteralPath $unpacked.Package -Recurse -File | Unblock-File
 
 $installer = Join-Path $unpacked.Package 'Install-Rpa.ps1'
 $arguments = Get-RpaInstallArguments $PSBoundParameters
-if ($publisherChoice.Publisher) { $arguments['Publisher'] = $publisherChoice.Publisher }
+if ($publisherChoice.Publisher) {
+  $arguments['Publisher'] = $publisherChoice.Publisher
+  if ($publisherChoice.Root) { $arguments['PublisherRoot'] = $publisherChoice.Root }
+  if ($publisherChoice.Identity.Count -gt 0) { $arguments['PublisherIdentity'] = $publisherChoice.Identity }
+}
 Write-Host ('Starting {0} {1}' -f $installer, (Format-RpaInstallArguments $arguments)).TrimEnd()
 & $installer @arguments
 exit $LASTEXITCODE
