@@ -221,6 +221,56 @@ jobs:
       - name: Build the image (linux/arm64, not pushed)
         run: docker build --platform linux/arm64 -t rpa-browser:ci-arm64 images/browser
 
+  # RPA Control's database tests (images/control): the schema and migrations against a real Postgres, directly and
+  # through PgBouncer in transaction mode, which is how production runs. RPA_CONTROL_REQUIRE_DB=1 makes a missing
+  # database fail the run instead of skipping the tests. The Postgres major is the one docker-compose.queue.yml pins.
+  control-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_USER: rpa_control
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: rpa_control
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rpa_control -d rpa_control" --health-interval 5s --health-timeout 3s --health-retries 10
+      pgbouncer:
+        image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
+        env:
+          DB_HOST: postgres
+          DB_USER: rpa_control
+          DB_PASSWORD: ci-only-password
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+          MAX_CLIENT_CONN: "200"
+          DEFAULT_POOL_SIZE: "10"
+        ports:
+          - 6432:5432
+    env:
+      RPA_CONTROL_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Tests, direct to Postgres
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control:ci-only-password@localhost:5432/rpa_control
+      - name: Tests, through PgBouncer (transaction mode)
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control:ci-only-password@localhost:6432/rpa_control
+
   # Every action is pinned by a full commit SHA: a tag or a branch can be moved to other code. The repository's Actions
   # settings can require the same ("Require actions to be pinned to a full-length commit SHA"); this check holds in
   # every pull request whatever they say. Local reusable workflows (./.github/workflows/...) are this commit's code.
