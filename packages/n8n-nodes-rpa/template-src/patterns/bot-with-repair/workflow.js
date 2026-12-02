@@ -4,8 +4,8 @@
 //
 // Run steps runs the approved version of the bot (from the active row of playwright_steps; Require Signed Steps stays
 // on). When the page no longer matches, the chat model repairs the run and a fresh browser proves the repaired steps.
-// They come out on Repaired Steps and never run until a person approves them: Approve steps hands them to RPA: 3
-// Approve steps, which the person set up, and does not wait. This workflow signs nothing. While a repaired version
+// They come out on Repaired Steps and never run until a person approves them: Approve steps hands them to RPA:
+// Approve by email, which the person set up, and does not wait. This workflow signs nothing. While a repaired version
 // waits for a decision (Get pending), AI Repair stays off, so each run does not repair again.
 //
 // AI repair repairs a download only in steps with exactly one download step, outside paginate, and no extract step
@@ -13,7 +13,7 @@
 // in repairOff. Make one bot per file for a bot that repairs itself.
 //
 // Fill in (workflow new lists these as data.fill): the time on On a schedule; the RPA credentials on Run steps, each
-// bound by its id; the Goal on Run steps; the chat model's credential; RPA: 3 Approve steps on Approve steps.
+// bound by its id; the Goal on Run steps; the chat model's credential; RPA: Approve by email on Approve steps.
 
 const BOT = '__BOT_NAME__';
 
@@ -148,7 +148,7 @@ const approveSteps = node({
     name: 'Approve steps',
     parameters: {
       source: 'database',
-      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: 3 Approve steps' },
+      workflowId: { __rl: true, mode: 'list', value: '', cachedResultName: 'RPA: Approve by email' },
       mode: 'once',
       options: { waitForSubWorkflow: false },
     },
@@ -209,7 +209,7 @@ const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
 - **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Signing; and the Goal, in plain words.
 - **Chat model**: the model provider's credential.
-- **Approve steps**: RPA: 3 Approve steps, picked from the list.
+- **Approve steps**: RPA: Approve by email, picked from the list.
 Repaired steps never run until a person approves them there. Never turn off Require Signed Steps.
 AI repair repairs a download only in steps with one download step: steps with several run without it.`, [], { name: 'Fill in', color: 4, width: 480, height: 300, position: [0, -380] });
 

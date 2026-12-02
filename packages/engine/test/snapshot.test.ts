@@ -44,24 +44,24 @@ function byName(s: Snapshot, name: string): SnapshotElement {
 describe('snapshot', () => {
   it('lists visible interactive elements with Playwright roles and names; a typed credential is masked, a password never read', async () => {
     await show(`<nav><a href="/acme/service">Service</a><a href="/acme/p/help" style="display:none">Help</a></nav>
-      <main><label for="u">Dealer user ID</label><input id="u"><input type="password" aria-label="Password">
+      <main><label for="u">Partner user ID</label><input id="u"><input type="password" aria-label="Password">
       <input type="submit" value="Sign in"><span id="l1">Open the menu</span><button aria-labelledby="l1">=</button>
-      <details><summary>Rear seat belt</summary><p>N26-0417</p></details><input type="hidden" name="csrf" value="tok-1"></main>`);
+      <details><summary>Lid latch</summary><p>N26-0417</p></details><input type="hidden" name="csrf" value="tok-1"></main>`);
     await page.fill('#u', 'summit-ops');
     await page.fill('input[type=password]', 'demo-password');
     const s = await snapshot(page, masker, { refStart: 1 });
     expect(s.url).toBe(`http://snap.test/doc${docs}`);
     expect(s.title).toBe('Test page');
     expect(s.elements.map((e) => [e.role, e.name, e.tag])).toEqual([
-      ['link', 'Service', 'a'], ['textbox', 'Dealer user ID', 'input'], ['', 'Password', 'input'],
-      ['button', 'Sign in', 'input'], ['button', 'Open the menu', 'button'], ['', 'Rear seat belt', 'summary'],
+      ['link', 'Service', 'a'], ['textbox', 'Partner user ID', 'input'], ['', 'Password', 'input'],
+      ['button', 'Sign in', 'input'], ['button', 'Open the menu', 'button'], ['', 'Lid latch', 'summary'],
     ]);
     expect(byName(s, 'Service').href).toBe('/acme/service');
     expect(byName(s, 'Password').type).toBe('password');
     expect(byName(s, 'Password').value).toBeUndefined();
     expect(byName(s, 'Password').valueHidden).toBe(true);
-    expect(byName(s, 'Dealer user ID').value).toBe('[secret]');
-    expect(s.text).toContain('Rear seat belt');
+    expect(byName(s, 'Partner user ID').value).toBe('[secret]');
+    expect(s.text).toContain('Lid latch');
     const dump = JSON.stringify(s);
     expect(dump).not.toContain('summit-ops');
     expect(dump).not.toContain('demo-password');
@@ -159,7 +159,7 @@ describe('field values (the agent sees what a field already holds)', () => {
       <select multiple name="m" aria-label="Tags"><option>Red</option><option>Green</option><option>Blue</option></select>
       <label>Agree <input type="checkbox" name="ok" value="yes" checked></label><button value="b1">Go</button></main>`);
     await page.fill('#f', '2026-09-01');
-    await page.fill('input[name=q]', 'brake  recall');
+    await page.fill('input[name=q]', 'pump  notice');
     await page.fill('textarea', 'line one\nline two');
     await page.selectOption('select[name=c]', '2000');
     await page.fill('input[name=a]', '42');
@@ -167,7 +167,7 @@ describe('field values (the agent sees what a field already holds)', () => {
     const s = await snapshot(page, masker, { refStart: 1 });
     expect(byName(s, 'From').value).toBe('2026-09-01');
     expect(byName(s, 'To').value).toBeUndefined();
-    expect(byName(s, 'Search').value).toBe('brake recall');
+    expect(byName(s, 'Search').value).toBe('pump notice');
     expect(byName(s, 'Note').value).toBe('line one line two');
     expect(byName(s, 'Company').value).toBe('Beta 2000');
     expect(byName(s, 'Empty').value).toBeUndefined();

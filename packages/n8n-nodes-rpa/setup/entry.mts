@@ -1,17 +1,18 @@
-// The agent entry, "RPA: 7 Agent entry" (templates/7-agent-entry.json): the one RPA workflow a coding agent sees through
-// the n8n MCP. The setup command makes it on its first run and brings it up to this version's template on every run,
-// on both ways in (n8n's public API and its command line, which share the client), with Available in MCP on. What it
-// writes on the entry: the header its trigger's own address asks for (a credential with a random value, made once,
-// never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the signing
-// key on Check Only), the form's One-Time Code Workflow, RPA: 3 Approve steps on Send for approval when it finds the one
-// that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site Login Import for
-// approval imports with (approve compares the two before it imports). What a person set on the entry is kept: its
-// credentials, the trigger's address, and every setting on Try steps and Import for approval but the template's wiring
-// (ENTRY_WIRING); each kept option looser than the template's is named (keptLooser). With --allow-private-network,
-// Allow Private Network is turned on on both.
+// The agent entry, "RPA: Coding agent access" (templates/coding-agent-access.json): the one RPA workflow a coding agent
+// sees through the n8n MCP. The setup command makes it on its first run and brings it up to this version's template on
+// every run, on both ways in (n8n's public API and its command line, which share the client), with Available in MCP on.
+// What it writes on the entry: the header its trigger's own address asks for (a credential with a random value, made
+// once, never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, the
+// signing key on Check Only), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
+// finds the one that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site
+// Login Import for approval imports with (approve compares the two before it imports). What a person set on the entry
+// is kept: its credentials, the trigger's address, and every setting on Try steps and Import for approval but the
+// template's wiring (ENTRY_WIRING); each kept option looser than the template's is named (keptLooser). With
+// --allow-private-network, Allow Private Network is turned on on both.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
+import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import { clean } from './n8n-api.mjs';
 import { detail, redactor, Stop } from './io.mjs';
@@ -19,18 +20,22 @@ import { BROWSER, SIGNING } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { codeWorkflowOn, codeWorkflowValue, NODE, settingsWith } from './template.mjs';
 
-export const ENTRY_NAME = 'RPA: 7 Agent entry';
+export const ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.name;
+/** The entry's name up to 0.2.0: still found, and given ENTRY_NAME when this command writes the entry. */
+export const OLD_ENTRY_NAME = SHIPPED_WORKFLOWS.codingAgentAccess.was;
+const isEntryName = (name: unknown) => name === ENTRY_NAME || name === OLD_ENTRY_NAME;
 /** The credential of the trigger's header: n8n's Header Auth, named for what it is. Its value is never printed. */
 export const ENTRY_HEADER = { name: 'RPA agent entry header', type: 'httpHeaderAuth' };
 export const ENTRY_NODE = {
   trigger: 'Agent request', tryNode: 'Try steps', importNode: 'Import for approval', check: 'Check the active version', send: 'Send for approval', facts: 'Set by setup',
 } as const;
-/** The approval workflow's names: the template's, or a dated copy. */
-const APPROVAL_NAMES = /^RPA: 3 Approve steps(?: \(.*\))?$/;
-/** The approver template 3 ships with: not an approver. */
+/** The approval workflow's names: the template's, or a copy with more in brackets; or the same with the name up to 0.2.0. */
+const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
+export const APPROVAL_NAMES = new RegExp(`^(?:${[SHIPPED_WORKFLOWS.approveByEmail.name, SHIPPED_WORKFLOWS.approveByEmail.was].map(exactly).join('|')})(?: \\(.*\\))?$`);
+/** The approver the approval-by-email workflow ships with: not an approver. */
 const EXAMPLE_APPROVER = 'approver@example.com';
 
-const TEMPLATE_URL = new URL('../templates/7-agent-entry.json', import.meta.url);
+const TEMPLATE_URL = new URL('../templates/coding-agent-access.json', import.meta.url);
 export function loadEntryTemplate() {
   return JSON.parse(readFileSync(TEMPLATE_URL, 'utf8'));
 }
@@ -51,11 +56,12 @@ const wired = (list: readonly string[], key: string) => list.includes(key);
 const nodeIn = (w: any, name: string) => (Array.isArray(w?.nodes) ? w.nodes.find((n: any) => n?.name === name) : undefined);
 const refOf = (c: any): Ref | undefined => (c && c.id !== undefined && c.id !== null && String(c.id) !== '' ? { id: String(c.id), name: String(c.name ?? '') } : undefined);
 /** A workflow this command made as the entry: its name and its trigger. */
-const isEntry = (w: any) => w?.name === ENTRY_NAME && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
+const isEntry = (w: any) => isEntryName(w?.name) && /\.webhook$/.test(String(nodeIn(w, ENTRY_NODE.trigger)?.type));
 
 /**
- * What the setup command found about approval by email, as Set by setup holds it: with the Site Login template 3's Sign
- * steps signs for, by id and name (empty for none), so approve sends it only steps imported with that one.
+ * What the setup command found about approval by email, as Set by setup holds it: with the Site Login the
+ * approval-by-email workflow's Sign steps signs for, by id and name (empty for none), so approve sends it only steps
+ * imported with that one.
  */
 export interface EntryFacts { emailApproval: boolean; approver: string; notifyApprovers: boolean; approvalSiteLoginId: string; approvalSiteLogin: string }
 
@@ -172,9 +178,10 @@ export function entryHolds(old: any, nodes: unknown, connections: unknown, setti
 }
 
 /**
- * What a run changed on the entry `old` to make it `nodes`, in words a person reads: approval by email and its approver,
- * where approve sends, the Site Login RPA: 3 Approve steps signs for, and what Try steps tries with (Site Login, browser,
- * One-Time Code Workflow, RPA Redis, Allow Private Network). Anything else is "brought up to this version".
+ * What a run changed on the entry `old` to make it `nodes`, in words a person reads: approval by email and its
+ * approver, where approve sends, the Site Login RPA: Approve by email signs for, and what Try steps tries with (Site
+ * Login, browser, One-Time Code Workflow, RPA Redis, Allow Private Network). Anything else is "brought up to this
+ * version".
  */
 export function entryChanges(old: any, nodes: any[]): string[] {
   const now = { nodes };
@@ -193,7 +200,7 @@ export function entryChanges(old: any, nodes: any[]): string[] {
   const [sentTo, sendsTo] = [send(old), send(now)];
   if (sentTo?.id !== sendsTo?.id) out.push(sendsTo ? `approve sends to "${clean(sendsTo.name, sendsTo.id)}"` : 'approve sends nothing by email');
   if (String(was.approvalSiteLoginId ?? '') !== String(is.approvalSiteLoginId ?? '')) {
-    out.push(is.approvalSiteLoginId ? `RPA: 3 Approve steps signs for "${clean(is.approvalSiteLogin, String(is.approvalSiteLoginId))}"` : 'RPA: 3 Approve steps signs for no Site Login');
+    out.push(is.approvalSiteLoginId ? `RPA: Approve by email signs for "${clean(is.approvalSiteLogin, String(is.approvalSiteLoginId))}"` : 'RPA: Approve by email signs for no Site Login');
   }
   const [tried, tries] = [nodeIn(old, ENTRY_NODE.tryNode), nodeIn(now, ENTRY_NODE.tryNode)];
   for (const [type, label] of [[CREDENTIALS.siteLogin, 'the Site Login'], [BROWSER.type, 'the RPA Browser'], [CREDENTIALS.redis, 'the RPA Redis']] as const) {
@@ -250,10 +257,11 @@ function entrySiteLogin(old: any, site: Ref | undefined, formSite: Ref | undefin
 }
 
 /**
- * The approval workflow for the entry's Send for approval, the first of: the one the form's Approve steps picks; the one
- * Send for approval names already (the person's choice); of the project's workflows named as template 3, the one whose
- * Sign steps signs for `site` (the Site Login Import for approval imports with, none for none); the project's only one.
- * Each must be in n8n and not archived. When several fit and none is picked, `tie` names them and approval stays off.
+ * The approval workflow for the entry's Send for approval, the first of: the one the form's Approve steps picks; the
+ * one Send for approval names already (the person's choice); of the project's workflows named as RPA: Approve by email
+ * (or its 0.2.0 name), the one whose Sign steps signs for `site` (the Site Login Import for approval imports with, none
+ * for none); the project's only one. Each must be in n8n and not archived. When several fit and none is picked, `tie`
+ * names them and approval stays off.
  */
 async function pickApproval(c: { client: Client; form: any; workflows: any[] }, old: any, mine: (w: any) => boolean, site: Ref | undefined): Promise<{ approval?: any; tie?: Ref[] }> {
   const live = async (id: unknown) => {
@@ -300,10 +308,11 @@ export async function setupEntry(c: {
   id: string; name: string; made: boolean; changed: boolean; changes: string[];
   /** keptLooser: what a person set there that is looser than the template. */ kept: string[];
   /** approvalTie: several approval workflows fit and this run picked none; the person picks one. */ note?: string;
+  /** The name up to 0.2.0 this run renamed the entry from. */ renamedFrom?: string;
 }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
-  const listed = c.workflows.filter((w) => mine(w) && w?.name === ENTRY_NAME).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+  const listed = c.workflows.filter((w) => mine(w) && isEntryName(w?.name)).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
   let old: any;
   for (const w of listed) {
     const r = await client.api('GET', `/workflows/${encodeURIComponent(String(w.id))}`);
@@ -346,16 +355,21 @@ export async function setupEntry(c: {
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   const note = tie ? approvalTie(tie) : undefined;
-  if (old && entryHolds(old, nodes, template.connections, settings)) {
-    detail(`reused   workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
-    return { id: String(old.id), name: ENTRY_NAME, made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
+  // An entry of its name up to 0.2.0 gets this version's name in the same write that brings it up to date, or in a
+  // write of its own; never when the project has another workflow of that name.
+  const renamedFrom = old && old.name !== ENTRY_NAME && !c.workflows.some((x) => mine(x) && x?.name === ENTRY_NAME) ? String(old.name) : undefined;
+  const holds = !!old && entryHolds(old, nodes, template.connections, settings);
+  if (old && holds && !renamedFrom) {
+    detail(`reused   workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
+    return { id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
   }
   let w: any;
   if (old) {
-    const r = await client.api('PUT', `/workflows/${encodeURIComponent(String(old.id))}`, { name: old.name, nodes, connections: template.connections, settings });
-    if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${ENTRY_NAME}" (id ${clean(old.id)}) (${client.reason(r)}).`);
+    const name = renamedFrom ? ENTRY_NAME : old.name;
+    const r = await client.api('PUT', `/workflows/${encodeURIComponent(String(old.id))}`, { name, nodes, connections: template.connections, settings });
+    if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}).`);
     w = r.json;
-    detail(`updated  workflow "${ENTRY_NAME}" (id ${clean(old.id)}): the agent entry, with this version's template`);
+    detail(`updated  workflow "${clean(name, old.id)}" (id ${clean(old.id)}): the agent entry, ${holds ? 'renamed' : "with this version's template"}`);
   } else {
     const r = await client.api('POST', '/workflows', { name: ENTRY_NAME, nodes, connections: template.connections, settings, ...(c.projectId ? { projectId: c.projectId } : {}) });
     if ((r.status !== 200 && r.status !== 201) || !r.json?.id) throw new Stop(`Could not create the workflow "${ENTRY_NAME}" (${client.reason(r)}).`);
@@ -363,12 +377,15 @@ export async function setupEntry(c: {
     detail(`created  workflow "${ENTRY_NAME}" (id ${clean(w.id)}): the agent entry`);
   }
   const p = await client.api('POST', `/workflows/${encodeURIComponent(String(w.id))}/activate`, typeof w.versionId === 'string' ? { versionId: w.versionId } : undefined);
-  if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${ENTRY_NAME}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
-  if (!approvalRef && !tie) detail(`         without approval by email: this project has no RPA: 3 Approve steps the form picks or one of that name, so approve answers needsForm`);
-  return { id: String(w.id), name: ENTRY_NAME, made: !old, changed: !!old, changes: old ? entryChanges(old, nodes) : [], kept, ...(note ? { note } : {}) };
+  if (p.status !== 200 || p.json?.active !== true) throw new Stop(`The workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) is in n8n but not published (${client.reason(p)}). Open it in n8n and click Publish, or run this again.`);
+  if (!approvalRef && !tie) detail(`         without approval by email: this project has no RPA: Approve by email the form picks or one of that name, so approve answers needsForm`);
+  return {
+    id: String(w.id), name: String(w.name ?? ENTRY_NAME), made: !old, changed: !!old && !holds, changes: old && !holds ? entryChanges(old, nodes) : [], kept,
+    ...(renamedFrom ? { renamedFrom } : {}), ...(note ? { note } : {}),
+  };
 }
 
 /** The closing line about the entry: its id, for the person to give the agent. */
-export const entryLine = (e: { id: string }) => `  Agent entry: "${ENTRY_NAME}" (id ${clean(e.id)}), for a coding agent through the n8n MCP (the only RPA workflow it sees).`;
+export const entryLine = (e: { id: string; name?: string }) => `  Agent entry: "${clean(e.name ?? ENTRY_NAME, e.id)}" (id ${clean(e.id)}), for a coding agent through the n8n MCP (the only RPA workflow it sees).`;
 /** When the entry could not be set up: the form is set up all the same. */
 export const entryFailed = (why: string) => `Note: the agent entry "${ENTRY_NAME}" was not set up (${why}). The import form is ready; run this again to make the entry.`;

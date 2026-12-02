@@ -444,7 +444,7 @@ export interface PlaywrightV2Params {
 /**
  * Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.
  * @hint Off records a rejection
- * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed. A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: 7 Agent entry as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.
+ * @builderHint Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed. A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: Coding agent access as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.
  * @displayOptions.show { operation: ["signSteps"] }
  * @default false
  */
@@ -491,7 +491,7 @@ export interface PlaywrightV2Params {
  */
     allowedRequests?: string | Expression<string>;
 /**
- * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: 5 Import a bot does this before its review page.
+ * Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: Import and approve a bot does this before its review page.
  * @hint On signs and records nothing
  * @displayOptions.show { operation: ["signSteps"] }
  * @default false
@@ -809,7 +809,7 @@ export interface PlaywrightV2Params {
      * @default 1
      */
     version?: number | Expression<number>;
-    /** Whether to only try a browser step document, for coding agents (the workflow RPA: 7 Agent entry): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked and AI Repair off, and nothing goes to Repaired Steps or to approval. Allow Private Network applies as set on this node, and only to the Site Login's sites or Also Allow These Sites, never to a start URL alone. Debug Trace applies as set on this node. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. Must be set directly, not with an expression.
+    /** Whether to only try a browser step document, for coding agents (the workflow RPA: Coding agent access): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked and AI Repair off, and nothing goes to Repaired Steps or to approval. Allow Private Network applies as set on this node, and only to the Site Login's sites or Also Allow These Sites, never to a start URL alone. Debug Trace applies as set on this node. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. Must be set directly, not with an expression.
      * @displayOptions.show { /operation: ["importSteps"] }
      * @default false
      */
@@ -824,7 +824,7 @@ export interface PlaywrightV2Params {
      * @default false
      */
     approvedBeforeHandOver?: boolean | Expression<boolean>;
-    /** The name of the workflow whose form imports and approves these steps. The notes in the workflow file send the reader there to change the steps or sign them again. Empty: RPA: 5 Import a bot. The import form sets it.
+    /** The name of the workflow whose form imports and approves these steps. The notes in the workflow file send the reader there to change the steps or sign them again. Empty: RPA: Import and approve a bot. The import form sets it.
      * @displayOptions.show { /operation: ["importSteps"] }
      */
     importFormName?: string | Expression<string>;

@@ -1,5 +1,6 @@
 // Every template file: a well-formed workflow, and its Data Tables made before anything uses them. Each template's own
-// checks are in template-2, template-3, template-0-hello, template-5-import, template-5-change and template-6.
+// checks are in template-example-scheduled-bot, template-approve-by-email, template-first-day-examples,
+// template-import-form, template-import-form-change and template-one-time-sign-in-code.
 import { describe, expect, it } from 'vitest';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { type INodeProperties } from 'n8n-workflow';
@@ -15,7 +16,7 @@ const columnsOf: Record<string, string[]> = {
 
 describe.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s is a well-formed workflow', (file) => {
   const t = load(file);
-  it('has its numbered name', () => {
+  it('has its name', () => {
     expect(t.name).toBe(FILES[file]);
   });
   it('has unique node names and ids, and every node has a type, version, position and parameters', () => {
@@ -101,8 +102,8 @@ describe('every Data Table is made before anything reads or writes it, on every 
   it.each(Object.keys(FILES))('%s', (file) => {
     expect(tablesNotMadeFirst(load(file))).toEqual([]);
   });
-  it('the reads of template 5 are covered: the check finds the round 12 wiring, where the tables were made late', () => {
-    const t = load('5-import-a-bot.json');
+  it('the reads of the import form are covered: the check finds the round 12 wiring, where the tables were made late', () => {
+    const t = load('import-and-approve-a-bot.json');
     expect(t.nodes.filter((n) => used(n) !== undefined).map((n) => n.name).sort()).toEqual([
       'Approved bots', 'Record rejection', 'Running versions', 'Save signed steps', 'Supersede older versions', 'Versions now',
     ]);
@@ -124,7 +125,7 @@ describe('every Data Table is made before anything reads or writes it, on every 
 });
 
 describe('every Data Table read and write uses the Settings name', () => {
-  it.each(['2-data-feed.json', '3-approve-steps.json'])('%s', (file) => {
+  it.each(['example-scheduled-bot.json', 'approve-by-email.json'])('%s', (file) => {
     const t = load(file);
     expect(rowNodes(t).length).toBeGreaterThan(0);
     for (const n of rowNodes(t)) {

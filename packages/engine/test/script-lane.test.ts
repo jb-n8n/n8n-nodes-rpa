@@ -40,7 +40,7 @@ describe('runScriptLane', () => {
     expect(sorted(r.rows.map((x) => x.id))).toEqual(sorted(SANDBOX.bulletins));
     expect(r.violations).toEqual([]);
     expect(r).toMatchObject({ name: 'demo-sandbox', verified: true, confirmed: true, page: { status: 200 } });
-    expect(r.page.url).toContain('/acme/service/recalls-and-stop-sales');
+    expect(r.page.url).toContain('/acme/service/notices-and-holds');
   });
   it('a success keeps the non-fatal violations it blocked', async () => {
     const s = baselineScript(portal.url);
@@ -62,7 +62,7 @@ describe('runScriptLane', () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.code).toBe('drift_detected');
-    expect(r.failure?.intent).toBe('Open Recalls & Stop-Sales');
+    expect(r.failure?.intent).toBe('Open Notices & Holds');
     expect(r.screenshot?.length).toBeGreaterThan(1000);
     expect(r.credentialsSubmitted).toBe(true);
     expect(r.lastCheckpoint).toBe(-1);
@@ -92,8 +92,8 @@ describe('runScriptLane', () => {
     const handWritten: Script = {
       name: 'hand-written', version: 1, startUrl: `${portal.url}/acme/login`,
       steps: [
-        { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
-        { intent: 'Open the notices', goto: `${portal.url}/acme/service/recalls-and-stop-sales` },
+        { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
+        { intent: 'Open the notices', goto: `${portal.url}/acme/service/notices-and-holds` },
         { intent: 'Read notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
       ],
     };
@@ -567,12 +567,12 @@ describe('a step list signed before this change verifies and runs', () => {
       ...SIGN_IN_STEPS,
       { intent: 'Close a banner if one shows', when: { visible: { css: '#no-such-banner' } }, click: { css: '#no-such-banner button' } },
       { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' } } },
-      { intent: 'Open Recalls & Stop-Sales', click: { role: 'link', name: 'Recalls & Stop-Sales' }, expect: { heading: 'Recalls & Stop-Sales' }, checkpoint: true },
+      { intent: 'Open Notices & Holds', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds' }, checkpoint: true },
       { intent: 'Read the notices', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode: 'textContent' } },
     ],
   });
   /** signScript(signedBefore('http://127.0.0.1:9999'), TEST_KEY, { approvedBy: APPROVER }) with the code of 0.2.0. */
-  const SIGNED_AT_0_2_0 = '81b17b4dd7d981aab6887d3560b2f04ac1939fc37df64633c621eb7c19b352d4';
+  const SIGNED_AT_0_2_0 = '72f36144ddc82d2041f1d4d82245899ab3031201c3ec1a26920d5a3d720cd312';
 
   it('the signature made before the change still verifies, and signing gives the same one', () => {
     const doc = signedBefore('http://127.0.0.1:9999');
@@ -590,7 +590,7 @@ describe('a step list signed before this change verifies and runs', () => {
       ['Check sign-in worked', 'ok', undefined],
       ['Close a banner if one shows', 'skipped', 'condition not met'],
       ['Open Service', 'ok', undefined],
-      ['Open Recalls & Stop-Sales', 'ok', undefined],
+      ['Open Notices & Holds', 'ok', undefined],
       ['Read the notices', 'ok', undefined],
     ]);
     expect(sorted(r.rows.map((x) => x.id))).toEqual(sorted(SANDBOX.bulletins));
@@ -605,12 +605,12 @@ describe('a step list signed before this change verifies and runs', () => {
     expect(parseScript(doc).steps).toEqual(doc.steps);
     // describeStep with the code of 0.2.0: a click without modifiers reads as before.
     expect(doc.steps.map(describeStep)).toEqual([
-      'Sign in (sign in with label "Dealer user ID", label "Password", submit role "button" name "Sign in", code in label "Authentication code", submit role "button" name "Verify")',
+      'Sign in (sign in with label "Partner user ID", label "Password", submit role "button" name "Sign in", code in label "Authentication code", submit role "button" name "Verify")',
       'Skip the survey (if css "#survey-later" shows, click css "#survey-later")',
       'Check sign-in worked (detect "afterLogin": "logged_in" css "body[data-page=home]"; "mfa_sms" css "#sms-code"; "login_failed" css "#login-error")',
       'Close a banner if one shows (if css "#no-such-banner" shows, click css "#no-such-banner button")',
       'Open Service (click role "link" name "Service" exact within [role "navigation"])',
-      'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")',
+      'Open Notices & Holds (click role "link" name "Notices & Holds")',
       'Read the notices (extract rows from css "main", ID pattern N26-\\d{4})',
     ]);
   });

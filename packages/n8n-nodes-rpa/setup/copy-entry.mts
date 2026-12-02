@@ -1,18 +1,19 @@
 // `npx n8n-nodes-rpa workflow copy-entry <file | -> --name <name> --site-login-id <id> --site-login-name <name>`: the
-// agent entry (RPA: 7 Agent entry, as the n8n MCP's get_workflow_details returned it) turned into Workflow SDK code for
-// a copy on another RPA Site Login, for create_workflow_from_code. Offline: the file is only read.
+// agent entry (RPA: Coding agent access, as the n8n MCP's get_workflow_details returned it) turned into Workflow SDK
+// code for a copy on another RPA Site Login, for create_workflow_from_code. Offline: the file is only read.
 //
 // The copy differs from the entry only in its name, the address of Agent request (a new random path and webhook id) and
-// the Site Login, bound by id, on Try steps, Import for approval and Check the active version, and named in Set by setup
-// (importSiteLoginId and importSiteLogin, added as the template has them when the entry predates them), so the copy's
-// approve answers needsForm before Import for approval signs in when RPA: 3 Approve steps signs for another one. Every other node,
-// parameter, setting and credential is the entry's, and every credential slot n8n shows on an RPA node is bound by id:
-// create_workflow_from_code fills an empty one with the project's first credential of its type (n8n 2.45 gave Try steps
-// and Import for approval the project's RPA Step Signing), so the copy fills it with the entry's own credential of that
-// type and names any it cannot (`open`). n8n's own json-to-code (@n8n/workflow-sdk 0.38.1) left out the
-// branch on Import for approval's Repaired Steps output, and validate_workflow did not notice; this code declares every
-// node, adds each one, and connects every output by number (`.connect(from, output, to, input)`), so no branch depends on
-// how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs nothing (Check Only on).
+// the Site Login, bound by id, on Try steps, Import for approval and Check the active version, and named in Set by
+// setup (importSiteLoginId and importSiteLogin, added as the template has them when the entry predates them), so the
+// copy's approve answers needsForm before Import for approval signs in when RPA: Approve by email signs for another
+// one. Every other node, parameter, setting and credential is the entry's, and every credential slot n8n shows on an
+// RPA node is bound by id: create_workflow_from_code fills an empty one with the project's first credential of its type
+// (n8n 2.45 gave Try steps and Import for approval the project's RPA Step Signing), so the copy fills it with the
+// entry's own credential of that type and names any it cannot (`open`). n8n's own json-to-code (@n8n/workflow-sdk
+// 0.38.1) left out the branch on Import for approval's Repaired Steps output, and validate_workflow did not notice;
+// this code declares every node, adds each one, and connects every output by number (`.connect(from, output, to,
+// input)`), so no branch depends on how a chain is read. It refuses an entry whose Sign Steps node signs: a copy signs
+// nothing (Check Only on).
 import { randomUUID } from 'node:crypto';
 import { CREDENTIALS, HIDDEN_BY_RUNS_ON, RUNS_ON_OPERATIONS, runsOnDefault, SHARE_ACROSS_WORKERS } from '../nodes/Playwright/config.js';
 import { ENTRY_NODE, loadEntryTemplate } from './entry.mjs';
@@ -34,7 +35,7 @@ interface Workflow { name?: unknown; nodes: WorkflowNode[]; connections: Obj; se
 const failed = (code: string, message: string, fix: string, decidedBy?: 'agent' | 'person'): Outcome => failure(COMMAND, code, message, fix, decidedBy);
 const NOT_THE_ENTRY = (why: string) => failed(
   'NOT_THE_ENTRY',
-  `This is not RPA: 7 Agent entry as get_workflow_details returns it: ${why}.`,
+  `This is not RPA: Coding agent access as get_workflow_details returns it: ${why}.`,
   'Read the entry with get_workflow_details({ workflowId: "<the entry\'s id>" }), save its whole answer to a file, and give that file.',
 );
 
@@ -263,7 +264,7 @@ export async function workflowCopyEntry(argv: string[]): Promise<Outcome> {
   if (values.help) return usageAnswer(COMMAND, WORKFLOW_COPY_ENTRY_USAGE);
   if (positionals.length !== 1) return usageError(COMMAND, 'Give one file, the entry as get_workflow_details returned it, or - for standard input.', WORKFLOW_COPY_ENTRY_USAGE);
   const name = values.name;
-  if (!goodName(name)) return usageError(COMMAND, 'Give --name, the copy\'s name, such as "RPA: 7 Agent entry (<site>)": 1 to 128 characters, no control character.', WORKFLOW_COPY_ENTRY_USAGE);
+  if (!goodName(name)) return usageError(COMMAND, 'Give --name, the copy\'s name, such as "RPA: Coding agent access (<site>)": 1 to 128 characters, no control character.', WORKFLOW_COPY_ENTRY_USAGE);
   const id = values['site-login-id'];
   const siteName = values['site-login-name'];
   if (!goodId(id) || !goodName(siteName)) {

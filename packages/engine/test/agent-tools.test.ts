@@ -61,9 +61,9 @@ describe('agent tools', () => {
     expect(AGENT_TOOLS.map((t) => t.function.name)).toEqual(['look', 'click', 'fill', 'select', 'sign_in', 'enter_code', 'dismiss', 'expand_all', 'next_page', 'extract', 'back', 'done']);
     expect(JSON.stringify(AGENT_TOOLS)).not.toMatch(/url|goto|href|address/i);
     for (const s of ['Delete all', 'Remove', 'Acknowledge all notices', 'Approve', 'Reject', 'Log out', 'Sign out', 'Unsubscribe', 'Cancel order', '/acme/notices/delete-all']) expect(DENYLIST.test(s)).toBe(true);
-    for (const s of ['Service', 'Removed notices', 'Recalls & Stop-Sales', 'Next page »', 'Remind me later']) expect(DENYLIST.test(s)).toBe(false);
+    for (const s of ['Service', 'Removed notices', 'Notices & Holds', 'Next page »', 'Remind me later']) expect(DENYLIST.test(s)).toBe(false);
     for (const s of DESTRUCTIVE_VARIANTS) expect(isDestructive(s), s).toBe(true);
-    for (const s of ['Service', 'Removed notices', 'Recalls & Stop-Sales', 'Next page »', 'Remind me later', 'Feedback', 'Track order', 'Catalog offers', 'Sign in', '{"role":"link","name":"Service","exact":true}']) expect(isDestructive(s), s).toBe(false);
+    for (const s of ['Service', 'Removed notices', 'Notices & Holds', 'Next page »', 'Remind me later', 'Feedback', 'Track order', 'Catalog offers', 'Sign in', '{"role":"link","name":"Service","exact":true}']) expect(isDestructive(s), s).toBe(false);
   });
   it('denylists cancel, archive, confirm, pay, payment, send, transfer, deactivate, revoke, purge, destroy, refund, approve, unsubscribe, delete', () => {
     const words = ['Cancel', 'Archive', 'Confirm', 'Pay', 'Payment', 'Send', 'Transfer', 'Deactivate', 'Revoke', 'Purge', 'Destroy', 'Refund', 'Approve', 'Unsubscribe', 'Delete'];
@@ -71,7 +71,7 @@ describe('agent tools', () => {
       for (const s of [w, w.toLowerCase(), `${w} all`, `/orders/7/${w.toLowerCase()}`, `?action=${w.toLowerCase()}`, `do${w}`, `${w.toLowerCase()}_now`]) expect(isDestructive(s), s).toBe(true);
     }
     // Letter boundaries keep ordinary navigation working.
-    for (const s of ['Reports', 'Field Actions', 'Recalls & Stop-Sales', 'Next page', 'Next page »', 'Confirmed orders', 'Cancelled orders', 'Sender', 'Payroll', 'Paging', 'Archived', 'Transferred', '/acme/service/field-actions', '/acme/reports?page=2']) expect(isDestructive(s), s).toBe(false);
+    for (const s of ['Reports', 'Field Actions', 'Notices & Holds', 'Next page', 'Next page »', 'Confirmed orders', 'Cancelled orders', 'Sender', 'Payroll', 'Paging', 'Archived', 'Transferred', '/acme/service/field-actions', '/acme/reports?page=2']) expect(isDestructive(s), s).toBe(false);
   });
   it('refuses a link whose query names a destructive action, and a submit control whose form goes to a destructive target', async () => {
     const r = await rig();
@@ -145,7 +145,7 @@ describe('agent tools', () => {
       const refused = await call(r, 'fill', { ref: refByName(t, 'Search'), value: SECRETS.password });
       expect(refused.text).toMatch(/refused: the value contains a credential/);
       expectOneWrapper(refused.text);
-      const ok = await call(r, 'fill', { ref: refByName(await r.tools.look(), 'Search'), value: 'recall' });
+      const ok = await call(r, 'fill', { ref: refByName(await r.tools.look(), 'Search'), value: 'notice' });
       expect(ok.error).toBe(false);
       expectOneWrapper(ok.text);
       // Page-derived text in step intents is neutralized too.
@@ -368,10 +368,10 @@ describe('agent tools', () => {
       expect(del.error).toBe(true);
       expect(del.text).toMatch(/^ERROR: refused: e\d+ looks like it deletes/);
       expect(deleteRequests).toBe(0);
-      const ok = await call(r, 'fill', { ref: refByName(await r.tools.look(), 'Search'), value: 'recall' });
+      const ok = await call(r, 'fill', { ref: refByName(await r.tools.look(), 'Search'), value: 'notice' });
       expect(ok.error).toBe(false);
-      expect(await r.ctx.page.inputValue('#q')).toBe('recall');
-      expect(r.tools.actions.at(-1)?.step).toMatchObject({ intent: 'Fill Search', fill: { value: 'recall' } });
+      expect(await r.ctx.page.inputValue('#q')).toBe('notice');
+      expect(r.tools.actions.at(-1)?.step).toMatchObject({ intent: 'Fill Search', fill: { value: 'notice' } });
       const dump = JSON.stringify(r.tools.actions);
       expect(dump).not.toContain(SECRETS.password);
       expect(dump).not.toContain(SECRETS.username);
@@ -410,7 +410,7 @@ describe('agent tools', () => {
       const t = await r.tools.look();
       expect((await call(r, 'fill', { ref: refByName(t, 'Password'), value: 'hello' })).text).toMatch(/only filled by sign_in/);
       const t1 = await r.tools.look();
-      const signed = await call(r, 'sign_in', { username_ref: refByName(t1, 'Dealer user ID'), password_ref: refByName(t1, 'Password'), submit_ref: refByName(t1, 'Sign in') });
+      const signed = await call(r, 'sign_in', { username_ref: refByName(t1, 'Partner user ID'), password_ref: refByName(t1, 'Password'), submit_ref: refByName(t1, 'Sign in') });
       expect(signed.error).toBe(false);
       expect(signed.text).toContain('Authentication code');
       const again = await call(r, 'sign_in', { username_ref: 'e1', password_ref: 'e2', submit_ref: 'e3' });
@@ -422,7 +422,7 @@ describe('agent tools', () => {
       expect(r.tools.codeSubmittedAt).toBeGreaterThan(0);
       expect(r.tools.actions.find((a) => a.tool === 'sign_in')?.step).toMatchObject({
         intent: 'Sign in',
-        signIn: { username: { role: 'textbox', name: 'Dealer user ID', exact: true }, password: { label: 'Password', exact: true }, submit: { role: 'button', name: 'Sign in', exact: true } },
+        signIn: { username: { role: 'textbox', name: 'Partner user ID', exact: true }, password: { label: 'Password', exact: true }, submit: { role: 'button', name: 'Sign in', exact: true } },
       });
       expect(r.tools.actions.find((a) => a.tool === 'enter_code')?.totp).toMatchObject({ field: { role: 'textbox', name: 'Authentication code', exact: true }, submit: { role: 'button', name: 'Verify', exact: true } });
       expect(JSON.stringify(r.tools.actions)).not.toMatch(/demo-password|summit-ops|JBSWY3DPEHPK3PXP/);
@@ -470,7 +470,7 @@ describe('agent tools', () => {
     try {
       const home = await r.tools.look();
       const svc = await call(r, 'click', { ref: refByName(home, 'Service') });
-      await call(r, 'click', { ref: refByName(svc.text, 'Recalls & Stop-Sales') });
+      await call(r, 'click', { ref: refByName(svc.text, 'Notices & Holds') });
       const first = await call(r, 'extract');
       expect(first.text).toMatch(/^OK: extracted 4 new rows \(4 in total\)\n<page_content>\nRows read: N26-/);
       const next = await call(r, 'next_page', { ref: refByName(first.text, 'Next page »') });

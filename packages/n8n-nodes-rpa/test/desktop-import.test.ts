@@ -142,8 +142,8 @@ describe('Import Steps with a UiPath desktop project', () => {
     const get = wf.nodes.find((n) => n.name === 'Get active steps (erp-1)')!;
     expect(get.parameters).toMatchObject({ dataTableId: { value: 'playwright_steps' }, filters: { conditions: [{ keyName: 'name', keyValue: 'erp-1' }, { keyName: 'status', keyValue: 'active' }] } });
     const gold = wf.nodes.find((n) => n.name === 'Fill in the variables (erp-1)')!;
-    expect(String(gold.parameters.content)).toBe('### Fill in the variables (gold)\nOn **erp-1**, Options → Variables: `username`, `in_CompanyCode` (starts as `1000`), `in_DateFrom` (starts as `2026-01-01`), `in_DateTo` (starts as `2026-12-31`). Desktop steps run only once approved: import the project with **RPA: 5 Import a bot** and approve `erp-1` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **erp-1** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
-    expect(run.notes).toContain('password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: 3 Approve steps, and its error output to Log failed run again.');
+    expect(String(gold.parameters.content)).toBe('### Fill in the variables (gold)\nOn **erp-1**, Options → Variables: `username`, `in_CompanyCode` (starts as `1000`), `in_DateFrom` (starts as `2026-01-01`), `in_DateTo` (starts as `2026-12-31`). Desktop steps run only once approved: import the project with **RPA: Import and approve a bot** and approve `erp-1` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **erp-1** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
+    expect(run.notes).toContain('password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
     const credentialSticky = wf.nodes.find((n) => n.name.startsWith('Credential:'))!;
     expect(String(credentialSticky.parameters.content)).toContain("Desktop steps type the user name and password from their Run steps' **Variables**");
     expect(String(wf.nodes[1].parameters.content)).toContain('- **RPA Secret Variables**: n8n selects the one named `RPA Secret Variables account` on the Run steps that name its variables when exactly one has that name; otherwise make one, or add these to the one you have for this app or site, and pick it there. Copy these into it. Type each value there, never in this workflow.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
@@ -234,9 +234,9 @@ describe('approving imported desktop steps: Sign Steps with Write Steps', () => 
   });
 });
 
-describe('RPA: 5 Import a bot with a desktop project', () => {
+describe('RPA: Import and approve a bot with a desktop project', () => {
   it('with approval by email, the completion page counts the desktop step lists waiting for approval without a replay', async () => {
-    const t = JSON.parse(readFileSync(new URL('../templates/5-import-a-bot.json', import.meta.url), 'utf8')) as { nodes: { name: string; parameters: Record<string, unknown> }[] };
+    const t = JSON.parse(readFileSync(new URL('../templates/import-and-approve-a-bot.json', import.meta.url), 'utf8')) as { nodes: { name: string; parameters: Record<string, unknown> }[] };
     const message = String(t.nodes.find((n) => n.name === 'Imported')!.parameters.completionMessage);
     const { data, repaired } = await importSample();
     // $('<node>') as n8n gives it: Import steps ran, the review page did not, Settings say by email and Approve steps names
@@ -249,7 +249,7 @@ describe('RPA: 5 Import a bot with a desktop project', () => {
     });
     const render = (text: string) => text.replace(/^=/, '').replace(/\{\{(.+?)\}\}/gs, (_, code: string) => String(new Function('$', `return (${code});`)($)));
     const shown = render(message);
-    expect(shown).toContain('\n1 desktop step list is waiting for approval in RPA: 3 Approve steps, not replayed: review every step');
+    expect(shown).toContain('\n1 desktop step list is waiting for approval in RPA: Approve by email, not replayed: review every step');
     expect(shown).not.toContain('passed the replay');
   });
 });
@@ -364,9 +364,9 @@ describe('Import Steps with an RPA recording', () => {
     expect(run.parameters.options).not.toHaveProperty('variables');
     // It types a secret (password): n8n selects the RPA Secret Variables credential by this name, when exactly one has it.
     expect(run.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' }, rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
-    expect(run.notes).toBe('Runs the signed desktop steps erp on the desktop runner. Pick RPA Desktop Runner and RPA Step Signing here. password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: 3 Approve steps, and its error output to Log failed run again.');
+    expect(run.notes).toBe('Runs the signed desktop steps erp on the desktop runner. Pick RPA Desktop Runner and RPA Step Signing here. password: put it in an RPA Secret Variables credential. n8n selects the one named "RPA Secret Variables account" here when exactly one has that name; otherwise make one or pick yours.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
     const gold = String(wf.nodes.find((n) => n.name === 'Fill in the variables (erp)')!.parameters.content);
-    expect(gold).toContain('import the recording with **RPA: 5 Import a bot**');
+    expect(gold).toContain('import the recording with **RPA: Import and approve a bot**');
     const text = JSON.stringify(wf);
     expect(text).not.toMatch(/UiPath|project/);
   });

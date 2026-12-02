@@ -5,21 +5,21 @@
 // templates stay as they are. A piece with parameters, `const NAME(a, b) =`, is a shape: NAME(x, y) in a source file
 // stands for its text with x and y written in, at build time (the template holds no function for it).
 
-// HTML escape for text on a form page: & < > " and ' become entities. Template 5.
+// HTML escape for text on a form page: & < > " and ' become entities. The import form.
 const ESCAPE_HTML =
   (s) =>
     String(s ?? '').replace(
       /[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
     );
 
-// The same escape, with the double quote written \" (JavaScript reads it the same). Template 5.
+// The same escape, with the double quote written \" (JavaScript reads it the same). The import form.
 const ESCAPE_HTML_QUOTED =
   (s) =>
     String(s ?? '').replace(
       /[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' })[c]
     );
 
-// The same escape, with its parameter named ch. Template 5, Review and approve.
+// The same escape, with its parameter named ch. The import form, Review and approve.
 const ESCAPE_HTML_CH =
   (s) =>
     String(s ?? '').replace(
@@ -28,7 +28,7 @@ const ESCAPE_HTML_CH =
 
 // Compares the approved steps (bot: found, name, version, steps) with the steps typed (text, '' for none). Returns
 // { steps, changed, unchanged, compared }: compared is the line the review page shows (unchanged, cannot be compared,
-// or which steps and which other signed fields changed, step by step, spacing and key order aside). Template 5,
+// or which steps and which other signed fields changed, step by step, spacing and key order aside). The import form,
 // Compared with the approved version and Compared with the running version.
 const COMPARE_STEPS =
   (bot, typed) => {
@@ -326,13 +326,13 @@ const COMPARE_STEPS =
     );
   };
 
-// Sign steps' check before the review page (its first item), or {} when Sign steps did not run. Template 5, Review and
-// approve.
+// Sign steps' check before the review page (its first item), or {} when Sign steps did not run. The import form, Review
+// and approve.
 const SIGN_STEPS_JSON =
   $('Sign steps').isExecuted ? $('Sign steps').first().json : {};
 
 // The approved version (The approved version) when it is a version of the step list l, the parameter of the function
-// it is written in; otherwise null. Template 5, Review and approve.
+// it is written in; otherwise null. The import form, Review and approve.
 const APPROVED_OF_LIST =
   $('The approved version').isExecuted
     && $('The approved version').first().json.name === l.name
@@ -340,7 +340,7 @@ const APPROVED_OF_LIST =
     ? $('The approved version').first().json
     : null;
 
-// Imported: how many steps, how many were not translated and how many were removed as secrets. Template 5, the two
+// Imported: how many steps, how many were not translated and how many were removed as secrets. The import form, the two
 // last pages (Imported and Imported, with the workflow file).
 const IMPORTED_COUNTS =
   (
@@ -361,10 +361,10 @@ const IMPORTED_COUNTS =
   )($('Import steps').first(0).json.report);
 
 // The outcome, a line each: after Review and approve, what was signed, signed again, changed, rejected or refused and
-// why; without it, how many step lists passed the replay and wait for approval in RPA: 3 Approve steps (only those
+// why; without it, how many step lists passed the replay and wait for approval in RPA: Approve by email (only those
 // Approve steps started an approval for), the step lists not sent because they need a request allowed (approved on
 // this form only), or that Approve steps names no workflow or is turned off. /not on the Approver Allowlist/ matches
-// the refusal of Sign steps. Template 5, the two last pages.
+// the refusal of Sign steps. The import form, the two last pages.
 const IMPORTED_RESULT =
   $('Review and approve').isExecuted
     ? (
@@ -558,8 +558,8 @@ const IMPORTED_RESULT =
                   aSent === 0 || off
                     ? '.'
                     : aSent === a
-                    ? (a === 1 ? ' and is' : ' and are') + ' waiting for approval in RPA: 3 Approve steps.'
-                    : '; ' + aSent + ' of them ' + (aSent === 1 ? 'is' : 'are') + ' waiting for approval in RPA: 3 Approve steps.'
+                    ? (a === 1 ? ' and is' : ' and are') + ' waiting for approval in RPA: Approve by email.'
+                    : '; ' + aSent + ' of them ' + (aSent === 1 ? 'is' : 'are') + ' waiting for approval in RPA: Approve by email.'
                 )
               : ''
           ].concat(
@@ -583,14 +583,14 @@ const IMPORTED_RESULT =
                   ? d
                     + (d === 1 ? ' desktop step list is' : ' desktop step lists are')
                     + ' waiting '
-                    + (aSent ? 'there too' : 'for approval in RPA: 3 Approve steps')
+                    + (aSent ? 'there too' : 'for approval in RPA: Approve by email')
                     + ', not replayed: review every step and tick the steps that save, send or submit.'
                   : '',
                 n
                   ? n
                     + (n === 1 ? ' browser step list is' : ' browser step lists are')
                     + ' waiting '
-                    + (aSent || d ? 'there too' : 'for approval in RPA: 3 Approve steps')
+                    + (aSent || d ? 'there too' : 'for approval in RPA: Approve by email')
                     + ', not replayed because the steps submit a form, download through a form, type a secret or change a password: check every step, the target of each form and each download.'
                   : ''
               ]
@@ -631,7 +631,8 @@ const IMPORTED_RESULT =
 
 // For each step list signed and active that types a secret: the RPA Secret Variables credential to make or add to, and
 // the names to copy into it. A many-accounts bot's new password (accountVariables) is each account's own: it is not
-// copied into the credential, which holds one value; the page says where it comes from. Template 5, the two last pages.
+// copied into the credential, which holds one value; the page says where it comes from. The import form, the two last
+// pages.
 const IMPORTED_SECRETS =
   $('Review and approve').isExecuted && $('Sign steps').isExecuted && !$('Change or sign again').isExecuted
     ? (
@@ -674,7 +675,7 @@ const IMPORTED_SECRETS =
 // Why steps are not sent for approval by email, after "Not sent for approval: ", from the Repaired steps item j and the
 // name n (already shown as its place needs it): browser steps the import's test run stopped in (partly replayed) or
 // whose test run blocked a request they send, which only the import form can allow; or repaired desktop steps that are
-// not higher than the version in use. Template 3, Not a higher version and Email refusal.
+// not higher than the version in use. The approval-by-email workflow, Not a higher version and Email refusal.
 const REFUSAL_REASON =
   (j, n) => (
     (blocked) => (
@@ -693,7 +694,7 @@ const REFUSAL_REASON =
 
 // Text from a run, for an email: &, < and > become look-alike characters, a backslash before n a full-width one, a line
 // break a space (unless lines), and each address gets a zero-width space after :// and each dot, so mail programs do
-// not make a link of it (file names such as report.pdf are left alone). Template 3.
+// not make a link of it (file names such as report.pdf are left alone). The approval-by-email workflow.
 const LOOKALIKE =
   (s, lines) =>
     String(s ?? '').replace(
@@ -707,10 +708,10 @@ const LOOKALIKE =
 // A Repaired steps item compared with the version it repairs (COMPARE_STEPS, the import review page's words), or ''
 // when there is none to compare with: a first version, or no row of that name and version that was approved (active or
 // superseded, with a signature and Approved By) and whose signature fits (Check the approved version, Check Only, the
-// check a run makes). Never a row nothing verified: an edited, pending, rejected or added row is not compared with.
-// Template 3, Email repaired steps and Ask for approval. No optional chaining on an indexed value (`list[n]?.field`):
-// in n8n 2.45, in the same expression as COMPARE_STEPS, it gave undefined, so the comparison was never shown (seen
-// live; the same text in plain JavaScript showed it).
+// check a run makes). Never a row nothing verified: an edited, pending, rejected or added row is not compared with. The
+// approval-by-email workflow, Email repaired steps and Ask for approval. No optional chaining on an indexed value
+// (`list[n]?.field`): in n8n 2.45, in the same expression as COMPARE_STEPS, it gave undefined, so the comparison was
+// never shown (seen live; the same text in plain JavaScript showed it).
 const COMPARED_WITH_BASE =
   (repaired) => (
     (approvedRow) => (
@@ -747,7 +748,7 @@ const COMPARED_WITH_BASE =
   );
 
 // Whether the description of a change-list entry x of the item j (reviewChanges) is the AI's: the step it names is
-// labelled so in j's reviewSteps (byAi). Template 3, Email repaired steps and Ask for approval.
+// labelled so in j's reviewSteps (byAi). The approval-by-email workflow, Email repaired steps and Ask for approval.
 const CHANGE_BY_AI =
   (j, x) => (
     (r) => (
@@ -761,14 +762,16 @@ const CHANGE_BY_AI =
   )(Array.isArray(j.reviewSteps) && typeof x.step === 'number' ? j.reviewSteps[x.step - 1] ?? null : null);
 
 // The sentence Stop and Error ends a failed run with, from a run log row r (code, name, message, guidance), exactly as
-// the workflow the import form hands over words it (import/workflow.ts STOP_MESSAGE). Template 2, Stop and Error.
+// the workflow the import form hands over words it (import/workflow.ts STOP_MESSAGE). The scheduled bot example, Stop
+// and Error.
 const STOP_SENTENCE =
   (r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.');
 
 // The steps of this feed's name that hold AI Repair, as sentences: the newest version that waits for approval (an
-// unexpired pending row, as Run steps' AI Repair reads Get pending), why AI Repair is off and how to approve it; and the
-// newest version that was approved but could not be signed (a failed row newer than the version in use), why AI Repair
-// is off and how to let it repair again. '' when neither holds. Template 2, Alert on failure and Stop and Error.
+// unexpired pending row, as Run steps' AI Repair reads Get pending), why AI Repair is off and how to approve it; and
+// the newest version that was approved but could not be signed (a failed row newer than the version in use), why AI
+// Repair is off and how to let it repair again. '' when neither holds. The scheduled bot example, Alert on failure and
+// Stop and Error.
 const REPAIR_WAITING =
   (
     (rows, inUse) => (
@@ -779,14 +782,14 @@ const REPAIR_WAITING =
             + ' for '
             + $('Settings').first().json.name
             + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.'
-            + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.'
+            + ' To approve them, open the approval email that RPA: Approve by email sent and click Approve; the next run uses them.'
           : '',
         failed.length
           ? 'Steps version '
             + Math.max(...failed.map((r) => Number(r.version) || 0))
             + ' for '
             + $('Settings').first().json.name
-            + ' were approved but could not be signed (RPA: 3 Approve steps mailed the approver why), so AI Repair is off: a new repair would fail the same way.'
+            + ' were approved but could not be signed (RPA: Approve by email mailed the approver why), so AI Repair is off: a new repair would fail the same way.'
             + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.'
           : ''
       ].filter((x) => x).join(' ')
@@ -804,7 +807,7 @@ const REPAIR_WAITING =
 // approved version, Check Only). A superseded base is never compared with and never pre-ticks: DESKTOP_IN_USE says so. `at[i]` is the index of the approved
 // step that repaired step i is (the same step, its write mark aside; -1 for a step the repair changed or added), from
 // the longest common run of steps; `write[i]` is that approved step's own write mark. Never from the item: its own
-// claims (evidence.proof) only label steps. Template 3, the desktop approval email and form.
+// claims (evidence.proof) only label steps. The approval-by-email workflow, the desktop approval email and form.
 const DESKTOP_REPAIR_BASE =
   (repaired) => (
     (approvedRow) => {
@@ -877,7 +880,7 @@ const DESKTOP_REPAIR_BASE =
   );
 
 // A desktop Repaired steps item's proof (an AI repair's evidence.proof, the run's own report of it), or null for an
-// import's item. Template 3, the desktop approval email and form.
+// import's item. The approval-by-email workflow, the desktop approval email and form.
 const DESKTOP_PROOF =
   (repaired) => (
     repaired.evidence !== null && typeof repaired.evidence === 'object'
@@ -888,7 +891,7 @@ const DESKTOP_PROOF =
   );
 
 // The version in use under the item's name (the highest active row The active version found), or null when none is
-// active. Template 3, the desktop approval email.
+// active. The approval-by-email workflow, the desktop approval email.
 const DESKTOP_IN_USE =
   (
     (versions) => (versions.length ? Math.max(...versions) : null)
@@ -899,14 +902,14 @@ const DESKTOP_IN_USE =
   );
 
 // A name or an address as one line of plain text in a mail to the approvers: line breaks become spaces, and a
-// zero-width space after each "." and ":" keeps mail programs from making a link of it. Template 3, Email signed steps;
-// template 5, Notify approvers.
+// zero-width space after each "." and ":" keeps mail programs from making a link of it. The approval-by-email workflow,
+// Email signed steps; the import form, Notify approvers.
 const PLAIN_LINE =
   (s) =>
     String(s ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\u200b');
 
 // A bot's name in a message the agent passes on to a person: one line, without control characters, double quotes and
-// angle brackets replaced, at most 80 characters. Template 7.
+// angle brackets replaced, at most 80 characters. The coding agent access workflow.
 const BOT_NAME =
   (s) =>
     ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(
@@ -915,24 +918,26 @@ const BOT_NAME =
       )
     );
 
-// Whether a row of playwright_steps is an approval that waits: pending, and not past its expiresAt (template 3 sets it
-// when it asks; a row without one counts as waiting). Template 7.
+// Whether a row of playwright_steps is an approval that waits: pending, and not past its expiresAt (the
+// approval-by-email workflow sets it when it asks; a row without one counts as waiting). The coding agent access
+// workflow.
 const WAITING_ROW =
   (x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis());
 
 // The answer of an action that worked, as every command of npx n8n-nodes-rpa gives it (setup/envelope.mts): the
-// command and its data. Template 7.
+// command and its data. The coding agent access workflow.
 const ENVELOPE_OK(cmd, result) =
   { ok: true, command: cmd, data: result };
 
-// The answer of an action that failed: the command and its error, { code, message, fix, decidedBy }. Template 7.
+// The answer of an action that failed: the command and its error, { code, message, fix, decidedBy }. The coding agent
+// access workflow.
 const ENVELOPE_ERROR(cmd, problem) =
   { ok: false, command: cmd, error: problem };
 
-// The versions of a bot's rows that wait for the approver (WAITING_ROW). Template 7.
+// The versions of a bot's rows that wait for the approver (WAITING_ROW). The coding agent access workflow.
 const WAITING_VERSIONS(rows) =
   rows.filter(WAITING_ROW).map((x) => Number(x.version));
 
-// The highest version any of a bot's rows has, whatever its status, or 0. Template 7.
+// The highest version any of a bot's rows has, whatever its status, or 0. The coding agent access workflow.
 const HIGHEST_VERSION(rows) =
   Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v)));

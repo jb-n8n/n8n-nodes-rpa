@@ -35,7 +35,15 @@ const CREDENTIAL_NAME = 'RPA Browser';
 // Stored identifier (never renamed): the credential type.
 const CREDENTIAL_TYPE = 'playwrightBrowserApi';
 const NODE_PACKAGE = 'n8n-nodes-rpa';
-const TEMPLATE_FILES = ['0-connection-check.json', '2-data-feed.json', '3-approve-steps.json', 'hello-world.json'];
+const TEMPLATE_FILES = ['example-connection-check.json', 'example-scheduled-bot.json', 'approve-by-email.json', 'example-hello-world.json'];
+// The names these workflows had up to 0.2.0 (n8n keeps the name a workflow was imported with): one of the old name
+// counts as there, so a second run never imports a copy beside it.
+const OLD_NAMES = {
+  'RPA example: Connection check': 'RPA: 0 Connection check',
+  'RPA example: Scheduled bot with self-repair': 'RPA: 2 Data feed',
+  'RPA: Approve by email': 'RPA: 3 Approve steps',
+  'RPA example: Hello world': 'RPA: Hello world',
+};
 const DEFAULT_TEMPLATES = fileURLToPath(new URL('../../packages/n8n-nodes-rpa/templates/', import.meta.url));
 const USAGE = [
   'Usage: node deploy/scripts/configure-n8n.mjs --n8n-url <url> --endpoint <ws-url> [--templates <dir>] [--project-id <id>]',
@@ -147,6 +155,11 @@ async function importTemplates(cfg) {
       lines.push(`exists   workflow "${template.name}"`);
       continue;
     }
+    const was = OLD_NAMES[template.name];
+    if (was && names.has(was)) {
+      lines.push(`exists   workflow "${was}": "${template.name}" under its name up to 0.2.0 (rename it in n8n if you like)`);
+      continue;
+    }
     // Only the keys POST /workflows accepts; credentials are left for the user to pick.
     const nodes = template.nodes.map(({ credentials: _credentials, ...node }) => node);
     const body = { name: template.name, nodes, connections: template.connections, settings: template.settings ?? { executionOrder: 'v1' }, ...project(cfg) };
@@ -195,8 +208,8 @@ async function main() {
 
   say();
   say('Next, in n8n:');
-  say(`1. Open "RPA: 0 Connection check", pick the "${CREDENTIAL_NAME}" credential on the RPA node, replace the URL in "Site to check" with your login page, and run it. The screenshot proves the browser service reaches the site.`);
-  say(`2. In "RPA: 2 Data feed", "RPA: 3 Approve steps" and "RPA: Hello world", pick the credentials on each node (the sticky notes list them). The imported workflows are inactive; the data feed creates the two Data Tables on its first run.`);
+  say(`1. Open "RPA example: Connection check", pick the "${CREDENTIAL_NAME}" credential on the RPA node, replace the URL in "Site to check" with your login page, and run it. The screenshot proves the browser service reaches the site.`);
+  say(`2. In "RPA example: Scheduled bot with self-repair", "RPA: Approve by email" and "RPA example: Hello world", pick the credentials on each node (the sticky notes list them). The imported workflows are inactive; the data feed creates the two Data Tables on its first run.`);
   if (failures.length) {
     say();
     for (const f of failures) warn(`NOT DONE: ${f}`);

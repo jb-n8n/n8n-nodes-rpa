@@ -78,21 +78,21 @@ with rpa-runner:// (not shown), or press Enter to skip:`. The terminal shows not
 PowerShell window on Windows afterwards: the line holds a token.
 
 The command creates the **RPA Desktop Runner** credential with the line, an **RPA Step Signing** key, and the workflow
-**RPA: 5 Import a bot** with both on its node **Import steps**, and publishes it. **Signing** marks steps as approved:
-the bot runs only steps whose signature matches. The n8n owner is the approver (`--approver` names another). Then it
-tests the Windows machine with the RPA node's own test, the one n8n runs when you open the credential: it connects
-from n8n's machine and checks the certificate's fingerprint before it sends the token. It prints:
+**RPA: Import and approve a bot** with both on its node **Import steps**, and publishes it. **Signing** marks steps as
+approved: the bot runs only steps whose signature matches. The n8n owner is the approver (`--approver` names another).
+Then it tests the Windows machine with the RPA node's own test, the one n8n runs when you open the credential: it
+connects from n8n's machine and checks the certificate's fingerprint before it sends the token. It prints:
 
 ```text
 Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Made "RPA Step Signing", "RPA Desktop Runner" and the form "RPA: 5 Import a bot".
+Made "RPA Step Signing", "RPA Desktop Runner" and the form "RPA: Import and approve a bot".
 
 The import form is ready.
   Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
 The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
-  Agent entry: "RPA: 7 Agent entry" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
+  Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
 ```
@@ -120,7 +120,7 @@ every bot again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it
 Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
 another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
 upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with
-no n8n account. To set the form up by hand, import `packages/n8n-nodes-rpa/templates/5-import-a-bot.json`
+no n8n account. To set the form up by hand, import `packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json`
 ([Templates](../reference/templates.md#set-it-up-by-hand)).
 
 Open the form's address once, in your browser, and sign in to n8n. The first time, n8n asks whether the form may use
@@ -243,7 +243,7 @@ scheduled run fails, choose an Error Workflow in the workflow's settings.
 After an update of the app, a step may no longer find its control: the run fails `drift_detected` and names the step.
 To let the bot repair itself, follow the note on the RPA node: connect a chat model to its **Model** input, turn on
 **AI Repair** and write the **Goal** in plain words (for example "Export the line items of company 1000 for 2026 as a
-CSV file"), then send its **Repaired Steps** output to **RPA: 3 Approve steps**. Repair stays off until you do.
+CSV file"), then send its **Repaired Steps** output to **RPA: Approve by email**. Repair stays off until you do.
 
 The next run that fails asks the model once. It looks at the app's window, as a list of its controls and as a
 screenshot on which password fields and the values the bot typed are covered black (turn **Options → Show the Model

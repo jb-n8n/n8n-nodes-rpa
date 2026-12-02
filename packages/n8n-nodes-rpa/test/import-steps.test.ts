@@ -1271,7 +1271,7 @@ describe('Import Steps: a step document', () => {
   it("a document without a start address takes the Site Login's when Start URL is empty, as Run Steps does", async () => {
     const engine = importEngine((input) => proved(input));
     const doc = { steps: [
-      { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
+      { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
       { intent: 'Open the report', goto: '/acme/reports' },
       { intent: 'Export', download: { trigger: { role: 'button', name: 'Export' }, check: { name: '^LINEITEMS_' } } },
     ] };
@@ -1344,7 +1344,7 @@ describe('Import Steps: a step document', () => {
     const EXPORT_PW = 'Zip-9f3k-2xq';
     const NEW_PW = 'Next-pw-7731';
     const START = `${SITE.url}/acme/login`;
-    const SIGN_IN = { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } };
+    const SIGN_IN = { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } };
     const OPEN = { intent: 'Open the report', goto: '/acme/reports' };
     const SUBMIT = { intent: 'Send the export', submit: { path: '/acme/reports/export', button: { role: 'button', name: 'Export CSV' } } };
     const DOCS = {

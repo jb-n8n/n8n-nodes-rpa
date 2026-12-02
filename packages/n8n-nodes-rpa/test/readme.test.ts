@@ -175,7 +175,7 @@ describe('the browser bot guide', () => {
       `${SETUP_IN_STACK} --sample-site`, 'The import form is ready.', "no API key", 'Update this form to this version? (y/N)',
       '+ → New credential → RPA Site Login', '--new-workflow --site-login "RPA Site Login account"', 'Private network: on.', 'docs/samples/sandbox-line-items.steps.json', '**Allow access**',
       'Approved and signed: sandbox-line-items version 1 is now the version that runs under that name.', 'sandbox-line-items.workflow.json',
-      'packages/n8n-nodes-rpa/templates/hello-world.json', 'docker-compose.dev.yml', 'SKU-1001', 'Private Network Endpoint', TOKEN_REFUSED, 'Mismatching encryption keys',
+      'packages/n8n-nodes-rpa/templates/example-hello-world.json', 'docker-compose.dev.yml', 'SKU-1001', 'Private Network Endpoint', TOKEN_REFUSED, 'Mismatching encryption keys',
     ]) expect(doc.browserBot, text).toContain(text);
   });
 
@@ -193,7 +193,7 @@ describe('the browser bot guide', () => {
       '## 3. Import the sample bot and approve it', '## 4. Run it', '## 5. Run it on a schedule',
     ]);
     const setup = section(doc.browserBot, '## 2. Set up the import form with one command');
-    for (const text of ['--sample-site', '**RPA Site Login (sample site)**', 'Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: 5 Import a bot".']) expect(setup, text).toContain(text);
+    for (const text of ['--sample-site', '**RPA Site Login (sample site)**', 'Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".']) expect(setup, text).toContain(text);
     // The output block ends with the address, alone on its line.
     const block = /```text\n([\s\S]*?)```/.exec(setup)?.[1] ?? '';
     expect(block.trimEnd().split('\n').at(-1)).toBe('  Address:    http://localhost:5678/form/rpa-import');
@@ -202,7 +202,7 @@ describe('the browser bot guide', () => {
     // A real site's Site Login is made by a person, under Your own site.
     expect(doc.browserBot).toContain('n8n names it **RPA Site Login account**');
     expect(doc.browserBot).not.toContain('## 4. Give the import form the Site Login');
-    expect(doc.browserBot).not.toContain('Open the workflow **RPA: 5 Import a bot**');
+    expect(doc.browserBot).not.toContain('Open the workflow **RPA: Import and approve a bot**');
   });
 
   it("runs the setup command where the n8n image installs it, and the first bot needs no chat model and no email server", () => {
@@ -212,7 +212,7 @@ describe('the browser bot guide', () => {
     expect(JSON.parse(read('packages/n8n-nodes-rpa/package.json')).bin).toEqual({ 'n8n-nodes-rpa': 'dist/setup.mjs' });
     const part1 = doc.browserBot.slice(0, doc.browserBot.indexOf('\n## Part 2: Let it repair itself\n'));
     expect(part1.length).toBeGreaterThan(1000);
-    for (const text of ['SMTP', 'Anthropic', 'mailpit', '2-data-feed.json', '3-approve-steps.json']) expect(part1, text).not.toContain(text);
+    for (const text of ['SMTP', 'Anthropic', 'mailpit', 'example-scheduled-bot.json', 'approve-by-email.json']) expect(part1, text).not.toContain(text);
   });
 
   it("the sandbox's Site Login lists the request the sample's SAP pages post to read", () => {
@@ -227,10 +227,10 @@ describe('the browser bot guide', () => {
     expect(doc.browserBot).toContain('`LINEITEMS_1000_2026-09-01_2026-09-30.csv`');
   });
 
-  it('sets up the self-repair part as the templates ship it: workflow 3 published first, then 2', () => {
+  it('sets up the self-repair part as the templates ship it: approval by email published first, then the scheduled bot', () => {
     const s = section(doc.browserBot, '## 7. Import the two workflows');
-    expect(s.indexOf('3-approve-steps.json')).toBeLessThan(s.indexOf('2-data-feed.json'));
-    for (const text of ['**Publish**', 'Allow Private Network', '**RPA: 3 Approve steps** in **Approve steps**']) expect(s, text).toContain(text);
+    expect(s.indexOf('approve-by-email.json')).toBeLessThan(s.indexOf('example-scheduled-bot.json'));
+    for (const text of ['**Publish**', 'Allow Private Network', '**RPA: Approve by email** in **Approve steps**']) expect(s, text).toContain(text);
     expect(doc.browserBot).toContain('`lane: "script"`, `version: 1` and `llmCalls: 0`');
   });
 });
@@ -238,7 +238,7 @@ describe('the browser bot guide', () => {
 describe('the desktop bot guide and the Windows guide', () => {
   it('teaches the short path: one command, one line, record, approve on the form, run', () => {
     for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n\'s IP address>', 'Set-Location $env:USERPROFILE\\Downloads', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
-      'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/5-import-a-bot.json', '**Approve and sign**',
+      'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json', '**Approve and sign**',
       'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**',
       // The setup command asks for the line only on a Windows setup, tests the machine, and asks about a second machine.
       'n8n-nodes-rpa setup --windows', 'Paste the Connection Line, which starts', 'The Windows machine is connected.', 'another Windows machine (a)', '`RPA Desktop Runner (<address>)`']) {
@@ -379,7 +379,7 @@ describe('the steps reference', () => {
     }
     for (const text of ['INV-\\d{4}-\\d{5}', '[A-Z]{2}\\d{6}', '\\d+', '.+', 'regex101.com']) expect(flat('## ID Pattern'), text).toContain(text);
     for (const text of ['`signIn.next` is the button between them', 'only when the password field shows on a listed login page', 'a rejected username stops the run before the password is typed',
-      'an ordinary `click` step with `when`', '"next": { "role": "button", "name": "Next" }', '`"source": "workflow"`', '**Execute Workflow Trigger**', '`{ requestedAt, account }`', 'RPA: 6 One-time code',
+      'an ordinary `click` step with `when`', '"next": { "role": "button", "name": "Next" }', '`"source": "workflow"`', '**Execute Workflow Trigger**', '`{ requestedAt, account }`', 'RPA: One-time sign-in code',
       'exactly one item whose `code` is 6 to 10 digits', 'Publish that workflow first', '"Workflow is not active and cannot be executed"', 'turn off saving successful executions',
       '`password_change_failed`', '`passwordChanged: true`']) expect(flat('## Sign-in'), text).toContain(text);
     for (const text of ['`packages/engine/schema/steps.schema.json`', 'draft-07', '`json.schemas`', '`$schema` key', 'refuses keys it does not know', 'eight rules', 'compiles',
@@ -527,7 +527,7 @@ describe('the operator guide', () => {
     const s = section(doc.operator, '## Where the browser runs');
     const at = s.slice(s.indexOf('**Deploy at scale.**')).replace(/\s+/g, ' ');
     for (const text of ['`deploy/`', '`deploy/helm/rpa-browser`', '`deploy/terraform/modules/k8s-browser`', '`deploy/terraform/modules/aws-ecs-browser`', '`deploy/terraform/examples/`',
-      '`deploy/scripts/configure-n8n.mjs`', 'N8N_API_KEY', 'RPA_BROWSER_TOKEN', '`0-connection-check.json`', 'queue mode', '`deploy/test/kind-e2e.sh`',
+      '`deploy/scripts/configure-n8n.mjs`', 'N8N_API_KEY', 'RPA_BROWSER_TOKEN', '`example-connection-check.json`', 'queue mode', '`deploy/test/kind-e2e.sh`',
       '[`docs/deploy/kubernetes.md`](../deploy/kubernetes.md)', '[`docs/deploy/aws-ecs.md`](../deploy/aws-ecs.md)',
       'scales on session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU']) expect(at, text).toContain(text);
   });
@@ -540,7 +540,7 @@ describe('the operator guide', () => {
     for (const text of ['Login Breaker Reset Key', 'manual executions', "Adding, replacing or removing the Site Login's TOTP Secret also counts as a changed login and gets one try",
       'The RPA Site Login credential has no id. Save the credential, then select it again on this node.']) expect(flat('## Login breaker and run lock'), text).toContain(text);
     for (const text of ['N8N_GRACEFUL_SHUTDOWN_TIMEOUT', 'Sites It May Load Files From', 'Sites Allowed in Embedded Frames', '`playwright_steps`', 'earlier approved version',
-      'copy of workflow 3']) expect(flat('## Other settings'), text).toContain(text);
+      'copy of **RPA: Approve by email**']) expect(flat('## Other settings'), text).toContain(text);
     expect(section(doc.operator, '## Install the node')).toContain('docker/n8n.Dockerfile');
   });
 });

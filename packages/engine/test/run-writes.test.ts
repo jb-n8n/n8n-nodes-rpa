@@ -585,8 +585,8 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
   const ACK = () => ({ host: portal.host, path: '/acme/notices/acknowledge', method: 'POST' });
   /** The credential lists both sandbox forms: the report export and the notices acknowledgement. */
   const siteLogin = () => ({ ...policyFor(portal), allowedSubmits: [...policyFor(portal).allowedSubmits, ACK()] });
-  /** Sign in, open Service, open Recalls (the page with the "Acknowledge all notices" form). */
-  const toRecalls = () => baselineScript(portal.url).steps.slice(0, 5);
+  /** Sign in, open Service, open Notices & Holds (the page with the "Acknowledge all notices" form). */
+  const toNotices = () => baselineScript(portal.url).steps.slice(0, 5);
   const CLICK_ACK: Step = { intent: 'Click acknowledge', click: { css: '#acknowledge' } };
   const SUBMIT_ACK: Step = {
     intent: 'Acknowledge', submit: { button: { css: '#acknowledge' }, path: '/acme/notices/acknowledge' }, expect: { heading: 'Notices acknowledged' },
@@ -597,7 +597,7 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
   const acks = () => portal.state().acknowledgements ?? 0;
 
   it('signed steps with only clicks: a button that posts a credential-listed form fails policy_violation and nothing is received', async () => {
-    const r = await runScriptLane(signed([...toRecalls(), CLICK_ACK]));
+    const r = await runScriptLane(signed([...toNotices(), CLICK_ACK]));
     expect(r).toMatchObject({ ok: false, code: 'policy_violation', failure: { intent: 'Click acknowledge' } });
     if (!r.ok) {
       expect(r.submitted).toBeUndefined();
@@ -608,7 +608,7 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
 
   it('signed steps with only clicks: the report export button (credential-listed) fails policy_violation and no file comes back', async () => {
     const steps: Step[] = [
-      ...toRecalls().slice(0, 3),
+      ...toNotices().slice(0, 3),
       { intent: 'Open Reports', click: { role: 'link', name: 'Reports', exact: true, within: { role: 'navigation' } } },
       { intent: 'Click export', click: { role: 'button', name: 'Export CSV' } },
       { intent: 'Wait', waitFor: { target: { css: '#never-there' } }, timeoutMs: 1500, optional: true },
@@ -622,7 +622,7 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
   });
 
   it('the declared submit step still posts its form exactly once', async () => {
-    const r = await runScriptLane(signed([...toRecalls(), SUBMIT_ACK]));
+    const r = await runScriptLane(signed([...toNotices(), SUBMIT_ACK]));
     if (!r.ok) throw new Error(JSON.stringify(r).slice(0, 600));
     expect(r.submitted).toBe(true);
     expect(acks()).toBe(1);
@@ -638,13 +638,13 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
 
   it('a declared form posted at a different step than its submit step fails policy_violation; nothing is received', async () => {
     // A plain click before the declared submit step.
-    const early = await runScriptLane(signed([...toRecalls(), CLICK_ACK, SUBMIT_ACK]));
+    const early = await runScriptLane(signed([...toNotices(), CLICK_ACK, SUBMIT_ACK]));
     expect(early).toMatchObject({ ok: false, code: 'policy_violation', failure: { intent: 'Click acknowledge' } });
     expect(acks()).toBe(0);
     // Another declared submit step whose button posts this form: its window is for its own target only.
     portal.reset();
     const wrongButton: Step = { intent: 'Export', submit: { button: { css: '#acknowledge' }, path: '/acme/reports/export' } };
-    const crossed = await runScriptLane(signed([...toRecalls(), wrongButton, SUBMIT_ACK]));
+    const crossed = await runScriptLane(signed([...toNotices(), wrongButton, SUBMIT_ACK]));
     expect(crossed).toMatchObject({ ok: false, code: 'policy_violation', failure: { intent: 'Export' } });
     if (!crossed.ok) expect(crossed.violations).toContainEqual(expect.objectContaining({ kind: 'write', fatal: true, url: `${portal.url}/acme/notices/acknowledge` }));
     expect(acks()).toBe(0);
@@ -652,7 +652,7 @@ describe('Site Login forms: each is posted only by its own declared step', () =>
 
   it('a form the credential lists but no step declares is not allowed, even by a submit step for another form', async () => {
     // Only the export is declared: the acknowledgement stays closed although the credential lists it.
-    const r = await runScriptLane(signed([...toRecalls(), { intent: 'Export', submit: { button: { css: '#acknowledge' }, path: '/acme/reports/export' } }]));
+    const r = await runScriptLane(signed([...toNotices(), { intent: 'Export', submit: { button: { css: '#acknowledge' }, path: '/acme/reports/export' } }]));
     expect(r).toMatchObject({ ok: false, code: 'policy_violation' });
     expect(acks()).toBe(0);
   });

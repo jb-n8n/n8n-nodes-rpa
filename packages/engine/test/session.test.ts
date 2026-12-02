@@ -356,7 +356,7 @@ describe('openSession read-only POSTs', () => {
     const s = await openSession({ endpoint: LOCAL, policy, masker, isPrivate: () => false });
     try {
       await s.page.goto(`${portal.url}/acme/login`);
-      await s.page.getByLabel('Dealer user ID').fill(SANDBOX.username);
+      await s.page.getByLabel('Partner user ID').fill(SANDBOX.username);
       await s.page.getByLabel('Password').fill(SANDBOX.password);
       await s.page.getByRole('button', { name: 'Sign in' }).click();
       await s.page.waitForURL(/\/acme\/(?!login)/);
@@ -397,7 +397,7 @@ describe('openSession blocked requests on session-shaped paths', () => {
 describe('openSession read-only POSTs and redirects', () => {
   const signIn = async (s: Awaited<ReturnType<typeof openSession>>) => {
     await s.page.goto(`${portal.url}/acme/login`);
-    await s.page.getByLabel('Dealer user ID').fill(SANDBOX.username);
+    await s.page.getByLabel('Partner user ID').fill(SANDBOX.username);
     await s.page.getByLabel('Password').fill(SANDBOX.password);
     await s.page.getByRole('button', { name: 'Sign in' }).click();
     await s.page.waitForURL(/\/acme\/(?!login)/);

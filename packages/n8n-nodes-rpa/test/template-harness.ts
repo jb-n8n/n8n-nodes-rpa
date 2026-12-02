@@ -1,5 +1,5 @@
 // What the template tests share: loading a template file, finding its nodes, evaluating its expressions as n8n does, and
-// template 5's import form (its form item, its resolved parameters, the review page, Sign steps, the change path).
+// the import form (its form item, its resolved parameters, the review page, Sign steps, the change path).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,15 +36,15 @@ export type TableParams = {
 };
 
 export const FILES = {
-  '0-connection-check.json': 'RPA: 0 Connection check',
-  '2-data-feed.json': 'RPA: 2 Data feed',
-  '3-approve-steps.json': 'RPA: 3 Approve steps',
-  '5-import-a-bot.json': 'RPA: 5 Import a bot',
-  '6-one-time-code.json': 'RPA: 6 One-time code',
-  '7-agent-entry.json': 'RPA: 7 Agent entry',
-  'hello-world.json': 'RPA: Hello world',
+  'example-connection-check.json': 'RPA example: Connection check',
+  'example-scheduled-bot.json': 'RPA example: Scheduled bot with self-repair',
+  'approve-by-email.json': 'RPA: Approve by email',
+  'import-and-approve-a-bot.json': 'RPA: Import and approve a bot',
+  'one-time-sign-in-code.json': 'RPA: One-time sign-in code',
+  'coding-agent-access.json': 'RPA: Coding agent access',
+  'example-hello-world.json': 'RPA example: Hello world',
 } as const;
-/** Template 6's own Data Table: the codes a person types on its Type a code form, until a code request uses one. */
+/** The one-time sign-in code workflow's own Data Table: the codes a person types on its Type a code form, until a code request uses one. */
 export const TYPED_CODES_TABLE = 'rpa_typed_codes';
 export const TYPED_CODES_COLUMNS = ['code', 'account'];
 export const load = (file: string): Template => JSON.parse(readFileSync(new URL(`../templates/${file}`, import.meta.url), 'utf8')) as Template;
@@ -112,7 +112,7 @@ export const LEFT_OUT_HEADING = 'Left out by the import (the source does these, 
 /** The evidence line of browser steps that go to approval without a replay (format.ts), written out. */
 export const NOT_REPLAYED_LINE = NOT_REPLAYED_EVIDENCE_LINE;
 
-export const template5 = load('5-import-a-bot.json');
+export const template5 = load('import-and-approve-a-bot.json');
 const t = template5;
 
 export const form = byName(t, 'Import a bot');
@@ -138,7 +138,7 @@ export function formItem(source: string, file: Buffer, values: Record<string, st
   };
 }
 /** The form's workflow as n8n's expressions see it ($workflow), and the running execution ($execution: its form-waiting address). */
-export const FORM_WORKFLOW = { id: 'wf-5', name: 'RPA: 5 Import a bot (Sample accounts)', active: true };
+export const FORM_WORKFLOW = { id: 'wf-5', name: 'RPA: Import and approve a bot (Sample accounts)', active: true };
 export const FORM_EXECUTION = { id: '12', resumeFormUrl: 'http://localhost:5720/form-waiting/12' };
 /** Import steps' parameters as n8n resolves them for one form item, with the nodes that ran before it (`ran`). */
 export function resolved(item: INodeExecutionData, ran: Record<string, INodeExecutionData[][]> = {}): Record<string, unknown> {

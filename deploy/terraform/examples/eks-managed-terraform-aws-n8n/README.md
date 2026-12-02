@@ -60,7 +60,7 @@ Then do these in order:
 
    `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The script creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and imports the templates. Add `--project-id <id>` to create them in the project that will run RPA workflows instead of your personal project; the project id is in the project's URL in n8n (`/projects/<id>/...`).
 4. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
-5. Open **RPA: 0 Connection check** in that project (move it there if you ran step 3 without `--project-id`). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
+5. Open **RPA example: Connection check** in that project (move it there if you ran step 3 without `--project-id`). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
 
 ## What the example sets
 

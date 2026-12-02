@@ -216,7 +216,7 @@ describe('codeProviderFor', () => {
     expect((err as Error).message).toBe('it stopped with an error: Node "Parse" failed on [number] and [number]');
   });
 
-  it('template 6 stopping on several code mails for one sign-in: its sentence reaches the run whole, with no code in it', async () => {
+  it('the one-time sign-in code workflow stopping on several code mails for one sign-in: its sentence reaches the run whole, with no code in it', async () => {
     const said = 'Several code mails arrived for this sign-in (2, different codes), so none was used. Let the logins that share this mailbox sign in one after another.';
     const err = await ask(async () => { throw new Error(said); }).catch((e: Error) => e);
     expect((err as Error).message).toBe(`it stopped with an error: ${said}`);

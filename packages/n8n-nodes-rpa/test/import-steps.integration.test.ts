@@ -187,7 +187,7 @@ describe('Import Steps against the sandbox (real engine)', () => {
     expect(fromForm).toHaveLength(1);
   }, 180_000);
 
-  it('a UiPath browser project with the Expected File template 5 sends (name pattern and columns) replays its download and signs', async () => {
+  it('a UiPath browser project with the Expected File the import form sends (name pattern and columns) replays its download and signs', async () => {
     portal.setState({ mfa: 'totp' });
     const expectedFile = { file: { namePattern: '^LINEITEMS_1000_', requiredColumns: 'Document, Amount' } };
     const params = { ...importParams, source: 'uipath', stepsName: 'line-item-export', expectedFile };
