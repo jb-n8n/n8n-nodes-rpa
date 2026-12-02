@@ -1,0 +1,8 @@
+# The actions this repository's Actions settings allow besides GitHub's own (actions/*, github/*) and local paths:
+# Settings > Actions > General > "Allow enterprise, and select non-enterprise, actions and reusable workflows". This file
+# mirrors that list; change both together. A workflow that uses an action the setting does not allow fails at start,
+# so ci.yml's actions-pinned job fails on any `uses:` under .github/ that names an action not allowed here.
+# One pattern per line, as in the setting: owner/repo@* or owner/*@*.
+pnpm/action-setup@*
+docker/*@*
+ossf/scorecard-action@*

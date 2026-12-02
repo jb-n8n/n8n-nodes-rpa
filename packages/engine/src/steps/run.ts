@@ -105,6 +105,17 @@ function messageOf(err: unknown, masker: Masker): string {
   return shownMessage(networkSentence(raw.split('\n')[0]) + coverHint(raw), masker).slice(0, 500);
 }
 
+/**
+ * A step that timed out while an overlay's dismiss had failed (interrupts.ts): the message names the overlay, which
+ * Playwright's own timeout message does not.
+ */
+function withDismissNote(message: string, err: unknown, ctx: StepContext): string {
+  const note = ctx.interrupts?.takeDismissFailure();
+  const timedOut = err instanceof Error && (err.name === 'TimeoutError' || /\bTimeout \d+ms exceeded\b/.test(err.message));
+  if (!note || !timedOut) return message;
+  return `${message}; ${shownMessage(note, ctx.masker)}`.slice(0, 500);
+}
+
 /** A locator with every text in it masked (kind, name, frame, within, fallbacks). */
 function maskedLocator(loc: Locator, masker: Masker): Locator {
   const walk = (v: unknown): unknown =>
@@ -248,6 +259,7 @@ export async function runSteps(
       // The write window belongs to one top-level step; nested (paginate) runs never get it.
       ctx.writeStep = !opts.nested && ctx.policy.writeWindow !== undefined && ctx.policy.writeWindow.step === i;
       let candidate: number | void;
+      ctx.interrupts?.takeDismissFailure(); // a dismiss that failed during an earlier step is not this step's
       arm();
       try {
         candidate = await handler(ctx, live, state, timeout);
@@ -269,7 +281,8 @@ export async function runSteps(
       await quietAfter();
       await endHook(false);
       // Signed steps: no Find-by advice, their owner cannot edit the step (signedStepMessage).
-      const message = ctx.signed ? signedStepMessage(messageOf(err, ctx.masker)) : messageOf(err, ctx.masker);
+      const shown = withDismissNote(messageOf(err, ctx.masker), err, ctx);
+      const message = ctx.signed ? signedStepMessage(shown) : shown;
       // A run limit (`limit: …`) always ends the run as incomplete: `optional` never swallows it.
       if (step.optional && !message.startsWith('limit: ')) {
         log('skipped', Date.now() - t0, { note: message });

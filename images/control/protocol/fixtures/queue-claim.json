@@ -1,0 +1,557 @@
+{
+  "description": "POST /v1/queues/<queue>/next: the request body. parseQueueClaim(text).",
+  "cases": [
+    {
+      "name": "a claim",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "value": {
+          "max": 10,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 20
+        }
+      }
+    },
+    {
+      "name": "a claim with a claim id",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": false,
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "value": {
+          "max": 10,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 20,
+          "peek": false,
+          "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+        }
+      }
+    },
+    {
+      "name": "a peek",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": true
+      },
+      "expect": {
+        "value": {
+          "max": 10,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 20,
+          "peek": true
+        }
+      }
+    },
+    {
+      "name": "a field this version does not know",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "later": 1
+      },
+      "expect": {
+        "value": {
+          "max": 10,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 20
+        }
+      }
+    },
+    {
+      "name": "the smallest values",
+      "message": {
+        "max": 1,
+        "waitMs": 0,
+        "lockSeconds": 30,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 1
+      },
+      "expect": {
+        "value": {
+          "max": 1,
+          "waitMs": 0,
+          "lockSeconds": 30,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 1
+        }
+      }
+    },
+    {
+      "name": "the largest values",
+      "message": {
+        "max": 50,
+        "waitMs": 25000,
+        "lockSeconds": 3600,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 100
+      },
+      "expect": {
+        "value": {
+          "max": 50,
+          "waitMs": 25000,
+          "lockSeconds": 3600,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 100
+        }
+      }
+    },
+    {
+      "name": "max 0",
+      "message": {
+        "max": 0,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "max"
+        }
+      }
+    },
+    {
+      "name": "max 51",
+      "message": {
+        "max": 51,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "max"
+        }
+      }
+    },
+    {
+      "name": "max 2.5",
+      "message": {
+        "max": 2.5,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "max"
+        }
+      }
+    },
+    {
+      "name": "max written as 2.0 is 2",
+      "text": "{\"max\":2.0,\"waitMs\":25000,\"lockSeconds\":300,\"watcher\":\"Kd8fQ2xLm0aB7cZp:node-7\",\"limit\":20}",
+      "expect": {
+        "value": {
+          "max": 2,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+          "limit": 20
+        }
+      }
+    },
+    {
+      "name": "waitMs 25001",
+      "message": {
+        "max": 10,
+        "waitMs": 25001,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "waitMs"
+        }
+      }
+    },
+    {
+      "name": "waitMs -1",
+      "message": {
+        "max": 10,
+        "waitMs": -1,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "waitMs"
+        }
+      }
+    },
+    {
+      "name": "lockSeconds 29",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 29,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockSeconds"
+        }
+      }
+    },
+    {
+      "name": "lockSeconds 3601",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 3601,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockSeconds"
+        }
+      }
+    },
+    {
+      "name": "limit 0",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 0
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "limit"
+        }
+      }
+    },
+    {
+      "name": "limit 101",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 101
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "limit"
+        }
+      }
+    },
+    {
+      "name": "limit as a string",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": "20"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "limit"
+        }
+      }
+    },
+    {
+      "name": "a watcher of 128 characters",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "limit": 20
+      },
+      "expect": {
+        "value": {
+          "max": 10,
+          "waitMs": 25000,
+          "lockSeconds": 300,
+          "watcher": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+          "limit": 20
+        }
+      }
+    },
+    {
+      "name": "a watcher of 129 characters",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "watcher"
+        }
+      }
+    },
+    {
+      "name": "a watcher with a slash",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "a/b",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "watcher"
+        }
+      }
+    },
+    {
+      "name": "an empty watcher",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "watcher"
+        }
+      }
+    },
+    {
+      "name": "peek as a string",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": "true"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "peek"
+        }
+      }
+    },
+    {
+      "name": "a claim id in uppercase",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "claimId": "6F1C2A9E-3B4D-4E5F-8A7B-9C0D1E2F3A4B"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "claimId"
+        }
+      }
+    },
+    {
+      "name": "a claim id without dashes",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "claimId": "6f1c2a9e3b4d4e5f8a7b9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "claimId"
+        }
+      }
+    },
+    {
+      "name": "a claim id of null",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "claimId": null
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "claimId"
+        }
+      }
+    },
+    {
+      "name": "no max",
+      "message": {
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "max"
+        }
+      }
+    },
+    {
+      "name": "claim: max is checked before waitMs",
+      "message": {
+        "max": "x",
+        "waitMs": "x",
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": false,
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "max"
+        }
+      }
+    },
+    {
+      "name": "claim: waitMs is checked before lockSeconds",
+      "message": {
+        "max": 10,
+        "waitMs": "x",
+        "lockSeconds": "x",
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": false,
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "waitMs"
+        }
+      }
+    },
+    {
+      "name": "claim: lockSeconds is checked before watcher",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": "x",
+        "watcher": 1,
+        "limit": 20,
+        "peek": false,
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "lockSeconds"
+        }
+      }
+    },
+    {
+      "name": "claim: watcher is checked before limit",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": 1,
+        "limit": "x",
+        "peek": false,
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "watcher"
+        }
+      }
+    },
+    {
+      "name": "claim: limit is checked before peek",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": "x",
+        "peek": "x",
+        "claimId": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "limit"
+        }
+      }
+    },
+    {
+      "name": "claim: peek is checked before claimId",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 20,
+        "peek": "x",
+        "claimId": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "peek"
+        }
+      }
+    }
+  ]
+}
