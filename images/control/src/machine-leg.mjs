@@ -173,6 +173,8 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
     };
 
     async function check(auth) {
+      // Taken before the first wait: a drop (revoke, release) that lands while this sign-in waits makes attach refuse.
+      const dropCount = registry.dropCount(auth.machineId);
       let row;
       try {
         row = await registry.findMachine(auth.machineId);
@@ -211,10 +213,23 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
           existing.leg.end('machine_duplicate');
         }
       }
-      return welcome(row);
+      return welcome(row, dropCount);
     }
 
-    function welcome(row) {
+    /** The machine was dropped while its sign-in waited: the leg ends as the stored status now says. */
+    async function endDropped(machineId) {
+      let row;
+      try {
+        row = await registry.findMachine(machineId);
+      } catch (err) {
+        log.error('could not look up a machine', { error: err });
+        return end('internal_error');
+      }
+      log.info('machine dropped while signing in', { machineId });
+      return end(STATUS_CLOSE[row?.status] ?? 'unauthorized');
+    }
+
+    function welcome(row, dropCount) {
       let text;
       try {
         text = message.welcome({ machineId: row.id, name: row.name, pool: row.pool });
@@ -222,10 +237,12 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
         log.error('a stored machine cannot be welcomed: its name or pool is not of the protocol format', { machineId: row.id, error: err });
         return end('internal_error');
       }
+      // Attached first, and only when the machine was not dropped since this sign-in read its row.
+      entry = registry.attach({ machineId: row.id, name: row.name, pool: row.pool, leg }, dropCount);
+      if (!entry) return endDropped(row.id);
       state = 'welcomed';
       conn.maxMessageBytes = L.maxControlMessageBytes;
       conn.sendText(text);
-      entry = registry.attach({ machineId: row.id, name: row.name, pool: row.pool, leg });
       pingTimer = setInterval(() => conn.ping(), L.pingIntervalMs);
       armOffline();
       log.info('machine connected', { machineId: row.id });

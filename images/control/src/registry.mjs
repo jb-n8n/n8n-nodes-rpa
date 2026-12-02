@@ -9,7 +9,7 @@
 // What other parts use:
 // - findMachine(machineId): the stored row (id, name, pool, publicKey, status) for the machine leg's check;
 // - get(machineId), entries(): the live entries (the worker leg picks machines from them);
-// - drop(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
+// - dropMachine(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
 //   `machine_released` closes with its close code (on release). Resolves to whether there was a leg;
 // - list(): every stored machine with its state: online (a leg whose last heartbeat is within offlineAfterMs), busy (as
 //   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time);
@@ -73,6 +73,8 @@ export function createRegistry({
   const machines = store ?? createMachineStore(pool);
   /** @type {Map<string, any>} machine id -> entry */
   const live = new Map();
+  /** machine id -> how often it was dropped (one number per machine that ever was) */
+  const drops = new Map();
   /** machine id -> { id, seenAt, version } not yet written */
   const unwritten = new Map();
   let flushing = Promise.resolve();
@@ -112,10 +114,21 @@ export function createRegistry({
     },
 
     /**
-     * Adds the entry of a welcomed leg: { machineId, name, pool, leg } where leg has close(code, reason), send(text)
-     * and probe(ms). The registry adds heartbeat, lastHeartbeatAt, lastSeenAt and openedChannels.
+     * How often the machine was dropped. A sign-in takes it before its first wait (the row's lookup) and gives it to
+     * attach, so a drop that lands while the sign-in waits is never lost.
      */
-    attach(entry) {
+    dropCount(machineId) {
+      return drops.get(machineId) ?? 0;
+    },
+
+    /**
+     * Adds the entry of a welcomed leg: { machineId, name, pool, leg } where leg has end(code), send(text) and
+     * probe(ms). The registry adds heartbeat, lastHeartbeatAt, lastSeenAt and openedChannels. `dropCount` is the
+     * value of dropCount(machineId) the sign-in took before its first wait: when the machine was dropped since, nothing
+     * is attached and the result is undefined (the test and the attach are one synchronous step).
+     */
+    attach(entry, dropCount) {
+      if ((drops.get(entry.machineId) ?? 0) !== dropCount) return undefined;
       entry.openedChannels = new Set();
       entry.heartbeat = undefined;
       entry.lastHeartbeatAt = undefined;
@@ -142,10 +155,13 @@ export function createRegistry({
 
     /**
      * Closes a machine's leg: `machine_revoked` (it is sent `revoked` first) or `machine_released`. Resolves to whether
-     * this replica held a leg for it.
+     * this replica held a leg for it. The caller writes the new status first and drops after it: a sign-in that is in
+     * flight then either reads the new status, or finds at attach that the machine was dropped and ends as the stored
+     * status says.
      */
-    async drop(machineId, code) {
-      if (code !== 'machine_revoked' && code !== 'machine_released') throw new TypeError('drop takes machine_revoked or machine_released');
+    async dropMachine(machineId, code) {
+      if (code !== 'machine_revoked' && code !== 'machine_released') throw new TypeError('dropMachine takes machine_revoked or machine_released');
+      drops.set(machineId, (drops.get(machineId) ?? 0) + 1);
       const entry = live.get(machineId);
       if (!entry) return false;
       live.delete(machineId);

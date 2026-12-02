@@ -373,18 +373,40 @@ test('revocation sends revoked and drops the leg; release closes it with machine
     const m = fake(row);
     await m.connect(base);
     const revoked = once(m, 'revoked');
-    assert.equal(await registry.drop(row.id, 'machine_revoked'), true);
+    assert.equal(await registry.dropMachine(row.id, 'machine_revoked'), true);
     await within(revoked, 3000, 'revoked');
     assert.equal(registry.get(row.id), undefined);
 
     const r = fake(second);
     await r.connect(base);
     const closed = once(r, 'close');
-    assert.equal(await registry.drop(second.id, 'machine_released'), true);
+    assert.equal(await registry.dropMachine(second.id, 'machine_released'), true);
     const [info] = await within(closed, 3000, 'the close');
     assert.deepEqual([info.code, info.reason], [4404, 'machine_released']);
-    assert.equal(await registry.drop(second.id, 'machine_released'), false, 'no leg left');
+    assert.equal(await registry.dropMachine(second.id, 'machine_released'), false, 'no leg left');
   }, { rows: [row, second] });
+});
+
+test('a machine revoked while its sign-in waits is not welcomed: the leg ends as the stored status says', async () => {
+  const row = machine();
+  await withLeg(async ({ port, registry }) => {
+    // A live leg whose ping is answered only when the test says so, so the sign-in below waits in its duplicate probe.
+    let answer;
+    const probed = new Promise((resolve) => {
+      const standIn = { send() {}, end() {}, probe: () => new Promise((r) => { answer = r; resolve(); }) };
+      registry.attach({ machineId: row.id, name: row.name, pool: row.pool, leg: standIn }, registry.dropCount(row.id));
+    });
+    const leg = await rawLeg(port);
+    await authenticate(leg, row, port);
+    await within(probed, 3000, 'the probe');
+    // An admin revokes it: the status is written, then the machine is dropped.
+    row.status = 'revoked';
+    assert.equal(await registry.dropMachine(row.id, 'machine_revoked'), true);
+    answer(false);
+    assert.deepEqual(await within(leg.closed, 3000, 'the close'), { code: 4410, reason: 'machine_revoked' });
+    assert.equal(leg.texts.some((t) => t.type === 'welcome'), false, 'no welcome');
+    assert.equal(registry.get(row.id), undefined, 'no leg held');
+  }, { rows: [row] });
 });
 
 test('a second connection for a connected machine id: closed with machine_duplicate while the first answers its ping', async () => {
