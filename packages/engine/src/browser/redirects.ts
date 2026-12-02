@@ -61,6 +61,8 @@ export interface RedirectGuardOptions {
   closed(): boolean;
   /** The guard's DevTools session ended while the session was open: nothing checks hops any more. */
   onLost(): void;
+  /** Sealed, shared browser: how long a request's owner is looked up before the request is failed (default SEALED_LOOKUP_MS). */
+  sealedLookupMs?: number;
 }
 
 export interface RedirectGuard {
@@ -81,13 +83,19 @@ export interface RedirectGuard {
    */
   detach(): Promise<void>;
   /**
-   * For when the context did not close (in time, or its close failed): this context's pages may still send. Fails every
-   * request still paused and every one paused from now on, whoever it belongs to, and never lets one go on. Interception
-   * stays on, so the guard ends only with the browser (browser.close(), or the connection's end); detach() does nothing
-   * after it. Never throws.
+   * For when the context did not close (in time, or its close failed): this context's pages may still send. Answers every
+   * request still paused and every one paused from now on, and lets none of this session's, and none it is unsure of, go
+   * on. Local Browser: every request is failed. Shared browser: a request (first URL or hop) known for sure to be another
+   * browser context's goes on (its chain is known as another context's, or its frame is found to be); any other, also one
+   * whose owner cannot be found, whose lookup fails or does not answer within sealedLookupMs, is failed. Resolves once
+   * every request paused before it is answered. Interception stays on, so the guard ends only with the browser
+   * (browser.close(), or the connection's end); detach() does nothing after it. Never throws.
    */
   seal(): Promise<void>;
 }
+
+/** Sealed, shared browser: the longest a request's owner is looked up before the request is failed. */
+const SEALED_LOOKUP_MS = 1000;
 
 /** Network ids of chains the guard has seen, with whose they are; the oldest are forgotten past this many (the floor still applies). */
 const MAX_CHAINS = 100_000;
@@ -144,8 +152,9 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   /** Page and out-of-process frame sessions opened to read frame trees (null: a frame without one); detached with the guard. */
   const sessions = new Map<Page | Frame, Promise<CDPSession | null>>();
   let detached = false;
-  /** seal(): every request is failed from now on; nothing is continued. */
+  /** seal(): from now on only a request known for sure to be another browser context's goes on (shared browser). */
   let sealed = false;
+  const lookupMs = opts.sealedLookupMs ?? SEALED_LOOKUP_MS;
   let contextId: string | undefined;
   let setContextId: (id: string) => void = () => undefined;
   const contextKnown = new Promise<string>((resolve) => { setContextId = resolve; });
@@ -215,7 +224,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   };
 
   /** Requests paused and not yet answered: whether each is a hop, and its owner once known. detach() or seal() answers them. */
-  const pending = new Map<string, { hop: boolean; owner?: Owner }>();
+  const pending = new Map<string, { hop: boolean; owner?: Owner; frameId: string; networkId?: string }>();
   const sendFail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') =>
     cdp.send('Fetch.failRequest', { requestId, errorReason }).catch(() => undefined);
   const sendContinue = (requestId: string) => cdp.send('Fetch.continueRequest', { requestId }).catch(() => undefined);
@@ -225,8 +234,24 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
    * to a session (their own context's route handler decided them), go on. Local Browser: everything is failed.
    */
   const onStop = (requestId: string, hop: boolean, owner: Owner | undefined) => {
-    const lets = !sealed && opts.shared && (owner === 'foreign' || (!hop && owner !== 'ours'));
+    const lets = opts.shared && (owner === 'foreign' || (!hop && owner !== 'ours'));
     return lets ? sendContinue(requestId) : sendFail(requestId, 'BlockedByClient');
+  };
+  /**
+   * Sealed: only a request known for sure to be another browser context's goes on (shared browser), by its chain or its
+   * frame; a lookup that fails or does not answer in time leaves it unsure, and it is failed. Local Browser: all fail.
+   */
+  const onSealed = async (requestId: string, frameId: string, networkId: string | undefined, owner?: Owner) => {
+    if (!opts.shared) return sendFail(requestId, 'BlockedByClient');
+    const chain = networkId !== undefined ? chains.get(networkId) : undefined;
+    let found: Owner | undefined = owner ?? (chain === 'ours' || chain === 'foreign' ? chain : undefined);
+    if (found === undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), lookupMs); });
+      found = await Promise.race([ownerOf(frameId).catch(() => undefined), late]);
+      clearTimeout(timer);
+    }
+    return found === 'foreign' ? sendContinue(requestId) : sendFail(requestId, 'BlockedByClient');
   };
   // A decision that comes after detach() or seal() is not acted on: they answered the request already.
   const fail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') => {
@@ -277,13 +302,13 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   };
 
   cdp.on('Fetch.requestPaused', (e) => {
-    if (sealed) return void sendFail(e.requestId, 'BlockedByClient');
+    if (sealed) return void onSealed(e.requestId, e.frameId, e.networkId);
     if (detached) {
       // Paused while detaching: answered by the same rule as detach(), from what is known without a lookup.
       const chain = e.networkId !== undefined ? chains.get(e.networkId) : undefined;
       return void onStop(e.requestId, chain !== undefined || e.redirectedRequestId !== undefined, chain);
     }
-    pending.set(e.requestId, { hop: false });
+    pending.set(e.requestId, { hop: false, frameId: e.frameId, networkId: e.networkId });
     // Anything unexpected fails the request: a paused request is never left hanging, nor let through unchecked.
     void handle(e).catch(() => fail(e.requestId, 'BlockedByClient'));
   });
@@ -352,9 +377,9 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     async seal() {
       if (sealed || detached) return;
       sealed = true;
-      const held = [...pending.keys()];
+      const held = [...pending];
       pending.clear();
-      await Promise.all(held.map((id) => sendFail(id, 'BlockedByClient')));
+      await Promise.all(held.map(([id, { owner, frameId, networkId }]) => onSealed(id, frameId, networkId, owner)));
     },
   };
 }

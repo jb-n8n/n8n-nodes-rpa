@@ -263,9 +263,9 @@ export interface Session {
   /**
    * Closes the context and browser. The reason defaults to 'caller'; a later call never overwrites the first reason. It
    * always ends: saving the trace, closing the context, detaching the redirect guard (or, when the context did not close,
-   * leaving it on to fail every request until the browser goes) and closing the browser get
-   * CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even when an earlier
-   * part failed or ran out of time.
+   * leaving it on until the browser goes, to fail every request not known to be another browser context's) and closing
+   * the browser get CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even
+   * when an earlier part failed or ran out of time.
    */
   close(reason?: CloseReason): Promise<void>;
   /**
@@ -695,7 +695,8 @@ async function setup(
       await closePart('the trace', saveTrace);
       // The guard lets go of any paused request when it detaches: only once the context can send nothing more. A context
       // close that ran out of time or failed leaves the context's pages possibly alive, so the guard is sealed instead: it
-      // fails every request, keeps intercepting, and ends only with the browser below.
+      // fails every request but those known for sure to be another browser context's (shared browser), keeps
+      // intercepting, and ends only with the browser below.
       const contextClosed = (await closePart('the browser context', () => context.close())) === 'done';
       if (redirects) {
         const guard = redirects;
