@@ -34,6 +34,9 @@ export const NOT_TESTS = {
 
 export const testFiles = () => repositoryFiles().filter((p) => TEST_FILE.some((re) => re.test(p)) && !(p in NOT_TESTS));
 
+/** A string that matches itself in a RegExp. */
+export const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
+
 /** A glob (*, **, ?, {a,b}) as a RegExp over whole repository paths. */
 export function globToRegExp(glob) {
   let re = '';
@@ -49,9 +52,9 @@ export function globToRegExp(glob) {
     else if (c === '?') re += '[^/]';
     else if (c === '{') {
       const end = glob.indexOf('}', i);
-      re += `(?:${glob.slice(i + 1, end).split(',').map((s) => s.replace(/[.+^$()|[\]\\]/g, '\\$&')).join('|')})`;
+      re += `(?:${glob.slice(i + 1, end).split(',').map(escapeRegExp).join('|')})`;
       i = end;
-    } else re += c.replace(/[.+^$()|[\]\\]/g, '\\$&');
+    } else re += escapeRegExp(c);
   }
   return new RegExp(`^${re}$`);
 }

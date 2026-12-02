@@ -93,7 +93,7 @@ test('every conditional skip in a test file is listed in SKIPS, and every row of
         `or { none: '<why no job runs it>' }.`,
     );
   }
-  for (const key of listed) if (!found.has(key)) problems.push(`SKIPS lists \`${key.replace('\n', '`: `')}\`, which no test file has any more: remove the row`);
+  for (const key of listed) if (!found.has(key)) problems.push(`SKIPS lists \`${key.replaceAll('\n', '`: `')}\`, which no test file has any more: remove the row`);
   assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
 });
 

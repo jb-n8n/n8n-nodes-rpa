@@ -21,7 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { ROOT, matches, read, testFiles, workflow } from './wiring.mjs';
+import { ROOT, escapeRegExp, matches, read, testFiles, workflow } from './wiring.mjs';
 
 /** The job runs this workspace package's `test` script (`pnpm -r ... test` without excluding it, or `pnpm --filter <name> test`). */
 const pnpmTest = (name) => ({ pnpmTest: name });
@@ -84,7 +84,7 @@ function check(file, [glob, wfName, job, how], wf) {
   if (how.pnpmTest) {
     const name = how.pnpmTest;
     const recursive = lines.filter((l) => /\bpnpm -r\b.*\btest\s*$/.test(l) && !l.includes(`--filter '!${name}'`));
-    const direct = lines.filter((l) => new RegExp(`\\bpnpm --filter ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} test\\s*$`).test(l));
+    const direct = lines.filter((l) => new RegExp(`\\bpnpm --filter ${escapeRegExp(name)} test\\s*$`).test(l));
     if (recursive.length + direct.length === 0) say(`the job runs ${name}'s test script neither by \`pnpm -r ... test\` nor by \`pnpm --filter ${name} test\``);
   }
   if (how.vitest) {
@@ -132,8 +132,8 @@ function check(file, [glob, wfName, job, how], wf) {
     const inSln = read('desktop/Rpa.Desktop.sln').replaceAll('\\', '/').includes(`"${posix.relative('desktop', project)}/${name}.csproj"`);
     if (!inSln) say(`${name}.csproj is not in desktop/Rpa.Desktop.sln, which the job builds before it runs the tests with --no-build`);
     const ran = how.dotnetTest
-      ? lines.some((l) => new RegExp(`\\bdotnet test ${project.replace(/[.]/g, '\\.')}(\\s|/|$)`).test(l))
-      : lines.some((l) => new RegExp(`\\bdotnet ${project.replace(/[.]/g, '\\.')}/bin/\\S*/${name.replace(/[.]/g, '\\.')}\\.dll\\b`).test(l));
+      ? lines.some((l) => new RegExp(`\\bdotnet test ${escapeRegExp(project)}(\\s|/|$)`).test(l))
+      : lines.some((l) => new RegExp(`\\bdotnet ${escapeRegExp(project)}/bin/\\S*/${escapeRegExp(name)}\\.dll\\b`).test(l));
     if (!ran) say(how.dotnetTest ? `no \`dotnet test ${project}\` line in the job` : `no \`dotnet ${project}/bin/.../${name}.dll\` line in the job`);
   }
   return problems;
