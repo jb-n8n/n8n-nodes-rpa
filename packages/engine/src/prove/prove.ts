@@ -6,7 +6,7 @@ import { signInIndex } from '../policy/login-block.js';
 import { flattenSteps, loginBlockEnd } from '../policy/validate.js';
 import { fileEvidence, type FileEvidence, type StepFileEvidence } from '../proposal/evidence.js';
 import { maskViolations, type Masker } from '../secrets/mask.js';
-import { msUntilNextWindow } from '../secrets/totp.js';
+import { waitForFreshCode } from './fresh-code.js';
 import { stopTrace } from '../trace/trace.js';
 import { installInterrupts } from '../steps/interrupts.js';
 import { secretFillValues } from '../secrets/secret-fills.js';
@@ -21,25 +21,6 @@ import { isEmptyFile } from '../steps/file-check.js';
 
 const TOTP_WINDOW_MS = 30_000;
 
-/**
- * Never type again a sign-in code typed at `after` (epoch ms): while now is still in that code's 30-second window, wait
- * for the next window (and 250 ms more). 'no_time' when that wait would reach `deadline` (nothing waited), 'cancelled'
- * when `signal` aborts before or during the wait (it ends at once). The proof's full replay and adoption's run (after an
- * earlier sign-in on the same Site Login) both wait here.
- */
-export async function waitForFreshCode(after: number, opts: { deadline?: number; signal?: AbortSignal } = {}): Promise<'ready' | 'no_time' | 'cancelled'> {
-  const { signal } = opts;
-  if (signal?.aborted) return 'cancelled';
-  if (Math.floor(Date.now() / TOTP_WINDOW_MS) !== Math.floor(after / TOTP_WINDOW_MS)) return 'ready';
-  const wait = msUntilNextWindow(Date.now()) + 250;
-  if (Date.now() + wait >= (opts.deadline ?? Infinity)) return 'no_time';
-  await new Promise<void>((resolve) => {
-    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
-    const timer = setTimeout(done, wait);
-    signal?.addEventListener('abort', done, { once: true });
-  });
-  return signal?.aborted ? 'cancelled' : 'ready';
-}
 
 export interface ProveInput {
   script: Script;

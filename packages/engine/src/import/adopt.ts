@@ -5,7 +5,8 @@ import { FILE_WITHHELD, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_REFUSE
 import { noWritePolicy } from '../policy/derive.js';
 import { flattenSteps, validateScript } from '../policy/validate.js';
 import { buildProposal, proposalDigest, stepChanges, type Proposal } from '../proposal/proposal.js';
-import { proveScript, waitForFreshCode } from '../prove/prove.js';
+import { waitForFreshCode } from '../prove/fresh-code.js';
+import { proveScript } from '../prove/prove.js';
 import { scriptHash } from '../sign.js';
 import { allowableFound, foundTogether, partlyReplayedProposal } from '../proposal/not-replayed.js';
 import { parseScript } from '../steps/parse.js';
