@@ -6,6 +6,11 @@ export {
   IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET, GROUP_VAR_INVALID_WORDS, groupVarInvalid, networkSentence, notHttp, TOTP_CODE_REFUSED, TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT, runnerConnected, STEPS_HASH_MISMATCH, USE_CASE_WORDS, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES,
 } from './messages.js';
 export * from './sign.js';
+// pw-steps/3, approvals signed with Ed25519. keyFingerprintOf names a signing key; desktop/client's fingerprintOf a TLS pin.
+export {
+  ENVELOPE_PREFIX, keyFingerprintOf, MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_STATEMENT_BYTES, portableHash, signStatement, STATEMENT_DOMAIN, statementFor,
+  verifySignedSteps, verifyStatement, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementFields, type StatementRefusal, type StepsStatement,
+} from './sign3.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
 export * from './secrets/render.js';
