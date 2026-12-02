@@ -80,3 +80,65 @@ test('the engine runs as two shards that together are its whole suite', () => {
   assert.match(ciText, /shard: \[1, 2\]/);
   assert.match(ciText, /pnpm --filter n8n-rpa-engine exec vitest run --shard=\$\{\{ matrix\.shard \}\}\/2/);
 });
+
+// The change filter's outputs, as ci.yml reads them. A key that drifts between changes.sh and the `changes` job's
+// `outputs:` map is empty in the jobs that read it, and an empty output must run the job, never skip it.
+const KEYS = /^KEYS="([^"]+)"$/m.exec(read('.github/scripts/changes.sh'))[1].split(' ');
+
+/** ci.yml's jobs: id -> the lines of its block (comments dropped). */
+function jobs() {
+  const out = {};
+  let current = null;
+  let inJobs = false;
+  for (const line of ci) {
+    if (/^jobs:\s*$/.test(line)) inJobs = true;
+    else if (inJobs && /^\S/.test(line)) inJobs = false;
+    else if (inJobs && /^ {2}[A-Za-z0-9_-]+:\s*$/.test(line)) out[(current = line.trim().slice(0, -1))] = [];
+    else if (inJobs && current) out[current].push(line);
+  }
+  return out;
+}
+
+test("the `changes` job's outputs are exactly the classes changes.sh prints", () => {
+  const block = jobs().changes;
+  const start = block.findIndex((l) => /^ {4}outputs:\s*$/.test(l));
+  assert.ok(start >= 0, 'the changes job has no outputs');
+  const keys = [];
+  for (const line of block.slice(start + 1)) {
+    const m = /^ {6}([a-z0-9_]+): \$\{\{ steps\.diff\.outputs\.([a-z0-9_]+) \}\}\s*$/.exec(line);
+    if (!m) break;
+    assert.equal(m[1], m[2], `the output ${m[1]} reads steps.diff.outputs.${m[2]}`);
+    keys.push(m[1]);
+  }
+  assert.deepEqual([...keys].sort(), [...KEYS].sort());
+});
+
+test('every read of a filter output names a class, and an empty output runs the job (!= false, never == true)', () => {
+  const reads = [...ciText.matchAll(/needs\.changes\.outputs\.([a-z0-9_]+)(\s*[!=]=\s*'[^']*')?/g)];
+  assert.ok(reads.length >= 6, 'ci.yml reads fewer filter outputs than expected');
+  for (const [all, key, cmp] of reads) {
+    assert.ok(KEYS.includes(key), `${all}: ${key} is not a class of changes.sh (${KEYS.join(', ')})`);
+    assert.equal(cmp?.replace(/\s+/g, ' ').trim(), "!= 'false'", `${all}: compare with != 'false', so a missing output runs the job`);
+  }
+});
+
+test('the class each filtered test job reads in its if: is the class `test` is told about', () => {
+  const all = jobs();
+  const call = ci.find((l) => l.includes('node .github/scripts/ci-result.mjs'));
+  assert.ok(call, 'no step runs ci-result.mjs');
+  const specs = call.split('ci-result.mjs')[1].trim().split(/\s+/);
+  const needs = /needs: \[([^\]]+)\]/.exec(all.test.join('\n'))[1].split(',').map((s) => s.trim());
+  assert.deepEqual([...needs].sort(), ['changes', ...specs.map((s) => s.split(':')[0])].sort(), "test's needs and ci-result.mjs's arguments differ");
+  for (const spec of specs) {
+    const [job, cls] = spec.split(':');
+    const cond = (all[job] ?? []).find((l) => /^ {4}if:/.test(l)) ?? '';
+    const read = /needs\.changes\.outputs\.([a-z0-9_]+)/.exec(cond)?.[1];
+    assert.equal(read, cls, `${job} reads ${read ?? 'no class'} in its if:, but ci-result.mjs is told ${cls ?? 'no class'}`);
+  }
+});
+
+test('nightly-failed needs every other job of ci.yml', () => {
+  const all = jobs();
+  const needs = /needs: \[([^\]]+)\]/.exec(all['nightly-failed'].join('\n'))[1].split(',').map((s) => s.trim());
+  assert.deepEqual([...needs].sort(), Object.keys(all).filter((j) => j !== 'nightly-failed').sort());
+});

@@ -54,6 +54,8 @@ const CASES = [
   ['the change filter itself', ['.github/scripts/changes.sh'], ALL],
   ['the lockfile', ['pnpm-lock.yaml'], ALL],
   ['the root package.json', ['package.json'], ALL],
+  ['.gitattributes (it changes how every file is checked out)', ['.gitattributes'], ALL],
+  ['a nested .gitattributes', ['docs/.gitattributes'], ALL],
   ['a TypeScript file anywhere (the engine reads every .ts file)', ['deploy/scripts/new-helper.ts'], only('engine', 'packages', 'deploy')],
   ['docs and deploy together', ['docs/deploy/kubernetes.md', 'deploy/helm/rpa-browser/Chart.yaml'], only('packages', 'deploy')],
 ];
@@ -63,6 +65,14 @@ for (const [name, paths, want] of CASES) {
 }
 
 test('no paths at all: every class is true', () => assert.deepEqual(classify([]), ALL));
+
+test('a path holding a byte that is not UTF-8 still matches (globs compare bytes, whatever the locale)', () => {
+  const input = Buffer.concat([Buffer.from('docs/'), Buffer.from([0xff]), Buffer.from('.ts\n')]);
+  for (const locale of ['C.UTF-8', 'en_US.UTF-8']) {
+    const out = execFileSync('bash', [SCRIPT, '--stdin'], { input, encoding: 'utf8', env: { ...process.env, LC_ALL: locale, LANG: locale }, stdio: ['pipe', 'pipe', 'ignore'] });
+    assert.equal(parse(out).engine, 'true', locale);
+  }
+});
 
 // The engine suite reads files outside packages/engine by their path from the repository root. Every such path its tests
 // name must make engine true: a test that starts reading another document must be added to the engine class.

@@ -12,6 +12,8 @@
 # a path belongs to a class. Renames count as both paths (--no-renames). The nightly run of ci.yml runs every class
 # whatever this says: the safety net for a path a class misses.
 set -euo pipefail
+# Byte-wise globs: in a UTF-8 locale, bash 5.3's `*` does not match a path holding a byte that is not UTF-8.
+export LC_ALL=C
 
 KEYS="engine acceptance packages deploy browser_image images n8n_image"
 
@@ -19,8 +21,10 @@ KEYS="engine acceptance packages deploy browser_image images n8n_image"
 input_of() {
   local key="$1" path="$2"
   case "$path" in
-    # Every job: the install, the shared compiler settings, this workflow and its scripts.
-    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/scripts/*) return 0 ;;
+    # Every job: the install, the shared compiler settings, this workflow and its scripts, and .gitattributes (it changes
+    # how every file below it is checked out, line endings included).
+    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/scripts/* | \
+      .gitattributes | */.gitattributes) return 0 ;;
   esac
   case "$key" in
     # The engine suite (packages/engine, no build): its own package and the workspace packages it imports (the sample

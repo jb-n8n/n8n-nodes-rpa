@@ -19,7 +19,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Every job on main, nightly: the safety net for a path the change filter misses, and for drift.
+  # Every job on main, nightly: the safety net for a path the change filter misses, and for drift. When it fails, the
+  # job nightly-failed opens the issue "Nightly CI failed on main", or comments on the open one: that is how anyone
+  # learns of it (GitHub itself notifies only whoever last edited the cron line).
   schedule:
     - cron: "11 1 * * *"
   workflow_dispatch:
@@ -28,9 +30,10 @@ permissions:
   contents: read
 
 # One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
-# wins); forks with the same branch name do not. The nightly run has its own group, so a merge does not cancel it.
+# wins); forks with the same branch name do not. On main each event has its own group (the nightly run, a run started by
+# hand, the merges' push runs), so none of them cancels another; the space cannot occur in a branch name.
 concurrency:
-  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)) && format(' {0}', github.event_name) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -93,7 +96,7 @@ jobs:
   engine:
     name: engine (${{ matrix.shard }}/2)
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.engine == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.engine != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -127,7 +130,7 @@ jobs:
   # The offline acceptance suite (pnpm acceptance). It runs against the engine's and the node's sources: no build.
   acceptance:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.acceptance == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -204,8 +207,8 @@ jobs:
       HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
       KUBECONFORM_VERSION: v0.8.0
       KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
-      # "true" when this change needs the deploy checks, or when `changes` failed (then every class counts as changed).
-      DEPLOY_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.deploy == 'true' }}
+      # "true" unless `changes` succeeded and said deploy=false: a failed `changes`, or a missing or empty output, runs.
+      DEPLOY_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.deploy != 'false' }}
     steps:
       - name: Not needed by this change
         if: env.DEPLOY_NEEDED != 'true'
@@ -251,7 +254,7 @@ jobs:
   # A required check, not a matrix: skipped at job level when the change filter does not need it (it reports "skipped").
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.browser_image != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -280,7 +283,7 @@ jobs:
   # changed.
   n8n-image:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.n8n_image == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.n8n_image != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -333,7 +336,7 @@ jobs:
   # first. ubuntu-24.04-arm runners are free for public repositories and billed per minute for private ones.
   browser-image-arm64:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.images == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.images != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -404,3 +407,32 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro"
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git /repo --config /repo/.gitleaks.toml --redact --no-banner --verbose
+
+  # The nightly run is the only run that tests main itself (pushes to main run only the static checks), and GitHub
+  # notifies only whoever last edited its cron line. When any of its jobs did not succeed, open the issue "Nightly CI
+  # failed on main", or comment on the open one, with the run's link and those jobs.
+  nightly-failed:
+    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, actions-pinned, gitleaks]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue "Nightly CI failed on main"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly CI failed on main"
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "- `\(.key)`: \(.value.result)"' <<<"$NEEDS")"
+          body="$(printf 'The nightly CI run on main did not pass: %s\n\nJobs that did not succeed:\n%s\n' "$RUN_URL" "$failed")"
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
