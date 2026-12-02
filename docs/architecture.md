@@ -61,6 +61,12 @@ graph LR
   approval.
 - **RPA: 2 Data feed** and the workflows the form hands over run the approved steps on a schedule.
 
+These workflows are **dependencies** of the node, not optional extras: a community node cannot add forms, emails that
+wait for a person, or schedules, so the package ships those parts as n8n workflows. The setup command installs **RPA:
+5 Import a bot** and **RPA: 7 Agent entry** and updates them when you run it again after an upgrade; **RPA: 3 Approve
+steps** is needed for approval by email, which self-repair and coding agents use. The node finds them by name, so keep
+those names.
+
 ## Browser bots
 
 The RPA node does not ship a browser. Its **RPA Browser** credential points at a browser service: here the
