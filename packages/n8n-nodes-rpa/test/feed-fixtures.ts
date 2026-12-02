@@ -15,6 +15,12 @@ export const ID_PATTERN = 'N26-\\d{4}';
 /** The scheduled bot example's Stated Total Pattern: the engine checks a stated total only when one is set. */
 export const TOTAL_PATTERN = 'Showing \\d+-\\d+ of (\\d+)';
 export const GOAL = 'Read every current bulletin on the Service pages, notices and holds included, across all pages. Bulletin IDs look like N26-0417.';
+/**
+ * The Step Timeout (seconds) of a run a test makes drift: the step whose element is gone fails after 5 s instead of the
+ * 30 s default. Only runs meant to drift set it. Runs meant to pass keep the default, so a slow runner cannot turn one
+ * of them into a drift.
+ */
+export const DRIFT_STEP_TIMEOUT = 5;
 
 export function siteLoginData(site: Site, password: string = SECRETS.password): ICredentialDataDecryptedObject {
   return {
