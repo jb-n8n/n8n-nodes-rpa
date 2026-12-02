@@ -3,6 +3,7 @@
 // local policy (allowed apps, declared write controls, gated keys, repair limits, export directory confinement).
 
 import type { DesktopApp, UiaCond, WindowSel } from '../types.js';
+import { peerText } from './peer-text.js';
 
 export const PROTOCOL_VERSION = 1;
 /** The runner's default port, used when the credential URL names none. */
@@ -146,10 +147,17 @@ const BY_CODE: Record<number, new (code: number, message: string) => RunnerError
   [RUNNER_ERROR_CODES.no_run]: NoRunError,
 };
 
-/** The typed error for a JSON-RPC error object. Unknown codes become a plain RunnerError. */
+/** The longest runner message an error keeps. */
+const MAX_RUNNER_MESSAGE = 500;
+
+/**
+ * The typed error for a JSON-RPC error object. Unknown codes become a plain RunnerError. The message is the runner's
+ * first line, without control, invisible or direction characters, cut to 500 characters: through RPA Control it comes
+ * from a machine.
+ */
 export function runnerError(code: unknown, message: unknown): RunnerError {
   const c = typeof code === 'number' && Number.isInteger(code) ? code : 0;
-  const text = (typeof message === 'string' && message ? message : `runner error ${c}`).split('\n')[0].slice(0, 500);
+  const text = peerText((typeof message === 'string' && message ? message : `runner error ${c}`).split('\n')[0], MAX_RUNNER_MESSAGE);
   const Kind = c === INVALID_PARAMS && CANNOT_ACT.test(text) ? ElementCannotActError : BY_CODE[c] ?? RunnerError;
   return new Kind(c, text);
 }
