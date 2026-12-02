@@ -334,6 +334,13 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     }
   });
 
+  it('every browser pattern lists the One-Time Code Workflow to fill: a site that sends a code cannot sign in without it', () => {
+    for (const name of ['one-bot-schedule', 'many-logins-code-export', 'bot-with-repair']) {
+      const fill = PATTERNS.find((p) => p.name === name)!.fill;
+      expect(fill.some((f) => f.node === 'Run steps' && f.field === 'options.codeWorkflowId'), name).toBe(true);
+    }
+  });
+
   it('--format json gives the workflow, as n8n imports it', () => {
     const r = workflowNew(['--pattern', 'desktop-bot', '--bot', BOT, '--format', 'json', '--json']);
     expect(r.env.ok).toBe(true);
