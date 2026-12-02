@@ -24,8 +24,11 @@ const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 // table, duplicate schema, duplicate object.
 const RACE_CODES = new Set(['23505', '42P07', '42P06', '42710']);
 
+// Raised by 0003_names_ascii_case.sql when two machine or queue names differ only in ASCII case.
+const NAME_CLASH_SQLSTATE = 'RPA01';
+
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'behind'|'lock'|'name_clash'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -211,6 +214,8 @@ export async function migrate(pool, options = {}) {
         });
         break;
       } catch (err) {
+        // A migration that found data it cannot accept raises its own SQLSTATE (class RP); the caller gets the message.
+        if (err.code === NAME_CLASH_SQLSTATE) throw new MigrationError('name_clash', err.message);
         // Lock not available or a deadlock inside the migration itself: roll back (done) and try the whole
         // migration again. Waiting for the runner's own lock row is not retried here.
         if (!holdingLock || (err.code !== '55P03' && err.code !== '40P01')) throw err;
