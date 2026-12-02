@@ -1,5 +1,6 @@
 import nodeCrypto, { createHash, createPrivateKey, createPublicKey, KeyObject, sign } from 'node:crypto';
 import { FIRST_STEP_GOTO } from './messages.js';
+import { ASCII_MAPPINGS } from './ascii-mappings.js';
 import { IGNORED_CODE_POINT_RANGES } from './ignored-code-points.js';
 import { canonicalize, documentStart, MAC_DOMAIN, nameAndVersion, scriptHash } from './sign.js';
 import { isDesktopDocument } from './steps/parse.js';
@@ -677,7 +678,8 @@ function startHost(hostname: string): StartHost {
  * does is the start host when the start is that IPv4 address. `parserOnly` skips the fast path (the tests compare them).
  */
 function hostIs(candidate: string, start: StartHost, parserOnly = false): boolean {
-  if (candidate === '') return false;
+  // The parser refuses a host that opens a `[` it does not close at its end, without reading further.
+  if (candidate === '' || (!parserOnly && candidate.startsWith('[') && !candidate.endsWith(']'))) return false;
   if (!parserOnly && PLAIN_ASCII.test(candidate)) {
     if (!ENDS_IN_NUMBER.test(candidate)) return !start.ip && start.names.has(withoutTrailingDot(candidate.toLowerCase()));
     return start.ipv4 !== undefined && ipv4Number(candidate) === start.ipv4;
@@ -710,12 +712,17 @@ function tokenNamesHost(text: string, start: StartHost, hostField: boolean): boo
       if (leads && hostIs(token, start)) return true;
       continue;
     }
+    // The next `]` and the next `[` after a piece's start, each found by one scan along the token: `at` only grows.
     let at = 0;
+    let close = token.indexOf(']');
+    let open = token.indexOf('[', 1);
     for (const piece of token.split(':')) {
+      if (close !== -1 && close < at) close = token.indexOf(']', at);
+      if (open !== -1 && open <= at) open = token.indexOf('[', at + 1);
       if (at > 0 || leads) {
         if (hostIs(piece, start)) return true;
-        const close = piece.startsWith('[') ? token.indexOf(']', at) : -1;
-        if (close !== -1 && hostIs(token.slice(at, close + 1), start)) return true;
+        // A part with another `[` before its `]` is no IPv6 address: the parser refuses it, and it is not a start name.
+        if (piece.startsWith('[') && close !== -1 && (open === -1 || open > close) && hostIs(token.slice(at, close + 1), start)) return true;
       }
       at += piece.length + 1;
     }
@@ -754,6 +761,18 @@ export function withoutIgnoredCodePoints(text: string): string {
   return text.replace(IGNORED_CODE_POINTS, '');
 }
 
+/**
+ * The code points of the fixed table in ascii-mappings.ts (those UTS 46 maps to ASCII letters, digits, `.` or `-`),
+ * written out like IGNORED_CODE_POINTS, and the text each maps to.
+ */
+const ASCII_MAPPED = new RegExp(`[${ASCII_MAPPINGS.map(([cp]) => `\\u{${cp.toString(16)}}`).join('')}]`, 'gu');
+const ASCII_MAPPING = new Map(ASCII_MAPPINGS.map(([cp, to]) => [String.fromCodePoint(cp), to]));
+
+/** `text` with each code point of the ascii-mappings table replaced by the text UTS 46 maps it to. */
+function asciiMapped(text: string): string {
+  return text.replace(ASCII_MAPPED, (c) => ASCII_MAPPING.get(c) as string);
+}
+
 /** Percent-decoded: each run of `%XX` as UTF-8, else each ASCII `%XX` alone; a malformed sequence stays as written. */
 function percentDecoded(text: string): string {
   return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
@@ -766,15 +785,15 @@ function percentDecoded(text: string): string {
 }
 
 /**
- * The normalised view of a text: tab, CR and LF removed, percent-decoded, NFKC (full-width letters; U+FF0E becomes `.`
- * and U+FF61 U+3002), U+3002 as `.`, and the ignored code points removed (withoutIgnoredCodePoints, after decoding and
- * NFKC, which can produce them). Not lower-cased: mentionsHost and the URL parser lower-case. Exported for the tests.
+ * The normalised view of a text: tab, CR and LF removed, percent-decoded, the code points UTS 46 maps to ASCII replaced
+ * by the fixed table (asciiMapped, before NFKC and again after it), NFKC (full-width letters; U+FF0E becomes `.` and
+ * U+FF61 U+3002), U+3002 as `.`, and the ignored code points removed (withoutIgnoredCodePoints, after decoding and NFKC,
+ * which can produce them). The table comes first, so a code point it holds never reaches the runtime's NFKC. Not
+ * lower-cased: mentionsHost and the URL parser lower-case. Exported for the tests.
  */
 export function hostView(text: string): string {
   return withoutIgnoredCodePoints(
-    percentDecoded(text.replace(/[\t\n\r]/g, ''))
-      .normalize('NFKC')
-      .replace(/\u3002/g, '.'),
+    asciiMapped(asciiMapped(percentDecoded(text.replace(/[\t\n\r]/g, ''))).normalize('NFKC')).replace(/\u3002/g, '.'),
   );
 }
 
@@ -835,27 +854,37 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  * points of the fixed table in ignored-code-points.ts (Unicode 18.0.0's default-ignorable code points and those UTS 46
  * maps to nothing) removed from t first,
  * - t, or its normalised view (t with tab, CR and LF removed, percent-decoded with each run of `%XX` as UTF-8 or else
- *   each ASCII `%XX` alone, NFKC, U+3002 as `.`, the table's code points removed again), names N as a word:
+ *   each ASCII `%XX` alone, each code point of the fixed table in ascii-mappings.ts (Unicode 18.0.0's code points that
+ *   UTS 46 maps to ASCII letters, digits, `.` or `-`) replaced by its mapping, NFKC, the same replacement again, U+3002
+ *   as `.`, the ignored table's code points removed again), names N as a word:
  *   case-insensitive, backslashes removed, not preceded by `[a-z0-9._-]` nor followed by `[a-z0-9_-]`; or
  * - a token of t (tab, CR and LF removed) or of its view reads as the start host. Tokens are the runs between the
  *   stops: U+0000 to U+0020, U+007F, `/ \ ? # @ < > ^ |`, `" ' \``, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
  *   U+202F, U+205F, U+3000. A token's candidates are the token when it holds no `:`, else each `:`-separated piece and
- *   each part from a `[` that starts the token or follows a `:` through the next `]`. A candidate c reads as the start
+ *   each part from a `[` that starts the token or follows a `:` through the next `]`, when no other `[` comes before
+ *   that `]` (the parser refuses such a part, and no start name holds one). A candidate c reads as the start
  *   host when `new URL("http://" + c + "/").hostname`, a trailing dot removed, is N, or for an IPv4 start its
  *   IPv4-mapped IPv6 form (`[::ffff:a00:5]`); a c that does not parse does not. For an IP start (IPv4 or IPv6) a
  *   candidate counts only after `/`, `\`, `@` or `:`, or at the start of a `host` field's value: a bare number
  *   elsewhere (`10.5`, `2026.12`) is a relative path or plain text to the parser, while the address written out in
  *   full still binds as a word.
  * - or always, when N itself holds a stop (a quote, which the parser accepts in a host): the token rule could never
- *   see N whole, so such a document is bound whatever it holds.
+ *   see N whole, so such a document is bound whatever it holds. plainStart refuses such a start URL; this is a second
+ *   guard.
  * So `//host/…`, `\\host\…`, `HTTPS://HOST/…`, `user@host`, `host:443`, `ho%73t`, a code point the parser ignores
  * inside the host, full-width letters or stops, the Unicode form of an IDN start, a numeric form of an IP start and the
  * host in a sentence all bind: every doubt resolves to bound, and a bound document never matches one on another origin.
  * Moving a document by replacing its start origin, and its `host` fields equal to S.host, keeps its portableHash.
- * Throws for a document with no start of its own (FIRST_STEP_GOTO), that does not parse, or whose start URL is not
- * written in the form a URL parser reads as written (plainStart: no space or control character at either end, no tab
- * or line break, no backslash before the query, `scheme://` and a non-empty authority, and no code point of the table
- * before the path).
+ * Throws for a document with no start of its own (FIRST_STEP_GOTO), that does not parse, or whose start URL, its own
+ * startUrl or else its first goto as written in the document, is not in the form a URL parser reads as written
+ * (plainStart: no space or control character at either end, no tab or line break, no backslash before the query,
+ * `scheme://` and a non-empty authority, no code point of the ignored table in it, and a host of ASCII letters, digits,
+ * `.` and `-` or a bracketed IPv6 address).
+ *
+ * What does not depend on the runtime: the ignored and ASCII-mapped code points of Unicode 18.0.0 are decided by the
+ * two fixed tables, and the start URL is checked as written. What does: NFKC is the runtime's, and a candidate outside
+ * plain ASCII is read by the runtime's URL parser. Where two runtimes disagree, their portableHashes differ, so a
+ * signature made on one does not verify on the other; it never verifies for another site.
  *
  * A host taken from a variable (`https://{{var.host}}/admin`) is portable by design, since the variable is filled in
  * only at run time: what stops it reaching another host is the goto handler's check against the Site Login's sites
@@ -871,16 +900,19 @@ export function portableHash(raw: unknown): string {
 
 const START_NOT_PLAIN =
   'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break ' +
-  'anywhere, no backslash before its query, and no invisible character (such as a soft hyphen or a zero-width space) ' +
-  'before its path.';
+  'anywhere, no backslash before its query, no invisible character (such as a soft hyphen or a zero-width space) ' +
+  'before its path, and a host of ASCII letters, digits, dots and hyphens or a bracketed IPv6 address. Write a name ' +
+  'with other letters in its xn-- form.';
 
 /**
  * Whether a start URL is written in the form a URL parser reads as written: no C0 control or space at either end (the
  * parser strips them), no tab, LF or CR anywhere (the parser removes them), no backslash before the first `?` or `#`,
  * `scheme://` with two forward slashes followed by a non-empty authority (userinfo, host and port, up to the first `/`,
- * `?` or `#`), and none of the table's code points in that authority.
- * Whether a URL outside this form parses, and to which host, depends on the runtime's Unicode data or on a rewriting
- * the text does not show, so no runtime signs or verifies one.
+ * `?` or `#`), none of the ignored table's code points in it, and a host (after the authority's last `@`) of ASCII
+ * letters, digits, `.` and `-` or a bracketed IPv6 address, with an optional port of digits.
+ * Whether a URL outside this form parses, and to which host, depends on the runtime's Unicode or IDNA data or on a
+ * rewriting the text does not show, so no runtime signs or verifies one. A host with other letters is written in its
+ * `xn--` form, which every runtime reads the same way.
  */
 function plainStart(written: string): boolean {
   if (/^[\u0000-\u0020]|[\u0000-\u0020]$|[\t\n\r]/.test(written)) return false;
@@ -888,19 +920,33 @@ function plainStart(written: string): boolean {
   if (written.split(/[?#]/)[0].includes('\\')) return false;
   // The authority must not be empty: after `scheme://` the parser skips more slashes and reads a host further right.
   const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]+)/.exec(written)?.[1];
-  return authority !== undefined && withoutIgnoredCodePoints(authority) === authority;
+  if (authority === undefined || withoutIgnoredCodePoints(authority) !== authority) return false;
+  // The host as the parser takes it, after the last `@`: no `%` and nothing outside ASCII, so no runtime data decides it.
+  return /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]*)?$/.test(authority.slice(authority.lastIndexOf('@') + 1));
 }
 
 /**
- * documentStart, refusing a start URL that is not plainStart. A document's own startUrl is checked before it is parsed,
- * so the refusal is the same on every runtime; a start taken from the first goto is checked once it is found.
+ * The start URL as written in a browser document: its own startUrl when it has one, else its first goto when the parser
+ * takes that as the start: an http or https URL (the scheme is ASCII once leading C0 controls and spaces and every tab,
+ * LF and CR are removed, as the parser removes them) without a template. Undefined otherwise.
+ */
+function writtenStart(raw: unknown): string | undefined {
+  if (!isPlainObject(raw) || isDesktopDocument(raw)) return undefined;
+  if (raw.startUrl !== undefined) return typeof raw.startUrl === 'string' ? raw.startUrl : undefined;
+  const first: unknown = Array.isArray(raw.steps) ? raw.steps[0] : undefined;
+  const goto = typeof first === 'object' && first !== null && !Array.isArray(first) ? (first as Record<string, unknown>).goto : undefined;
+  if (typeof goto !== 'string' || goto.includes('{{')) return undefined;
+  return /^https?:/i.test(goto.replace(/^[\u0000-\u0020]+/, '').replace(/[\t\n\r]/g, '')) ? goto : undefined;
+}
+
+/**
+ * documentStart, refusing a start URL that is not plainStart. The start URL is checked as it is written in the document,
+ * its own startUrl or its first goto, before it is parsed, so the refusal is the same on every runtime.
  */
 function startOf(raw: unknown): ReturnType<typeof documentStart> {
-  const own = isPlainObject(raw) && !isDesktopDocument(raw) ? raw.startUrl : undefined;
-  if (typeof own === 'string' && !plainStart(own)) throw new Error(START_NOT_PLAIN);
-  const start = documentStart(raw);
-  if (start.written !== undefined && !plainStart(start.written)) throw new Error(START_NOT_PLAIN);
-  return start;
+  const written = writtenStart(raw);
+  if (written !== undefined && !plainStart(written)) throw new Error(START_NOT_PLAIN);
+  return documentStart(raw);
 }
 
 /** A step document's name, version, hash, portableHash and bound start, parsing it once. Throws StatementError. */

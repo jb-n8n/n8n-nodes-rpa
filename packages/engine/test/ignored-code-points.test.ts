@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { ASCII_MAPPINGS, ASCII_MAPPINGS_UNICODE_VERSION } from '../src/ascii-mappings.js';
 import { IGNORED_CODE_POINT_RANGES, IGNORED_CODE_POINTS_UNICODE_VERSION } from '../src/ignored-code-points.js';
 import { canonicalize, verifyScript } from '../src/sign.js';
 import { hostView, portableForm, portableHash, StatementError, statementFor, verifySignedSteps, withoutIgnoredCodePoints } from '../src/sign3.js';
@@ -8,18 +9,22 @@ const inTable = (cp: number) => IGNORED_CODE_POINT_RANGES.some(([a, b]) => cp >=
 const hex = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const X = 'https://erp-test.example.com';
-const boundDigest = (d: unknown) => sha256(`pw-steps/3 portable\n${canonicalize(['u', new URL(X).origin, portableForm(d)])}`);
+const docAt = (start: string, goto: string) => ({ name: 'orders', version: 1, startUrl: `${start}/login`, steps: [{ intent: 'Open', goto: `${start}/orders` }, { intent: 'Admin', goto }] });
+const boundDigest = (d: unknown, start = X) => sha256(`pw-steps/3 portable\n${canonicalize(['u', new URL(start).origin, portableForm(d)])}`);
 
 describe('the ignored code point table', () => {
-  it('is generated from Unicode 18.0.0: ascending, disjoint ranges holding the default-ignorable code points and those UTS 46 maps to nothing', () => {
+  it('is generated from Unicode 18.0.0: 4,174 code points in 17 ascending, disjoint ranges, with the digest of the generator output', () => {
     expect(IGNORED_CODE_POINTS_UNICODE_VERSION).toBe('18.0.0');
     for (let i = 0; i < IGNORED_CODE_POINT_RANGES.length; i++) {
       const [a, b] = IGNORED_CODE_POINT_RANGES[i];
       expect(a).toBeLessThanOrEqual(b);
       if (i > 0) expect(a).toBeGreaterThan(IGNORED_CODE_POINT_RANGES[i - 1][1] + 1);
     }
+    expect(IGNORED_CODE_POINT_RANGES).toHaveLength(17);
     const size = IGNORED_CODE_POINT_RANGES.reduce((n, [a, b]) => n + b - a + 1, 0);
     expect(size).toBe(4174);
+    // The digest of the ranges as scripts/ignored-code-points.mjs writes them: a range moved or swapped fails here.
+    expect(sha256(JSON.stringify(IGNORED_CODE_POINT_RANGES))).toBe('6c752644ca3f5a1089ecd5314abcf8ce52f0596fe258caa9459c18e304e7aa77');
     for (const cp of [0xad, 0x34f, 0x115f, 0x17b4, 0x180b, 0x200b, 0x200d, 0x2060, 0x206a, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0x1bca0, 0x1d173, 0xe0001, 0xe0100]) {
       expect(inTable(cp), hex(cp)).toBe(true);
     }
@@ -41,6 +46,28 @@ describe('the ignored code point table', () => {
     }
     expect(notKept).toEqual([]);
     expect(withoutIgnoredCodePoints('erp-te\u00adst.exa\u{e0041}mple.com')).toBe('erp-test.example.com');
+  });
+});
+
+describe('the ASCII mapping table', () => {
+  it('is generated from Unicode 18.0.0: 1,233 code points above U+007F, each with the letters, digits, dots or hyphens UTS 46 maps it to, with the digest of the generator output', () => {
+    expect(ASCII_MAPPINGS_UNICODE_VERSION).toBe('18.0.0');
+    expect(ASCII_MAPPINGS).toHaveLength(1233);
+    for (let i = 0; i < ASCII_MAPPINGS.length; i++) {
+      const [cp, to] = ASCII_MAPPINGS[i];
+      expect(cp).toBeGreaterThan(0x7f);
+      if (i > 0) expect(cp).toBeGreaterThan(ASCII_MAPPINGS[i - 1][0]);
+      expect(to, hex(cp)).toMatch(/^[a-z0-9.-]+$/);
+      expect(inTable(cp), hex(cp)).toBe(false);
+    }
+    expect(sha256(JSON.stringify(ASCII_MAPPINGS))).toBe('996aada696d344ea08bd4d102210557ac7692582fc7b1bb8e289a7cde7d7f36f');
+    const mapping = new Map(ASCII_MAPPINGS);
+    expect([0xdf, 0x17f, 0x209d, 0x3002, 0xa7f1, 0xff45, 0x1d6a6, 0x1df95].map((cp) => mapping.get(cp))).toEqual(['ss', 's', 'w', '.', 's', 'e', 'ss', 'ss']);
+  });
+
+  it('replaces every code point of the table in the host view by the text it maps to', () => {
+    const wrong = ASCII_MAPPINGS.filter(([cp, to]) => hostView(`a${String.fromCodePoint(cp)}b`) !== `a${to}b`).map(([cp]) => hex(cp));
+    expect(wrong).toEqual([]);
   });
 });
 
@@ -97,25 +124,83 @@ describe('the start host behind a code point that Node 22 refuses and Node 26 dr
     },
   };
   const CASES = [0x115f, 0x17b4, 0x206a, 0x3164, 0xffa0, 0x1d173].flatMap((cp) => WRAPPERS.map(([w, wrap]): [string, string, string] => [hex(cp), w, wrap(`erp-te${String.fromCodePoint(cp)}st.example.com`)]));
-  const doc = (start: string, goto: string) => ({ name: 'orders', version: 1, startUrl: `${start}/login`, steps: [{ intent: 'Open', goto: `${start}/orders` }, { intent: 'Admin', goto }] });
 
   it.each(CASES)('%s in %s has a fixed host view and binds the document to a fixed portableHash', (name, wrapper, goto) => {
     expect(hostView(goto)).toBe(VIEWS[wrapper]);
-    const d = doc(X, goto);
+    const d = docAt(X, goto);
     expect(portableHash(d)).toBe(HASHES[name][wrapper]);
     expect(portableHash(d)).toBe(boundDigest(d));
-    expect(portableHash(doc('https://erp.example.com', goto))).not.toBe(portableHash(d));
+    expect(portableHash(docAt('https://erp.example.com', goto))).not.toBe(portableHash(d));
   });
 
+  const PERCENT: Array<[string, string]> = [
+    ['U+115F', '%E1%85%9F'],
+    ['U+17B4', '%E1%9E%B4'],
+    ['U+206A', '%E2%81%AA'],
+    ['U+3164', '%E3%85%A4'],
+    ['U+FFA0', '%EF%BE%A0'],
+    ['U+1D173', '%F0%9D%85%B3'],
+  ];
+  it.each(PERCENT)('%s percent-encoded inside the start host binds the document', (_name, encoded) => {
+    const goto = `//erp-te${encoded}st.example.com/x`;
+    expect(hostView(goto)).toBe('//erp-test.example.com/x');
+    const d = docAt(X, goto);
+    expect(portableHash(d)).toBe(boundDigest(d));
+    expect(portableHash(docAt('https://erp.example.com', goto))).not.toBe(portableHash(d));
+  });
+
+  it.each([
+    ['a left-to-right mark (U+200E)', '\u200e'],
+    ['a right-to-left override (U+202E)', '\u202e'],
+    ['a tag character (U+E0041)', '\u{e0041}'],
+  ])('binds a document whose step spells the start host with %s inside it', (_name, c) => {
+    const d = docAt(X, `//erp-te${c}st.example.com/x`);
+    expect(portableHash(d)).toBe(boundDigest(d));
+  });
+});
+
+describe('the start host spelled with a code point that UTS 46 maps to ASCII', () => {
+  // New in Unicode 18.0.0 (U+209D to U+209F, U+1D6A6, U+1DF95) or in 17.0 (U+A7F1): runtimes with older data do not
+  // map them, and the fixed table decides instead. The fixed values are the bound form's digests.
+  const S = 'https://www.zyx-class.example.com';
+  const MAPPED: Array<[string, string, string, string]> = [
+    ['U+209D', 'w', '//\u209dww.zyx-class.example.com/x', '5f8fb844de594c887d31da5782ce522a760a5e09d25fa3366252e06fee5517c0'],
+    ['U+209E', 'y', '//www.z\u209ex-class.example.com/x', 'f0594744885c5f0399eb201d26ef053ef7ae42ccd531a974c62501eac33bfa46'],
+    ['U+209F', 'z', '//www.\u209fyx-class.example.com/x', '65a82cdb68f93490e4c6ca1156a4c1fe80fd23d227a30d68dd1a23eb4a392dfa'],
+    ['U+A7F1', 's', '//www.zyx-cla\ua7f1s.example.com/x', 'a55206f1f571e48a3d09c7eea392e09e02a5bbd5060c2dfa5c6ac031b88930e2'],
+    ['U+1D6A6', 'ss', '//www.zyx-cla\u{1d6a6}.example.com/x', '1324dcde5f499c12e341333c4cde400244cab51e5581764b2027e887d4c30fed'],
+    ['U+1DF95', 'ss', '//www.zyx-cla\u{1df95}.example.com/x', 'c42e74299d52f99d3200abce4e4455ed436557355bd22215d3d20a8eb19f38f7'],
+  ];
+  it.each(MAPPED)('%s, which UTS 46 maps to "%s", binds the document to a fixed portableHash on every runtime', (_name, _to, goto, hash) => {
+    expect(hostView(goto)).toBe('//www.zyx-class.example.com/x');
+    const d = docAt(S, goto);
+    expect(portableHash(d)).toBe(hash);
+    expect(portableHash(d)).toBe(boundDigest(d, S));
+    expect(portableHash(docAt('https://erp.example.com', goto))).not.toBe(portableHash(d));
+  });
 });
 
 describe('the start URL is held to the form a URL parser reads as written', () => {
   const REFUSED =
     'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break ' +
-    'anywhere, no backslash before its query, and no invisible character (such as a soft hyphen or a zero-width space) ' +
-    'before its path.';
-  const at = (startUrl: string) => ({ name: 'orders', version: 1, startUrl, steps: [{ intent: 'Open', goto: '/orders' }] });
+    'anywhere, no backslash before its query, no invisible character (such as a soft hyphen or a zero-width space) ' +
+    'before its path, and a host of ASCII letters, digits, dots and hyphens or a bracketed IPv6 address. Write a name ' +
+    'with other letters in its xn-- form.';
+  const DOCUMENT = 'Only a step document with a name, a version and a start of its own can be signed.';
+  /** The start URL as a document's own startUrl, and as its first goto in a document without one. */
+  const AS: Array<[string, (u: string) => unknown]> = [
+    ['its startUrl', (u) => ({ name: 'orders', version: 1, startUrl: u, steps: [{ intent: 'Open', goto: '/orders' }] })],
+    ['its first goto', (u) => ({ name: 'orders', version: 1, steps: [{ intent: 'Open', goto: u }, { intent: 'Next', goto: '/orders' }] })],
+  ];
   const fields = { kid: 'k', instance: 'i', by: 'a@example.com', at: 1_800_000_000, exp: 1_800_086_400, ai: { repair: false, pictures: false } };
+  const thrown = (f: () => unknown): unknown => {
+    try {
+      f();
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  };
   const SIX = ['\u115f', '\u17b4', '\u206a', '\u3164', '\uffa0', '\u{1d173}'];
   /** [row, start URL as written]; `H` stands for the host, replaced by a plain one and, in a second row, by one holding one of the six. */
   const FORMS: Array<[string, string]> = [
@@ -125,6 +210,8 @@ describe('the start URL is held to the form a URL parser reads as written', () =
     ['a tab inside the scheme', 'ht\ttps://H/login'],
     ['a tab inside the host', 'https://erp-te\tst.example.com/login'],
     ['a newline between // and the host', 'https://\nH/login'],
+    ['no slash after the scheme, from which a URL parser would read a host', 'https:H/login'],
+    ['one slash after the scheme, from which a URL parser would read a host', 'https:/H/login'],
     ['backslashes after the scheme, from which a URL parser would read a host', 'https:\\\\H/login'],
     ['a slash and a backslash after the scheme, from which a URL parser would read a host', 'https:/\\H/login'],
     ['a third slash after the scheme, from which a URL parser would read a host', 'https:///H/login'],
@@ -137,6 +224,20 @@ describe('the start URL is held to the form a URL parser reads as written', () =
     ['an empty authority', 'https://'],
     ['an empty authority before a query', 'https://?q'],
     ['an empty authority before a fragment', 'https://#f'],
+    ['a percent-encoded letter in the host', 'https://%65rp-test.example.com/login'],
+    ['percent-encoded dots in the host', 'https://erp-test%2Eexample%2Ecom/login'],
+    ['U+3164 percent-encoded in the host', 'https://erp-te%E3%85%A4st.example.com/login'],
+    ['U+115F percent-encoded in the host', 'https://erp-te%E1%85%9Fst.example.com/login'],
+    ['U+FFA0 percent-encoded in lower case in the host', 'https://erp-te%ef%be%a0st.example.com/login'],
+    ['U+1D173 percent-encoded in the host', 'https://erp-te%F0%9D%85%B3st.example.com/login'],
+    ['U+A7F1 in the host, which UTS 46 maps to s', 'https://erp-te\ua7f1t.example.com/login'],
+    ['a host in Unicode rather than in its xn-- form', 'https://b\u00fccher.example/login'],
+    ['full-width letters in the host', 'https://\uff45\uff52\uff50-test.example.com/login'],
+    ['ideographic full stops in the host', 'https://erp-test\u3002example\u3002com/login'],
+    ['a division slash in the host, which a reader takes for a slash', 'https://erp-test.example.com\u2215evil.com/login'],
+    ['a quote in the host', "http://o'brien.example/login"],
+    ['an underscore in the host', 'https://erp_test.example.com/login'],
+    ['a zone in an IPv6 host', 'https://[fe80::1%25eth0]/login'],
   ];
   const ROWS = FORMS.flatMap(([name, form], i): Array<[string, string]> => {
     const six = SIX[i % 6];
@@ -145,19 +246,17 @@ describe('the start URL is held to the form a URL parser reads as written', () =
     if (form.includes('erp-te')) return [plain, [`${name}, and ${hex(six.codePointAt(0) as number)} in the host`, form.replace('erp-te', `erp-te${six}`)]];
     return [plain];
   });
+  const REFUSALS = ROWS.flatMap(([name, url]) => AS.map(([as, make]): [string, string, string, (u: string) => unknown] => [name, as, url, make]));
 
-  it.each(ROWS)('refuses %s', (_name, startUrl) => {
-    const d = at(startUrl);
-    expect(() => portableHash(d)).toThrow(REFUSED);
-    let error: unknown;
-    try {
-      statementFor(d, fields);
-    } catch (err) {
-      error = err;
-    }
+  it.each(REFUSALS)('refuses %s, as %s', (_name, _as, startUrl, make) => {
+    const d = make(startUrl);
+    const hashError = thrown(() => portableHash(d));
+    expect(hashError).toBeInstanceOf(Error);
+    expect((hashError as Error).message).toBe(REFUSED);
+    const error = thrown(() => statementFor(d, fields));
     expect(error).toBeInstanceOf(StatementError);
     expect((error as StatementError).code).toBe('document');
-    expect((error as StatementError).message.endsWith(REFUSED)).toBe(true);
+    expect((error as StatementError).message).toBe(`${DOCUMENT} ${REFUSED}`);
   });
 
   /** [row, start URL as written, the host it binds]. */
@@ -165,15 +264,21 @@ describe('the start URL is held to the form a URL parser reads as written', () =
     ['a plain start', 'https://erp-test.example.com/login', 'erp-test.example.com'],
     ['an upper-case host', 'https://ERP-Test.Example.com/login', 'erp-test.example.com'],
     ['userinfo and a port', 'https://user:pw@erp-test.example.com:8443/login', 'erp-test.example.com:8443'],
+    ['a percent-encoded at sign in the userinfo', 'https://us%40er@erp-test.example.com/login', 'erp-test.example.com'],
     ['the default port', 'https://erp-test.example.com:443/login', 'erp-test.example.com'],
+    ['an IPv4 host and a port', 'http://10.0.0.5:8080/login', '10.0.0.5:8080'],
     ['an IPv6 host and a port', 'http://[::1]:8080/login', '[::1]:8080'],
+    ['an IDN host in its xn-- form', 'https://xn--bcher-kva.example/login', 'xn--bcher-kva.example'],
+    ['a trailing dot', 'https://erp-test.example.com./login', 'erp-test.example.com.'],
     ['no path', 'https://erp-test.example.com', 'erp-test.example.com'],
     ['a query right after the host', 'https://erp-test.example.com?x=1', 'erp-test.example.com'],
     ['a backslash in the query', 'https://erp-test.example.com/login?next=a\\b', 'erp-test.example.com'],
     ['an ignored code point in the path', 'https://erp-test.example.com/team\u200dpage', 'erp-test.example.com'],
   ];
-  it.each(ACCEPTED)('accepts %s, and a URL parser reads the host the authority as written names', (_name, startUrl, bound) => {
-    expect(statementFor(at(startUrl), fields).bind.start).toBe(bound);
+  const ACCEPTANCES = ACCEPTED.flatMap(([name, url, bound]) =>
+    AS.map(([as, make]): [string, string, string, string, (u: string) => unknown] => [name, as, url, bound, make]));
+  it.each(ACCEPTANCES)('accepts %s, as %s, and a URL parser reads the host the authority as written names', (_name, _as, startUrl, bound, make) => {
+    expect(statementFor(make(startUrl), fields).bind.start).toBe(bound);
     // The authority as written, taken apart, is what the parser reads: nothing further right becomes the host.
     const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]+)/.exec(startUrl)?.[1] as string;
     const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
@@ -185,7 +290,22 @@ describe('the start URL is held to the form a URL parser reads as written', () =
   });
 });
 
-describe('the running Node agrees with the table', () => {
+describe('long step texts', () => {
+  // Each `[` piece of a token once looked for its `]` along the rest of the token: seconds for these inputs.
+  const LONG: Array<[string, string]> = [
+    ['`[\u00e9:` repeated', '[\u00e9:'.repeat(333_334)],
+    ['a host name and a letter, then `[:` repeated', `erp-test.example.coma${'[:'.repeat(500_000)}`],
+  ];
+  it.each(LONG)('checks a goto of 1 MB, %s, in under a second', (_name, goto) => {
+    const d = docAt(X, goto);
+    const t0 = performance.now();
+    const hash = portableHash(d);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(hash).not.toBe(boundDigest(d));
+  });
+});
+
+describe('the running Node agrees with the tables', () => {
   it('its URL parser drops no code point the table keeps (a newer Node that drops more fails here)', () => {
     // Tab, LF and CR are dropped by the parser too; the host check removes them before anything else.
     const parserDrops = (cp: number) => {
@@ -201,6 +321,24 @@ describe('the running Node agrees with the table', () => {
       if (parserDrops(cp) && !inTable(cp)) missing.push(hex(cp));
     }
     expect(missing).toEqual([]);
+  }, 120_000);
+
+  it('its URL parser maps no code point above U+007F to letters, digits, dots or hyphens other than the mapping table says (a newer Node that maps more fails here)', () => {
+    // Mappings to other ASCII, such as `(1)`, never give a start host: plainStart allows only these characters in one.
+    const mapping = new Map(ASCII_MAPPINGS);
+    const wrong: string[] = [];
+    for (let cp = 0x80; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      let hostname: string;
+      try {
+        hostname = new URL(`http://a${String.fromCodePoint(cp)}b.example/`).hostname;
+      } catch {
+        continue;
+      }
+      if (hostname.startsWith('xn--') || !/^[a-z0-9.-]+$/.test(hostname) || (hostname === 'ab.example' && inTable(cp))) continue;
+      if (hostname !== `a${mapping.get(cp)}b.example`) wrong.push(`${hex(cp)} ${hostname}`);
+    }
+    expect(wrong).toEqual([]);
   }, 120_000);
 });
 
