@@ -1,4 +1,5 @@
-// /metrics: Prometheus text from fixed names, counts only. The text-format tests use a stand-in pool; the test that
+// /metrics: Prometheus text from fixed names, counts only. The text-format tests use a stand-in pool, the timeout test
+// the stand-in Postgres server of pg-stub.js; the test that
 // seeds secrets into every table needs Postgres: it is skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is
 // not set, and runs in CI's control-db job (Postgres 16 and 17, direct and through PgBouncer), where
 // RPA_CONTROL_REQUIRE_DB=1 makes a missing database a failure.
@@ -6,20 +7,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { migrate } from '../src/db.mjs';
-import { createMetrics, METRIC_NAMES } from '../src/metrics.mjs';
+import { createMetrics, METRIC_NAMES, metricsRoute } from '../src/metrics.mjs';
+import { createControl, createPool } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
+import { startPgStub } from './pg-stub.js';
+import { get, LOOPBACK, memoryLog, testConfig } from './service-helpers.js';
 
-/** A stand-in pool that answers the three statistics queries by the table they read. */
+/**
+ * A stand-in pool whose clients answer the statistics transaction by the table each query reads. Records the
+ * statements and how each client was released (true: destroyed).
+ */
 function fakePool({ fail = false, queues = [], machines = [], outbox = { pending: 0, abandoned: 0, lag: null } } = {}) {
   const pool = {
-    calls: 0,
-    async query(text) {
-      pool.calls++;
-      if (fail) throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
-      if (/FROM machines/.test(text)) return { rows: machines };
-      if (/FROM queues/.test(text)) return { rows: queues };
-      if (/FROM audit_outbox/.test(text)) return { rows: [outbox] };
-      throw new Error(`unexpected query ${text}`);
+    connects: 0,
+    statements: [],
+    releases: [],
+    async connect() {
+      pool.connects++;
+      return {
+        async query({ text }) {
+          pool.statements.push(text);
+          if (/^(BEGIN|SET LOCAL|COMMIT)/.test(text)) return { rows: [] };
+          if (fail) throw Object.assign(new Error('the database system is shutting down'), { code: '57P03' });
+          if (/FROM machines/.test(text)) return { rows: machines };
+          if (/FROM queues/.test(text)) return { rows: queues };
+          if (/FROM audit_outbox/.test(text)) return { rows: [outbox] };
+          throw new Error(`unexpected query ${text}`);
+        },
+        release(destroy) {
+          pool.releases.push(destroy === true);
+        },
+      };
     },
   };
   return pool;
@@ -104,11 +122,65 @@ test('a database that fails: database_up 0, the live numbers shown, no error tex
   assert.ok(!text.includes('shutting down') && !text.includes('57P03'));
 });
 
-test('a scrape flood is one set of database queries per cacheMs', async () => {
+test('a read that fails destroys its connection', async () => {
+  const pool = fakePool({ fail: true });
+  await createMetrics({ pool, cacheMs: 0 }).render();
+  assert.deepEqual(pool.releases, [true]);
+});
+
+test('a database that stops answering: the scrape answers within its bound, database_up 0', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub({ mode: 'hang' });
+  const { log } = memoryLog();
+  const pool = createPool(testConfig({}, stub.url()).database, { log, timeouts: { connectMs: 300 } });
+  try {
+    const metrics = createMetrics({ pool, cacheMs: 0, timeoutMs: 200 });
+    const t0 = Date.now();
+    const s = parse(await metrics.render());
+    assert.ok(Date.now() - t0 < 1000, `answered after ${Date.now() - t0} ms`);
+    assert.equal(value(s, 'rpa_control_database_up'), 0);
+  } finally {
+    await pool.end(1000);
+    await stub.close();
+  }
+});
+
+test('GET /metrics: Prometheus text type, no-store; a render that throws is 500 internal_error with no detail', async () => {
+  const { log } = memoryLog();
+  const control = createControl({ config: testConfig(), pool: fakePool(), log });
+  await control.listen(LOOPBACK);
+  try {
+    const r = await get(control.address('admin'), '/metrics');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'text/plain; version=0.0.4; charset=utf-8');
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    parse(r.body);
+  } finally {
+    await control.close(100);
+  }
+  const res = {
+    headers: {},
+    writeHead(status, headers) {
+      this.status = status;
+      Object.assign(this.headers, headers);
+    },
+    end(body) {
+      this.body = body;
+    },
+  };
+  await metricsRoute({ render: async () => { throw new Error('secret detail'); } })({}, res);
+  assert.equal(res.status, 500);
+  assert.deepEqual(JSON.parse(res.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });
+});
+
+test('a scrape flood is one read-only transaction per cacheMs, with a statement timeout set in it', async () => {
   const pool = fakePool();
-  const metrics = createMetrics({ pool, cacheMs: 60_000 });
+  const metrics = createMetrics({ pool, cacheMs: 60_000, timeoutMs: 3000 });
   await Promise.all(Array.from({ length: 10 }, () => metrics.render()));
-  assert.equal(pool.calls, 3);
+  assert.equal(pool.connects, 1);
+  assert.equal(pool.statements[0], 'BEGIN READ ONLY');
+  assert.equal(pool.statements[1], 'SET LOCAL statement_timeout = 3000');
+  assert.equal(pool.statements.at(-1), 'COMMIT');
+  assert.deepEqual(pool.releases, [false], 'a good connection goes back to the pool');
 });
 
 test('metrics carry no secret and no name of one: tokens, keys, hashes, machine names, payloads', { skip: dbSkip }, async () => {

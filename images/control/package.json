@@ -11,7 +11,7 @@
     "./server": "./src/server.mjs"
   },
   "scripts": {
-    "start": "node src/server.mjs",
+    "start": "node --disable-sigusr1 src/server.mjs",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {

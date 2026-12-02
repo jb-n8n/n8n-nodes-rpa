@@ -8,39 +8,73 @@ API are added to it in later releases.
 ## Running the service
 
 ```sh
-node src/server.mjs
+node --disable-sigusr1 src/server.mjs
 ```
+
+`--disable-sigusr1` (Node 22.14 or later) keeps `SIGUSR1` from opening the Node inspector, which would let anything
+that can signal the process run code in it; `npm start` passes it.
 
 At start it reads its settings, checks the database schema as the runtime role (it never migrates: run the migration
 step first, see below) and opens two listeners:
 
 - the **service listener** (machines and n8n workers; network rules: those subnets only), and
-- the **admin listener** (console, admin API and `/metrics`; reachable by administrators only), on another port.
+- the **admin listener** (console, admin API and `/metrics`), on another port. It listens on `127.0.0.1` unless
+  `RPA_CONTROL_ADMIN_LISTEN` names another address: `/metrics` there has no authentication and its labels carry queue
+  names. When you open it to the network (to scrape metrics, or for the console), your network rules must keep n8n,
+  its workers and everything else that is not an administrator or the metrics scraper off that port: n8n runs user
+  code (Code nodes) and shares the network with the service.
 
 Each listener serves only its own paths: an admin path is `404` on the service listener and the reverse. `GET /healthz`
 is on both: `200 {"status":"ok"}` while the process runs and has a database connection, `503 {"status":"unavailable"}`
-otherwise (and while it shuts down). It is true on every replica, leader or not. A setting that is missing or wrong,
-or a schema that does not match the build, stops the service at start with one log line naming the setting.
+with `Retry-After: 5` otherwise (and while it shuts down). It is true on every replica, leader or not.
+
+A setting that is missing or wrong, a database that does not answer, or a schema that does not match the build stops
+the service at start with one log line and exit code 1.
+
+**Signals.** `SIGTERM`, `SIGINT` and `SIGHUP` stop it: `/healthz` fails at once, the listeners stop taking
+connections, requests in progress get 5 seconds, then everything is closed and it exits 0. A second signal during the
+stop exits at once with code 1, and a stop that has not finished after 20 seconds exits with code 1.
+
+**Request limits.** Each listener closes a connection whose request head has not arrived within 10 s, whose request has
+not arrived within 30 s, or that stays idle between requests for 5 s (checked every second). A request head is at most
+16 KiB and 100 header fields (more: `431`). A refusal before the body is read (`404`, `405`, `413`, `431`) closes the
+connection. The service listener holds at most `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` connections; past that, a new
+connection is closed at once. Limits per client address are part of the machine leg.
+
+**Database time limits.** Connecting (or waiting for a free pooled connection): 5 s. One query: 15 s, after which the
+connection is closed rather than reused (the health check uses 2 s, the metrics read 3 s). TCP keep-alive probes a
+silent connection after 10 s. The start-up schema check: 20 s. Closing the pool at shutdown: 5 s. A server-side
+`statement_timeout` is set with `SET LOCAL` inside the transactions that could run long, because a pooler in
+transaction mode refuses it as a connection setting. To bound every statement of the service on the server too, set it
+on the runtime role: `ALTER ROLE rpa_control_app SET statement_timeout = '30s'` (and
+`SET idle_in_transaction_session_timeout = '60s'`).
 
 ### Settings
 
 Secrets are read from files only (`*_FILE`, for example a mounted Kubernetes or Docker secret). A secret in the
-environment is refused at start: any `RPA_CONTROL_` name ending in `_KEY`, `_TOKEN`, `_PASSWORD` or `_SECRET` (use the
-`_FILE` form), a database URL with a password in it, and `PGPASSWORD`. An `RPA_CONTROL_` name the version does not
-know is logged as a warning and ignored. The variables Kubernetes adds for a Service named `rpa-control`
-(`RPA_CONTROL_SERVICE_HOST`, `RPA_CONTROL_PORT`, ...) are ignored; no setting has a name of that form.
+environment is refused at start: any `RPA_CONTROL_` name ending in `_KEY`, `_TOKEN`, `_PASSWORD`, `_PASSWD`, `_SECRET`,
+`_CREDENTIAL` or `_CREDENTIALS` (use the `_FILE` form), a database URL with a password in it, and `PGPASSWORD`. A
+secret file must be a regular file (not a directory, pipe or device) of at most 8 KiB holding one line of UTF-8 text.
+
+An `RPA_CONTROL_` name that is not a setting is refused at start when it is close to one (the same after removing
+underscores, case and a plural ending, or at most two letters away: `RPA_CONTROL_REQUIRE_POLICIES`), and the message
+names the setting meant, so a misspelt switch cannot quietly leave its default in place. Any other unknown name is
+logged at error level and ignored, so the previous release still starts with the next release's settings during a
+rollback. The variables Kubernetes adds for a Service named `rpa-control` (`RPA_CONTROL_SERVICE_HOST`,
+`RPA_CONTROL_PORT`, ...) are ignored; no setting has a name of that form.
 
 | Setting | Meaning | Default |
 |---|---|---|
-| `RPA_CONTROL_PUBLIC_HOSTS` | The host names machines dial, comma-separated, lowercase, with `:port` only when it is not 443 (`rpa.example.com,rpa.example.com:8443`). Machines' signed texts name one of them, and RPA Control checks them against this list, never against the request's `Host`. | required |
+| `RPA_CONTROL_PUBLIC_HOSTS` | The host names machines dial, comma-separated, lowercase, with `:port` only when it is not 443 (`rpa.example.com,rpa.example.com:8443`); at most 32. Machines' signed texts name one of them, and RPA Control checks them against this list, never against the request's `Host`. | required |
 | `RPA_CONTROL_DATABASE_URL_FILE` | A file holding the `postgres://` URL of the runtime role, password included. | one of these two is required |
 | `RPA_CONTROL_DATABASE_URL` | The `postgres://` URL without a password (refused with one). | |
 | `RPA_CONTROL_DATABASE_PASSWORD_FILE` | A file holding the password, for a URL that has none. | none |
 | `RPA_CONTROL_DATABASE_POOL_MAX` | Database connections at most, 1 to 100. | `10` |
 | `RPA_CONTROL_ALLOW_NEWER_SCHEMA` | `1`: start on a database migrated by the next release (a rollback by one release; see Migrations). | `0` |
 | `RPA_CONTROL_SERVICE_LISTEN` | `[host:]port` of the service listener (an IPv6 host in brackets). | `8080`, every address |
-| `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. | `8081`, every address |
-| `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. A range covering every address is refused. | none |
+| `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. | `8192` |
+| `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
+| `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
 | `RPA_CONTROL_REQUIRE_POLICY` | `1`: refuse a worker that sends no policy hash (`X-RPA-Policy-Hash`). Only presence is checked: the hash is declared by the worker, not verified. | `0` |
 
 Switches take `1` or `0`; anything else is refused.
@@ -131,6 +165,10 @@ Tests that need Postgres are skipped, with a message, when `RPA_CONTROL_TEST_DAT
 To run them, create the roles and database with `test/setup-roles.sql` (as the server's superuser, with
 `RPA_CONTROL_OWNER_PASSWORD` and `RPA_CONTROL_APP_PASSWORD` in the environment), then set
 `RPA_CONTROL_TEST_DATABASE_URL` to the owner role's connection string and `RPA_CONTROL_TEST_APP_DATABASE_URL` to the
-runtime role's. The owner needs `CREATEDB`: two tests create and drop their own database. Run the suite a second time
+runtime role's. The owner needs `CREATEDB`: some tests create and drop their own database. Run the suite a second time
 with both URLs pointing at PgBouncer in transaction mode (set `auth_dbname` to `rpa_control` so the pooler's own lookup
 connection does not stay in the databases the tests drop).
+
+The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
+server in the test process, and need no database. The signal and exit-code tests run the service in a child process
+(POSIX signals: skipped on Windows).

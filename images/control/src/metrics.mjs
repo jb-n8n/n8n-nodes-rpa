@@ -5,8 +5,9 @@
 // shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones.
 //
 // Live numbers (connected machines, open channels, waiting runs, the leader flag) come from the parts that hold them,
-// through provide(); until a part provides its number it is 0. Database numbers are read with three queries per
-// scrape, one scrape's queries at a time, and reused for cacheMs.
+// through provide(); until a part provides its number it is 0. Database numbers are read with three queries in one
+// read-only transaction whose statement_timeout (SET LOCAL, so it works through a pooler) and per-query driver timeout
+// are timeoutMs; one scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
 import { sendError } from './http.mjs';
 
 const MACHINE_STATUSES = ['pending', 'active', 'revoked', 'released'];
@@ -66,16 +67,37 @@ export function createMetrics({ pool, cacheMs = 5000, timeoutMs = 3000 }) {
   let last; // { at, db }
   let inFlight;
 
+  async function read() {
+    const client = await pool.connect();
+    let failed = false;
+    const q = (text, values) => client.query({ text, values, query_timeout: timeoutMs });
+    try {
+      await q('BEGIN READ ONLY');
+      await q(`SET LOCAL statement_timeout = ${Math.trunc(timeoutMs)}`);
+      const machines = await q(QUERIES.machines);
+      const queues = await q(QUERIES.queues, [QUEUE_STATUSES]);
+      const outbox = await q(QUERIES.outbox);
+      await q('COMMIT');
+      return { machines: machines.rows, queues: queues.rows, outbox: outbox.rows[0] ?? {} };
+    } catch (err) {
+      failed = true;
+      throw err;
+    } finally {
+      // A connection whose read failed is in an unknown state: the pool closes it instead of reusing it.
+      client.release(failed ? true : undefined);
+    }
+  }
+
   async function readDatabase() {
+    // The driver's timeouts end each query; this bounds the whole read, the wait for a connection included.
     let timer;
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+      timer = setTimeout(() => reject(new Error('timeout')), 2 * timeoutMs);
     });
-    const read = Promise.all([pool.query(QUERIES.machines), pool.query(QUERIES.queues, [QUEUE_STATUSES]), pool.query(QUERIES.outbox)]);
-    read.catch(() => {}); // a late failure after the timeout is not an unhandled rejection
+    const reading = read();
+    reading.catch(() => {}); // a late failure after the timeout is not an unhandled rejection
     try {
-      const [machines, queues, outbox] = await Promise.race([read, timeout]);
-      return { machines: machines.rows, queues: queues.rows, outbox: outbox.rows[0] ?? {} };
+      return await Promise.race([reading, timeout]);
     } catch {
       return undefined;
     } finally {

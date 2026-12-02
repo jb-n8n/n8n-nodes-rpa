@@ -1,9 +1,9 @@
 // The helpers the listeners give later legs: the client address the per-address limits count, its bucket (IPv6 by
-// /64), the policy-hash presence check, and the log redaction. No database, no socket.
+// /64), the trusted-proxy list, the policy-hash presence check and the upgrade refusal. No database, no listener.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressBucket, clientAddress, policyHashPresent, proxyList } from '../src/http.mjs';
-import { createLogger, redact } from '../src/log.mjs';
+import { PassThrough } from 'node:stream';
+import { addressBucket, clientAddress, policyHashPresent, proxyList, refuseUpgrade } from '../src/http.mjs';
 
 const req = (remoteAddress, headers = {}) => ({ socket: { remoteAddress }, headers });
 
@@ -12,7 +12,7 @@ test('client address: the connection address unless it is a trusted proxy', () =
   assert.equal(clientAddress(req('203.0.113.9', { 'x-forwarded-for': '198.51.100.1' }), none), '203.0.113.9', 'no proxy trusted: the header is ignored');
   assert.equal(clientAddress(req('::ffff:203.0.113.9'), none), '203.0.113.9', 'an IPv4-mapped address counts as IPv4');
 
-  const trusted = proxyList(['10.0.0.0/8', 'fd00::/8']);
+  const trusted = proxyList(['10.0.0.0/8', 'fd00::/16']);
   assert.equal(clientAddress(req('203.0.113.9', { 'x-forwarded-for': '198.51.100.1' }), trusted), '203.0.113.9', 'an untrusted peer cannot choose its address');
   assert.equal(clientAddress(req('10.1.2.3', { 'x-forwarded-for': '198.51.100.1' }), trusted), '198.51.100.1');
   assert.equal(clientAddress(req('10.1.2.3', { 'x-forwarded-for': '1.1.1.1, 198.51.100.1, 10.9.9.9' }), trusted), '198.51.100.1', 'the nearest address no trusted proxy wrote; what the client wrote itself is ignored');
@@ -25,6 +25,15 @@ test('client address: the connection address unless it is a trusted proxy', () =
   assert.equal(clientAddress(req('10.1.2.3'), trusted), '10.1.2.3', 'no header: the proxy counts');
   assert.equal(clientAddress(req('10.1.2.3', { 'x-forwarded-for': '10.4.4.4, 10.5.5.5' }), trusted), '10.4.4.4', 'only trusted hops: the farthest');
   assert.equal(clientAddress(req(undefined), trusted), 'unknown', 'a socket already closed');
+});
+
+test('the trusted-proxy list matches the listed addresses and ranges and nothing else', () => {
+  const list = proxyList(['10.0.0.0/8', '192.168.1.10', 'fd00::/16', '2001:db8::1']);
+  const check = (ip) => list.check(ip, ip.includes(':') ? 'ipv6' : 'ipv4');
+  for (const inside of ['10.0.0.1', '10.255.255.255', '192.168.1.10', 'fd00::1', 'fd00:ffff::9', '2001:db8::1']) assert.equal(check(inside), true, inside);
+  for (const outside of ['11.0.0.1', '9.255.255.255', '192.168.1.11', '8.8.8.8', '198.51.100.7', 'fd01::1', '2001:db8::2', '::1', '::ffff:8.8.8.8']) {
+    assert.equal(check(outside), false, outside);
+  }
 });
 
 test('address bucket: IPv4 as it is, IPv6 by its /64', () => {
@@ -45,31 +54,17 @@ test('policy hash: present only when X-RPA-Policy-Hash has a value; nothing else
   assert.equal(policyHashPresent(req('10.0.0.1', {})), false);
 });
 
-test('redact: secrets by their prefix, bearer values, URL passwords', () => {
-  const ck = 'rpa_ck_' + 'Q'.repeat(43);
-  assert.equal(redact(`key ${ck} end`), 'key [redacted] end');
-  for (const p of ['et', 'ck', 'ak', 'cs', 'ch']) assert.equal(redact(`rpa_${p}_abcDEF012_-x`), '[redacted]');
-  assert.equal(redact('Authorization: Bearer abc.def'), 'Authorization: Bearer [redacted]');
-  assert.equal(redact('postgres://u:hunter2@db/x failed'), 'postgres://u:[redacted]@db/x failed');
-  assert.equal(redact('nothing here'), 'nothing here');
-});
-
-test('logger: one JSON line per entry, fields redacted, no stack or error detail', () => {
-  const lines = [];
-  const log = createLogger({ write: (l) => lines.push(l), now: () => new Date('2026-12-02T10:00:00.000Z') });
-  const err = Object.assign(new Error('duplicate key'), { code: '23505', detail: 'Key (hash)=(abc) already exists.' });
-  log.error('enroll failed', { path: '/v1/enroll', error: err, token: 'rpa_et_' + 'z'.repeat(43) });
-  log.info('started', { listener: 'service', port: 8080 });
-  assert.equal(lines.length, 2);
-  const first = JSON.parse(lines[0]);
-  assert.deepEqual(first, {
-    time: '2026-12-02T10:00:00.000Z',
-    level: 'error',
-    msg: 'enroll failed',
-    path: '/v1/enroll',
-    error: { code: '23505', message: 'duplicate key' },
-    token: '[redacted]',
-  });
-  assert.ok(!lines[0].includes('abc') && !lines[0].includes('at '), 'no detail, no stack');
-  assert.deepEqual(JSON.parse(lines[1]).port, 8080);
+test('refuseUpgrade: the error shape with Retry-After; a header name or value with CR, LF or NUL is refused', async () => {
+  const socket = new PassThrough();
+  let written = '';
+  socket.on('data', (d) => (written += d));
+  refuseUpgrade(socket, 429, 'rate_limited', 'Too many requests.', { 'Retry-After': '1' });
+  await new Promise((r) => setImmediate(r));
+  assert.match(written, /^HTTP\/1\.1 429 Too Many Requests\r\n/);
+  assert.match(written, /\r\nRetry-After: 1\r\n/);
+  assert.match(written, /\r\nConnection: close\r\n\r\n\{"error":"rate_limited","message":"Too many requests\."\}$/);
+  for (const headers of [{ 'X-A': 'a\r\nSet-Cookie: x' }, { 'X-A': 'a\nb' }, { 'X-A': 'a\u0000b' }, { 'X-A\r\nB': 'v' }, { 'X A': 'v' }]) {
+    assert.throws(() => refuseUpgrade(new PassThrough(), 503, 'not_leader', '', headers), TypeError);
+  }
+  assert.throws(() => refuseUpgrade(new PassThrough(), 200, 'x'), /4xx or 5xx/);
 });

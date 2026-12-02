@@ -40,10 +40,14 @@ function clean(value, depth) {
 }
 
 /**
- * @param {{ write?: (line: string) => void, now?: () => Date }} [options]
- * @returns {{ info(msg: string, fields?: object): void, warn(msg: string, fields?: object): void, error(msg: string, fields?: object): void }}
+ * @param {{ write?: (line: string) => void, now?: () => Date }} [options] write: where lines go (default stdout)
+ * @returns {{ info(msg: string, fields?: object): void, warn(msg: string, fields?: object): void,
+ *   error(msg: string, fields?: object): void, flush(done: () => void): void }} flush: done once the lines written
+ *   so far have left the process (before an exit)
  */
-export function createLogger({ write = (line) => process.stdout.write(`${line}\n`), now = () => new Date() } = {}) {
+export function createLogger({ write, now = () => new Date() } = {}) {
+  const out = write ?? ((line) => process.stdout.write(`${line}\n`));
+  const flush = write ? (done) => setImmediate(done) : (done) => process.stdout.write('', () => done());
   const emit = (level, msg, fields = {}) => {
     const entry = { time: now().toISOString(), level, msg: redact(msg) };
     for (const [k, v] of Object.entries(fields)) {
@@ -51,11 +55,12 @@ export function createLogger({ write = (line) => process.stdout.write(`${line}\n
       const c = clean(v, 0);
       if (c !== undefined) entry[redact(k)] = c;
     }
-    write(JSON.stringify(entry));
+    out(JSON.stringify(entry));
   };
   return {
     info: (msg, fields) => emit('info', msg, fields),
     warn: (msg, fields) => emit('warn', msg, fields),
     error: (msg, fields) => emit('error', msg, fields),
+    flush,
   };
 }

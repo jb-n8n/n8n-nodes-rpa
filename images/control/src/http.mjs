@@ -7,10 +7,17 @@
 //
 // Paths are matched as written: no percent-decoding, no dot segments, no absolute-form request target. Answers are
 // JSON ({ error, message }, the protocol's error shape). A `message` names only what the caller already knows: no
-// path, query or header is echoed. Requests are logged by method, path (redacted), status and duration only, never
-// a header or a query (see log.mjs); /healthz and /metrics are logged only when they fail.
-import { createServer, STATUS_CODES } from 'node:http';
+// path, query or header is echoed. A refusal before the body is read (404, 405, 413, 431) closes the connection, so a
+// declared body is never read. Requests are logged by method, path (redacted), status and duration only, never a
+// header or a query (see log.mjs); /healthz and /metrics are logged only when they fail.
+//
+// Limits (DEFAULT_LIMITS): the request head within 10 s, the whole request within 30 s, an idle keep-alive connection
+// closed after 5 s, all checked every second; a head of at most 16 KiB and 100 header fields (more: 431, closed). The
+// service listener holds at most a configured number of connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS); past it
+// a new connection is closed at once. Per-address limits are the legs' own.
+import { createServer, STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
 import { BlockList, isIP } from 'node:net';
+import { ipv6Groups, normalizeIp } from './address.mjs';
 import { redact } from './log.mjs';
 
 /** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake. */
@@ -28,14 +35,18 @@ const within = (path, entries) => entries.some((e) => path === e || path.startsW
 /** A path a route may be registered on: "/" then segments of URL-safe characters, no empty, "." or ".." segment. */
 const ROUTE_PATH = /^(?:\/(?!\.\.?(?:\/|$))[A-Za-z0-9._~-]+)+\/?$|^\/$/;
 
-export const MAX_HEADER_BYTES = 16 * 1024;
-const SERVER_OPTIONS = {
-  // The whole request head within 10 s, the whole request within 30 s; idle keep-alive connections close after 5 s.
+/** The listeners' request limits. Tests pass shorter ones. */
+export const DEFAULT_LIMITS = Object.freeze({
   headersTimeout: 10_000,
   requestTimeout: 30_000,
   keepAliveTimeout: 5_000,
-  maxHeaderSize: MAX_HEADER_BYTES,
-};
+  /** How often Node checks the two timeouts above; its own default of 30 s would let them run 30 s late. */
+  connectionsCheckingInterval: 1_000,
+  maxHeaderSize: 16 * 1024,
+  maxHeaders: 100,
+});
+/** Statuses answered before the request body is read: the connection is closed instead of reading the body. */
+const CLOSING_STATUSES = new Set([404, 405, 413, 431]);
 
 const JSON_TYPE = 'application/json; charset=utf-8';
 const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -43,13 +54,15 @@ const BASE_HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'n
 export const MESSAGES = Object.freeze({
   not_found: 'There is nothing at this path on this listener.',
   method_not_allowed: 'This path does not take this method.',
+  too_large: 'The request head has too many fields.',
   internal_error: 'RPA Control could not answer this request.',
 });
 
 /** Writes a JSON answer. A HEAD request gets the headers only (Node drops the body). */
 export function sendJson(res, status, body, headers = {}) {
   const text = JSON.stringify(body);
-  res.writeHead(status, { ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(text), ...headers });
+  const closing = CLOSING_STATUSES.has(status) ? { Connection: 'close' } : {};
+  res.writeHead(status, { ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(text), ...headers, ...closing });
   res.end(text);
 }
 
@@ -64,10 +77,16 @@ export function sendError(res, status, code, message = MESSAGES[code] ?? '', hea
  * @param {import('node:net').Socket} socket
  */
 export function refuseUpgrade(socket, status, code, message = MESSAGES[code] ?? '', headers = {}) {
+  if (!Number.isInteger(status) || status < 400 || status > 599) throw new TypeError('refuseUpgrade takes a 4xx or 5xx status');
   const body = JSON.stringify({ error: code, message });
   const lines = [`HTTP/1.1 ${status} ${STATUS_CODES[status] ?? 'Error'}`];
   const all = { ...BASE_HEADERS, 'Content-Type': JSON_TYPE, 'Content-Length': Buffer.byteLength(body), ...headers, Connection: 'close' };
-  for (const [k, v] of Object.entries(all)) lines.push(`${k}: ${v}`);
+  for (const [k, v] of Object.entries(all)) {
+    // Throws on a name or value with CR, LF, NUL or another character a header cannot hold: no answer splitting.
+    validateHeaderName(k);
+    validateHeaderValue(k, String(v));
+    lines.push(`${k}: ${v}`);
+  }
   socket.on('error', () => {});
   if (!socket.writable) {
     socket.destroy();
@@ -77,15 +96,6 @@ export function refuseUpgrade(socket, status, code, message = MESSAGES[code] ?? 
 }
 
 // ---- Client addresses ----
-
-/** An address without the IPv4-mapped IPv6 form, or undefined when it is not an IP address. */
-function normalizeIp(text) {
-  if (typeof text !== 'string') return undefined;
-  const t = text.trim();
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(t);
-  if (mapped && isIP(mapped[1]) === 4) return mapped[1];
-  return isIP(t) ? t.toLowerCase() : undefined;
-}
 
 /** One X-Forwarded-For hop: an address, optionally with a port ("1.2.3.4:5", "[2001:db8::1]:443"). */
 function forwardedHop(text) {
@@ -138,18 +148,9 @@ export function clientAddress(req, proxies) {
 /** The key a per-address limit counts under: an IPv4 address as it is, an IPv6 address by its /64. */
 export function addressBucket(ip) {
   if (isIP(ip) === 4) return ip;
-  if (isIP(ip) !== 6) return ip;
-  let text = ip.toLowerCase().replace(/%.*$/, '');
-  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
-  if (v4) {
-    const [a, b, c, d] = v4[1].split('.').map(Number);
-    text = `${text.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
-  }
-  const [head, tail] = text.split('::');
-  const headParts = head === '' ? [] : head.split(':');
-  const tailParts = tail === undefined || tail === '' ? [] : tail.split(':');
-  const parts = tail === undefined ? headParts : [...headParts, ...Array(8 - headParts.length - tailParts.length).fill('0'), ...tailParts];
-  return `${parts.slice(0, 4).map((h) => parseInt(h, 16).toString(16)).join(':')}::/64`;
+  const groups = ipv6Groups(ip);
+  if (groups === undefined) return ip;
+  return `${groups.slice(0, 4).map((h) => h.toString(16)).join(':')}::/64`;
 }
 
 /** Whether a worker sent a policy hash (X-RPA-Policy-Hash). Only presence is checked: the hash is declared, not verified. */
@@ -179,9 +180,11 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  *   path, query, address. Upgrades to other paths are refused with 404.
  * Throws at registration for a path of the other listener, a malformed path or a route registered twice.
  * @param {'service' | 'admin'} kind
- * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList }} options
+ * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
+ *   maxConnections?: number }} options maxConnections: none when absent
  */
-export function createListener(kind, { log, proxies }) {
+export function createListener(kind, { log, proxies, limits: limitOptions = {}, maxConnections }) {
+  const limits = { ...DEFAULT_LIMITS, ...limitOptions };
   if (kind !== 'service' && kind !== 'admin') throw new TypeError(`unknown listener ${kind}`);
   /** @type {Map<string, Map<string, Function>>} exact path -> method -> handler */
   const exact = new Map();
@@ -249,8 +252,18 @@ export function createListener(kind, { log, proxies }) {
     };
   }
 
-  const server = createServer(SERVER_OPTIONS);
-  server.maxHeadersCount = 100;
+  const server = createServer({
+    headersTimeout: limits.headersTimeout,
+    requestTimeout: limits.requestTimeout,
+    keepAliveTimeout: limits.keepAliveTimeout,
+    connectionsCheckingInterval: limits.connectionsCheckingInterval,
+    maxHeaderSize: limits.maxHeaderSize,
+  });
+  // Node's own header count limit drops or refuses extra fields depending on the version; with it off, every field is
+  // kept (the head is still at most maxHeaderSize) and the count is checked below the same way on every version.
+  server.maxHeadersCount = 0;
+  if (maxConnections !== undefined) server.maxConnections = maxConnections;
+  const tooManyHeaders = (req) => req.rawHeaders.length > 2 * limits.maxHeaders;
 
   server.on('request', (req, res) => {
     const started = process.hrtime.bigint();
@@ -265,6 +278,7 @@ export function createListener(kind, { log, proxies }) {
         ms: Number((process.hrtime.bigint() - started) / 1_000_000n),
       });
     });
+    if (tooManyHeaders(req)) return sendError(res, 431, 'too_large');
     const methods = path === undefined ? undefined : exact.get(path) ?? prefixes.find((x) => path.startsWith(x.prefix))?.methods;
     if (!methods) return sendError(res, 404, 'not_found');
     const handler = methods.get(req.method);
@@ -288,6 +302,10 @@ export function createListener(kind, { log, proxies }) {
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
     const path = targetPath(req.url);
+    if (tooManyHeaders(req)) {
+      log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 431 });
+      return refuseUpgrade(socket, 431, 'too_large');
+    }
     const handler = path === undefined ? undefined : upgradesExact.get(path) ?? upgradesPrefix.find((x) => path.startsWith(x.prefix))?.handler;
     if (!handler) {
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 404 });
@@ -323,5 +341,5 @@ export function createListener(kind, { log, proxies }) {
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
   });
 
-  return { kind, server, route, upgrade };
+  return { kind, server, route, upgrade, limits };
 }

@@ -6,13 +6,20 @@
 // _PASSWORD, _SECRET) without _FILE, a database URL that holds a password, and PGPASSWORD (the database driver would
 // read it on its own). Error messages name the setting and, for a file, the error code: never its path or content.
 //
-// An RPA_CONTROL_ name this version does not know is a warning, not a refusal, so the previous release still starts
-// with the next release's settings during a rollback. Kubernetes injects RPA_CONTROL_SERVICE_HOST and the like for a
-// Service named rpa-control; those are ignored, and no setting here has a name of that form.
-import { readFileSync } from 'node:fs';
+// A secret file must be a regular file of at most 8 KiB: it is checked with fstat after a non-blocking open, so a FIFO,
+// a device or a directory is refused at once instead of hanging the start or filling memory.
+//
+// An RPA_CONTROL_ name this version does not know is refused when it is close to a known one (the same after removing
+// underscores, case and a plural ending, or at most two edits away), naming both: a misspelt switch must not quietly
+// mean "off". Any other unknown name is reported (logged at error level by the service) and the start goes on, so the
+// previous release still starts with the next release's settings during a rollback. A new setting must therefore not
+// be named within two edits of an existing one. Kubernetes injects RPA_CONTROL_SERVICE_HOST and the like for a Service
+// named rpa-control; those are ignored, and no setting here has a name of that form.
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { inspect } from 'node:util';
+import { ipv6Groups, isIpv4Mapped } from './address.mjs';
 
 export class ConfigError extends Error {
   constructor(message) {
@@ -32,9 +39,10 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_DATABASE_POOL_MAX: 'database connections at most (1 to 100, default 10)',
   RPA_CONTROL_ALLOW_NEWER_SCHEMA: '1 to start on a database migrated by the next release (a rollback by one release); default 0',
   RPA_CONTROL_SERVICE_LISTEN: '[host:]port of the service listener (machines and workers); default 8080 on every address',
-  RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 8081 on every address',
+  RPA_CONTROL_SERVICE_MAX_CONNECTIONS: 'connections the service listener holds at most, 64 to 65536 (default 8192)',
+  RPA_CONTROL_ADMIN_LISTEN: '[host:]port of the admin listener (console, admin API, metrics); default 127.0.0.1:8081',
   RPA_CONTROL_TRUSTED_PROXIES:
-    'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe; default none (the connection address counts)',
+    'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
 });
 
@@ -50,9 +58,13 @@ const SECRET_NAME = /_(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIALS?)$/;
 
 const MAX_PUBLIC_HOSTS = 32;
 const DEFAULT_SERVICE_PORT = 8080;
+const DEFAULT_ADMIN_HOST = '127.0.0.1';
 const DEFAULT_ADMIN_PORT = 8081;
 /** A secret file is a few hundred bytes; anything far larger is the wrong file. */
-const MAX_SECRET_FILE_BYTES = 8192;
+export const MAX_SECRET_FILE_BYTES = 8192;
+/** The widest trusted-proxy ranges accepted: wider ones would let most of the internet choose its own address. */
+const MIN_IPV4_PREFIX = 8;
+const MIN_IPV6_PREFIX = 16;
 
 const value = (env, name) => {
   const v = env[name];
@@ -95,6 +107,34 @@ function publicHosts(env) {
   return hosts;
 }
 
+/** An error with a code, for the secret file reader. */
+const fileError = (code) => Object.assign(new Error(code), { code });
+
+/**
+ * Reads a secret file: opened without blocking (a FIFO with no writer does not hang), refused unless fstat says it is
+ * a regular file of at most MAX_SECRET_FILE_BYTES, then read up to one byte past the limit (a file that grew is
+ * refused too). Throws an error whose code is ENOTREG or EFBIG for those two, or the system's code.
+ */
+export function readSecretFile(path) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw fileError('ENOTREG');
+    if (st.size > MAX_SECRET_FILE_BYTES) throw fileError('EFBIG');
+    const buf = Buffer.alloc(MAX_SECRET_FILE_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const got = readSync(fd, buf, n, buf.length - n, null);
+      if (got === 0) break;
+      n += got;
+      if (n > MAX_SECRET_FILE_BYTES) throw fileError('EFBIG');
+    }
+    return buf.subarray(0, n).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The content of the file a *_FILE setting names, trimmed. Errors name the setting and the code only. */
 function secretFile(env, name, readFile) {
   const path = value(env, name);
@@ -103,6 +143,8 @@ function secretFile(env, name, readFile) {
   try {
     text = readFile(path);
   } catch (err) {
+    if (err?.code === 'ENOTREG') throw new ConfigError(`${name} must name a regular file (not a directory, a pipe or a device)`);
+    if (err?.code === 'EFBIG') throw new ConfigError(`${name} is larger than ${MAX_SECRET_FILE_BYTES} bytes: is it the right file?`);
     throw new ConfigError(`cannot read ${name} (${typeof err?.code === 'string' ? err.code : 'error'})`);
   }
   if (typeof text !== 'string') text = String(text);
@@ -124,6 +166,9 @@ function postgresUrl(text) {
   }
   if (u.protocol !== 'postgres:' && u.protocol !== 'postgresql:') return undefined;
   if (u.hostname === '') return undefined;
+  // The driver also reads host and port from the query. A port that is not one makes it fail without an answer.
+  const ports = u.searchParams.getAll('port');
+  if (ports.some((p) => !/^[1-9][0-9]{0,4}$/.test(p) || Number(p) > 65_535)) return undefined;
   return u;
 }
 
@@ -145,14 +190,14 @@ function database(env, readFile) {
   if (fromFile) {
     text = secretFile(env, 'RPA_CONTROL_DATABASE_URL_FILE', readFile);
     url = postgresUrl(text);
-    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:// or postgresql:// URL with a host');
+    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)');
     if (passwordFile && urlHasPassword(url)) {
       throw new ConfigError('RPA_CONTROL_DATABASE_URL_FILE already holds a password: drop RPA_CONTROL_DATABASE_PASSWORD_FILE or the password in the URL, so there are not two passwords');
     }
   } else {
     text = value(env, 'RPA_CONTROL_DATABASE_URL');
     url = postgresUrl(text);
-    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL must be a postgres:// or postgresql:// URL with a host');
+    if (!url) throw new ConfigError('RPA_CONTROL_DATABASE_URL must be a postgres:// or postgresql:// URL with a host (and a port from 1 to 65535)');
     if (urlHasPassword(url)) {
       throw new ConfigError(
         'RPA_CONTROL_DATABASE_URL holds a password, and secrets are read from files only: put the whole URL in a file and set RPA_CONTROL_DATABASE_URL_FILE, or keep the URL without its password and set RPA_CONTROL_DATABASE_PASSWORD_FILE',
@@ -193,9 +238,9 @@ function flag(env, name) {
 }
 
 /** [host:]port, with an IPv6 host in brackets. */
-function listen(env, name, fallbackPort) {
+function listen(env, name, fallbackHost, fallbackPort) {
   const raw = value(env, name);
-  if (raw === '') return { host: undefined, port: fallbackPort };
+  if (raw === '') return { host: fallbackHost, port: fallbackPort };
   const rule = `${name} must be [host:]port: a port from 1 to 65535, optionally after an IP address or host name and a colon (an IPv6 address in brackets)`;
   const m = /^(?:(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):)?([1-9][0-9]{0,4})$/.exec(raw);
   if (!m || Number(m[2]) > 65_535) throw new ConfigError(rule);
@@ -211,47 +256,101 @@ function trustedProxies(env) {
   const raw = value(env, 'RPA_CONTROL_TRUSTED_PROXIES');
   const entries = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
   const rule =
-    'RPA_CONTROL_TRUSTED_PROXIES must list IP addresses or CIDR ranges (10.0.0.0/8, fd00::/8), comma-separated; a range that covers every address is refused, because then any client could choose the address it is counted under';
+    `RPA_CONTROL_TRUSTED_PROXIES must list IP addresses or CIDR ranges (10.0.0.0/8, fd00::/16), comma-separated: an IPv4 range of /${MIN_IPV4_PREFIX} or narrower, an IPv6 range of /${MIN_IPV6_PREFIX} or narrower, no IPv4-mapped IPv6 form (::ffff:...; write the IPv4 address) and no IPv6 range that holds the IPv4-mapped addresses. Wider ranges would let any client choose the address it is counted under`;
   for (const entry of entries) {
     const [address, bits, extra] = entry.split('/');
     const family = isIP(address);
     if (family === 0 || extra !== undefined) throw new ConfigError(rule);
-    if (bits !== undefined) {
-      const max = family === 4 ? 32 : 128;
-      if (!/^\d{1,3}$/.test(bits) || Number(bits) > max || Number(bits) === 0) throw new ConfigError(rule);
+    const max = family === 4 ? 32 : 128;
+    if (bits !== undefined && (!/^\d{1,3}$/.test(bits) || Number(bits) > max)) throw new ConfigError(rule);
+    const prefix = bits === undefined ? max : Number(bits);
+    if (family === 4 && prefix < MIN_IPV4_PREFIX) throw new ConfigError(rule);
+    if (family === 6) {
+      if (prefix < MIN_IPV6_PREFIX || isIpv4Mapped(address)) throw new ConfigError(rule);
+      // A range that holds ::ffff:0:0/96 would match every IPv4 client (the address list matches IPv4 against it).
+      const g = ipv6Groups(address);
+      const mappedPrefix = [0, 0, 0, 0, 0, 0xffff];
+      let covers = prefix <= 96;
+      for (let bit = 0; covers && bit < prefix; bit++) {
+        const group = Math.floor(bit / 16);
+        const mask = 0x8000 >> (bit % 16);
+        if ((g[group] & mask) !== ((mappedPrefix[group] ?? 0) & mask)) covers = false;
+      }
+      if (covers) throw new ConfigError(rule);
     }
   }
   return entries;
 }
 
+/** A name for comparison: upper case, no underscores, each word without a plural ending. */
+const normalName = (name) =>
+  name
+    .toUpperCase()
+    .split('_')
+    .map((w) => (w.endsWith('IES') ? `${w.slice(0, -3)}Y` : w.length > 3 && w.endsWith('S') && !w.endsWith('SS') ? w.slice(0, -1) : w))
+    .join('');
+
+/** Levenshtein distance, stopping early above `limit`. */
+function distance(a, b, limit) {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > limit) return limit + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** The known setting an unknown name is a likely misspelling of, or undefined. */
+export function closeSetting(name) {
+  const n = normalName(name);
+  return Object.keys(SETTINGS).find((known) => {
+    const k = normalName(known);
+    return n === k || distance(n, k, 2) <= 2;
+  });
+}
+
 /**
  * Reads the settings. Throws ConfigError (a message for the operator, never a secret, a value or a file path) when one
- * is missing or wrong. Returns a frozen object; `warnings` lists names this version ignores, for the start log.
+ * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores, for the
+ * service to log at error level.
  * @param {Record<string, string | undefined>} [env]
  * @param {{ readFile?: (path: string) => string }} [io] for tests
  */
-export function loadConfig(env = process.env, { readFile = (path) => readFileSync(path, { encoding: 'utf8' }) } = {}) {
+export function loadConfig(env = process.env, { readFile = readSecretFile } = {}) {
   // Secrets in the environment first, before anything else is read, so a refused secret is the first message.
   if ((env.PGPASSWORD ?? '') !== '') {
     throw new ConfigError('PGPASSWORD is set, and secrets are read from files only: unset it and use RPA_CONTROL_DATABASE_URL_FILE or RPA_CONTROL_DATABASE_PASSWORD_FILE');
   }
   const warnings = [];
   for (const name of Object.keys(env).sort()) {
-    if (!name.startsWith('RPA_CONTROL_') || KUBERNETES_SERVICE_LINK.test(name)) continue;
-    if (SECRET_NAME.test(name) && (env[name] ?? '') !== '') {
+    const upper = name.toUpperCase();
+    if (!upper.startsWith('RPA_CONTROL_') || KUBERNETES_SERVICE_LINK.test(name)) continue;
+    if (SECRET_NAME.test(upper) && (env[name] ?? '') !== '') {
       throw new ConfigError(`${name} is a secret in the environment, and secrets are read from files only: put the value in a file and set ${name}_FILE to its path`);
     }
-    if (!Object.hasOwn(SETTINGS, name)) warnings.push(`${name} is not a setting of this version and is ignored`);
+    if (Object.hasOwn(SETTINGS, name)) continue;
+    const close = closeSetting(name);
+    if (close !== undefined) {
+      throw new ConfigError(`${name} is not a setting; did you mean ${close}? A misspelt setting is refused so that it cannot quietly leave its default in place`);
+    }
+    warnings.push(`${name} is not a setting of this version and is ignored`);
   }
-  const service = listen(env, 'RPA_CONTROL_SERVICE_LISTEN', DEFAULT_SERVICE_PORT);
-  const admin = listen(env, 'RPA_CONTROL_ADMIN_LISTEN', DEFAULT_ADMIN_PORT);
+  const service = listen(env, 'RPA_CONTROL_SERVICE_LISTEN', undefined, DEFAULT_SERVICE_PORT);
+  const admin = listen(env, 'RPA_CONTROL_ADMIN_LISTEN', DEFAULT_ADMIN_HOST, DEFAULT_ADMIN_PORT);
   if (service.port === admin.port) {
     throw new ConfigError('RPA_CONTROL_ADMIN_LISTEN must use another port than RPA_CONTROL_SERVICE_LISTEN: the admin listener is a separate port with its own network rules');
   }
   return Object.freeze({
     publicHosts: Object.freeze(publicHosts(env)),
     database: database(env, readFile),
-    service: Object.freeze(service),
+    service: Object.freeze({ ...service, maxConnections: wholeNumber(env, 'RPA_CONTROL_SERVICE_MAX_CONNECTIONS', 8192, 64, 65_536) }),
     admin: Object.freeze(admin),
     trustedProxies: Object.freeze(trustedProxies(env)),
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
