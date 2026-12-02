@@ -6834,7 +6834,8 @@ Describe 'Sign-Package.ps1' {
       foreach ($file in 'VERSION', 'Install-Rpa.ps1', 'RpaInstall.psd1', 'rpa.cmd', 'runner/RpaRunner.exe', 'runner/native.dll', 'scripts/rpa.ps1', 'licenses/a-1.0/LICENSE.txt') {
         $path = Join-Path $package $file
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-        [IO.File]::WriteAllText($path, 'x')
+        # A script of one character is no format Windows reads a signature of (UnknownError, not NotSigned).
+        [IO.File]::WriteAllText($path, "Write-Output 'a file of a made-up package'`r`n")
       }
       [IO.File]::WriteAllText((Join-Path $package 'VERSION'), "0.3.0`r`n")
       [IO.File]::WriteAllText((Join-Path $package 'release.json'), (Get-ReleaseInfo '0.3.0' ''))
