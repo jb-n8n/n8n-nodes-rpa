@@ -27,6 +27,14 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          RPA_BROWSER_TOKEN, and sets it on Import steps. With one your project has, it keeps that one's
                          address and token. With an API key, it asks at a terminal whether to replace only those two:
                          tested first, never printed; its mode and other settings stay.
+  --control <url>        RPA Control, the service your Windows machines connect to: creates the RPA Control credential
+                         with the client key from --control-key-file, and tests it. With one your project has, it
+                         keeps that one as it is. https:// with a host name; http:// only for localhost and 127.0.0.1.
+  --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n
+                         (rpa_ck_…). The credential stores it with the --control address, and sends it nowhere else.
+                         The key itself never goes in a flag.
+  --control-ca-file <file>   with --control: the PEM certificate of the certificate authority that made RPA Control's
+                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.
   --sample-site          for the compose stack's sample site: makes the RPA Site Login "RPA Site Login (sample site)" with
                          the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private
                          Network. Only for the sample site: make a real site's Site Login in n8n, and give --site-login.
@@ -55,7 +63,8 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
   --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
 
-Secrets never go in flags. The command asks for them, or reads them from the environment:
+Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from
+the file --control-key-file names):
   N8N_API_KEY            the n8n API key (the API key way only). Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.
                          The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read
   RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA

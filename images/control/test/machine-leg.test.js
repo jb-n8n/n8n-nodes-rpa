@@ -300,6 +300,10 @@ test('size: a message over 4 KiB before the welcome closes the leg, and a contro
     await authenticate(after, row, port);
     assert.equal((await after.text(1)).type, 'welcome');
     after.send(heartbeat());
+    // After the welcome the limit is 1 MiB: a larger message of a type this version does not know is taken and ignored.
+    after.send(JSON.stringify({ type: 'later', pad: 'a'.repeat(2 * CONTROL_LIMITS.maxPreAuthMessageBytes) }));
+    await sleep(150);
+    assert.equal(after.socket.destroyed, false, 'over 4 KiB after the welcome is taken');
     after.send(' '.repeat(CONTROL_LIMITS.maxControlMessageBytes + 1));
     assert.equal((await within(after.closed, 3000, 'the close')).code, 1009);
   }, { rows: [row] });
