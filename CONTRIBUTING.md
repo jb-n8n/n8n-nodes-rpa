@@ -71,28 +71,39 @@ and templates), `packages/eval` (the heal-rate eval and acceptance tests), `sand
 
 ## The secret scans
 
-CI scans for secrets with gitleaks and the default rules plus `.gitleaks.toml`; the scan commands are in
-`.github/scripts/gitleaks-scan.sh`.
+CI scans for secrets with gitleaks, the default rules plus `.gitleaks.toml`; the commands are in
+`.github/scripts/gitleaks-scan.sh`. A pull request's run uses that pull request's own copy of the script and the
+configuration, so a change to either is reviewed like code.
 
 - **`gitleaks`** (a job of `ci.yml`, a required check) scans what the run is about. On a pull request: the pull
   request's own commits, every one of them, so a value added in an early commit and removed in a later one is still
   reported. On a push to `main`, or a run started by hand on `main`: the whole history of `main`. On a run started by
-  hand on another ref: the commits between its merge base with `main` and the ref. A finding on some other branch does
-  not turn this check red.
+  hand on another ref: the commits between its merge base with `main` and the ref. A merge commit is read against its
+  first parent, so what a merge adds (a file that came in with it, a value written in to resolve a conflict) counts. A
+  finding on some other branch does not turn this check red.
 - **`gitleaks-all-branches`** (its own workflow, `gitleaks-all-branches.yml`) scans every branch and tag, once a day and
   on demand. It is not a check of pull requests and does not block a merge. When it finds something the run fails and
-  names the rule, the file, the commit and the branches that hold it; the value itself is never printed.
+  names the rule, the file, the line, the commit and the refs that hold it; the value itself is never printed.
 
-If a scan reports a finding on your branch:
+If a scan reports a finding:
 
-1. Replace the value. A test fixture takes an obviously fake value that no default rule matches (for a private key
-   block, do not write a key block at all: build the text at run time). Do not allowlist a path; the allowlist in
-   `.gitleaks.toml` holds exact fake values only, and a new entry needs a reason.
-2. If the finding is in a commit older than your newest one, a fix on top is not enough, because the old commit stays in
+1. If the value was ever real, revoke it first, before anything else. Deleting a branch does not remove its commits
+   from GitHub (a closed pull request's own ref keeps them reachable); only revoking makes a real value safe.
+2. On your branch, replace the value. A test fixture takes an obviously fake value that no default rule matches (for a
+   private key block, do not write a key block at all: build the text at run time). Do not allowlist a path; the
+   allowlist in `.gitleaks.toml` holds exact fake values only, and a new entry needs a reason.
+3. If the finding is in a commit older than your newest one, a fix on top is not enough, because the old commit stays in
    the history and both scans read it. History is not rewritten in place here: publish the work again from a new branch
    with a clean history (create it from `main`, apply the final changes as fresh commits, open a new pull request) and
    delete the old branch.
-3. If the value was ever real, treat it as leaked: revoke it first, then clean up the branch.
+4. If the finding is already on `main` (history is not rewritten, so every later scan of `main` reports it): revoke the
+   value, then add the finding's fingerprint, `<commit>:<file>:<rule>:<line>` (all four are in the scan's error line), to
+   `.gitleaksignore` with a comment above it that gives the date and the reason. That file is for revoked values on
+   `main` only; `.gitleaks.toml` stays for exact fake values.
+
+What the scans do not read: commit messages, the refs of closed pull requests (`refs/pull/*`), and values inside
+archives or other compressed or encoded files (every file is read as text, so a `-diff` attribute or a NUL byte does
+not hide a value, but a compressed file shows no readable value).
 
 ## Releases
 
