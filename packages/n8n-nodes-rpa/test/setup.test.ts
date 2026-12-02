@@ -1,6 +1,7 @@
 // `npx n8n-nodes-rpa setup` (dist/setup.mjs, built by `pnpm test`) against a fake n8n public API: a first run, a second
 // run, a missing node, a wrong key, an http address that is not this machine, a Connection Line that does not parse, and
 // that no secret reaches the output on any path, also when n8n echoes a request.
+import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,10 +11,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { runnerNoTcpAnswer } from '../../engine/src/messages.js';
+import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import { TEMPLATE_010 } from '../setup/template-010.mjs';
 import { updatedNodes } from '../setup/template.mjs';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
-import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
+import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, CONTROL_CONNECTED, CONTROL_REFUSED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
 
 const ENV = { N8N_API_KEY: API_KEY };
 const setup = (url: string, ...more: string[]) => ['setup', '--verbose', '--url', url, '--approver', 'ops@example.com', ...more];
@@ -1628,8 +1630,15 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
       `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(RUNNER_UNREACHABLE)}.replace('win-1.example.internal:8765', host) };`,
       `  return { status: 'OK', message: ${JSON.stringify(RUNNER_CONNECTED)} };`,
       '};',
+      // RPA Control: a fake test that writes the address it was asked about to controls.log, and passes.
+      'exports.rpaControlTestResult = async (data, protocol) => {',
+      "  if (!protocol || protocol.fake !== true) throw new Error('no protocol module');",
+      `  appendFileSync(${JSON.stringify(join(root, 'controls.log'))}, data.url + '\\n');`,
+      `  return { status: 'OK', message: ${JSON.stringify(CONTROL_CONNECTED)} };`,
+      '};',
     ].join('\n'));
     writeFileSync(join(dist, 'engine.js'), "'use strict';\nexports.loadEngine = async () => ({ probeRunner: 'fake' });\n");
+    writeFileSync(join(dist, 'control.js'), "'use strict';\nexports.loadControlProtocol = async () => ({ fake: true });\n");
   }
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -1672,7 +1681,9 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
   const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, FAKE_N8N_STATE: stateFile, N8N_RPA_SETUP_TEST_PROC: proc };
   /** The machines the installed node's runner test was asked about, by host. */
   const probes = () => (existsSync(join(root, 'probes.log')) ? readFileSync(join(root, 'probes.log'), 'utf8').split('\n').filter(Boolean) : []);
-  return { url, home, env, state, stateFile, probes };
+  /** The RPA Control addresses the installed node's test was asked about. */
+  const controls = () => (existsSync(join(root, 'controls.log')) ? readFileSync(join(root, 'controls.log'), 'utf8').split('\n').filter(Boolean) : []);
+  return { url, home, env, state, stateFile, probes, controls };
 }
 type CliFake = Awaited<ReturnType<typeof cliN8n>>;
 const imports = (f: CliFake) => f.state().calls.filter((c) => c.command.startsWith('import:') || c.command.startsWith('publish:'));
@@ -3397,5 +3408,98 @@ describe('an existing form: empty Browser and Site Login slots, and Allow Privat
     expect(node(wf, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
     expect(wf.activeVersionId).toBe(wf.versionId);
     expect(r.stdout).toContain('where it was empty');
+  });
+});
+
+describe('--control: the RPA Control credential from a key file, tested as the node tests it', () => {
+  // The client key is made at test time and written to a file only this user can read; never committed.
+  const keyFile = (text: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'rpa-control-key-'));
+    cliRoots.push(dir);
+    const file = join(dir, 'client.key');
+    writeFileSync(file, text, { mode: 0o600 });
+    return file;
+  };
+  const newKey = (prefix = 'rpa_ck_') => `${prefix}${randomBytes(32).toString('base64url')}`;
+  const withControl = (url: string, file: string, ...more: string[]) => setup(url, '--control', 'https://rpa.example.com', '--control-key-file', file, ...more);
+  const controlOf = (fake: Fake) => fake.state.credentials.filter((c) => c.type === 'rpaControlApi');
+
+  it('makes the credential from the address and the key file, n8n tests it, and the closing lines say so; a second run keeps it', async () => {
+    const fake = await n8n();
+    const key = newKey();
+    const { cert } = selfSignedCert('rpa.example.com');
+    const caDir = mkdtempSync(join(tmpdir(), 'rpa-control-ca-'));
+    cliRoots.push(caDir);
+    writeFileSync(join(caDir, 'ca.pem'), cert);
+    const r = await run(withControl(fake.url, keyFile(`${key}\n`), '--control-ca-file', join(caDir, 'ca.pem')), ENV);
+    expect(r.code, r.out).toBe(0);
+    const [control] = controlOf(fake);
+    expect(control).toMatchObject({ name: 'RPA Control', projectId: HOME, data: { url: 'https://rpa.example.com', clientKey: key, ca: cert.trim() } });
+    expect(fake.state.requests.filter((q) => q.path === `/api/v1/credentials/${control.id}/test`)).toHaveLength(1);
+    expect(r.out).toContain(`testing  credential "RPA Control" (id ${control.id}): n8n connects to RPA Control`);
+    expect(r.stdout).toContain(`RPA Control is connected (credential "RPA Control" (id ${control.id})). The test said: ${CONTROL_CONNECTED}\n`);
+    // The machines connect to RPA Control: no line about connecting one directly.
+    expect(r.stdout).not.toContain('run this again with --windows');
+    expectNoSecrets(r.out, [key]);
+
+    const again = await run(withControl(fake.url, keyFile(newKey())), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(controlOf(fake)).toEqual([control]);
+    expect(again.stdout).toContain(`Your project has the RPA Control credential "RPA Control" (id ${control.id}): it was kept as it is, so https://rpa.example.com:443 and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.`);
+    expectNoSecrets(again.out, [key]);
+  });
+
+  it('a key RPA Control refuses: the reason in the closing lines, and the form is ready all the same', async () => {
+    const fake = await n8n({ controlTest: 'error' });
+    const key = newKey();
+    const r = await run(withControl(fake.url, keyFile(key)), ENV);
+    expect(r.code, r.out).toBe(0);
+    const [control] = controlOf(fake);
+    expect(r.stdout).toContain(`RPA Control is not connected yet (credential "RPA Control" (id ${control.id})).\n  Reason:     ${CONTROL_REFUSED}\n`);
+    expectNoSecrets(r.out, [key]);
+  });
+
+  it('refuses before anything is sent: a missing flag, a key given in a flag, a file it cannot read, what the node would refuse; never shows the key or the path', async () => {
+    const fake = await n8n();
+    const key = newKey();
+    const cases: [string[], RegExp, string[]][] = [
+      [setup(fake.url, '--control', 'https://rpa.example.com'), /--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n\./, []],
+      [setup(fake.url, '--control-key-file', keyFile(key)), /--control-key-file applies only with --control, RPA Control's address\./, []],
+      [setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key), /An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one/, [key]],
+      [setup(fake.url, '--control', `https://rpa.example.com/?key=${key}`, '--control-key-file', keyFile(key)), /An RPA Control secret was given in a flag/, [key]],
+      [withControl(fake.url, '/nonexistent/rpa-secret-path/client.key'), /--control-key-file: the file could not be read \(ENOENT\)\. Nothing was sent to n8n\./, ['rpa-secret-path']],
+      [setup(fake.url, '--control', 'http://rpa.example.com', '--control-key-file', keyFile(key)), /The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:\/\/ or wss:\/\//, [key]],
+      [withControl(fake.url, keyFile(newKey('rpa_ak_'))), /is RPA Control's admin key, which never goes into n8n/, []],
+      [withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters\./, [key]],
+      [withControl(fake.url, keyFile(key), '--control-ca-file', keyFile(selfSignedCert('x').key)), /The CA Certificate in the RPA Control credential holds a private key/, [key]],
+    ];
+    for (const [args, message, secrets] of cases) {
+      const r = await run(args, ENV);
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).toMatch(message);
+      expectNoSecrets(r.out, secrets);
+    }
+    expect(fake.state.requests).toEqual([]);
+  });
+
+  it("through n8n's command line: made, then tested here with the installed node's own test; one it keeps is not tested", async () => {
+    const f = await cliN8n();
+    const key = newKey();
+    const args = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com', '--control', 'https://rpa.example.com', '--control-key-file', keyFile(key)];
+    const r = await run(args, f.env);
+    expect(r.code, r.out).toBe(0);
+    const control = cliCreds(f).find((c) => c.type === 'rpaControlApi')!;
+    expect(control.data).toEqual({ url: 'https://rpa.example.com', clientKey: key });
+    expect(r.out).toContain(`testing  credential "RPA Control" (id ${control.id}): this computer connects to RPA Control with the RPA node's own test`);
+    expect(r.stdout).toContain(`RPA Control is connected (credential "RPA Control" (id ${control.id})). The test said: ${CONTROL_CONNECTED}\n`);
+    expect(f.controls()).toEqual(['https://rpa.example.com']);
+    for (const c of f.state().calls) expect(c.secretsInEnv).toEqual([]);
+    const again = await run(args, f.env);
+    expect(again.code, again.out).toBe(0);
+    expect(again.stdout).toContain("Whether RPA Control is connected is not known: the credential \"RPA Control\" (id ");
+    expect(again.stdout).toContain("  Reason:     this run kept the credential your project has, and n8n's command line cannot test a credential.");
+    expect(f.controls()).toHaveLength(1);
+    expectFilesGone(f);
+    expectNoSecrets(r.out + again.out, [key]);
   });
 });

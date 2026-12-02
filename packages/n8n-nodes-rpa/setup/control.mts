@@ -1,0 +1,152 @@
+// --control: the RPA Control credential (rpaControlApi), so the RPA node reaches the Windows machines through RPA Control.
+// The address comes from --control, the client key from the file --control-key-file names (never from a flag), the
+// optional CA certificate from --control-ca-file. They are checked as the node checks them (control.ts, with RPA
+// Control's own address rule) before anything is sent to n8n. The credential is made in this run's project, or the one
+// the project has is kept as it is; then it is tested as the node tests it: by n8n (POST /credentials/{id}/test) on the
+// API key way, or on n8n's command line way by the installed node's own test, run here. The client key is never
+// printed: the redactor knows it from the moment it is read.
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { loadControlProtocol, rpaControlConfig } from '../nodes/Playwright/control.js';
+import { clean, type Client } from './n8n-api.mjs';
+import { detail, redactor, say, Stop } from './io.mjs';
+import { CONTROL, type Inputs, type Options } from './options.mjs';
+import { credential, type Ref } from './ownership.mjs';
+import { oneLine, type RunnerTest } from './runner.mjs';
+
+/**
+ * RPA Control's protocol module beside this command: dist/setup.mjs is the bundle, scripts/copy-assets.mjs puts the
+ * module in dist/control.
+ */
+const PROTOCOL_DIR = new URL('./control/', import.meta.url).href;
+/** The most a key or CA certificate file may hold. */
+const MAX_FILE_BYTES = 65_536;
+
+/**
+ * Whether a value given in a flag looks like it holds an RPA Control secret (a type prefix such as rpa_ck_, then
+ * base64url): a key typed where a file or address belongs.
+ */
+const holdsSecret = (value: string | undefined) => value !== undefined && /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(value);
+const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
+
+/** A file's text, at most MAX_FILE_BYTES. Its path is never printed: a key may have been typed in its place. */
+function readFile(path: string, flag: string): string {
+  let size: number;
+  let isFile: boolean;
+  try {
+    const st = statSync(path);
+    size = st.size;
+    isFile = st.isFile();
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    throw new Stop(`${flag}: the file could not be read${typeof code === 'string' && /^[A-Z]{1,16}$/.test(code) ? ` (${code})` : ''}. Nothing was sent to n8n.`, 2);
+  }
+  if (!isFile || size > MAX_FILE_BYTES) throw new Stop(`${flag}: give a file of at most 64 KiB. Nothing was sent to n8n.`, 2);
+  return readFileSync(path, 'utf8');
+}
+
+/**
+ * --control, --control-key-file and --control-ca-file read and checked: undefined without --control. Stops (exit 2)
+ * before anything is sent on a key given in a flag, a file that cannot be read, or a value the node would refuse.
+ */
+export async function readControl(options: Options, dir: string = PROTOCOL_DIR): Promise<Inputs['control']> {
+  if (options.control === undefined) return undefined;
+  for (const value of [options.control, options.controlKeyFile, options.controlCaFile]) {
+    if (holdsSecret(value)) {
+      redactor.add(value);
+      throw new Stop(KEY_IN_FLAG, 2);
+    }
+  }
+  const clientKey = readFile(options.controlKeyFile as string, '--control-key-file').trim();
+  redactor.add(clientKey);
+  const ca = options.controlCaFile !== undefined ? readFile(options.controlCaFile, '--control-ca-file').trim() : '';
+  const data = { url: options.control.trim(), clientKey, ...(ca ? { ca } : {}) };
+  let origin: string;
+  try {
+    origin = rpaControlConfig(data, await loadControlProtocol(dir)).origin;
+  } catch (err) {
+    // The node's own message: it names the field, never its value.
+    throw new Stop(`${(err as Error).message} (This run fills it from --control, --control-key-file and --control-ca-file.) Nothing was sent to n8n.`, 2);
+  }
+  return { data, origin };
+}
+
+/** The installed RPA node's own RPA Control test, loaded from n8n's folder: the code n8n runs when it tests the credential. */
+async function nodeControlTest(folder: string, data: Record<string, unknown>): Promise<{ status: string; message: string }> {
+  const dir = join(folder, 'nodes', 'node_modules', 'n8n-nodes-rpa', 'dist', 'nodes', 'Playwright');
+  // The node is CommonJS: import() gives its exports by name, and as default.
+  const load = async (file: string) => {
+    const m: any = await import(/* @vite-ignore */ pathToFileURL(join(dir, file)).href);
+    return { ...(m.default && typeof m.default === 'object' ? m.default : {}), ...m };
+  };
+  const tests = await load('credential-tests.js');
+  const control = await load('control.js');
+  if (typeof tests.rpaControlTestResult !== 'function' || typeof control.loadControlProtocol !== 'function') throw new Error('the RPA node installed in n8n has no test of RPA Control');
+  return tests.rpaControlTestResult(data, await control.loadControlProtocol());
+}
+
+/**
+ * Tests the RPA Control credential. On the API key way n8n runs the node's test (POST /credentials/{id}/test). On n8n's
+ * command line way the installed node's own test runs here, with the values this run was given: a credential's values
+ * are never read back from n8n, so one this run kept is not tested.
+ */
+async function testControl(inputs: Inputs, ref: Ref, data: Record<string, unknown> | undefined): Promise<RunnerTest> {
+  const what = `credential "${clean(ref.name, ref.id)}" (id ${clean(ref.id)})`;
+  let r: { status?: unknown; message?: unknown } | undefined;
+  if (inputs.cli) {
+    if (!data) {
+      const message = "this run kept the credential your project has, and n8n's command line cannot test a credential.";
+      detail(`not tested ${what}: ${message}`);
+      return { result: 'untested', message };
+    }
+    detail(`testing  ${what}: this computer connects to RPA Control with the RPA node's own test`);
+    try {
+      r = await nodeControlTest(inputs.cli.folder, data);
+    } catch (err) {
+      const message = `the RPA node's own test could not run here (${oneLine(clean((err as Error)?.message), 200)}).`;
+      detail(`not tested ${what}: ${message}`);
+      return { result: 'untested', message };
+    }
+  } else {
+    detail(`testing  ${what}: n8n connects to RPA Control`);
+    const answer = await inputs.client.api('POST', `/credentials/${encodeURIComponent(ref.id)}/test`, undefined, { timeoutMs: 90_000 }).catch(() => undefined);
+    if (answer?.status !== 200) {
+      const scope = answer?.status === 403 ? ' For this command to test it, the API key needs the scope credential:read.' : '';
+      const message = `${answer ? inputs.client.reason(answer) : 'no answer from n8n'}.${scope}`;
+      detail(`not tested ${what} (${message})`);
+      return { result: 'untested', message };
+    }
+    r = answer.json;
+  }
+  const message = oneLine(r?.message, 600);
+  if (r?.status === 'OK') {
+    detail(`tested   ${what}: ${message || 'OK'}`);
+    return { result: 'connected', message: message || 'OK' };
+  }
+  detail(`tested   ${what}, and it failed: ${message || 'the test gave no reason'}`);
+  return { result: 'failed', message: message || 'the test gave no reason' };
+}
+
+/**
+ * --control: the project's RPA Control credential, made from this run's values when the project has none, else kept as
+ * it is (its address and key change in n8n only; the run says so), then tested.
+ */
+export async function setupControl(inputs: Inputs, found: { mine?: any; others: any[] }, projectId: string | undefined): Promise<{ ref: Ref; test: RunnerTest }> {
+  const control = inputs.control as NonNullable<Inputs['control']>;
+  const made = await credential(inputs.client as Client, found, projectId, CONTROL, () => ({ ...control.data }), 'its address and client key change in n8n only');
+  if (!made.created) {
+    say(`Your project has the RPA Control credential "${clean(made.ref.name, made.ref.id)}" (id ${clean(made.ref.id)}): it was kept as it is, so ${control.origin} and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.`);
+  }
+  return { ref: made.ref, test: await testControl(inputs, made.ref, made.created ? control.data : undefined) };
+}
+
+/** The closing lines about RPA Control: connected, not connected with the reason, or not tested with why. */
+export function closingControl(test: RunnerTest, ref: Ref): string[] {
+  const name = `"${clean(ref.name, ref.id)}" (id ${clean(ref.id)})`;
+  if (test.result === 'connected') return [`RPA Control is connected (credential ${name}). The test said: ${test.message}${/[.!?]$/.test(test.message) ? '' : '.'}`];
+  if (test.result === 'untested') {
+    return [`Whether RPA Control is connected is not known: the credential ${name} was not tested.`, `  Reason:     ${test.message}`, '  What to do: open the credential in n8n, which tests it as it opens.'];
+  }
+  return [`RPA Control is not connected yet (credential ${name}).`, `  Reason:     ${test.message}`, '  What to do: correct the address or the key file, delete that credential in n8n, and run this again; or change the credential in n8n.'];
+}

@@ -5,12 +5,13 @@
 // and name only. The Windows machine is tested by the node's own test: n8n runs it (POST /credentials/{id}/test, n8n
 // 2.18+, scope credential:read), or on n8n's command line way this command runs the installed node's test here
 // (runner.mts). A line for a machine the project has no credential for asks whether it is another machine or a new line
-// (askMachine). --sample-site makes the compose stack's sample Site Login. The form opens with n8n's own sign-in; with
-// --form-login basic it gets a Basic Auth login (a credential made here) instead. It prints what a person acts on, the
-// form's address last; --verbose prints every step (io.mts detail). Node 22+, no dependencies: scripts/build-setup.mjs
-// bundles this file, the modules beside it (io, options, ownership, runner, template, n8n-cli), setup/n8n-api.mjs and
-// the Connection Line parser of the node into dist/setup.mjs, the package's bin. This file keeps what a run reads first
-// (readInputs), the checks of n8n, and the run itself.
+// (askMachine). --control makes the RPA Control credential and tests it (control.mts). --sample-site makes the compose
+// stack's sample Site Login. The form opens with n8n's own sign-in; with --form-login basic it gets a Basic Auth login (a
+// credential made here) instead. It prints what a person acts on, the form's address last; --verbose prints every step
+// (io.mts detail). Node 22+, no dependencies: scripts/build-setup.mjs bundles this file, the modules beside it (io,
+// options, ownership, runner, template, n8n-cli), setup/n8n-api.mjs and the Connection Line parser of the node into
+// dist/setup.mjs, the package's bin; RPA Control's protocol module stays beside it, in dist/control (control.mts). This
+// file keeps what a run reads first (readInputs), the checks of n8n, and the run itself.
 //
 // Secrets: the API key and the Connection Line come from the environment or a prompt that does not echo, never from a
 // flag. Every line printed passes through the redactor, which knows every secret (also a server error that echoes a
@@ -55,7 +56,7 @@ import {
 } from './n8n-api.mjs';
 import { checkSameN8n, CliError, cliClient, createCli, findN8n, n8nFolderOf, removeSecretDirs, type Ownership } from './n8n-cli.mjs';
 import {
-  BROWSER, checkApprover, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
+  BROWSER, checkApprover, CONTROL, FORM, type Inputs, type Options, readOptions, RUNNER, SAMPLE_SITE, SIGNING, USAGE, WHERE_KEYS, WHERE_LINE, WORKFLOW_NAME,
 } from './options.mjs';
 import {
   byNameAndId, byType, credential, keyAdvice, keyClaims, keyOwnerEmail, leftAlone, noDesktopRunner, noSiteLogin, ownerEntryProject, ownerProject,
@@ -64,6 +65,7 @@ import {
 import { askMachine, closingRunner, correctLine, machineName, offerLine, removeTrial, type RunnerTest, testRunner } from './runner.mjs';
 import { entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
+import { closingControl, readControl, setupControl } from './control.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
   formSettings, isOwnForm, loadTemplate, NODE, OLD_WORKFLOW_NAME, renamedForm,
@@ -114,6 +116,8 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
     if (token.length < MIN_BROWSER_TOKEN_LENGTH) throw new Stop(`RPA_BROWSER_TOKEN is shorter than ${MIN_BROWSER_TOKEN_LENGTH} characters: the browser service refuses such a token.`, 2);
     browser = { href: url.href, token };
   }
+  // --control: RPA Control's address and the client key from its file, checked as the node checks them.
+  const control = await readControl(options);
 
   const way = chooseWay(options, env);
   if ('command' in way) {
@@ -175,14 +179,14 @@ async function readInputs(options: Options, env: NodeJS.ProcessEnv): Promise<Inp
   }
   if (cliWay && cli) {
     return {
-      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, userId: cli.ownership.owner.id,
+      options, origin: n8n.origin, plaintext: false, client: cli.client, line, browser, control, userId: cli.ownership.owner.id,
       formBase: formBase(env, new URL(n8n.origin).hostname),
       cli: { ownership: cli.ownership, folder: n8nFolderOf(env, process.cwd()) },
     };
   }
   const claims = keyClaims(apiKey);
   return {
-    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser,
+    options, origin: n8n.origin, plaintext: n8n.plaintext, client: createClient({ base: n8n.base, apiKey, redact }), ...claims, line, browser, control,
     formBase: formBase(env, new URL(n8n.origin).hostname),
   };
 }
@@ -493,6 +497,8 @@ interface Closing {
   approver?: string;
   /** The agent entry, "RPA: Coding agent access", when this run made or kept it. */
   entry?: { id: string; name: string };
+  /** --control: the RPA Control credential and its test. */
+  control?: { ref: Ref; test: RunnerTest };
 }
 
 /** Names for one sentence: "a", "a and b", "a, b and c". */
@@ -513,7 +519,7 @@ function madeLine(): string {
  */
 function closingLines(inputs: Inputs, closing: Closing) {
   const { options } = inputs;
-  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry } = closing;
+  const { workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef, newMachine, approver, codeOn, entry, control } = closing;
   // How the form signs people in: as asked, or as a form RPA 0.1.0 made kept it.
   const basic = formAuthentication(workflow) === FORM_AUTH.basic;
   say(madeLine());
@@ -556,14 +562,16 @@ function closingLines(inputs: Inputs, closing: Closing) {
   } else if (runners.length > 1 && !runnerRef) {
     // Several, none named: the slot stays empty, never a guess, and no question.
     say(`Your project has ${runners.length} RPA Desktop Runners, so none is set on "${NODE.importSteps}": run this again with --desktop-runner "<its name>" to set one.`);
-  } else if (!runners.length && !browserRef && !options.sampleSite && options.browserUrl === undefined) {
-    // Not said on a browser setup: a browser bot's workflow has no runner slot.
+  } else if (!runners.length && !browserRef && !options.sampleSite && options.browserUrl === undefined && !inputs.control) {
+    // Not said on a browser setup (a browser bot's workflow has no runner slot), nor with --control (the machines connect
+    // to RPA Control).
     say('No Windows machine is connected. To connect one, run this again with --windows.');
   }
   // Whether the Windows machine is connected: the form is ready either way, and the exit code stays 0.
   if (runnerTest && runnerRef) {
     for (const line of closingRunner(runnerTest, runnerRef, handsOther && !newMachine)) say(line);
   }
+  if (control) for (const line of closingControl(control.test, control.ref)) say(line);
   if (entry) say(entryLine(entry));
   if (!inputs.cli) say(keyAdvice(inputs.keyExpires));
   // Last, where a reader looks: what to do, then the address alone.
@@ -598,6 +606,7 @@ async function run(inputs: Inputs): Promise<number> {
     ...(inputs.line ? [{ type: RUNNER.type, fields: ['connectionLine'] }] : []),
     ...(options.sampleSite ? [{ type: SAMPLE_SITE.type, fields: Object.keys(SAMPLE_SITE.data) }] : []),
     ...(inputs.browser ? [{ type: BROWSER.type, fields: ['mode', 'wsUrl', 'token', 'privateNetwork'] }] : []),
+    ...(inputs.control ? [{ type: CONTROL.type, fields: ['url', 'clientKey', 'ca'] }] : []),
   ]);
 
   const list = await client.listAll('/credentials');
@@ -662,7 +671,7 @@ async function run(inputs: Inputs): Promise<number> {
   const DESKTOP = options.desktopRunner !== undefined ? { name: options.desktopRunner, type: RUNNER.type } : undefined;
   // A line for a machine of its own: the credential a second Windows machine gets, named for it (askMachine).
   const MACHINE = inputs.line && !DESKTOP ? { name: machineName(inputs.line), type: RUNNER.type } : undefined;
-  const specs = [...(basic ? [FORM] : []), SIGNING, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : [])];
+  const specs = [...(basic ? [FORM] : []), SIGNING, ...(DESKTOP ? [DESKTOP] : inputs.line ? [RUNNER] : []), ...(MACHINE ? [MACHINE] : []), BROWSER, ...(SITE ? [SITE] : []), ...(inputs.control ? [CONTROL] : [])];
   let runners: any[] = [];
   let found = new Map<string, { mine?: any; others: any[] }>();
   // The project's only RPA Desktop Runner, when it has exactly one and no other is named: found beside `found`.
@@ -689,6 +698,11 @@ async function run(inputs: Inputs): Promise<number> {
             say(`not picked: your project has several RPA Browser credentials, ${all}, and without a terminal this run picks none. Pick one on "${NODE.importSteps}" in n8n.`);
             return undefined;
           },
+        }));
+      } else if (spec === CONTROL) {
+        // RPA Control, by its type as the browser: the project's only one is kept, of several none is guessed.
+        found.set(spec.name, await byType(list.items, CONTROL, home, {
+          noPick: (all) => `Your project has several RPA Control credentials, ${all}, and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.`,
         }));
       } else if (spec === FORM) {
         // The form's Basic Auth login: this command's "RPA import form", else the one on the form found when the project
@@ -935,6 +949,8 @@ async function run(inputs: Inputs): Promise<number> {
   } else if (of(BROWSER).mine) {
     browserRef = { id: String(of(BROWSER).mine.id), name: String(of(BROWSER).mine.name ?? BROWSER.name) };
   }
+  // --control: the RPA Control credential, made or kept, and tested.
+  const control = inputs.control ? await setupControl(inputs, of(CONTROL), projectId) : undefined;
   // The sample site's Site Login, with the sample values, when the project has none of its name (never rewritten).
   if (SITE && options.sampleSite && !of(SITE).mine) {
     const made = await credential(client, of(SITE), projectId, SITE, () => ({ ...SAMPLE_SITE.data }), '');
@@ -1158,7 +1174,7 @@ async function run(inputs: Inputs): Promise<number> {
   const codeOn = code && codeWorkflowOn(workflow) === code.ref.id ? code.ref : undefined;
   closingLines(inputs, {
     workflow, formUrl, shownUrl, shownName, formSays, siteForm, siteRef, formPassword, signingKey, signingRef: signing.ref, keptLogin, showKey, runnerRef, runnerTest, runners, browserRef,
-    newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}),
+    newMachine, approver: !reused || made010 ? approver : undefined, codeOn, ...(entry ? { entry } : {}), ...(control ? { control } : {}),
   });
   return 0;
 }

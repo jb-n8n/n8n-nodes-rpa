@@ -2,6 +2,7 @@
 // given (Inputs).
 import { parseArgs } from 'node:util';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import type { Ownership } from './n8n-cli.mjs';
@@ -14,6 +15,7 @@ export const FORM = { name: 'RPA import form', type: 'httpBasicAuth', user: 'rpa
 export const SIGNING = { name: 'RPA Step Signing', type: CREDENTIALS.signing };
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
+export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
 /**
  * --sample-site: the RPA Site Login of the compose stack's sample site (the sandbox), with the sample values the browser
  * guide lists: its public demo account, its two password pages and the one post its SAP pages make to show a screen. Sample
@@ -35,7 +37,7 @@ export const SAMPLE_SITE = {
   },
 };
 // The names of what this command makes: --site-login names a credential it only picks, never one of these.
-const OWN_NAMES = [FORM.name, SIGNING.name, RUNNER.name, BROWSER.name];
+const OWN_NAMES = [FORM.name, SIGNING.name, RUNNER.name, BROWSER.name, CONTROL.name];
 /** The prompt line that says where the Connection Line comes from (--windows at a terminal). */
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
@@ -72,6 +74,13 @@ export const USAGE = [
   '                         RPA_BROWSER_TOKEN, and sets it on Import steps. With one your project has, it keeps that one\'s',
   '                         address and token. With an API key, it asks at a terminal whether to replace only those two:',
   '                         tested first, never printed; its mode and other settings stay.',
+  '  --control <url>        RPA Control, the service your Windows machines connect to: creates the RPA Control credential',
+  '                         with the client key from --control-key-file, and tests it. With one your project has, it',
+  '                         keeps that one as it is. https:// with a host name; http:// only for localhost and 127.0.0.1.',
+  '  --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n',
+  '                         (rpa_ck_…). The key itself never goes in a flag.',
+  "  --control-ca-file <file>   with --control: the PEM certificate of the certificate authority that made RPA Control's",
+  '                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.',
   '  --sample-site          for the compose stack\'s sample site: makes the RPA Site Login "RPA Site Login (sample site)" with',
   '                         the sample values of the browser guide, picks it as --site-login does, and turns on Allow Private',
   '                         Network. Only for the sample site: make a real site\'s Site Login in n8n, and give --site-login.',
@@ -100,7 +109,8 @@ export const USAGE = [
   `  --new-workflow         leave a "${WORKFLOW_NAME}" that differs from the template alone and make a fresh one, with the date in its name.`,
   '                         With --site-login: a second form for that Site Login (see --site-login).',
   '',
-  'Secrets never go in flags. The command asks for them, or reads them from the environment:',
+  "Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from",
+  'the file --control-key-file names):',
   `  N8N_API_KEY            the n8n API key (the API key way only). ${WHERE_KEYS}`,
   `                         The stricter way, Scopes Custom with only: ${SCOPES}`,
   '  RPA_CONNECTION_LINE    the rpa-runner:// line of a Windows machine (optional, as --windows asks for it): creates the RPA',
@@ -232,6 +242,12 @@ export interface Options {
   signingKey?: string;
   newFormPassword: boolean;
   browserUrl?: string;
+  /** --control: RPA Control's address, for the RPA Control credential. */
+  control?: string;
+  /** --control-key-file: the file that holds RPA Control's client key (never the key itself). */
+  controlKeyFile?: string;
+  /** --control-ca-file: the PEM certificate of the authority that made RPA Control's certificate. */
+  controlCaFile?: string;
   /** The name of an RPA Site Login of the project, picked on Import steps and Sign steps. */
   siteLogin?: string;
   /** --sample-site: the sample site's Site Login is made (or reused) and picked; Allow Private Network is on. */
@@ -262,7 +278,8 @@ export function readOptions(argv: string[]): Options | 'help' {
       options: {
         url: { type: 'string' }, approver: { type: 'string' }, 'form-login': { type: 'string' }, 'allow-http': { type: 'boolean' }, 'show-signing-key': { type: 'boolean' },
         'replace-signing-key': { type: 'boolean' }, 'signing-key': { type: 'string' },
-        'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' }, 'project-id': { type: 'string' },
+        'new-form-password': { type: 'boolean' }, 'browser-url': { type: 'string' },
+        control: { type: 'string' }, 'control-key-file': { type: 'string' }, 'control-ca-file': { type: 'string' }, 'project-id': { type: 'string' },
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
@@ -310,6 +327,14 @@ export function readOptions(argv: string[]): Options | 'help' {
   if (signingKey !== undefined && (badName(signingKey) || (signingKey !== SIGNING.name && OWN_NAMES.includes(signingKey)))) {
     throw new Stop('--signing-key must be the name of an RPA Step Signing credential as n8n shows it, such as "RPA Step Signing account".', 2);
   }
+  // Each needs the other: RPA Control without a key cannot be tested, a key without RPA Control has nowhere to go. The
+  // values are never echoed: someone may have typed the key where a file belongs.
+  if (values.control !== undefined && values['control-key-file'] === undefined) {
+    throw new Stop('--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n.', 2);
+  }
+  for (const flag of ['control-key-file', 'control-ca-file'] as const) {
+    if (values[flag] !== undefined && values.control === undefined) throw new Stop(`--${flag} applies only with --control, RPA Control's address.`, 2);
+  }
   return {
     url: values.url ?? DEFAULT_URL,
     approver: values.approver,
@@ -320,6 +345,9 @@ export function readOptions(argv: string[]): Options | 'help' {
     signingKey,
     newFormPassword: values['new-form-password'] === true,
     browserUrl: values['browser-url'],
+    control: values.control,
+    controlKeyFile: values['control-key-file'],
+    controlCaFile: values['control-ca-file'],
     siteLogin,
     desktopRunner,
     // The sample site is on the stack's own network: --sample-site turns it on, as the guide's command did.
@@ -353,6 +381,8 @@ export interface Inputs {
   keyExpires?: number | null;
   line?: string;
   browser?: { href: string; token: string };
+  /** --control: the RPA Control credential's fields, checked, and RPA Control's address as the closing lines name it. */
+  control?: { data: { url: string; clientKey: string; ca?: string }; origin: string };
   /** n8n's own address for its forms, when n8n's environment gives it here (formBase); undefined otherwise. */
   formBase?: string;
   /** The way through n8n's command line: set when this run takes it. */

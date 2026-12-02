@@ -27,7 +27,11 @@ export const RUNNER_UNREACHABLE = 'Could not connect to the desktop runner at ws
 // The node's own test messages for an RPA Browser (credential-tests browserTestResult and the engine's refused token).
 export const BROWSER_CONNECTED = 'Connected to the browser server (1.63)';
 export const BROWSER_REFUSED = 'The browser server at wss://browser.example:3000/ refused the token. Check the Token in the RPA Browser credential.';
+// The node's own test messages for RPA Control (control.ts checkRpaControl).
+export const CONTROL_CONNECTED = 'Connected to RPA Control at https://rpa.example.com:443: it accepted the client key.';
+export const CONTROL_REFUSED = 'RPA Control at https://rpa.example.com:443 refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.';
 export const FIELDS: Record<string, string[]> = {
+  rpaControlApi: ['about', 'url', 'clientKey', 'ca'],
   playwrightScriptSigningApi: ['notice', 'secretKey'],
   rpaDesktopRunnerApi: ['about', 'connectionLine', 'url', 'token', 'fingerprint'],
   playwrightBrowserApi: ['notice', 'mode', 'wsUrl', 'token', 'fingerprint', 'privateNetwork', 'headless', 'slowMo'],
@@ -49,6 +53,8 @@ export interface Options {
   testOkWhen?: string;
   /** POST /credentials/{id}/test of an RPA Browser: the node's own message, or a refused token. */
   browserTest?: 'ok' | 'error';
+  /** POST /credentials/{id}/test of RPA Control: the node's own message, or a refused key. */
+  controlTest?: 'ok' | 'error';
   /** DELETE /credentials/{id}: false answers 403 (a key without credential:delete). */
   deleteCredentials?: boolean;
   /** Workflows the API key cannot see (not listed), whose forms still hold their paths. */
@@ -136,6 +142,9 @@ export async function fakeN8n(o: Options = {}) {
         if (o.test === 'forbidden') return send(403, { message: 'Forbidden' });
         const tested = state.credentials.find((x) => x.id === m![1]);
         if (!tested) return send(404, { message: 'Not Found' });
+        if (tested.type === 'rpaControlApi') {
+          return send(200, o.controlTest === 'error' ? { status: 'Error', message: CONTROL_REFUSED } : { status: 'OK', message: CONTROL_CONNECTED });
+        }
         if (tested.type === 'playwrightBrowserApi') {
           return send(200, o.browserTest === 'error' ? { status: 'Error', message: BROWSER_REFUSED } : { status: 'OK', message: BROWSER_CONNECTED });
         }
