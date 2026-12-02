@@ -180,10 +180,46 @@ host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to r
   Workers (RPA Redis)**: the credential's slot shows then. The breaker and the run lock are then shared by every worker, under
   keys that start with `playwrightGuard:`. Without Redis in queue mode, Run Steps with a Site Login is a configuration
   error. A lock left by a worker that died frees itself after the run budget plus one minute.
-- Give the node its own Redis ACL user: `ACL SETUSER rpa on >PASSWORD ~playwrightGuard:* +get +set +del +eval +select +ping +quit`.
-  Breaker keys never expire, so avoid the `allkeys-*` eviction policies. Redis Cluster is not supported: Run Steps
-  fails closed (an error item, no login). If Redis fails exactly while a trip is recorded, at most one more login can
-  happen before the next failed login trips it again.
+- Give the node its own Redis ACL user: `ACL SETUSER rpa on >PASSWORD ~playwrightGuard:* +get +set +del +eval +select +ping +quit`
+  (with Redis Sentinel, add `+role +wait`). Breaker keys never expire, so avoid the `allkeys-*` eviction policies.
+  Redis Cluster is not supported: Run Steps fails closed (an error item, no login). If Redis fails exactly while a trip
+  is recorded, at most one more login can happen before the next failed login trips it again.
+
+### Redis Sentinel
+
+For a Redis that fails over, set the RPA Redis credential's **Connection Type** to **Redis Sentinel**:
+
+- **Sentinels**: every sentinel as `host:port`, separated by commas, for example
+  `sentinel-1:26379, sentinel-2:26379, sentinel-3:26379` (26379 when the port is left out, IPv6 in brackets). They are
+  asked in this order.
+- **Master Name**: the name in the sentinels' `sentinel monitor` line, for example `mymaster`.
+- **User**, **Password** and **Database Number** are for the Redis servers, as with a single server. **Sentinel User**
+  and **Sentinel Password** are the sentinels' own (their `requirepass` or ACL user); leave them empty when the
+  sentinels have none. **SSL** applies to the sentinels and the servers alike.
+- **Test** names the master the sentinels report and how many replicas it has.
+
+Each Run Steps item asks the sentinels for the master, connects to it and checks with `ROLE` that it is the master.
+Reads and writes go to the master only. A write that opens a breaker, takes the run lock, counts a sign-in or records a
+failed repair returns once a replica has confirmed it (`WAIT`, within 2 s), so a failover, which promotes a replica,
+keeps it. A master with no replica connected has no copy a failover could promote, so writes then count as on a single
+server. Deletes (a reset, a released lock) are not confirmed: if a failover loses one, the breaker stays open or the
+lock holds until it expires, never the other way round.
+
+During a failover, every case fails closed:
+- A run that starts while the sentinels still name the old master, or while the new one is not yet a master, stops
+  with an error item and no login (`..., so no login was tried.`). Retry it once the failover is over (n8n's **Retry On
+  Fail** works).
+- A run under way whose master goes away loses its connection, and the node does not reconnect. A breaker it trips is
+  kept in the workflow's static data and stops the rest of the execution. Its run lock was confirmed on the replica, so
+  the promoted replica holds it until it expires (the run budget plus one minute): runs on that account are `busy` until
+  then.
+- A write that no replica confirms in time (a lagging or cut-off replica) fails the same way: no lock, no login, and a
+  trip kept in static data.
+
+On the Redis servers, set `min-replicas-to-write 1` and `min-replicas-max-lag 10`, so that a master cut off from its
+replicas refuses writes instead of taking ones a failover would drop (it then also refuses them while no replica is
+connected, so runs fail closed until one is back). Keep `replica-priority` equal (the default), so
+the sentinels promote the replica with the newest data.
 
 ## Login breaker and run lock
 
