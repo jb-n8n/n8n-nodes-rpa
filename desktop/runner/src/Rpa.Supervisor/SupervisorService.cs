@@ -67,9 +67,10 @@ internal sealed class SupervisorService : ServiceBase
 
         SupervisorOptions? options;
         bool outbound;
+        string install;
         try
         {
-            var install = File.ReadAllText(InstallFilePath);
+            install = File.ReadAllText(InstallFilePath);
             outbound = InstallFile.IsOutbound(install);
             options = InstallFile.ToOptions(install, StateFile, Environment.MachineName);
         }
@@ -81,10 +82,11 @@ internal sealed class SupervisorService : ServiceBase
         {
             throw Refuse($"The RPA Supervisor did not start: {InstallFilePath} could not be read: {e.Message}");
         }
-        if (outbound) StartConnector(unattended: options is not null);
         if (options is null)
         {
-            if (!outbound)
+            if (outbound)
+                StartConnector(null, RunnerPortOf(install));
+            else
                 _log.Info($"{InstallFilePath} sets neither {InstallFile.Mode} to \"{InstallFile.Unattended}\" nor {InstallFile.Connection} to \"{InstallFile.Outbound}\"; the RPA Supervisor does nothing.");
             return;
         }
@@ -101,12 +103,25 @@ internal sealed class SupervisorService : ServiceBase
         var ports = string.Join(", ", options.Ports.Select(p => $"{p.ListenPort} to 127.0.0.1:{p.TargetPort}"));
         _log.Info($"The RPA Supervisor started for {options.User}: it listens on {string.Join(", ", options.ListenAddresses)} " +
             $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection.");
+        if (outbound) StartConnector(options, options.Ports[0].TargetPort);
     }
+
+    // The runner's port in install.json when the supervisor does not proxy it (no unattended mode), or 0.
+    private static int RunnerPortOf(string install)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(install);
+        return document.RootElement.TryGetProperty(InstallFile.RunnerPort, out var port) && port.TryGetInt32(out var value) ? value : 0;
+    }
+
+    private static string RunnerToken() =>
+        File.ReadAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", "token")).Trim();
 
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
     // the settings rpa enroll wrote (connection.json) and the machine key they name. Without them, or with a key that
-    // is refused, it says so and does not dial; the rest of the service goes on.
-    private void StartConnector(bool unattended)
+    // is refused, it says so and does not dial; the rest of the service goes on. Each data channel RPA Control opens is
+    // relayed to the runner on 127.0.0.1:runnerPort (DataChannels), after the bot user is signed in when the supervisor
+    // signs it in (unattended mode).
+    private void StartConnector(SupervisorOptions? unattended, int runnerPort)
     {
         var path = Program.ConnectionFilePath;
         if (!File.Exists(path))
@@ -128,8 +143,11 @@ internal sealed class SupervisorService : ServiceBase
         }
         var version = typeof(SupervisorService).Assembly.GetName().Version ?? new Version(0, 0, 0);
         var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
+        var channels = new DataChannels(new ControlDataChannelDialer(ControlWebSocketFactory.DefaultHandler()),
+            (IRunSession?)_manager ?? new NoRunSession(),
+            new RunnerDialer(runnerPort, RunnerToken, TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90)), _log);
         var connector = new ControlConnector(options, new ControlWebSocketFactory(ControlWebSocketFactory.DefaultHandler()),
-            new ServiceMachineStatus(unattended), null, _log, TimeProvider.System, Random.Shared.NextDouble);
+            new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
         _machineKey = key;
         _connector = RunConnectorAsync(connector);
     }
