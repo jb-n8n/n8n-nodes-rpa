@@ -8,13 +8,14 @@ import { PolicyError } from '../errors.js';
 import { assertRowTextRoom, assertRunBinaryRoom, regexSubject } from '../limits.js';
 import { resolveUnique } from '../locator.js';
 import { screenshotMasks } from '../masks.js';
+import { evaluateWhileOpen, pageText } from '../page-evaluate.js';
+import { sleep } from '../poll.js';
 import { AS_DATA } from '../../secrets/mask.js';
 import { secretFillValues } from '../../secrets/secret-fills.js';
 import { outputUrl, shownUrl } from '../urls.js';
 import type { Handler, StepContext } from '../run.js';
 import { binaryName, MIME, withTimeout } from './files.js';
 import { registerHandlers } from './index.js';
-import { evaluateWhileOpen } from '../page-evaluate.js';
 
 /** Output caps for read and capture steps. */
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
@@ -125,27 +126,25 @@ async function refuseIfSecretShown(ctx: StepContext, timeoutMs: number): Promise
   throw new PolicyError(PAGE_SHOWS_CREDENTIAL);
 }
 
-/**
- * Chromium's answer when its compositor hands back no frame for a screenshot: seen about once in 10,000 captures taken
- * right after a page's first load on a busy machine. Nothing is wrong with the page, and the same capture a frame later
- * succeeds, so it is taken once more (only for this error) before the step fails.
- */
+/** Chromium's error when it could not draw a screenshot: the screenshot is taken once more. */
 const NO_FRAME = /\bUnable to capture screenshot\b/;
+/** How long the second attempt waits, in Node (nothing runs in the page, which could hold it up). */
+export const NO_FRAME_WAIT_MS = 100;
 
-/** Waits for the page to draw two more frames (at most half a second; a hidden page may draw none). */
-const nextFrames = (page: Page): Promise<unknown> =>
-  evaluateWhileOpen(page, (p) => p.evaluate(() => new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    setTimeout(resolve, 500);
-  }))).catch(() => undefined);
-
-/** Runs a Playwright capture call; a failure (other than a closed page) becomes an incomplete `capture:` failure, not drift. */
-async function captured<T>(ctx: StepContext, what: string, fn: () => Promise<T>): Promise<T> {
+/**
+ * Runs a screenshot call with the step's timeout; a failure (other than a closed page) becomes an incomplete `capture:`
+ * failure, not drift. On NO_FRAME it waits NO_FRAME_WAIT_MS and calls once more with what is left of the timeout, so the
+ * capture never takes longer than the step's timeout.
+ */
+async function captured<T>(ctx: StepContext, what: string, timeout: number, fn: (timeout: number) => Promise<T>): Promise<T> {
+  const start = Date.now();
   try {
-    return await fn().catch(async (err: unknown) => {
+    return await fn(timeout).catch(async (err: unknown) => {
       if (!NO_FRAME.test(firstLine(err)) || ctx.page.isClosed()) throw err;
-      await nextFrames(ctx.page);
-      return fn();
+      await sleep(NO_FRAME_WAIT_MS);
+      const left = timeout - (Date.now() - start);
+      if (left <= 0 || ctx.page.isClosed()) throw err;
+      return fn(left);
     });
   } catch (err) {
     if (ctx.page.isClosed()) throw err;
@@ -184,13 +183,13 @@ const screenshot: Handler = async (ctx, step, state, timeout) => {
     candidate = hit.candidate;
     const box = await hit.locator.boundingBox();
     if (box && box.height > MAX_SCREENSHOT_HEIGHT) throw new Error(elementTooTall(Math.ceil(box.height)));
-    data = await captured(ctx, 'screenshot', () => hit.locator.screenshot({ timeout, mask }));
+    data = await captured(ctx, 'screenshot', timeout, (t) => hit.locator.screenshot({ timeout: t, mask }));
   } else {
     if (s.capture === 'full') {
       const height = await contentHeight(ctx.page);
       if (height > MAX_SCREENSHOT_HEIGHT) throw new Error(screenshotTooTall(height));
     }
-    data = await captured(ctx, 'screenshot', () => ctx.page.screenshot({ fullPage: s.capture === 'full', timeout, mask }));
+    data = await captured(ctx, 'screenshot', timeout, (t) => ctx.page.screenshot({ fullPage: s.capture === 'full', timeout: t, mask }));
   }
   if (data.length > MAX_CAPTURE_BYTES) throw new Error(captureTooLarge('screenshot', data.length));
   assertRunBinaryRoom(state, data.length);
@@ -291,9 +290,9 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
   }
   if (state.rows.length + fresh.length > MAX_ROWS) throw new Error(tooManyRows(MAX_ROWS));
   // Evidence is the page's visible text: grounding finds every cell, and a stated total outside the table still counts.
-  const pageText = await evaluateWhileOpen(ctx.page, (p) => p.evaluate(() => document.body?.innerText ?? ''));
+  const text = await pageText(ctx.page);
   assertRowTextRoom(state, fresh);
-  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(pageText.replace(/\s+/g, ' ').trim(), AS_DATA) });
+  state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(text.replace(/\s+/g, ' ').trim(), AS_DATA) });
   state.rows.push(...fresh);
   state.extractRan = true;
   return candidate;
