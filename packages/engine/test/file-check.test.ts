@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { strToU8, zipSync } from 'fflate';
 import { checkFile, fileFacts } from '../src/steps/file-check.js';
-import { bound, growth, linearCeiling } from './timing.js';
+import { bound, expectLinear } from './timing.js';
 
 const CSV = 'text/csv';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -78,7 +78,9 @@ describe('bounded cost on page-controlled files', () => {
   });
   const timed = <T>(f: () => T): { out: T; ms: number } => { const t = Date.now(); const out = f(); return { out, ms: Date.now() - t }; };
 
-  it('80k unclosed rows and 20k unclosed <si> finish fast', () => {
+  /** CPU ms at the large sizes below: about 30, 20 and 180 today. */
+  const UNCLOSED_CPU_MS = { rows: 300, si: 200, cells: 1800 };
+  it('80k unclosed rows and 20k unclosed <si> finish fast', async () => {
     const rows = (n: number) => Buffer.from(sheetZip('<worksheet>' + '<row r="1">'.repeat(n)));
     const si = (n: number) => Buffer.from(sheetZip('<row><c t="s"><v>19999999</v></c></row>', '<sst>' + '<si>'.repeat(n)));
     const cells = (n: number) => Buffer.from(sheetZip('<row>' + '<c r="A1">'.repeat(n)));
@@ -86,11 +88,10 @@ describe('bounded cost on page-controlled files', () => {
     const out = facts(rows(80_000));
     expect('error' in out || Array.isArray(out.columns)).toBe(true);
     expect(facts(si(20_000))).toEqual({ columns: [''], rows: 0 });
-    // Linear in the input: 16 times the input takes at most linearCeiling(16) times the CPU time, timed back to back. The
-    // sizes above take about a millisecond, too little to time, so the ratio is taken from there to 16 times more.
-    expect(growth(rows, facts, 80_000, 1_280_000)).toBeLessThan(linearCeiling(16));
-    expect(growth(si, facts, 20_000, 320_000)).toBeLessThan(linearCeiling(16));
-    expect(growth(cells, facts, 80_000, 1_280_000)).toBeLessThan(linearCeiling(16));
+    // The sizes above take about a millisecond, too little to time: the check runs from there to 16 times more.
+    await expectLinear(rows, facts, 1_280_000, UNCLOSED_CPU_MS.rows);
+    await expectLinear(si, facts, 320_000, UNCLOSED_CPU_MS.si);
+    await expectLinear(cells, facts, 1_280_000, UNCLOSED_CPU_MS.cells);
   });
   it('does not count <rowBreaks> or <rows> as rows', () => {
     const s = '<row><c t="inlineStr"><is><t>A</t></is></c></row><rowBreaks count="1"/><rows/>';
@@ -105,12 +106,14 @@ describe('bounded cost on page-controlled files', () => {
     for (const z of [declaredHuge, lying]) {
       const { out, ms } = timed(() => fileFacts(z, XLSX));
       expect(out).toEqual({ error: 'the file is too large to read its columns' });
+      // Wall clock: refused at the size limit before the work grows, so there is no size to vary; more than 8 times below its bound (checked at an eighth of it).
       expect(ms).toBeLessThan(bound(2000));
     }
   });
   it('64 MiB of commas is read with a capped header', () => {
     const data = Buffer.alloc(64 * 1024 * 1024, ',');
     const { out, ms } = timed(() => fileFacts(data, CSV));
+    // Wall clock: one fixed hostile input whose header is capped, no size to vary; more than 8 times below its bound (checked at an eighth of it).
     expect(ms).toBeLessThan(bound(5000));
     if ('error' in out) throw new Error(out.error);
     expect(out.columns?.length).toBe(200);
@@ -168,6 +171,7 @@ describe('hostile archives (central-directory reader)', () => {
   const quick = (z: Buffer, expected: unknown) => {
     const { out, ms } = timed(() => fileFacts(z, XLSX));
     expect(out).toEqual(expected);
+    // Wall clock: each is refused at a limit before its work grows, so there is no size to vary; more than 8 times below its bound (checked at an eighth of it).
     expect(ms).toBeLessThan(bound(2000));
   };
 
@@ -282,7 +286,9 @@ describe('the header below a title line', () => {
     expect(fileFacts(xlsx(sheet), XLSX, { columns: ['Document', 'Amount'] })).toEqual({ columns: ['Document', 'Net'], rows: 1 });
   });
 
-  it('bounded on adversarial input', () => {
+  /** CPU ms for 1 MiB of each hostile shape: at most about 55 today. */
+  const ADVERSARIAL_CSV_CPU_MS = 550;
+  it('bounded on adversarial input', async () => {
     const MiB = 1024 * 1024;
     const shapes = [
       (n: number) => Buffer.from(('x,"' + 'a,'.repeat(n / 2) + '\n').repeat(10) + 'Document,Amount\n1,2\n'),
@@ -292,8 +298,7 @@ describe('the header below a title line', () => {
     const facts = (data: Buffer) => fileFacts(data, CSV, { columns: ['Document', 'Missing'] });
     for (const shape of shapes) {
       const out = facts(shape(MiB));
-      // Linear in the input: 16 times the input takes at most linearCeiling(16) times the CPU time, timed back to back.
-      expect(growth(shape, facts, MiB / 16, MiB)).toBeLessThan(linearCeiling(16));
+      await expectLinear(shape, facts, MiB, ADVERSARIAL_CSV_CPU_MS);
       if ('error' in out) throw new Error(out.error);
       expect(out.columns!.length).toBeGreaterThan(0);
       expect(out.columns!.length).toBeLessThanOrEqual(200);
@@ -303,6 +308,7 @@ describe('the header below a title line', () => {
     const sheet = '<worksheet><sheetData>' + `<row>${cells.repeat(300)}</row>`.repeat(10) + `<row>${inline('Document')}</row></sheetData></worksheet>`;
     const z = Buffer.from(zipSync({ 'xl/worksheets/sheet1.xml': strToU8(sheet) }));
     const { out, ms } = timed(() => fileFacts(z, XLSX, { columns: ['Document'] }));
+    // Wall clock: one fixed hostile input cut to 200 columns of 200 characters; more than 8 times below its bound (checked at an eighth of it).
     expect(ms).toBeLessThan(bound(500));
     if ('error' in out) throw new Error(out.error);
     expect(out.columns).toHaveLength(200);

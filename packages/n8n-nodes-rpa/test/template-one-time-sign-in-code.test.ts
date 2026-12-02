@@ -11,14 +11,6 @@ const t: Template = load('one-time-sign-in-code.json');
 const REQUESTED = '2026-11-16T10:00:00.000Z';
 const at = (seconds: number) => new Date(Date.parse(REQUESTED) + seconds * 1000).toISOString();
 
-/** Every key and string value in `v`, at any depth: what could hold a code. Numbers (times) are left out. */
-function textsIn(v: unknown): string[] {
-  if (typeof v === 'string') return [v];
-  if (Array.isArray(v)) return v.flatMap(textsIn);
-  if (v && typeof v === 'object') return Object.entries(v).flatMap(([k, x]) => [k, ...textsIn(x)]);
-  return [];
-}
-
 type Assignment = { name: string; value: unknown; type: string };
 const assignments = (name: string) => (byName(t, name).parameters.assignments as { assignments: Assignment[] }).assignments;
 /** Settings as n8n sets them for one trigger item. */
@@ -295,8 +287,12 @@ describe('one-time-sign-in-code.json: one mailbox for many logins', () => {
     const plain = { Subject: 'Your code 252525', snippet: 'user-a 252525', From: 'no-reply@example.com', internalDate: String(Date.parse(at(3))) };
     expect(await find([plain], {}, store)).toEqual(found('252525'));
     expect(await find([plain], {}, store)).toEqual(found(''));
-    // Keys and text only: the store's values are Date.now() times, whose digits may hold any six-digit run.
-    expect(textsIn(store).filter((x) => /232323|242424|252525/.test(x))).toEqual([]);
+    // No code is kept, in any form: the store holds exactly the mails' ids (or sender and time) as keys, and as values the
+    // times they were taken. A Date.now() time may hold any six-digit run, so the values are checked as times, not text.
+    expect(Object.keys(store)).toEqual(['usedCodeMails']);
+    const used = store.usedCodeMails as Record<string, unknown>;
+    expect(Object.keys(used).sort()).toEqual(['AAMk-1', 'AAMk-2', `no-reply@example.com|${Date.parse(at(3))}`]);
+    for (const taken of Object.values(used)) expect(typeof taken === 'number' && taken > 1e12).toBe(true);
   });
 
   it('remembers a used mail for 7 days: older entries are dropped when the next code is taken', async () => {

@@ -9,7 +9,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData, type INodeProperties, type INodePropertyOptions } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { AdoptInput, AdoptResult, Draft, ImportResult, Script } from 'n8n-rpa-engine';
-import { cpuMs, linearCeiling } from '../../engine/test/timing.js';
+import { expectLinear } from '../../engine/test/timing.js';
 import { zip } from '../../engine/test/zip-fixtures.js';
 import { OPERATIONS } from '../nodes/Playwright/description/index.js';
 import { nodeInputs, nodeOutputs } from '../nodes/Playwright/description/io.js';
@@ -438,14 +438,14 @@ describe('Import Steps: execution', () => {
       return { name, raw: deflateRawSync(data), usize: data.length };
     };
     const MIB = 1024 * 1024;
+    /** The node's import of one file, as an n8n execution runs it: what the time checks measure. */
+    const importOnce = (file: Buffer, fileName: string) =>
+      run(importEngine((input) => proved(input)), { params: params({ source: 'uipath', stepsName: 'big-bot' }), items: [fileItem(file, fileName, 'application/zip')] });
     async function importBig(file: Buffer, fileName: string) {
-      const engine = importEngine((input) => proved(input));
-      const started = cpuMs();
-      const [data, repaired] = await run(engine, { params: params({ source: 'uipath', stepsName: 'big-bot' }), items: [fileItem(file, fileName, 'application/zip')] });
-      const ms = cpuMs() - started;
+      const [data, repaired] = await importOnce(file, fileName);
       const json = JSON.stringify(data[0].json);
       const workflow = binaryText(data[0], 'workflow');
-      return { data, repaired, ms, jsonBytes: Buffer.byteLength(json, 'utf8'), workflowBytes: workflow.length, workflow: JSON.parse(workflow.toString('utf8')) as { nodes: { name: string; parameters: { content?: string } }[] } };
+      return { data, repaired, jsonBytes: Buffer.byteLength(json, 'utf8'), workflowBytes: workflow.length, workflow: JSON.parse(workflow.toString('utf8')) as { nodes: { name: string; parameters: { content?: string } }[] } };
     }
 
     /** 8 workflows of `per` untranslated activities each, invoked from Main.xaml. */
@@ -456,14 +456,12 @@ describe('Import Steps: execution', () => {
       return zip([main, ...files]);
     };
 
+    /** CPU ms of the node's import at the full sizes below: about 900 (8 x 24,000) and 200 (20,000 Ifs) today. */
+    const IMPORT_CPU_MS = { project: 9000, ifs: 2000 };
+
     it('8 workflows of 24,000 untranslated activities: a Data item and a workflow file each under 1 MiB, a clear report, in time linear in the size', async () => {
       const PER = 24_000;
-      // The time check compares the CPU time of two sizes run back to back (linearCeiling), never the wall clock: a loaded
-      // machine does not count against the work. Each size runs twice and the faster run counts.
-      const small = { ms: Math.min((await importBig(project(PER / 8), 'small.zip')).ms, (await importBig(project(PER / 8), 'small.zip')).ms) };
-      const first = await importBig(project(PER), 'big.zip');
-      const { data, repaired, jsonBytes, workflowBytes, workflow, ms: again } = await importBig(project(PER), 'big.zip');
-      const ms = Math.min(first.ms, again);
+      const { data, repaired, jsonBytes, workflowBytes, workflow } = await importBig(project(PER), 'big.zip');
       expect(data[0].json.error).toBeUndefined();
       expect(repaired).toEqual([]);
       const items = (data[0].json.report as { items: { at: string; kind: string; what: string; reason: string }[] }).items;
@@ -476,24 +474,21 @@ describe('Import Steps: execution', () => {
       expect(workflow.nodes.length).toBeLessThanOrEqual(510);
       const more = workflow.nodes.find((n) => / more activities$/.test(n.name));
       expect(more?.parameters.content).toContain('more activities: see the report.');
-      expect(ms / small.ms).toBeLessThan(linearCeiling(8));
-      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms of CPU (8x3k: ${Math.round(small.ms)} ms)\n`);
+      const g = await expectLinear(project, (file) => importOnce(file, 'big.zip'), PER, IMPORT_CPU_MS.project);
+      process.stdout.write(`[bounded outputs] 8x24k: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(g.largeMs)} ms of CPU (8x1.5k: ${Math.round(g.smallMs)} ms)\n`);
     });
 
     it('one XAML with 20,000 Ifs stays bounded', async () => {
       const ifs = (n: number) => Buffer.from(xaml('Main', Array.from({ length: n }, (_, i) => `<If Condition="[n &gt; ${i}]" DisplayName="If ${i}"><If.Then><ui:MysteryActivity DisplayName="Inside ${i}" /></If.Then></If>`).join('')));
-      const small = { ms: Math.min((await importBig(ifs(2500), 'Main.xaml')).ms, (await importBig(ifs(2500), 'Main.xaml')).ms) };
-      const first = await importBig(ifs(20_000), 'Main.xaml');
-      const { data, jsonBytes, workflowBytes, workflow, ms: again } = await importBig(ifs(20_000), 'Main.xaml');
-      const ms = Math.min(first.ms, again);
+      const { data, jsonBytes, workflowBytes, workflow } = await importBig(ifs(20_000), 'Main.xaml');
       expect(data[0].json.error).toBeUndefined();
       expect((data[0].json.report as { items: unknown[] }).items).toHaveLength(501);
       expect(jsonBytes).toBeLessThan(MIB);
       expect(workflowBytes).toBeLessThan(MIB);
       expect(workflow.nodes.length).toBeLessThanOrEqual(510);
       expect(workflow.nodes.some((n) => / more activities$/.test(n.name))).toBe(true);
-      expect(ms / small.ms).toBeLessThan(linearCeiling(8));
-      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(ms)} ms of CPU (2.5k: ${Math.round(small.ms)} ms)\n`);
+      const g = await expectLinear(ifs, (file) => importOnce(file, 'Main.xaml'), 20_000, IMPORT_CPU_MS.ifs);
+      process.stdout.write(`[bounded outputs] 20k Ifs: Data item ${jsonBytes} B, workflow file ${workflowBytes} B, ${Math.round(g.largeMs)} ms of CPU (1.25k: ${Math.round(g.smallMs)} ms)\n`);
     });
   });
 

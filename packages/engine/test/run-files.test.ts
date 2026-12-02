@@ -89,6 +89,12 @@ describe('withTimeout', () => {
     const late = withTimeout(stream, 20, async () => { cancel(new Error('download.createReadStream: canceled')); await new Promise((r) => setTimeout(r, 5)); }, 'download did not finish within 20 ms');
     await expect(late).rejects.toThrow('download did not finish within 20 ms');
   });
+  it('a failure before the time is up keeps its own message, and no cleanup runs', async () => {
+    let cleaned = false;
+    const early = withTimeout(Promise.reject(new Error('download.saveAs: the file is gone')), 1000, async () => { cleaned = true; }, 'download did not finish within 1000 ms');
+    await expect(early).rejects.toThrow(/^download\.saveAs: the file is gone$/);
+    expect(cleaned).toBe(false);
+  });
 });
 
 describe('download / submit / popup', () => {
