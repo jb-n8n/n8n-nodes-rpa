@@ -35,7 +35,7 @@ describe('a proof never types the sign-in code a run just used', () => {
     const policy = policyFor(portal);
     await earlyInWindow();
     const run = await runTask({
-      script: baselineScript(portal.url), trust: { required: false }, policy, secrets: SECRETS, endpoint: LOCAL, output, defaultStepTimeoutMs: 3000,
+      script: baselineScript(portal.url), trust: { required: false, allowUnsignedWrites: true }, policy, secrets: SECRETS, endpoint: LOCAL, output, defaultStepTimeoutMs: 3000,
     });
     if (!run.ok || run.lane !== 'script') throw new Error(JSON.stringify(run).slice(0, 1500));
     const typedAt = run.codeTypedAt;
