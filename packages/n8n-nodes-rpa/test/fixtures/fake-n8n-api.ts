@@ -27,7 +27,11 @@ export const RUNNER_UNREACHABLE = 'Could not connect to the desktop runner at ws
 // The node's own test messages for an RPA Browser (credential-tests browserTestResult and the engine's refused token).
 export const BROWSER_CONNECTED = 'Connected to the browser server (1.63)';
 export const BROWSER_REFUSED = 'The browser server at wss://browser.example:3000/ refused the token. Check the Token in the RPA Browser credential.';
+// The node's own test messages for RPA Control (control.ts checkRpaControl).
+export const CONTROL_CONNECTED = 'Connected to RPA Control at https://rpa.example.com:443: it accepted the client key.';
+export const CONTROL_REFUSED = 'RPA Control at https://rpa.example.com:443 refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.';
 export const FIELDS: Record<string, string[]> = {
+  rpaControlApi: ['about', 'url', 'clientKey', 'ca'],
   playwrightScriptSigningApi: ['notice', 'secretKey'],
   rpaDesktopRunnerApi: ['about', 'connectionLine', 'url', 'token', 'fingerprint'],
   playwrightBrowserApi: ['notice', 'mode', 'wsUrl', 'token', 'fingerprint', 'privateNetwork', 'headless', 'slowMo'],
@@ -38,7 +42,7 @@ export const FIELDS: Record<string, string[]> = {
 export interface Cred { id: string; name: string; type: string; data: Record<string, any>; projectId?: string; sharedWith?: string[] }
 export interface Wf { id: string; name: string; active: boolean; versionId: string; nodes: any[]; connections: unknown; settings: unknown; projectId?: string; updatedAt?: string }
 export interface Options {
-  teamName?: string; knowsNode?: boolean; echo?: 'credentials' | 'activate'; credentials?: Cred[]; workflows?: Wf[]; patch?: boolean; ownership?: boolean;
+  teamName?: string; knowsNode?: boolean; echo?: 'credentials' | 'activate' | 'rpaControlApi'; credentials?: Cred[]; workflows?: Wf[]; patch?: boolean; ownership?: boolean;
   /** GET /users/{id}: false answers 403 (a key whose owner may not read users). */
   users?: boolean;
   /** POST /credentials/{id}/test: the node's own message, a failed test, or 403 (a key without credential:read). */
@@ -49,6 +53,8 @@ export interface Options {
   testOkWhen?: string;
   /** POST /credentials/{id}/test of an RPA Browser: the node's own message, or a refused token. */
   browserTest?: 'ok' | 'error';
+  /** POST /credentials/{id}/test of RPA Control: the node's own message, or a refused key. */
+  controlTest?: 'ok' | 'error';
   /** DELETE /credentials/{id}: false answers 403 (a key without credential:delete). */
   deleteCredentials?: boolean;
   /** Workflows the API key cannot see (not listed), whose forms still hold their paths. */
@@ -68,7 +74,8 @@ export const HOME = 'P-owner'; // the owner's personal project: where a call wit
  * what (credential list items: shared[] { id, name, role }; workflow list items: shared[] { role, workflowId,
  * projectId }; GET /workflows/{id}: shared[].project { id, type, creatorId }; `ownership: false` leaves all of it out),
  * the form (401 without the login once its workflow is active), and a request log. `echo` makes a call fail with the
- * request body in its message, as a careless proxy or server might.
+ * request body in its message, as a careless proxy or server might: every credential, the activation, or the Client Key
+ * of an RPA Control credential it is asked to create ('rpaControlApi').
  */
 export async function fakeN8n(o: Options = {}) {
   const own = o.ownership !== false;
@@ -126,8 +133,10 @@ export async function fakeN8n(o: Options = {}) {
       }
       if (route === 'GET /api/v1/credentials') return send(200, page(state.credentials.map(credItem)));
       if (route === 'POST /api/v1/credentials') {
-        if (o.echo === 'credentials') return send(400, { message: `request.body.data is not valid: ${body}` });
         const c = JSON.parse(body);
+        if (o.echo === 'credentials') return send(400, { message: `request.body.data is not valid: ${body}` });
+        // The Client Key first, so that it is within the part of the message the command shows.
+        if (o.echo === 'rpaControlApi' && c.type === 'rpaControlApi') return send(400, { message: `invalid clientKey: ${c.data?.clientKey}` });
         const created = { id: `c${++n}`, name: c.name, type: c.type, data: c.data, projectId: c.projectId ?? HOME };
         state.credentials.push(created);
         return send(200, { id: created.id, name: created.name, type: created.type });
@@ -136,6 +145,9 @@ export async function fakeN8n(o: Options = {}) {
         if (o.test === 'forbidden') return send(403, { message: 'Forbidden' });
         const tested = state.credentials.find((x) => x.id === m![1]);
         if (!tested) return send(404, { message: 'Not Found' });
+        if (tested.type === 'rpaControlApi') {
+          return send(200, o.controlTest === 'error' ? { status: 'Error', message: CONTROL_REFUSED } : { status: 'OK', message: CONTROL_CONNECTED });
+        }
         if (tested.type === 'playwrightBrowserApi') {
           return send(200, o.browserTest === 'error' ? { status: 'Error', message: BROWSER_REFUSED } : { status: 'OK', message: BROWSER_CONNECTED });
         }

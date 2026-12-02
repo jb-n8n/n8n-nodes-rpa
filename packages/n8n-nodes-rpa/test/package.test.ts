@@ -43,10 +43,14 @@ describe('the published package', () => {
     expect(creds).toContain('dist/credentials/PlaywrightRedisApi.credentials.js');
     for (const c of creds) expect(existsSync(new URL(`../${c.replace(/^dist\//, '').replace(/\.js$/, '.ts')}`, import.meta.url)), c).toBe(true);
   });
-  it('ships the bundled engine and the step schema in dist (pnpm test builds first)', () => {
+  it('ships the bundled engine, the step schema and RPA Control\'s protocol module in dist (pnpm test builds first)', () => {
     expect(existsSync(new URL('../dist/engine/index.js', import.meta.url))).toBe(true);
     expect(existsSync(new URL('../dist/engine/package.json', import.meta.url))).toBe(true);
     expect(read('../dist/schema/steps.schema.json')).toEqual(read('../../engine/schema/steps.schema.json'));
+    // RPA Control's protocol module, which the node and the setup command load from dist/control.
+    for (const file of ['messages.mjs', 'errors.mjs', 'limits.mjs']) {
+      expect(readFileSync(new URL(`../dist/control/${file}`, import.meta.url), 'utf8'), file).toBe(readFileSync(new URL(`../../../images/control/protocol/${file}`, import.meta.url), 'utf8'));
+    }
   });
 });
 
@@ -75,6 +79,7 @@ describe('the packed tarball (scripts/pack.mjs, what publish.yml publishes)', ()
       expect(packed.dependencies).toEqual(pkg.dependencies);
       const files = execFileSync('tar', ['-tzf', tgz], { encoding: 'utf8' });
       expect(files).toContain('package/dist/engine/index.js');
+      expect(files).toContain('package/dist/control/messages.mjs');
       expect(files).toContain('package/dist/schema/steps.schema.json');
       expect(files).toContain('package/dist/setup.mjs');
       expect(files).toContain('package/dist/error-catalogue.json');

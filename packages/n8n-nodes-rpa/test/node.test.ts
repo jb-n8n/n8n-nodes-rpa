@@ -1,12 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { NOT_REPAIRED_STEPS } from '../nodes/Playwright/operations/signSteps.js';
 import { STEPS_EMPTY_NEEDS_REPAIR } from '../nodes/Playwright/operations/runSteps.js';
 import type { ICredentialTestFunctions, IExecuteFunctions } from 'n8n-workflow';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
-import { redisTestResult, scriptSigningResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { redisTestResult, rpaControlTestResult, scriptSigningResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { loadControlProtocol, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { harness } from './harness.js';
 
@@ -29,13 +32,14 @@ describe('RPA node', () => {
   });
   it('names its credentials with literals equal to CREDENTIALS, each tested by a method the node implements', () => {
     expect(d.credentials?.map((c) => c.name)).toEqual([
-      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, CREDENTIALS.secretVariables,
+      CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, CREDENTIALS.secretVariables,
       // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
       CREDENTIALS.signing, CREDENTIALS.desktopRunner,
     ]);
     expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
       [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
-      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'], [CREDENTIALS.signing, 'scriptSigningTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
     ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });
@@ -71,6 +75,34 @@ describe('RPA node', () => {
     const signing = { secretKey: 'k'.repeat(32) };
     expect(await node.methods.credentialTest.scriptSigningTest.call(testContext, { id: 'c2', name: 'Key', type: 'playwrightScriptSigningApi', data: signing }))
       .toEqual(scriptSigningResult(signing));
+  });
+  it("the RPA Control test returns what the credential-test helper returns, with RPA Control's protocol module: a refusal and a pass", async () => {
+    const refused = { url: 'http://rpa.example.com', clientKey: 'rpa_ck_x' };
+    const r = await node.methods.credentialTest.rpaControlTest.call(testContext, { id: 'c4', name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL, data: refused });
+    expect(r).toEqual(await rpaControlTestResult(refused, await loadControlProtocol()));
+    expect(r.status).toBe('Error');
+    // A stand-in that answers as RPA Control does: /healthz 200, the worker leg 400 invalid_message.
+    const control = createHttpServer((_req, res) => res.writeHead(200).end('ok'));
+    control.on('upgrade', (_req, socket: Socket) => {
+      const body = JSON.stringify({ error: 'invalid_message', message: 'machine or pool is missing' });
+      socket.end(`HTTP/1.1 400 X\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+    });
+    await new Promise<void>((resolve) => control.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = control.address() as AddressInfo;
+      const data = { url: `http://127.0.0.1:${port}`, clientKey: `rpa_ck_${randomBytes(32).toString('base64url')}@127.0.0.1:${port}` };
+      const passed = await node.methods.credentialTest.rpaControlTest.call(testContext, { id: 'c4', name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL, data });
+      expect(passed).toEqual({ status: 'OK', message: `Connected to RPA Control at http://127.0.0.1:${port}: it accepted the client key.` });
+      expect(passed).toEqual(await rpaControlTestResult(data, await loadControlProtocol()));
+    } finally {
+      control.closeAllConnections();
+      await new Promise<void>((resolve) => control.close(() => resolve()));
+    }
+  });
+  it('the RPA Control slot shows on Run Steps unless Runs On is A browser', () => {
+    expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
+      name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } },
+    });
   });
   it('execute dispatches Run Steps: empty steps with AI Repair off is a configuration error, before any browser', async () => {
     const params = { operation: 'runSteps', steps: '', startUrl: 'https://example.com/', requireSignedSteps: false, aiRepair: false, options: {} };
@@ -119,7 +151,7 @@ describe('RPA node', () => {
 describe('RPA node credential labels', () => {
   it('names every credential slot with its credential type name (the "RPA" prefix)', () => {
     expect(new Playwright().description.credentials?.map((c) => c.displayName)).toEqual([
-      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables',
+      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables',
       'RPA Step Signing (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)',
     ]);
   });
