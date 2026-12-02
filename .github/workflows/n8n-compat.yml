@@ -123,3 +123,26 @@ jobs:
         run: |
           echo "the oldest supported and the stable n8n: $RESULT"
           test "$RESULT" = success
+
+  # GitHub tells only whoever last edited the cron line when the nightly run fails. So when any job of it did not succeed
+  # (a beta failure does not count: its job passes), open the issue "Nightly n8n compatibility check failed on main", or
+  # comment on the open one, with the run's link and those jobs.
+  nightly-failed:
+    needs: [versions, n8n, result]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the issue "Nightly n8n compatibility check failed on main"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/scheduled-failure.sh "Nightly n8n compatibility check failed on main" "nightly n8n compatibility run on main"

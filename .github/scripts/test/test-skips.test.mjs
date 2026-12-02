@@ -1,0 +1,139 @@
+// Every conditional skip in a test file names the job that makes it run, or says that none does and why. The scanner in
+// wiring.mjs finds, outside comments and string literals: vitest's skipIf( and runIf(, node:test's { skip: ... } and
+// { skip }, a t.skip( or ctx.skip( (its condition is the if on its line), Pester's -Skip:( ... ) and Set-ItResult
+// -Skipped, a C# early return on OperatingSystem, Environment or RuntimeInformation, xUnit's Assert.Skip and Skip.If,
+// and an early return on a process.env variable. A skip is identified by its file and its condition as written, with
+// messages (string literals holding a space) shortened to '…'; a second skip with the same condition in the same file
+// needs no new row. Each row of SKIPS says where the condition is false (the test runs):
+//   env  the variable a job sets: checked against the `env:` blocks of that job and against the test's own folder,
+//        which must name the variable;
+//   os   the runner's system: checked against the job's runs-on;
+//   why  a property of the runner no text can show (an IPv6 loopback, an administrator account, a build output): only
+//        the job's existence is checked;
+//   none no job makes it run, and the reason.
+// A skip that matches no row fails, and so does a row that matches no skip (remove it).
+// What this does NOT prove: that the variable has the value that un-skips the test (a job may set it empty or only on
+// some events, as SANDBOX_UI5 is set on the nightly run only), that the job runs on the event you care about, that the
+// test passes when it runs, or that a `why` is true of the runner; a skip written over several lines, or one the scanner
+// does not know (a return before the assertions on some other condition, a skip in a helper a test calls) is not seen.
+// Run with: node --test ".github/scripts/test/*.test.mjs"
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { ROOT, envNames, read, scan, testFiles, workflow } from './wiring.mjs';
+
+const LINUX_PACKAGES = { job: 'ci.yml packages', os: 'linux' };
+const WINDOWS = { job: 'desktop.yml windows', os: 'windows' };
+
+// [file, condition, where it is false]
+const SKIPS = [
+  // vitest
+  ['packages/engine/test/e2e-sap-ui5.test.ts', '!process.env.SANDBOX_UI5', { job: 'ci.yml engine', env: 'SANDBOX_UI5' }],
+  ['packages/n8n-nodes-rpa/test/guard-store.test.ts', '!process.env.REDIS_URL', { job: 'ci.yml packages', env: 'REDIS_URL' }],
+  ['packages/n8n-nodes-rpa/test/description.test.ts', '!existsSync(DIST_NODE)', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
+  ['packages/n8n-nodes-rpa/test/lazy-engine.test.ts', '!built', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
+  ['packages/eval/acceptance/acceptance.test.ts', '!LIVE', { none: 'a live model needs ANTHROPIC_API_KEY, and CI holds no secrets by policy (ci.yml and publish.yml set it empty); run by hand' }],
+  ['packages/eval/acceptance/acceptance.test.ts', '!COMPOSE', { none: 'ACCEPTANCE_COMPOSE=1 needs the compose stack up with docker-compose.dev.yml and a browser token; no job starts it (a manual smoke test)' }],
+  // node:test
+  ['deploy/scripts/test/desktop-testbed.test.mjs', "!PWSH && process.env.RPA_REQUIRE_PWSH !== '1' && '…'", { job: 'ci.yml packages', env: 'RPA_REQUIRE_PWSH' }],
+  ['images/browser/test/container.test.js', 'skip', { job: 'ci.yml browser-image', env: 'RPA_DOCKER_TESTS' }],
+  ['images/browser/test/entrypoint.test.js', 'skip', { job: 'ci.yml browser-image', env: 'RPA_DOCKER_TESTS' }],
+  ['images/control/test/migrations.test.js', 'dbSkip', { job: 'ci.yml control-db', env: 'RPA_CONTROL_TEST_DATABASE_URL' }],
+  ['images/control/test/schema.test.js', 'dbSkip', { job: 'ci.yml control-db', env: 'RPA_CONTROL_TEST_DATABASE_URL' }],
+  ['images/control/test/schema.test.js', 'appSkip', { job: 'ci.yml control-db', env: 'RPA_CONTROL_TEST_APP_DATABASE_URL' }],
+  ['images/control/test/verify.test.js', 'dbSkip', { job: 'ci.yml control-db', env: 'RPA_CONTROL_TEST_DATABASE_URL' }],
+  ['images/browser/gate/test/ecs.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],
+  ['images/browser/gate/test/gate.test.js', "process.platform === 'win32' ? '…' : false", LINUX_PACKAGES],
+  ['images/browser/gate/test/gate.test.js', '!(await connectHangs())', { job: 'ci.yml packages', why: "a connect to the blackhole address hangs on the Linux runner's network" }],
+  ['images/browser/gate/test/gate.test.js', '!(await hasIpv6Loopback())', { job: 'ci.yml packages', why: 'the Linux runner has an IPv6 loopback' }],
+  ['images/browser/gate/test/gate.test.js', "!others.includes('::1')", { job: 'ci.yml packages', why: 'the Linux runner has an IPv6 loopback' }],
+  ['images/browser/gate/test/gate.test.js', 'others.length === 0', { job: 'ci.yml packages', why: 'the Linux runner has an address besides 127.0.0.1' }],
+  ['images/browser/gate/test/gate.test.js', 'other === undefined', { job: 'ci.yml packages', why: 'the Linux runner has an address besides 127.0.0.1' }],
+  ['images/browser/host/test/host.test.js', "WINDOWS && '…'", LINUX_PACKAGES],
+  ['images/browser/host/test/host.test.js', "(WINDOWS || process.getuid() === 0) && '…'", { job: 'ci.yml packages', os: 'linux', why: 'and the runner is not root' }],
+  ['images/browser/host/test/host.test.js', "!WINDOWS && '…'", WINDOWS],
+  ['images/browser/host/test/host.test.js', '/EADDRNOTAVAIL|EAFNOSUPPORT/.test(err.message)', { job: 'ci.yml packages', why: 'the Linux runner has an IPv6 loopback' }],
+  ['images/browser/host/test/host.test.js', "!volumeJunction(target.folder, join(temp, 'link'))", { job: 'desktop.yml windows', why: 'the Windows runner lets the test make a junction (the run log does not say which tests Pester or node skipped there)' }],
+  ['sandbox/portal/test/odata.test.js', "!existsSync(RECORDED) && '…'", { none: 'the fixture is tracked, so the condition is never true in a checkout' }],
+  // Pester (desktop.yml's windows job is the only one that runs it)
+  ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -ne 'Windows_NT'", WINDOWS],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', '-not $script:Admin', { job: 'desktop.yml windows', why: "the runner's account is an administrator" }],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', '-not $admin', { job: 'desktop.yml windows', why: "the runner's account is an administrator" }],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', "$env:OS -eq 'Windows_NT'", { none: 'Pester runs only on the Windows runner, where this test skips: it needs a symbolic link on another system' }],
+  ['desktop/installer/test/RpaInstall.Tests.ps1', '[bool](Get-Command Find-NetRoute -ErrorAction SilentlyContinue)', { none: 'Pester runs only on the Windows runner, which has Find-NetRoute: the case of a machine without it never runs' }],
+  // C#
+  ['desktop/runner/test/Rpa.Runner.Core.Tests/PolicyTests.cs', '!OperatingSystem.IsLinux()', { job: 'desktop.yml core-tests', os: 'linux' }],
+];
+
+/** Every conditional skip of every test file: file -> condition -> line numbers. */
+function skipsFound() {
+  const out = new Map();
+  for (const file of testFiles()) {
+    for (const s of scan(file, read(file))) {
+      if (s.kind !== 'conditional') continue;
+      const key = `${file}\n${s.cond}`;
+      out.set(key, [...(out.get(key) ?? []), s.line]);
+    }
+  }
+  return out;
+}
+
+test('every conditional skip in a test file is listed in SKIPS, and every row of SKIPS still matches one', () => {
+  const found = skipsFound();
+  assert.ok(found.size >= 20, `the scanner found only ${found.size} conditional skips`);
+  const listed = new Set(SKIPS.map(([file, cond]) => `${file}\n${cond}`));
+  const problems = [];
+  for (const [key, lines] of found) {
+    if (listed.has(key)) continue;
+    const [file, cond] = key.split('\n');
+    problems.push(
+      `${file}:${lines.join(',')}: the skip condition \`${cond}\` is not in SKIPS (.github/scripts/test/test-skips.test.mjs). ` +
+        `Add ['${file}', ${JSON.stringify(cond)}, { job: '<workflow>.yml <job>', env: '<VARIABLE the job sets>' }], ` +
+        `or { none: '<why no job runs it>' }.`,
+    );
+  }
+  for (const key of listed) if (!found.has(key)) problems.push(`SKIPS lists \`${key.replace('\n', '`: `')}\`, which no test file has any more: remove the row`);
+  assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
+});
+
+test('each row names a job that exists, and its condition is false there as far as the workflow text shows', () => {
+  const problems = [];
+  for (const [file, cond, where] of SKIPS) {
+    const at = `${file} \`${cond}\``;
+    if (where.none !== undefined) {
+      if (where.job || where.env || where.os) problems.push(`${at}: a "none" row names no job, variable or system`);
+      if (!where.none.trim()) problems.push(`${at}: say why no job runs it`);
+      continue;
+    }
+    const [wfName, job] = where.job.split(' ');
+    const wf = workflow(wfName);
+    const lines = wf?.jobs[job];
+    if (!lines) {
+      problems.push(`${at}: ${where.job} does not exist; name the job that runs this test now`);
+      continue;
+    }
+    if (!where.env && !where.os && !where.why) problems.push(`${at}: say what makes it run there (env, os or why)`);
+    if (where.env) {
+      if (!envNames(lines).has(where.env)) problems.push(`${at}: ${where.job} sets no ${where.env} in an env: block`);
+      const folder = dirname(file);
+      const named = readdirSync(join(ROOT, folder)).some((f) => /\.(m?[jt]s|ps1|cs)$/.test(f) && read(join(folder, f)).includes(where.env));
+      if (!named) problems.push(`${at}: no file in ${folder} reads ${where.env}, so it cannot be what un-skips the test`);
+    }
+    if (where.os) {
+      const runsOn = lines.find((l) => /^ {4}runs-on:/.test(l)) ?? '';
+      const want = where.os === 'linux' ? /ubuntu/ : /windows/;
+      if (!want.test(runsOn)) problems.push(`${at}: ${where.job} does not run on ${where.os} (${runsOn.trim() || 'no runs-on'})`);
+    }
+  }
+  assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
+});
+
+test('the skips counted: listed rows, sites, and the ones no job runs', (t) => {
+  const found = skipsFound();
+  const sites = [...found.values()].reduce((n, lines) => n + lines.length, 0);
+  const none = SKIPS.filter(([, , w]) => w.none !== undefined);
+  const noneSites = none.reduce((n, [file, cond]) => n + (found.get(`${file}\n${cond}`)?.length ?? 0), 0);
+  t.diagnostic(`${SKIPS.length} rows, ${sites} skip sites; ${none.length} rows (${noneSites} sites) that no job runs`);
+  assert.equal(found.size, SKIPS.length);
+});

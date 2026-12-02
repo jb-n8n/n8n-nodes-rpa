@@ -66,3 +66,25 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       - run: kind version && kubectl version --client && helm version --short
       - run: deploy/test/kind-e2e.sh
+
+  # GitHub tells only whoever last edited the cron line when the nightly run fails. So when it did not succeed, open the
+  # issue "Nightly kind e2e failed on main", or comment on the open one, with the run's link.
+  nightly-failed:
+    needs: [kind-e2e]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the issue "Nightly kind e2e failed on main"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/scheduled-failure.sh "Nightly kind e2e failed on main" "nightly kind e2e run on main"
