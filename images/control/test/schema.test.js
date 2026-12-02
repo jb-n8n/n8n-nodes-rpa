@@ -1,0 +1,402 @@
+// Constraints, triggers and indexes of the shipped schema. Each test runs in its own schema.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrate } from '../src/db.mjs';
+import { dbSkip, appSkip, withSchema, inSchema, newAppPool } from './helpers.js';
+
+const HEX = 'a'.repeat(64);
+const UUID = '11111111-1111-4111-8111-111111111111';
+
+async function fresh(fn) {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    await fn((sql, params) => inSchema(pool, schema, (c) => c.query(sql, params)), pool, schema);
+  });
+}
+
+const CHECK_OR_UNIQUE_OR_FK = new Set(['23514', '23505', '23503']);
+
+/** The statement fails with the named constraint (or, with a code, with that SQLSTATE and message). */
+async function refuses(q, sql, params, constraint) {
+  await assert.rejects(q(sql, params), (e) => {
+    assert.ok(CHECK_OR_UNIQUE_OR_FK.has(e.code), `unexpected error ${e.code} ${e.message}`);
+    if (constraint) assert.equal(e.constraint, constraint);
+    return true;
+  });
+}
+
+/** The statement is refused by a trigger (restrict_violation, 23001). */
+async function guarded(q, sql, params, message) {
+  await assert.rejects(q(sql, params), (e) => {
+    assert.equal(e.code, '23001', `unexpected error ${e.code} ${e.message}`);
+    if (message) assert.match(e.message, message);
+    return true;
+  });
+}
+
+const TOKEN = "INSERT INTO tokens (hash, pool, uses_left, expires_at, created_by) VALUES ($1, $2, $3, now() + interval '1 day', $4)";
+
+test('secret columns accept only 64 lowercase hex characters', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const bad = ['', 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), `${HEX.slice(0, 63)}\n`, 'rpa_ck_' + 'A'.repeat(43)];
+    for (const v of bad) {
+      await refuses(q, TOKEN, [v, 'p', 1, 'admin'], 'tokens_hash_sha256');
+      await refuses(q, "INSERT INTO client_keys (hash, name, created_by) VALUES ($1, 'k', 'admin')", [v], 'client_keys_hash_sha256');
+      await refuses(q, "INSERT INTO sessions (id_hash, subject, expires_at) VALUES ($1, 'u', now() + interval '1 hour')", [v], 'sessions_id_hash_sha256');
+    }
+    await q(TOKEN, [HEX, 'p', 1, 'admin']);
+    await q("INSERT INTO client_keys (hash, name, created_by) VALUES ($1, 'k', 'admin')", ['0123456789abcdef'.repeat(4)]);
+    await q("INSERT INTO sessions (id_hash, subject, expires_at) VALUES ($1, 'u', now() + interval '1 hour')", [HEX]);
+    await refuses(q, TOKEN, [HEX, 'p', 1, 'admin'], 'tokens_hash_unique');
+  });
+});
+
+test('tokens: uses_left within 0 to 500', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await q(TOKEN, ['b'.repeat(64), 'p', 0, 'admin']);
+    await q(TOKEN, ['c'.repeat(64), 'p', 500, 'admin']);
+    await refuses(q, TOKEN, ['d'.repeat(64), 'p', -1, 'admin'], 'tokens_uses_left_range');
+    await refuses(q, TOKEN, ['d'.repeat(64), 'p', 501, 'admin'], 'tokens_uses_left_range');
+    await refuses(q, 'UPDATE tokens SET uses_left = uses_left - 1 WHERE hash = $1', ['b'.repeat(64)], 'tokens_uses_left_range');
+    await refuses(q, "INSERT INTO tokens (hash, pool, uses_left, expires_at, created_by) VALUES ($1, 'p', 1, now() - interval '1 day', 'a')", ['d'.repeat(64)], 'tokens_expiry_window');
+  });
+});
+
+test('tokens: the expiry window is 168 hours across a daylight-saving change, in any time zone', { skip: dbSkip }, async () => {
+  await fresh(async (q, pool, schema) => {
+    await inSchema(pool, schema, async (c) => {
+      await c.query("SET LOCAL TimeZone = 'Europe/Berlin'");
+      // 2027-03-28 is the spring change in Berlin: seven calendar days there are only 167 hours.
+      const created = "'2027-03-25 12:00:00 Europe/Berlin'::timestamptz";
+      const ins = (h) => `INSERT INTO tokens (hash, pool, uses_left, created_at, expires_at, created_by) VALUES ($1, 'p', 1, ${created}, ${created} + ${h}, 'a')`;
+      await c.query(ins("interval '168 hours'"), ['e'.repeat(64)]);
+      await c.query('SAVEPOINT s');
+      await assert.rejects(c.query(ins("interval '168 hours 1 second'"), ['f'.repeat(64)]), (e) => e.constraint === 'tokens_expiry_window');
+      await c.query('ROLLBACK TO s');
+      // 7 calendar days would be 167 hours here; a column that meant days would then differ across zones.
+      await c.query(ins("interval '167 hours'"), ['9'.repeat(64)]);
+    });
+  });
+});
+
+test('machines: unique name, status values, key and version sizes, token reference', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const ins = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'key', $2)";
+    for (const s of ['pending', 'active', 'revoked', 'released']) await q(ins, [`m-${s}`, s]);
+    await refuses(q, ins, ['m-bad', 'enabled'], 'machines_status_valid');
+    await refuses(q, ins, ['m-active', 'active'], 'machines_name_unique');
+    await refuses(q, ins, ['', 'active'], 'machines_name_valid');
+    await refuses(q, "INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ('x', 'p', 'k', 'active', gen_random_uuid())", [], 'machines_enrolled_by_token_fkey');
+    const t = await q(`${TOKEN} RETURNING id`, [HEX, 'finance', 1, 'admin']);
+    await q("INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ('viaT', 'finance', 'k', 'active', $1)", [t.rows[0].id]);
+    await q('DELETE FROM tokens WHERE id = $1', [t.rows[0].id]);
+    assert.equal((await q("SELECT enrolled_by_token FROM machines WHERE name = 'viaT'")).rows[0].enrolled_by_token, null);
+    // Two machines may hold one key (a cloned image shows as machine.duplicate), so the key is not unique.
+    await q(ins.replace("'key'", "'same'"), ['dup-1', 'active']);
+    await q(ins.replace("'key'", "'same'"), ['dup-2', 'active']);
+  });
+});
+
+test('machines.public_key is capped at 1024 by the CHECK, below what the index can hold', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const ins = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', $2, 'active')";
+    // Random-looking text does not compress, so the index entry is as large as the key.
+    const key = (n) => Array.from({ length: n }, (_, i) => ((i * 7919 + 13) % 94) + 33).map((c) => String.fromCharCode(c)).join('');
+    await q(ins, ['k1024', key(1024)]);
+    await refuses(q, ins, ['k1025', key(1025)], 'machines_public_key_valid');
+    await refuses(q, ins, ['k3000', key(3000)], 'machines_public_key_valid');
+    await refuses(q, "INSERT INTO machines (name, pool, public_key, status, version) VALUES ('v65', 'p', 'k', 'active', $1)", ['1'.repeat(65)], 'machines_version_valid');
+    await q("INSERT INTO machines (name, pool, public_key, status, version) VALUES ('v64', 'p', 'k', 'active', $1)", ['1'.repeat(64)]);
+  });
+});
+
+test('client keys: arrays without null, expiry and revocation after creation', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await q("INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, 'k', '{finance,hr}', '{invoices}', now() + interval '30 days', 'admin')", [HEX]);
+    assert.deepEqual((await q('SELECT pools, queues FROM client_keys')).rows[0], { pools: ['finance', 'hr'], queues: ['invoices'] });
+    await refuses(q, "INSERT INTO client_keys (hash, name, pools, created_by) VALUES ($1, 'k', ARRAY[NULL]::text[], 'a')", ['b'.repeat(64)], 'client_keys_pools_no_null');
+    const ins = "INSERT INTO client_keys (hash, name, created_by, created_at, expires_at, revoked_at) VALUES ($1, 'k', 'a', now(), $2, $3)";
+    await refuses(q, ins, ['c'.repeat(64), new Date(Date.now() - 1000), null], 'client_keys_expiry_after_creation');
+    await refuses(q, ins, ['c'.repeat(64), null, new Date(Date.now() - 60000)], 'client_keys_revoked_after_creation');
+    await q(ins, ['c'.repeat(64), null, null]);
+    await q(ins, ['d'.repeat(64), new Date(Date.now() + 60000), new Date(Date.now() + 1000)]);
+  });
+});
+
+test('leader: one row, epoch never goes down, row never deleted', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await refuses(q, 'INSERT INTO leader (id, epoch) VALUES (false, 1)', [], 'leader_single_row');
+    await refuses(q, 'INSERT INTO leader (id, epoch) VALUES (true, 1)', [], 'leader_pkey');
+    await guarded(q, 'UPDATE leader SET epoch = -1', [], /epoch cannot go down/);
+    const take = "UPDATE leader SET epoch = epoch + 1, holder = $1, renewed_at = now() WHERE holder IS NULL OR renewed_at < now() - interval '10 seconds' RETURNING epoch";
+    assert.equal((await q(take, ['a'])).rows[0].epoch, '1');
+    assert.equal((await q(take, ['b'])).rowCount, 0);
+    assert.equal((await q('UPDATE leader SET epoch = 1, holder = NULL RETURNING epoch')).rows[0].epoch, '1', 'the same epoch is allowed');
+    await q('UPDATE leader SET epoch = 7');
+    await guarded(q, 'UPDATE leader SET epoch = 6', [], /epoch cannot go down/);
+    await guarded(q, 'DELETE FROM leader', [], /cannot be deleted/);
+    assert.equal((await q('SELECT epoch FROM leader')).rows[0].epoch, '7');
+  });
+});
+
+const OUTBOX = 'INSERT INTO audit_outbox (source, source_instance, source_seq, event) VALUES ($1, $2, $3, $4) RETURNING seq';
+const I1 = '22222222-2222-4222-8222-222222222222';
+
+test('audit outbox: uniqueness per source, instance and sequence; event shape and sizes', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const a = await q(OUTBOX, ['node-1', I1, 1, '{"type":"bot.run"}']);
+    const b = await q(OUTBOX, ['node-1', I1, 2, '{"type":"bot.run"}']);
+    assert.ok(BigInt(b.rows[0].seq) > BigInt(a.rows[0].seq));
+    await q(OUTBOX, ['node-2', I1, 1, '{"type":"bot.run"}']);
+    // A restarted poster: same source, new instance, counter starts at 1 again: stored.
+    await q(OUTBOX, ['node-1', UUID, 1, '{"type":"bot.run"}']);
+    await refuses(q, OUTBOX, ['node-1', I1, 1, '{"type":"bot.run"}'], 'audit_outbox_source_unique');
+    await refuses(q, OUTBOX, ['node-3', I1, 1, '[1]'], 'audit_outbox_event_object');
+    await refuses(q, OUTBOX, ['node-3', I1, 1, JSON.stringify({ pad: 'x'.repeat(65536) })], 'audit_outbox_event_size');
+    await q(OUTBOX, ['node-3', I1, 1, JSON.stringify({ pad: 'x'.repeat(65000) })]);
+    await assert.rejects(q("INSERT INTO audit_outbox (source, source_seq, event) VALUES ('s', 1, '{}')"), { code: '23502' }); // source_instance is required
+    await refuses(q, 'UPDATE audit_outbox SET attempts = -1', [], 'audit_outbox_attempts_nonnegative');
+    await refuses(q, "UPDATE audit_outbox SET last_error = repeat('e', 2049) WHERE source = 'node-2'", [], 'audit_outbox_last_error_size');
+    await q("UPDATE audit_outbox SET last_error = repeat('e', 2048) WHERE source = 'node-2'");
+    await refuses(q, "UPDATE audit_outbox SET delivered_at = now(), abandoned_at = now() WHERE source = 'node-2'", [], 'audit_outbox_one_outcome');
+  });
+});
+
+test('audit outbox: only delivery bookkeeping changes, and only a finished row is deleted', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const ins = async (n) => (await q(OUTBOX, ['s', I1, n, '{"type":"t"}'])).rows[0].seq;
+    const seq = await ins(1);
+    for (const [col, val] of [
+      ['source', "'other'"],
+      ['source_instance', `'${UUID}'`],
+      ['source_seq', '5'],
+      ['event', `'{"type":"changed"}'`],
+      ['created_at', "now() + interval '1 hour'"],
+    ]) {
+      await guarded(q, `UPDATE audit_outbox SET ${col} = ${val} WHERE seq = ${seq}`, [], /cannot be changed/);
+    }
+    // seq is a GENERATED ALWAYS identity: the database itself refuses to update it.
+    await assert.rejects(q(`UPDATE audit_outbox SET seq = 999 WHERE seq = ${seq}`), { code: '428C9' });
+    // Allowed: attempts, next_attempt_at, last_error, delivered_at, abandoned_at.
+    await q("UPDATE audit_outbox SET attempts = attempts + 1, next_attempt_at = now() + interval '1 minute', last_error = 'boom' WHERE seq = $1", [seq]);
+    // Not allowed: deleting an undelivered row.
+    await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /undelivered audit event cannot be deleted/);
+    await q('UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [seq]);
+    assert.equal((await q('DELETE FROM audit_outbox WHERE seq = $1', [seq])).rowCount, 1);
+    const seq2 = await ins(2);
+    await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq2], null);
+    await q('UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [seq2]);
+    assert.equal((await q('DELETE FROM audit_outbox WHERE seq = $1', [seq2])).rowCount, 1);
+  });
+});
+
+test('audit outbox: delivery and retention indexes are partial on the outcome columns', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const r = await q("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'audit_outbox'");
+    const def = (n) => r.rows.find((x) => x.indexname === n)?.indexdef ?? '';
+    assert.match(def('audit_outbox_pending_idx'), /WHERE \(\(delivered_at IS NULL\) AND \(abandoned_at IS NULL\)\)/);
+    assert.match(def('audit_outbox_finished_idx'), /WHERE \(\(delivered_at IS NOT NULL\) OR \(abandoned_at IS NOT NULL\)\)/);
+  });
+});
+
+test('queues and items: statuses, defaults, lock rule, unique reference, queue keys never change', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await q("INSERT INTO queues (name) VALUES ('invoices')");
+    assert.deepEqual((await q('SELECT max_attempts, visibility_s, retention_days FROM queues')).rows[0], { max_attempts: 3, visibility_s: 600, retention_days: 30 });
+    await refuses(q, "INSERT INTO queues (name, max_attempts) VALUES ('x', 0)", [], 'queues_max_attempts_positive');
+    await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 0)", [], 'queues_visibility_positive');
+
+    const statuses = (await q("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'items_status_valid'")).rows[0].def;
+    assert.deepEqual([...statuses.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(), ['abandoned', 'deferred', 'done', 'failed', 'in_progress', 'new', 'review']);
+
+    const ins = 'INSERT INTO items (queue, reference, status, defer_until) VALUES ($1, $2, $3, $4)';
+    for (const s of ['new', 'done', 'failed', 'review', 'abandoned']) await q(ins, ['invoices', `r-${s}`, s, null]);
+    await q(ins, ['invoices', 'r-deferred', 'deferred', new Date(Date.now() + 3600_000)]);
+    await refuses(q, ins, ['invoices', 'r-d2', 'deferred', null], 'items_deferred_has_time');
+    await refuses(q, ins, ['invoices', 'r-x', 'queued', null], 'items_status_valid');
+    await refuses(q, ins, ['invoices', 'r-new', 'new', null], 'items_queue_reference_key');
+    await refuses(q, ins, ['nope', 'r-n', 'new', null], 'items_queue_fkey');
+    await refuses(q, ins, ['invoices', 'r-ip', 'in_progress', null], 'items_claimed_has_lock');
+    await q("INSERT INTO items (queue, reference, status, lock_token, locked_until) VALUES ('invoices', 'r-ip', 'in_progress', gen_random_uuid(), now() + interval '10 minutes')");
+    await refuses(q, 'UPDATE items SET attempts = -1', [], 'items_attempts_nonnegative');
+    await q("INSERT INTO queues (name) VALUES ('other')");
+    await q(ins, ['other', 'r-new', 'new', null]);
+    await q("INSERT INTO items (queue) VALUES ('invoices'), ('invoices')");
+    // Neither a delete nor a rename of a queue that has items (names never change: access is held by name).
+    await refuses(q, "DELETE FROM queues WHERE name = 'invoices'", [], 'items_queue_fkey');
+    await refuses(q, "UPDATE queues SET name = 'renamed' WHERE name = 'invoices'", [], 'items_queue_fkey');
+  });
+});
+
+test('items: a new item has no time; the sweeper update passes and uses the deferred index', { skip: dbSkip }, async () => {
+  await fresh(async (q, pool, schema) => {
+    await q("INSERT INTO queues (name) VALUES ('q')");
+    await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() + interval '1 hour')", [], 'items_new_has_no_time');
+    await refuses(q, "INSERT INTO items (queue, status, defer_until) VALUES ('q', 'new', now() - interval '1 hour')", [], 'items_new_has_no_time');
+    await q("INSERT INTO items (queue, status, defer_until) VALUES ('q', 'deferred', now() + interval '1 hour')");
+    await refuses(q, "UPDATE items SET status = 'new'", [], 'items_new_has_no_time');
+    // The sweeper: items whose time has come become new, with the time cleared.
+    await q("INSERT INTO items (queue, status, defer_until) VALUES ('q', 'deferred', now() - interval '1 minute')");
+    const sweep = "UPDATE items SET status = 'new', defer_until = NULL WHERE status = 'deferred' AND defer_until <= now()";
+    assert.equal((await q(sweep)).rowCount, 1);
+    assert.deepEqual((await q('SELECT status, count(*)::int AS n FROM items GROUP BY 1 ORDER BY 1')).rows, [{ status: 'deferred', n: 1 }, { status: 'new', n: 1 }]);
+    // With many deferred items the sweeper finds the due ones through items_deferred_idx.
+    await inSchema(pool, schema, async (c) => {
+      await c.query("INSERT INTO items (queue, status, defer_until) SELECT 'q', 'deferred', now() + g * interval '1 minute' FROM generate_series(1, 5000) g");
+      await c.query("INSERT INTO items (queue) SELECT 'q' FROM generate_series(1, 5000)");
+      await c.query('ANALYZE items');
+      const plan = await c.query(`EXPLAIN ${sweep}`);
+      assert.match(plan.rows.map((r) => r['QUERY PLAN']).join('\n'), /items_deferred_idx/);
+    });
+  });
+});
+
+test('items: failure_kind values and the statuses that may carry one', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await q("INSERT INTO queues (name) VALUES ('q')");
+    const ins = "INSERT INTO items (queue, status, failure_kind) VALUES ('q', $1, $2)";
+    for (const s of ['failed', 'review', 'abandoned']) for (const k of ['business', 'system', null]) await q(ins, [s, k]);
+    await refuses(q, ins, ['failed', 'other'], 'items_failure_kind_valid');
+    for (const s of ['new', 'done']) await refuses(q, ins, [s, 'system'], 'items_failure_kind_status');
+    await refuses(q, "INSERT INTO items (queue, status, failure_kind, defer_until) VALUES ('q', 'deferred', 'system', now())", [], 'items_failure_kind_status');
+  });
+});
+
+test('items: size caps use the text size of payload and result and the length of error', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await q("INSERT INTO queues (name) VALUES ('q')");
+    // jsonb prints {"a": "xxx"} with a space after the colon: 9 bytes of structure plus the pad. Exactly 262144 bytes.
+    const json = (bytes) => JSON.stringify({ a: 'x'.repeat(bytes - 9) });
+    await q('INSERT INTO items (queue, payload, result) VALUES (\'q\', $1, $1)', [json(262144)]);
+    assert.deepEqual((await q('SELECT octet_length(payload::text) AS p, octet_length(result::text) AS r FROM items')).rows[0], { p: 262144, r: 262144 });
+    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [json(262145)], 'items_payload_size');
+    await refuses(q, "INSERT INTO items (queue, result) VALUES ('q', $1)", [json(262145)], 'items_result_size');
+    // Multi-byte text counts in bytes, and compressible text still counts in full.
+    await refuses(q, "INSERT INTO items (queue, payload) VALUES ('q', $1)", [JSON.stringify({ a: 'é'.repeat(131072) })], 'items_payload_size');
+    await q("INSERT INTO items (queue, error) VALUES ('q', repeat('e', 8192))");
+    await refuses(q, "INSERT INTO items (queue, error) VALUES ('q', repeat('e', 8193))", [], 'items_error_size');
+  });
+});
+
+test('sessions and settings: shape and size caps', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    await refuses(q, "INSERT INTO sessions (id_hash, subject, created_at, expires_at) VALUES ($1, 'u', now(), now() - interval '1 s')", [HEX], 'sessions_expiry_after_creation');
+    await refuses(q, "INSERT INTO sessions (id_hash, subject, expires_at, claims) VALUES ($1, 'u', now() + interval '1 h', $2)", [HEX, JSON.stringify({ p: 'x'.repeat(16384) })], 'sessions_claims_size');
+    await q("INSERT INTO sessions (id_hash, subject, expires_at, claims) VALUES ($1, 'u', now() + interval '1 h', $2)", [HEX, JSON.stringify({ p: 'x'.repeat(16000) })]);
+    await q("INSERT INTO settings (key, value) VALUES ('retention', '{\"days\": 30}')");
+    await assert.rejects(q("INSERT INTO settings (key, value) VALUES ('retention', '1')"), { code: '23505' });
+    await refuses(q, "INSERT INTO settings (key, value) VALUES ('big', $1)", [JSON.stringify({ p: 'x'.repeat(65536) })], 'settings_value_size');
+    await q("INSERT INTO settings (key, value) VALUES ('ok', $1)", [JSON.stringify({ p: 'x'.repeat(65000) })]);
+  });
+});
+
+test('storage options: items and machines leave room for updates', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const r = await q("SELECT relname, reloptions FROM pg_class WHERE relname IN ('items', 'machines') AND relnamespace = current_schema()::regnamespace");
+    const opts = Object.fromEntries(r.rows.map((x) => [x.relname, x.reloptions]));
+    assert.deepEqual([...opts.machines].sort(), ['fillfactor=85']);
+    assert.deepEqual(
+      [...opts.items].sort(),
+      ['autovacuum_analyze_scale_factor=0.02', 'autovacuum_vacuum_scale_factor=0.02', 'fillfactor=85'],
+    );
+  });
+});
+
+test('the claim query takes the highest priority, oldest first, and skips locked rows', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    await inSchema(pool, schema, async (c) => {
+      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await c.query("INSERT INTO items (queue, reference, priority) VALUES ('q', 'low-old', 0), ('q', 'high-old', 5), ('q', 'high-new', 5), ('q', 'low-new', 0)");
+      await c.query("INSERT INTO items (queue, reference, priority, status, defer_until) VALUES ('q', 'future', 99, 'deferred', now() + interval '1 hour')");
+    });
+    const claim = "SELECT reference FROM items WHERE queue = 'q' AND status = 'new' ORDER BY priority DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED";
+    const clients = [await pool.connect(), await pool.connect(), await pool.connect()];
+    try {
+      for (const c of clients) {
+        await c.query('BEGIN');
+        await c.query(`SET LOCAL search_path TO "${schema}"`);
+      }
+      const got = [];
+      for (const c of clients) got.push((await c.query(claim)).rows[0].reference);
+      assert.deepEqual(got, ['high-old', 'high-new', 'low-old'], 'three concurrent claimers get three different items, never the deferred one');
+    } finally {
+      for (const c of clients) {
+        await c.query('ROLLBACK').catch(() => {});
+        c.release();
+      }
+    }
+  });
+});
+
+test('the claim reads a few blocks however many deferred items wait in the queue', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    await inSchema(pool, schema, async (c) => {
+      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await c.query("INSERT INTO items (queue, priority, status, defer_until) SELECT 'q', g % 10, 'deferred', now() + interval '1 day' + g * interval '1 second' FROM generate_series(1, 10000) g");
+      await c.query("INSERT INTO items (queue, priority, reference) VALUES ('q', 0, 'the-one')");
+      await c.query('ANALYZE items');
+      const plan = await c.query(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM items WHERE queue = $1 AND status = 'new' ORDER BY priority DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        ['q'],
+      );
+      const root = plan.rows[0]['QUERY PLAN'][0].Plan;
+      const text = JSON.stringify(root);
+      assert.match(text, /items_claim_idx/);
+      assert.doesNotMatch(text, /"Node Type":"Sort"/);
+      const blocks = (n) => (n['Shared Hit Blocks'] ?? 0) + (n['Shared Read Blocks'] ?? 0);
+      assert.ok(blocks(root) < 20, `the claim read ${blocks(root)} shared blocks`);
+    });
+  });
+});
+
+test('the sweeper index serves deferred items by time', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    await inSchema(pool, schema, async (c) => {
+      await c.query("INSERT INTO queues (name) VALUES ('q')");
+      await c.query("INSERT INTO items (queue, status, defer_until) SELECT 'q', 'deferred', now() + g * interval '1 second' FROM generate_series(1, 5000) g");
+      await c.query("INSERT INTO items (queue) SELECT 'q' FROM generate_series(1, 5000)");
+      await c.query('ANALYZE items');
+      const plan = await c.query("EXPLAIN SELECT id FROM items WHERE status = 'deferred' AND defer_until <= now() + interval '10 seconds'");
+      assert.match(plan.rows.map((r) => r['QUERY PLAN']).join('\n'), /items_deferred_idx/);
+    });
+  });
+});
+
+// The runtime role has data rights only (README, "Database roles"). Needs RPA_CONTROL_TEST_APP_DATABASE_URL.
+test('the runtime role can work with rows but cannot change the schema or delete an undelivered audit event', { skip: appSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    const app = newAppPool();
+    const as = (sql, params) => inSchema(app, schema, (c) => c.query(sql, params));
+    try {
+      await as("INSERT INTO queues (name) VALUES ('q')");
+      const id = (await as("INSERT INTO items (queue, reference) VALUES ('q', 'r') RETURNING id")).rows[0].id;
+      await as("UPDATE items SET status = 'done' WHERE id = $1", [id]);
+      assert.equal((await as('DELETE FROM items WHERE id = $1', [id])).rowCount, 1);
+
+      await assert.rejects(as('CREATE TABLE x (id int)'), { code: '42501' });
+      await assert.rejects(as('DROP TABLE items'), { code: '42501' });
+      await assert.rejects(as('DROP TRIGGER leader_guard_update ON leader'), { code: '42501' });
+      await assert.rejects(as('ALTER TABLE leader DISABLE TRIGGER ALL'), { code: '42501' });
+      await assert.rejects(as('TRUNCATE leader'), { code: '42501' });
+      // The bookkeeping tables are read-only for the runtime role: only the owner role writes them.
+      assert.ok((await as('SELECT count(*) FROM schema_migrations')).rowCount === 1);
+      await as('SELECT id FROM schema_migrations_lock');
+      await assert.rejects(as("INSERT INTO schema_migrations (version, name, checksum) VALUES (99, 'x', $1)", [HEX]), { code: '42501' });
+      await assert.rejects(as("UPDATE schema_migrations SET name = 'x'"), { code: '42501' });
+      await assert.rejects(as('DELETE FROM schema_migrations'), { code: '42501' });
+      await assert.rejects(as('UPDATE schema_migrations_lock SET id = id'), { code: '42501' });
+      await assert.rejects(as('DELETE FROM schema_migrations_lock'), { code: '42501' });
+
+      const seq = (await as(OUTBOX, ['s', I1, 1, '{"type":"t"}'])).rows[0].seq;
+      await guarded(as, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /undelivered/);
+      await as('UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [seq]);
+      assert.equal((await as('DELETE FROM audit_outbox WHERE seq = $1', [seq])).rowCount, 1);
+    } finally {
+      await app.end();
+    }
+  });
+});

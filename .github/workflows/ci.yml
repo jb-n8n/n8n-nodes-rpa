@@ -1,28 +1,50 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
-# rpa-browser image build and its docker tests (plus a native arm64 build when images/ changed), a check that every
-# action is pinned by a full commit SHA, and a secret scan. The chart's end-to-end drain check on a kind cluster is
+# rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), a check that every
+# action is pinned by a full commit SHA, and a secret scan of the run's own commits (gitleaks-all-branches.yml scans
+# every branch). The chart's end-to-end drain check on a kind cluster is
 # kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
 # Actions are pinned by full commit SHA; downloaded tools by version and SHA-256.
+#
+# The tests run in parallel jobs (packages, the engine in two shards, acceptance); the job `test` is the one required
+# check over them (.github/scripts/ci-result.mjs). On a pull request, `changes` (.github/scripts/changes.sh) says which
+# jobs the change needs; a job it does not need is skipped: at job level, or, for a required matrix job (deploy,
+# control-db), step by step, so its expanded check names still report. The nightly run tests main with every job.
 name: CI
 
 on:
+  # Pushes to main run only packages' static checks (which also save the pnpm cache under main, where every pull
+  # request restores it), gitleaks and actions-pinned. This assumes main's tree is the tree its pull request's run
+  # tested: branches must be up to date before merging (strict protection), and nobody pushes to main directly
+  # (enforce_admins). If either is given up, every job must run on push again.
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  # Every job on main, nightly: the safety net for a path the change filter misses, and for drift. When it fails, the
+  # job nightly-failed opens the issue "Nightly CI failed on main", or comments on the open one: that is how anyone
+  # learns of it (GitHub itself notifies only whoever last edited the cron line).
+  schedule:
+    - cron: "11 1 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
+# wins); forks with the same branch name do not. On main each event has its own group (the nightly run, a run started by
+# hand, the merges' push runs), so none of them cancels another; the space cannot occur in a branch name.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}${{ (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)) && format(' {0}', github.event_name) || '' }}
   cancel-in-progress: true
 
 jobs:
-  test:
+  # The static checks (build, typecheck, lint, the dependency audit, the tests of .github/scripts), then every
+  # workspace package's tests but the engine's, serially as `pnpm test` runs them, and the root `test` script's Node
+  # clauses. One job: the static checks take about a minute, less than a job of their own costs. On a push to main only
+  # the static checks run. The node package's tests build the engine and the node themselves (its `test` script).
+  packages:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     # The Redis GuardStore contract suite runs against this service (database 15).
     services:
       redis:
@@ -42,28 +64,128 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm -r typecheck
+      - run: pnpm -r lint
+      - run: pnpm audit --prod --audit-level high
+      # The change filter, the outcome of `test`, and that every test of the root `test` script runs in some job.
+      - run: node --test ".github/scripts/test/*.test.mjs"
       # A hung download fails within minutes and is retried, instead of running into the job's time limit.
       - name: Install Chromium
+        if: github.event_name != 'push'
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
             sleep 10
           done
           exit 1
-      - run: pnpm -r build
-      - run: pnpm -r typecheck
-      - run: pnpm -r lint
-      - run: pnpm test
+      # Every workspace package but the engine (its shards are the engine job) and the root (whose `test` is all of this).
+      - name: The packages' tests
+        if: github.event_name != 'push'
+        timeout-minutes: 15
+        run: pnpm -r --workspace-concurrency=1 --filter '!n8n-rpa-engine' --filter '!n8n-rpa' test
         env:
           REDIS_URL: redis://localhost:6379/15
-          # The RPA Redis failover test starts a Sentinel set under this compose project (Docker, ports 57220-57224).
+          # test/redis-sentinel.integration.test.ts starts a Sentinel set under this compose project (Docker, ports
+          # 57220-57224); without the variable it skips.
           REDIS_SENTINEL_TEST_PROJECT: rpa-redis-sentinel
+      - name: The root test script's Node tests
+        if: github.event_name != 'push'
+        timeout-minutes: 5
+        run: node --test "deploy/scripts/test/*.test.mjs"
+
+  # The engine's suite in two shards (vitest splits it by file). It runs against the sources: no build.
+  engine:
+    name: engine (${{ matrix.shard }}/2)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.engine != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        timeout-minutes: 16
+        run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
+          for attempt in 1 2 3; do
+            timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
+            echo "::warning::Chromium install attempt $attempt failed or timed out"
+            sleep 10
+          done
+          exit 1
+      # The engine's `test` script is `vitest run`; the guard test in .github/scripts/test holds the two together.
+      - name: The engine's tests, shard ${{ matrix.shard }} of 2
+        timeout-minutes: 15
+        run: pnpm --filter n8n-rpa-engine exec vitest run --shard=${{ matrix.shard }}/2
+
+  # The offline acceptance suite (pnpm acceptance). It runs against the engine's and the node's sources: no build.
+  acceptance:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.acceptance != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        timeout-minutes: 16
+        run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
+          for attempt in 1 2 3; do
+            timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
+            echo "::warning::Chromium install attempt $attempt failed or timed out"
+            sleep 10
+          done
+          exit 1
       - run: pnpm acceptance
+        timeout-minutes: 15
         env:
           ANTHROPIC_API_KEY: ""
-      - run: pnpm audit --prod --audit-level high
+
+  # The required check over the test jobs. GitHub skips a job whose need failed, and a skipped required check counts as
+  # passed, so this job always runs and decides from each need's result: each must have succeeded, or have been skipped
+  # by the change filter (its class false in a successful `changes`). Pushes to main do not run the test jobs.
+  test:
+    needs: [changes, packages, engine, acceptance]
+    if: ${{ always() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every test job succeeded or was not needed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node .github/scripts/ci-result.mjs packages engine:engine acceptance:acceptance
 
   # make -C deploy check: terraform fmt/init/validate/test for every module and example, tflint, and the Helm chart's
   # render checks; tflint is required here (REQUIRE_TFLINT=1), unlike locally. Two Terraform versions:
@@ -73,8 +195,12 @@ jobs:
   #   left none and took seconds on 1.11.4.
   # - 1.16.7, a current release, over every root (the managed example fetches n8n's module at its pinned version).
   # Checksums are the linux_amd64 entries of each release's published SHA256SUMS / checksums.txt / .sha256sum / CHECKSUMS.
+  # A required matrix job: skipped at job level it would report one check with the unexpanded name, and the two required
+  # names never, so when the change filter does not need it, each step is skipped instead and the legs pass.
   deploy:
     name: deploy (terraform ${{ matrix.terraform }})
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -94,15 +220,23 @@ jobs:
       HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
       KUBECONFORM_VERSION: v0.8.0
       KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+      # "true" unless `changes` succeeded and said deploy=false: a failed `changes`, or a missing or empty output, runs.
+      DEPLOY_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.deploy != 'false' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Not needed by this change
+        if: env.DEPLOY_NEEDED != 'true'
+        run: echo "Nothing the deploy checks read changed (changes says deploy=false), so every step is skipped."
+      - if: env.DEPLOY_NEEDED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # node runs the chart's assert.mjs and the module's chart.sh helpers.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - if: env.DEPLOY_NEEDED == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: Install Terraform, tflint, helm and kubeconform (pinned, checksum-verified)
+        if: env.DEPLOY_NEEDED == 'true'
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/deploy-tools"
@@ -118,8 +252,10 @@ jobs:
           fetch kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" "$KUBECONFORM_SHA256"
           tar -xzf kubeconform.tar.gz -C "$bin" kubeconform
           echo "$bin" >> "$GITHUB_PATH"
-      - run: terraform version && tflint --version && helm version --short && kubeconform -v
+      - if: env.DEPLOY_NEEDED == 'true'
+        run: terraform version && tflint --version && helm version --short && kubeconform -v
       - name: make -C deploy check
+        if: env.DEPLOY_NEEDED == 'true'
         env:
           REQUIRE_TFLINT: "1"
         run: make -C deploy check
@@ -127,8 +263,11 @@ jobs:
   # The rpa-browser image (images/browser): build it for linux/amd64 with plain `docker build` (the runner's own builder,
   # so the image lands in the local docker with no export step; never pushed: browser-image.yml publishes), then run the
   # image's tests against it (image.test.js, entrypoint.test.js, container.test.js). The gate's unit tests already run in
-  # the test job. The glob, not the directory: Node 22's `node --test <dir>` treats the directory as a module and fails.
+  # the packages job. The glob, not the directory: Node 22's `node --test <dir>` treats the directory as a module and fails.
+  # A required check, not a matrix: skipped at job level when the change filter does not need it (it reports "skipped").
   browser-image:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.browser_image != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -153,8 +292,11 @@ jobs:
   # linux/amd64 (never pushed), then check that n8n's own Node loads the node and every credential from the nodes folder,
   # resolving n8n-workflow from n8n's install as n8n does. Nothing else builds this image on its pinned n8n: a base-image
   # bump that broke it (Node 26 has no corepack) went unnoticed until it was built by hand. n8n-compat.yml builds it on
-  # the oldest supported, the stable and the beta n8n, and runs the node end to end there.
+  # the oldest supported, the stable and the beta n8n, and runs the node end to end there. Only when what the image copies
+  # changed.
   n8n-image:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.n8n_image != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -174,46 +316,41 @@ jobs:
             console.log(`${pkg.name} ${pkg.version}: ${pkg.n8n.nodes.length} node(s) and ${pkg.n8n.credentials.length} credential(s) load`);
           '
 
-  # Did this change touch images/? GitHub's paths filter works per workflow, not per job, so the arm64 build below asks
-  # git: a pull request's merge commit against its base, a push against the previous head of the branch. Anything else
-  # (a dispatch, a new branch, an unknown previous head) counts as a change.
+  # Which jobs this change needs: one key=true|false output per class, from .github/scripts/changes.sh. On anything
+  # that is not a pull request, every class is true. When this job fails, the jobs that read it run as if every class
+  # were true, and `test` fails.
   changes:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      engine: ${{ steps.diff.outputs.engine }}
+      acceptance: ${{ steps.diff.outputs.acceptance }}
+      packages: ${{ steps.diff.outputs.packages }}
+      deploy: ${{ steps.diff.outputs.deploy }}
+      browser_image: ${{ steps.diff.outputs.browser_image }}
       images: ${{ steps.diff.outputs.images }}
+      n8n_image: ${{ steps.diff.outputs.n8n_image }}
+      control_db: ${{ steps.diff.outputs.control_db }}
     steps:
+      # Depth 2: the pull request's merge commit and both its parents.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          range=""
-          if [ "$EVENT" = pull_request ]; then
-            range="HEAD^1 HEAD"
-          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-            range="$BEFORE HEAD"
-          fi
-          images=true
-          if [ -n "$range" ]; then
-            # shellcheck disable=SC2086 # two revisions
-            changed="$(git diff --name-only $range)"
-            # Not piped into grep -q: with pipefail, grep's early exit could fail git diff with SIGPIPE.
-            grep -q '^images/' <<<"$changed" || images=false
-          fi
-          echo "images=$images" | tee -a "$GITHUB_OUTPUT"
+          .github/scripts/changes.sh | tee -a "$GITHUB_OUTPUT"
 
-  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/ changed: the
+  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/browser/ changed: the
   # published image is multi-arch (browser-image.yml builds arm64 under QEMU), so an arm64-only break shows up here
   # first. ubuntu-24.04-arm runners are free for public repositories and billed per minute for private ones.
   browser-image-arm64:
     needs: changes
-    if: needs.changes.outputs.images == 'true'
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.images != 'false') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -222,6 +359,92 @@ jobs:
           persist-credentials: false
       - name: Build the image (linux/arm64, not pushed)
         run: docker build --platform linux/arm64 -t rpa-browser:ci-arm64 images/browser
+
+  # RPA Control's database tests (images/control): the schema and migrations against a real Postgres, directly and
+  # through PgBouncer in transaction mode, which is how production runs, on the Postgres majors we support (17 is the
+  # one docker-compose.queue.yml pins). The tests run as the documented owner role (not a superuser) and one test
+  # uses the runtime role; the superuser only creates both roles in the setup step. RPA_CONTROL_REQUIRE_DB=1 makes a
+  # missing database fail the run instead of skipping the tests, which is why this job is a required check: the
+  # packages job runs these tests without a database, so they skip there. A required matrix job, like deploy: when the
+  # change filter does not need it, each step is skipped (the legs still report under their names and pass); a job-level
+  # skip would report one unexpanded name and never the two required ones.
+  control-db:
+    name: control-db (postgres ${{ matrix.postgres }})
+    needs: changes
+    if: ${{ !cancelled() && github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: 17
+            postgres_image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          - postgres: 16
+            postgres_image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    services:
+      postgres:
+        image: ${{ matrix.postgres_image }}
+        env:
+          POSTGRES_PASSWORD: ci-only-superuser-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+      # auth_dbname keeps the pooler's own lookup connection on rpa_control, so tests can create and drop databases.
+      pgbouncer:
+        image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
+        env:
+          DB_HOST: postgres
+          DB_USER: postgres
+          DB_PASSWORD: ci-only-superuser-password
+          AUTH_DBNAME: rpa_control
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+          MAX_CLIENT_CONN: "200"
+          DEFAULT_POOL_SIZE: "10"
+        ports:
+          - 6432:5432
+    env:
+      RPA_CONTROL_REQUIRE_DB: "1"
+      RPA_CONTROL_OWNER_PASSWORD: ci-only-owner-password
+      RPA_CONTROL_APP_PASSWORD: ci-only-app-password
+      # "true" unless `changes` succeeded and said control_db=false: a failed `changes`, or a missing or empty output, runs.
+      CONTROL_DB_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.control_db != 'false' }}
+    steps:
+      - name: Not needed by this change
+        if: env.CONTROL_DB_NEEDED != 'true'
+        run: echo "Nothing the control database tests read changed (changes says control_db=false), so every step is skipped."
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Create the owner and runtime roles and the database
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql
+        env:
+          PGPASSWORD: ci-only-superuser-password
+      - name: Tests, direct to Postgres
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:5432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:5432/rpa_control
+      - name: Tests, through PgBouncer (transaction mode)
+        if: env.CONTROL_DB_NEEDED == 'true'
+        run: pnpm --filter n8n-rpa-control test
+        env:
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:6432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:6432/rpa_control
 
   # Every action is pinned by a full commit SHA: a tag or a branch can be moved to other code. The repository's Actions
   # settings can require the same ("Require actions to be pinned to a full-length commit SHA"); this check holds in
@@ -243,6 +466,32 @@ jobs:
             exit 1
           fi
           echo "every action is pinned by a full commit SHA"
+      # A workflow whose action the repository's Actions settings do not allow fails at start, and nothing else notices.
+      # .github/allowed-actions.txt mirrors that setting's list; GitHub's own actions and local paths are always allowed.
+      - name: Every action is allowed by the repository's Actions settings
+        run: |
+          set -euo pipefail
+          mapfile -t allowed < <(grep -vE '^[[:space:]]*(#|$)' .github/allowed-actions.txt)
+          bad=""
+          while IFS= read -r hit; do
+            ref="${hit#*uses:}"; ref="${ref#"${ref%%[![:space:]]*}"}"; ref="${ref%%[[:space:]]*}"
+            ref="${ref#\"}"; ref="${ref%\"}"; ref="${ref#\'}"; ref="${ref%\'}"
+            case "$ref" in ./*|actions/*|github/*) continue ;; esac
+            # owner/repo of owner/repo[/path]@ref
+            action="${ref%%@*}"; owner="${action%%/*}"; rest="${action#*/}"; repo="${rest%%/*}"
+            ok=false
+            for pattern in "${allowed[@]}"; do
+              # shellcheck disable=SC2053 # the pattern is a glob on purpose (owner/*)
+              if [[ "${pattern%@\*}" == *"/"* ]] && [[ "$owner/$repo" == ${pattern%@\*} ]]; then ok=true; break; fi
+            done
+            [ "$ok" = true ] || bad+="$hit"$'\n'
+          done < <(grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:' .github --include='*.yml' --include='*.yaml')
+          if [ -n "$bad" ]; then
+            echo "::error::these actions are not allowed by the repository's Actions settings (.github/allowed-actions.txt mirrors them; change both together):"
+            printf '%s' "$bad"
+            exit 1
+          fi
+          echo "every action is GitHub's own, local, or in .github/allowed-actions.txt"
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -252,9 +501,43 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The gitleaks image (pinned by digest) scans the whole history with .gitleaks.toml; no license or token needed.
-      - name: Scan history for secrets
-        run: >-
-          docker run --rm -v "$PWD:/repo:ro"
-          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-          git /repo --config /repo/.gitleaks.toml --redact --no-banner --verbose
+      # The gitleaks image (pinned by digest) scans with .gitleaks.toml; no license or token needed. What it scans is
+      # what the run is about: a pull request's own commits, the whole history of main, or (a run started by hand on
+      # another ref) the commits not on main. A finding on some other branch does not fail this required check; the
+      # daily scan of every branch is gitleaks-all-branches.yml. The ranges are in .github/scripts/gitleaks-scan.sh.
+      - name: Scan the commits of this run for secrets
+        run: .github/scripts/gitleaks-scan.sh scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+  # The nightly run is the only run that tests main itself (pushes to main run only the static checks), and GitHub
+  # notifies only whoever last edited its cron line. When any of its jobs did not succeed, open the issue "Nightly CI
+  # failed on main", or comment on the open one, with the run's link and those jobs.
+  nightly-failed:
+    needs: [packages, engine, acceptance, test, deploy, browser-image, n8n-image, changes, browser-image-arm64, control-db, actions-pinned, gitleaks]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue "Nightly CI failed on main"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Nightly CI failed on main"
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success") | "- `\(.key)`: \(.value.result)"' <<<"$NEEDS")"
+          body="$(printf 'The nightly CI run on main did not pass: %s\n\nJobs that did not succeed:\n%s\n' "$RUN_URL" "$failed")"
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

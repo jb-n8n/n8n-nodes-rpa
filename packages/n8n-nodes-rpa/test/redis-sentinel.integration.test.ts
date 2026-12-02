@@ -12,8 +12,9 @@ import { pingRedis, REDIS_KEY_PREFIX, REDIS_NO_REPLICA, redisGuardStore } from '
 //    must not take a write that the failover then wipes, and a second store must not get a lock the first one holds.
 // 2. The master killed: the breaker, the lock and the sign-in count survive, a run during the failover fails closed, the
 //    promoted replica refuses writes while it has no replica, and takes them again once the killed server is back.
-// Runs when REDIS_SENTINEL_TEST_PROJECT is set: a compose project name, or 1 for a fresh name per run. It needs Docker and
-// the host ports 57220 to 57224 on 127.0.0.1. It first takes down whatever an interrupted run left under that project.
+// Runs when REDIS_SENTINEL_TEST_PROJECT is set (a compose project name, or 1 for a fresh name per run): ci.yml's
+// `packages` job sets it on the step "The packages' tests"; without it the suite skips. It needs Docker and the host
+// ports 57220 to 57224 on 127.0.0.1. It first takes down whatever an interrupted run left under that project.
 const SETTING = process.env.REDIS_SENTINEL_TEST_PROJECT;
 const PROJECT = SETTING === '1' ? `rpa-redis-sentinel-${process.pid}` : SETTING;
 const COMPOSE = fileURLToPath(new URL('./fixtures/redis-sentinel/compose.yml', import.meta.url));
@@ -100,7 +101,7 @@ async function settled(address: string): Promise<void> {
   }
 }
 
-describe.skipIf(!PROJECT)('RPA Redis through Redis Sentinel: failovers (Docker)', () => {
+describe.skipIf(!PROJECT)('RPA Redis through Redis Sentinel: failovers (Docker; ci.yml packages job, REDIS_SENTINEL_TEST_PROJECT)', () => {
   const open: GuardStore[] = [];
   const store = async (what = 'a store') => {
     const s = await until(what, () => redisGuardStore(CREDS));

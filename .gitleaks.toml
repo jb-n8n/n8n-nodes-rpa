@@ -27,3 +27,13 @@ regexes = [
   # A keyboard chord in a press or key step (`key: 'Ctrl+Shift+End'`): the word "key" makes it look like one.
   '''^(Ctrl|Control|Alt|Shift|Meta|Win)(\+(Ctrl|Control|Alt|Shift|Meta|Win))*\+[A-Za-z0-9]{1,12}$''',
 ]
+
+# The product's own secrets (docs/reference/rpa-control-protocol.md, Secrets): a type prefix and 32 random bytes in
+# base64url. A real one has an entropy of about 4.5 bits per character; the synthetic values in the protocol fixtures
+# stay under 2 (images/control/test/secret-scan.test.js checks that they stay under 3), so they are not reported.
+[[rules]]
+id = "rpa-control-secret"
+description = "An RPA Control secret: enrollment token, client key, admin key, session cookie or channel secret"
+regex = '''\brpa_(?:et|ck|ak|cs|ch)_[A-Za-z0-9_-]{43}'''
+entropy = 3.5
+keywords = ["rpa_et_", "rpa_ck_", "rpa_ak_", "rpa_cs_", "rpa_ch_"]

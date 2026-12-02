@@ -2,6 +2,8 @@
 // caller already secured. Node's built-in WebSocket offers no hook to check the server certificate before the upgrade
 // request (with its Authorization header) is sent, and the desktop runner client must pin the certificate first; this
 // keeps that in our hands without a new dependency. Binary messages and extensions are not used by the protocol.
+// RPA Control's test double has its own copy with the rpa-control/1 frame rules (fragment count, empty fragments, a
+// control frame's length checked on its header): images/control/protocol/ws.mjs.
 
 import { createHash, randomBytes } from 'node:crypto';
 
