@@ -1,6 +1,7 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
 # rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), a check that every
-# action is pinned by a full commit SHA, and a secret scan. The chart's end-to-end drain check on a kind cluster is
+# action is pinned by a full commit SHA, and a secret scan of the run's own commits (gitleaks-all-branches.yml scans
+# every branch). The chart's end-to-end drain check on a kind cluster is
 # kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
 # Actions are pinned by full commit SHA; downloaded tools by version and SHA-256.
 #
@@ -74,6 +75,9 @@ jobs:
         if: github.event_name != 'push'
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
@@ -116,6 +120,9 @@ jobs:
       - name: Install Chromium
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
@@ -146,6 +153,9 @@ jobs:
       - name: Install Chromium
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
@@ -488,12 +498,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The gitleaks image (pinned by digest) scans the whole history with .gitleaks.toml; no license or token needed.
-      - name: Scan history for secrets
-        run: >-
-          docker run --rm -v "$PWD:/repo:ro"
-          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-          git /repo --config /repo/.gitleaks.toml --redact --no-banner --verbose
+      # The gitleaks image (pinned by digest) scans with .gitleaks.toml; no license or token needed. What it scans is
+      # what the run is about: a pull request's own commits, the whole history of main, or (a run started by hand on
+      # another ref) the commits not on main. A finding on some other branch does not fail this required check; the
+      # daily scan of every branch is gitleaks-all-branches.yml. The ranges are in .github/scripts/gitleaks-scan.sh.
+      - name: Scan the commits of this run for secrets
+        run: .github/scripts/gitleaks-scan.sh scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   # The nightly run is the only run that tests main itself (pushes to main run only the static checks), and GitHub
   # notifies only whoever last edited its cron line. When any of its jobs did not succeed, open the issue "Nightly CI

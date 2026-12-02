@@ -17,16 +17,24 @@ const ENDPOINT = 'ws://rpa-browser.n8n.svc.cluster.local:3000/';
 const EXPECTED = ['RPA example: Connection check', 'RPA example: Scheduled bot with self-repair', 'RPA: Approve by email', 'RPA example: Hello world'];
 // The fields of the RPA Browser credential (credentials/PlaywrightBrowserApi.credentials.ts), as n8n 2.41's
 // GET /api/v1/credentials/schema/playwrightBrowserApi derives them (toJsonSchema: notices included, nothing required).
+const CREDENTIAL_FILE = fileURLToPath(new URL('../../../packages/n8n-nodes-rpa/credentials/PlaywrightBrowserApi.credentials.ts', import.meta.url));
 const SCHEMA = {
   additionalProperties: false,
   type: 'object',
   properties: {
     notice: { type: 'notice' }, mode: { type: 'string', enum: ['playwright', 'cdp', 'local'] }, playwrightNotice: { type: 'notice' },
-    cdpNotice: { type: 'notice' }, localNotice: { type: 'notice' }, wsUrl: { type: 'string' }, token: { type: 'string' },
+    cdpNotice: { type: 'notice' }, localNotice: { type: 'notice' }, connectionLine: { type: 'string' }, wsUrl: { type: 'string' }, token: { type: 'string' },
     fingerprint: { type: 'string' }, privateNetwork: { type: 'boolean' }, headless: { type: 'boolean' }, slowMo: { type: 'number' },
   },
   required: [],
 };
+
+test('the fake n8n credential schema has the fields of the real RPA Browser credential', () => {
+  // The top-level property names of the credential class (six spaces of indent; the option entries sit on one line deeper).
+  const real = [...readFileSync(CREDENTIAL_FILE, 'utf8').matchAll(/^ {6}name: '(\w+)',$/gm)].map((m) => m[1]);
+  assert.ok(real.length >= 10, `read the credential's fields: ${real}`);
+  assert.deepEqual(Object.keys(SCHEMA.properties).sort(), real.sort());
+});
 
 /**
  * A fake n8n: the public API routes the script uses, with cursor pagination (two items a page, so the lists page),
@@ -154,7 +162,7 @@ test('is idempotent', async () => {
   }
 });
 
-test('counts a workflow of its name up to 0.2.0 as there: no second copy beside it', async () => {
+test('a workflow already there under its 0.2.0 name counts as present: no second copy beside it', async () => {
   const n8n = await fakeN8n({ workflows: [{ id: 'w1', name: 'RPA: 2 Data feed' }, { id: 'w2', name: 'RPA: 3 Approve steps' }] });
   try {
     const { code, out } = await run(['--n8n-url', n8n.url, '--endpoint', ENDPOINT], ENV);

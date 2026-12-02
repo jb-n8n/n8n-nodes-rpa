@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { odataRoute, parseBatchRequests, parseFilter, lineItemsQuery, SERVICE_ROOT } from '../odata.js';
 import { SAP_LOGON } from '../sap-logon.js';
 
@@ -208,7 +208,7 @@ function recordedBodies(text) {
   return out;
 }
 
-test('replays the $batch bodies real UI5 1.148.10 sent', { skip: !existsSync(RECORDED) && 'no recorded fixture' }, async () => {
+test('replays the $batch bodies real UI5 1.148.10 sent', async () => {
   const bodies = recordedBodies(readFileSync(RECORDED, 'utf8'));
   assert.ok(bodies.length >= 1);
   const token = await tokenOf('/');
