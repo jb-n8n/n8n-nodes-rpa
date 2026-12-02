@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, futimesSync, mkdirSync, mkdtempSync, openSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -117,9 +117,15 @@ describe('instance policy: where it comes from', () => {
     const env = { RPA_POLICY_FILE: path };
     const first = await readInstancePolicy({ env });
     expect(policyOf(first).desktopDirect).toBe(true);
-    const { atime, mtime } = statSync(path);
-    writeFileSync(path, '{"version":1,"desktop":{"direct":false}}');
-    utimesSync(path, atime, mtime);
+    // Through one descriptor: the same length, then the old times back.
+    const fd = openSync(path, 'r+');
+    try {
+      const { atime, mtime } = fstatSync(fd);
+      writeSync(fd, '{"version":1,"desktop":{"direct":false}}', 0);
+      futimesSync(fd, atime, mtime);
+    } finally {
+      closeSync(fd);
+    }
     const second = await readInstancePolicy({ env });
     expect(policyOf(second).desktopDirect).toBe(false);
     expect(policyHashOf(second)).not.toBe(policyHashOf(first));
