@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TOTP_SECRET_NOT_BASE32 } from '../src/messages.js';
+import { TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT } from '../src/messages.js';
 import { resolveGoto, validateScript } from '../src/policy/validate.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { renderVars } from '../src/secrets/render.js';
@@ -7,21 +7,14 @@ import { replaceTemplates, templateSpans } from '../src/secrets/template-spans.j
 import { totp, totpSecretProblem } from '../src/secrets/totp.js';
 import type { Script, Step } from '../src/types.js';
 import { baselineScript, policyFor, SECRETS } from './helpers.js';
+import { everyString, generatedStrings } from './strings.js';
 import { bound } from './timing.js';
 
-/** The template pattern the renderer and the policy check match, as a regular expression (fine on short strings). */
+/** The template pattern the renderer and the policy check matched, as a regular expression (fine on short strings). */
 const TEMPLATE = /\{\{\s*([^}]*?)\s*\}\}/g;
-
-/** A small deterministic generator, so the comparison below sees the same strings on every run. */
-function strings(count: number, maxLength: number): string[] {
-  const alphabet = ['{', '}', '{{', '}}', ' ', '\t', '\n', ' ', '$', 'v', 'var.x', 'secret.p'];
-  let seed = 7;
-  const next = () => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return seed;
-  };
-  return Array.from({ length: count }, () => Array.from({ length: next() % (maxLength + 1) }, () => alphabet[next() % alphabet.length]).join(''));
-}
+/** The pattern resolveGoto tested and replaced templates with. */
+const GOTO_TEMPLATE = /\{\{[^}]*\}\}/;
+const GOTO_TEMPLATES = /\{\{[^}]*\}\}/g;
 
 /** How long `run` takes, in milliseconds. */
 function took(run: () => void): number {
@@ -30,14 +23,34 @@ function took(run: () => void): number {
   return performance.now() - t0;
 }
 
-describe('templateSpans finds the {{...}} templates the template pattern finds', () => {
-  it('gives the same places and trimmed expressions as the pattern, on edge cases and on generated strings', () => {
-    const edge = ['{{}}', '{{}}}', '{{{x}}', '{{a}b}}', '{{ var.x }}{{secret.y}}', '{{ var.x\t}}', 'a{{b', 'a}}b', '{{ {{ x }}', '{{x}}}}{{y}}'];
-    for (const s of [...edge, ...strings(5000, 14)]) {
-      const expected = [...s.matchAll(TEMPLATE)].map((m) => ({ start: m.index, end: m.index + m[0].length, expr: m[1] }));
-      expect(templateSpans(s), JSON.stringify(s)).toEqual(expected);
-      expect(replaceTemplates(s, (e) => `<${e}>`), JSON.stringify(s)).toBe(s.replace(TEMPLATE, (_m, e: string) => `<${e}>`));
-    }
+/** Throws unless the scanner finds in `s` exactly what each of the patterns finds. */
+function expectSameAsPatterns(s: string) {
+  const at = JSON.stringify(s);
+  const expected = [...s.matchAll(TEMPLATE)].map((m) => ({ start: m.index, end: m.index + m[0].length, expr: m[1] }));
+  expect(templateSpans(s), at).toEqual(expected);
+  expect(replaceTemplates(s, (e) => `<${e}>`), at).toBe(s.replace(TEMPLATE, (_m, e: string) => `<${e}>`));
+  expect(templateSpans(s).length > 0, at).toBe(GOTO_TEMPLATE.test(s));
+  expect(replaceTemplates(s, () => 'x'), at).toBe(s.replace(GOTO_TEMPLATES, 'x'));
+}
+
+describe('templateSpans finds the {{...}} templates the template patterns find', () => {
+  it('gives the same places, trimmed expressions and replacements as the patterns on every string of up to 8 of { } space a', () => {
+    const all = everyString(['{', '}', ' ', 'a'], 8);
+    expect(all).toHaveLength(87_381);
+    for (const s of all) expectSameAsPatterns(s);
+  });
+
+  it('gives the same on edge cases and on 5,000 generated strings with every kind of whitespace, most holding templates', () => {
+    const edge = ['{{}}', '{{}}}', '{{{x}}', '{{a}b}}', '{{a}{{b}}', '{{ var.x }}{{secret.y}}', '{{\u00a0var.x\t}}', '{{\ufeffvar.x\u2028}}', 'a{{b', 'a}}b', '{{ {{ x }}', '{{x}}}}{{y}}'];
+    const generated = generatedStrings(['var.x', 'secret.p', '', 'a', 'a{{b', 'v{'], 5000);
+    const found = generated.map((s) => [...s.matchAll(TEMPLATE)].length);
+    // What the generated strings cover, so that the comparison compares something (counted by the old pattern).
+    expect(new Set(generated).size).toBeGreaterThan(4900);
+    expect(found.filter((n) => n === 1).length).toBeGreaterThan(1800);
+    expect(found.filter((n) => n >= 2).length).toBeGreaterThan(2000);
+    expect(generated.filter((s, i) => found[i] < s.split('{{').length - 1).length).toBeGreaterThan(3000);
+    expect(generated.filter((s) => /[\r\u00a0\ufeff\u2028]/.test(s)).length).toBeGreaterThan(4500);
+    for (const s of [...edge, ...generated]) expectSameAsPatterns(s);
   });
 });
 
@@ -60,19 +73,39 @@ describe('a long run of spaces, braces or padding is checked in linear time', ()
     expect(violations.some((v) => /secret template/.test(v))).toBe(false);
   });
 
-  it('resolves a goto made of tens of thousands of braces at once', () => {
-    const goto = `/${'{{'.repeat(30_000)}`;
+  it('resolves a goto of 120,000 braces at once', () => {
+    const goto = `/${'{{'.repeat(60_000)}`;
     expect(took(() => resolveGoto(goto, 'http://127.0.0.1:9999/'))).toBeLessThan(bound(250));
     expect(resolveGoto('/{{var.x}}', 'http://127.0.0.1:9999/')).toBeNull();
     expect(resolveGoto('/r?q={{var.x}}', 'http://127.0.0.1:9999/')?.href).toBe('http://127.0.0.1:9999/r?q=x');
   });
 
-  it('refuses a TOTP Secret of a hundred thousand "=" and a letter at once, and still reads padded keys', () => {
+  it('refuses a TOTP Secret of 200,000 "=" and a letter at once', () => {
+    const secret = `${'='.repeat(200_000)}A`;
     let problem: string | undefined;
-    expect(took(() => { problem = totpSecretProblem(`${'='.repeat(100_000)}A`); })).toBeLessThan(bound(250));
+    expect(took(() => { problem = totpSecretProblem(secret); })).toBeLessThan(bound(250));
     expect(problem).toBe(TOTP_SECRET_NOT_BASE32);
-    expect(took(() => expect(() => totp(`${'='.repeat(100_000)}A`)).toThrow())).toBeLessThan(bound(250));
+    expect(took(() => expect(() => totp(secret)).toThrow())).toBeLessThan(bound(250));
+  });
+});
+
+describe('a TOTP Secret loses only the "=" padding at its very end', () => {
+  it('checks the key without its trailing padding, after taking out whitespace', () => {
+    expect(totpSecretProblem('')).toBe(TOTP_SECRET_TOO_SHORT);
+    expect(totpSecretProblem('=')).toBe(TOTP_SECRET_TOO_SHORT);
+    expect(totpSecretProblem('A=')).toBe(TOTP_SECRET_NOT_BASE32);
+    expect(totpSecretProblem('A=B')).toBe(TOTP_SECRET_NOT_BASE32);
+    expect(totpSecretProblem('ABC= ')).toBe(TOTP_SECRET_NOT_BASE32);
     expect(totpSecretProblem('GEZDGNBVGY3TQOJQGEZDGNBVGY======')).toBeUndefined();
-    expect(totp('GEZDGNBVGY3TQOJQGEZDGNBVGY======', 59_000)).toBe(totp('GEZDGNBVGY3TQOJQGEZDGNBVGY', 59_000));
+  });
+
+  it('makes codes from the key without its trailing padding, taken off before whitespace', () => {
+    const at = 59_000;
+    expect(totp('=', at)).toBe(totp('', at));
+    expect(totp('A=', at)).toBe(totp('A', at));
+    expect(() => totp('A=B', at)).toThrow('invalid base32 character in TOTP secret');
+    // The padding comes off before the whitespace, so "=" before a trailing space is not padding here.
+    expect(() => totp('ABC= ', at)).toThrow('invalid base32 character in TOTP secret');
+    expect(totp('GEZDGNBVGY3TQOJQGEZDGNBVGY======', at)).toBe(totp('GEZDGNBVGY3TQOJQGEZDGNBVGY', at));
   });
 });

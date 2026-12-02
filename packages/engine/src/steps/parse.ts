@@ -6,7 +6,7 @@ import {
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
 import { browserKeyProblem } from './browser-keys.js';
-import { COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_UIA_TEXT, READ_NAME, RESERVED, stepChordProblem, WINDOW_KEYS } from './desktop-vocabulary.js';
+import { COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_UIA_TEXT, READ_NAME, reservedSpans, stepChordProblem, WINDOW_KEYS } from './desktop-vocabulary.js';
 
 export class ScriptShapeError extends Error {
   constructor(public readonly issues: string[]) {
@@ -596,8 +596,8 @@ export const EXPORT_DIR_TOKEN = /\{\{\s*\$exportDir\s*\}\}/g;
  */
 function checkTemplates(v: unknown, path: string, exportDirAllowed: (path: string) => boolean, issues: string[]) {
   if (typeof v === 'string') {
-    for (const m of v.matchAll(RESERVED)) {
-      const expr = m[1];
+    for (const m of reservedSpans(v)) {
+      const expr = m.expr;
       const at = path || 'script';
       if (expr !== '$exportDir') issues.push(reservedTemplate(at, expr));
       else if (!exportDirAllowed(path)) issues.push(exportDirOnlyInFill(at));
