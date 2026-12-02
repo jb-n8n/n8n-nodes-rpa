@@ -1,0 +1,490 @@
+{
+  "description": "Machine leg: messages the service sends to a machine. parseServiceMessage(text).",
+  "cases": [
+    {
+      "name": "challenge",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "value": {
+          "type": "challenge",
+          "protocol": "rpa-control/1",
+          "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+        }
+      }
+    },
+    {
+      "name": "challenge with a field this version does not know: ignored",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "later": {
+          "a": 1
+        }
+      },
+      "expect": {
+        "value": {
+          "type": "challenge",
+          "protocol": "rpa-control/1",
+          "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+        }
+      }
+    },
+    {
+      "name": "challenge for another protocol",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/2",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "protocol"
+        }
+      }
+    },
+    {
+      "name": "challenge nonce in uppercase hex",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "AA0CD311E9453E1FB9B9E14FDA1AB4AA2D5858C2A9488A95BE640274F3F8AFA2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "challenge nonce of 31 bytes",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "challenge without a nonce",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "challenge nonce with a line break after it",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2\n"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "challenge: protocol checked before nonce",
+      "message": {
+        "type": "challenge",
+        "nonce": "x"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "protocol"
+        }
+      }
+    },
+    {
+      "name": "welcome",
+      "message": {
+        "type": "welcome",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "finance"
+      },
+      "expect": {
+        "value": {
+          "type": "welcome",
+          "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "name": "BOTPC-01",
+          "pool": "finance"
+        }
+      }
+    },
+    {
+      "name": "welcome with a name holding a space",
+      "message": {
+        "type": "welcome",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOT PC",
+        "pool": "finance"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "name"
+        }
+      }
+    },
+    {
+      "name": "welcome without a pool",
+      "message": {
+        "type": "welcome",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "pool"
+        }
+      }
+    },
+    {
+      "name": "welcome with a pool of 64 characters",
+      "message": {
+        "type": "welcome",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "pool"
+        }
+      }
+    },
+    {
+      "name": "welcome with a pool of 63 characters",
+      "message": {
+        "type": "welcome",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+      },
+      "expect": {
+        "value": {
+          "type": "welcome",
+          "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "name": "BOTPC-01",
+          "pool": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
+        }
+      }
+    },
+    {
+      "name": "open",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "expect": {
+        "value": {
+          "type": "open",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+        }
+      }
+    },
+    {
+      "name": "open with a channel of 31 hex digits",
+      "message": {
+        "type": "open",
+        "channel": "ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "open with a nonce of null",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": null
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "resume",
+      "message": {
+        "type": "resume",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "expect": {
+        "value": {
+          "type": "resume",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+        }
+      }
+    },
+    {
+      "name": "resume without a channel",
+      "message": {
+        "type": "resume",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "revoked",
+      "message": {
+        "type": "revoked"
+      },
+      "expect": {
+        "value": {
+          "type": "revoked"
+        }
+      }
+    },
+    {
+      "name": "a message a machine sends, not the service",
+      "message": {
+        "type": "heartbeat"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "a type this version does not know",
+      "message": {
+        "type": "drain"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "no type",
+      "message": {
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "a type that is not a string",
+      "message": {
+        "type": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "type names are case-sensitive",
+      "message": {
+        "type": "Open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "a JSON array",
+      "text": "[{\"type\":\"revoked\"}]",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "a JSON string",
+      "text": "\"revoked\"",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "not JSON",
+      "text": "{\"type\":\"revoked\"",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "empty text",
+      "text": "",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "JSON with a trailing comma",
+      "text": "{\"type\":\"revoked\",}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "a key given twice: the last one counts",
+      "text": "{\"type\":\"open\",\"channel\":\"not-a-channel\",\"nonce\":\"b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543\",\"channel\":\"8ab10da91324e43d5eb22c2e78e3b918\"}",
+      "expect": {
+        "value": {
+          "type": "open",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+        }
+      }
+    },
+    {
+      "name": "a key given twice: the last one counts, also when it is the wrong one",
+      "text": "{\"type\":\"open\",\"channel\":\"8ab10da91324e43d5eb22c2e78e3b918\",\"nonce\":\"b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543\",\"channel\":\"x\"}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "escapes in strings",
+      "text": "{\"type\":\"\\u0072evoked\"}",
+      "expect": {
+        "value": {
+          "type": "revoked"
+        }
+      }
+    },
+    {
+      "name": "white space around the object",
+      "text": " \n\t{\"type\":\"revoked\"}\r\n ",
+      "expect": {
+        "value": {
+          "type": "revoked"
+        }
+      }
+    },
+    {
+      "name": "nested 32 deep (the root object counts as 1)",
+      "text": "{\"type\":\"revoked\",\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "expect": {
+        "value": {
+          "type": "revoked"
+        }
+      }
+    },
+    {
+      "name": "nested 33 deep",
+      "text": "{\"type\":\"revoked\",\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "nested 100 deep",
+      "text": "{\"type\":\"revoked\",\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "a lone surrogate escaped in a field this version does not know",
+      "text": "{\"type\":\"revoked\",\"x\":\"\\ud800\"}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "a lone surrogate escaped in a key",
+      "text": "{\"type\":\"revoked\",\"\\udc00\":1}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    },
+    {
+      "name": "a surrogate pair escaped",
+      "text": "{\"type\":\"revoked\",\"x\":\"\\ud83d\\ude00\"}",
+      "expect": {
+        "value": {
+          "type": "revoked"
+        }
+      }
+    }
+  ]
+}

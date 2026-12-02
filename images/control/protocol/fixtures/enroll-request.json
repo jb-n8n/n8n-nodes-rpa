@@ -1,0 +1,283 @@
+{
+  "description": "POST /v1/enroll: the request body. parseEnrollRequest(text).",
+  "cases": [
+    {
+      "name": "a new machine",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "value": {
+          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "name": "BOTPC-01",
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        }
+      }
+    },
+    {
+      "name": "a new key for an enrolled name, signed by its current key",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+        "currentKeyProof": "kfokfAsiahhaHg-KiTRxCNJK16c2YC9n4sZbIYDFt7RMqANSZYW7CMnsDbSYRyg5XyCCgYA5gCkTZ0mdmp18IQ"
+      },
+      "expect": {
+        "value": {
+          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "name": "BOTPC-01",
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+          "currentKeyProof": "kfokfAsiahhaHg-KiTRxCNJK16c2YC9n4sZbIYDFt7RMqANSZYW7CMnsDbSYRyg5XyCCgYA5gCkTZ0mdmp18IQ"
+        }
+      }
+    },
+    {
+      "name": "a field this version does not know",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+        "pool": "other"
+      },
+      "expect": {
+        "value": {
+          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "name": "BOTPC-01",
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        }
+      }
+    },
+    {
+      "name": "a token of 42 characters",
+      "message": {
+        "token": "36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    },
+    {
+      "name": "a token whose unused bits are not zero",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22N",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    },
+    {
+      "name": "a token in standard base64",
+      "message": {
+        "token": "P36+9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M=",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    },
+    {
+      "name": "a name of 64 characters",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "name"
+        }
+      }
+    },
+    {
+      "name": "a name starting with \".\"",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": ".bot",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "name"
+        }
+      }
+    },
+    {
+      "name": "a name with a backslash",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "CORP\\BOT",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "name"
+        }
+      }
+    },
+    {
+      "name": "a compressed public key",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgADeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "a P-384 public key",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEHF4ngGhlEEAruuA5zSQ8VTkNN6H-vR6wcvJJ8378PAO2fdYXu_yZogffhwYhLA7kdYbgV98uGOzaWuWd0yQULuJMJNqJLTT9S1ML-T468ZZmaUYitWE-DD7ErmclITqf",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "a public key whose point is not on the curve",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypg",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "a public key with x = 0 (on the curve)",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "value": {
+          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "name": "BOTPC-01",
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
+          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        }
+      }
+    },
+    {
+      "name": "the same point with x written as p (not reduced)",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE_____wAAAAEAAAAAAAAAAAAAAAD_______________9mSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "a public key in standard base64",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz/iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw==",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "no proof",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "proof"
+        }
+      }
+    },
+    {
+      "name": "a current key proof of null",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+        "currentKeyProof": null
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "currentKeyProof"
+        }
+      }
+    },
+    {
+      "name": "fields are checked in order (token before name)",
+      "message": {
+        "name": ""
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    }
+  ]
+}

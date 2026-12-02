@@ -1,0 +1,68 @@
+{
+  "description": "POST /v1/enroll: the 200 answer. parseEnrollAnswer(text).",
+  "cases": [
+    {
+      "name": "active",
+      "message": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "active"
+      },
+      "expect": {
+        "value": {
+          "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "name": "BOTPC-01",
+          "pool": "finance",
+          "status": "active"
+        }
+      }
+    },
+    {
+      "name": "pending until an admin approves",
+      "message": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "pending"
+      },
+      "expect": {
+        "value": {
+          "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "name": "BOTPC-01",
+          "pool": "finance",
+          "status": "pending"
+        }
+      }
+    },
+    {
+      "name": "a status a new enrollment never has",
+      "message": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "revoked"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "no machine id",
+      "message": {
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "active"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    }
+  ]
+}

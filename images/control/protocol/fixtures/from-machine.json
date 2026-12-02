@@ -1,0 +1,605 @@
+{
+  "description": "Machine leg: messages a machine sends to the service. parseMachineMessage(text).",
+  "cases": [
+    {
+      "name": "auth",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "value": {
+          "type": "auth",
+          "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+        }
+      }
+    },
+    {
+      "name": "auth with a machine id holding a dot",
+      "message": {
+        "type": "auth",
+        "machine": "a.b",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "auth with a machine id of 65 characters",
+      "message": {
+        "type": "auth",
+        "machine": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "auth with a machine id of 64 characters",
+      "message": {
+        "type": "auth",
+        "machine": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "value": {
+          "type": "auth",
+          "machine": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+          "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+        }
+      }
+    },
+    {
+      "name": "auth with a machine id followed by a line break",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "auth with an empty machine id",
+      "message": {
+        "type": "auth",
+        "machine": "",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "auth with a DER signature instead of r and s",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "signature": "MEYCIQC7V8hZAXyH3VE330gBYJmPnwWCUzffkc7uyDsxXAXz6QIhAL1gB-jllJN3p_84AcsWxB-0UCI5nH9MiOx89Js5vRXd"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "signature"
+        }
+      }
+    },
+    {
+      "name": "auth with a signature in standard base64",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno+Qu6w=="
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "signature"
+        }
+      }
+    },
+    {
+      "name": "auth with a signature whose unused bits are not zero",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6x"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "signature"
+        }
+      }
+    },
+    {
+      "name": "auth with a signature of 63 bytes",
+      "message": {
+        "type": "auth",
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "signature": "Mgo7vPQJsqbErZ2cCeDlI7JHq90ggdEO3ZZrETJWYUOAHoM9mCYPYpD0GJeaYfoaFvUkpbayjCiwmaej5C7r"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "signature"
+        }
+      }
+    },
+    {
+      "name": "heartbeat holding a channel",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "active",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat without a channel",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": false,
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "active",
+          "busy": false,
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with fields this version does not know",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b",
+        "cpu": 12,
+        "later": "x"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "active",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with every mode: signedIn",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "signedIn",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "signedIn",
+          "session": "active",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with every mode: autoSignIn",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "autoSignIn",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "autoSignIn",
+          "session": "active",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with every session: signedOut",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "signedOut",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "signedOut",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with every session: disconnected",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "disconnected",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "disconnected",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with every session: other",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "other",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "type": "heartbeat",
+          "version": "0.3.0-beta.1",
+          "protocol": "rpa-control/1",
+          "mode": "unattended",
+          "session": "other",
+          "busy": true,
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with a channel of null",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": null,
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with busy as a string",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": "false",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "busy"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with busy as 0",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": 0,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "busy"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with an unknown mode",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "attended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "mode"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with an unknown session",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "locked",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "session"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with a version of two parts",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with a version followed by a line break",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0\n",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with a version in other digits",
+      "message": {
+        "type": "heartbeat",
+        "version": "٠.3.0",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with another protocol",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/2",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "protocol"
+        }
+      }
+    },
+    {
+      "name": "heartbeat with a policy hash in uppercase",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57CCEC5E5C18D08DC1F94B16A500D29307748A022709CF0291BC368B5F01178B"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "policyHash"
+        }
+      }
+    },
+    {
+      "name": "heartbeat without a policy hash",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "policyHash"
+        }
+      }
+    },
+    {
+      "name": "heartbeat: fields are checked in order (version before mode)",
+      "message": {
+        "type": "heartbeat",
+        "protocol": "rpa-control/1",
+        "session": "active",
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "heartbeat: fields are checked in order (session before policyHash)",
+      "message": {
+        "type": "heartbeat",
+        "version": "0.3.0-beta.1",
+        "protocol": "rpa-control/1",
+        "mode": "unattended",
+        "session": 1,
+        "busy": true,
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "policyHash": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "session"
+        }
+      }
+    },
+    {
+      "name": "a message the service sends, not a machine",
+      "message": {
+        "type": "challenge",
+        "protocol": "rpa-control/1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    }
+  ]
+}

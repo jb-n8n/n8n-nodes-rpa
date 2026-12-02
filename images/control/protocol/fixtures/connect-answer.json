@@ -1,0 +1,57 @@
+{
+  "description": "Worker leg: the headers of the 101 answer. parseConnectAnswer(headers).",
+  "cases": [
+    {
+      "name": "machine and channel",
+      "headers": {
+        "X-RPA-Machine": "BOTPC-01",
+        "X-RPA-Channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "value": {
+          "machine": "BOTPC-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "header names in lowercase",
+      "headers": {
+        "x-rpa-machine": "BOTPC-01",
+        "x-rpa-channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "upgrade": "websocket"
+      },
+      "expect": {
+        "value": {
+          "machine": "BOTPC-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "no channel",
+      "headers": {
+        "X-RPA-Machine": "BOTPC-01"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "x-rpa-channel"
+        }
+      }
+    },
+    {
+      "name": "a machine name with a space",
+      "headers": {
+        "X-RPA-Machine": "BOT PC",
+        "X-RPA-Channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "x-rpa-machine"
+        }
+      }
+    }
+  ]
+}

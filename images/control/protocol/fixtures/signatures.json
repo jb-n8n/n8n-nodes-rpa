@@ -1,0 +1,178 @@
+{
+  "description": "What a machine signs: the exact text, and whether the signature verifies. ECDSA P-256 with SHA-256 over the UTF-8 text, the signature as r and s (32 bytes each) in base64url. The keys were made for these fixtures and are used nowhere else; their private halves were not kept. signedText(purpose, fields), verifySignature(publicKey, text, signature).",
+  "cases": [
+    {
+      "name": "the machine leg",
+      "purpose": "machine",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w",
+      "expect": {
+        "text": "rpa-control/1\nmachine\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "valid": true
+      }
+    },
+    {
+      "name": "a data channel",
+      "purpose": "data",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "FUlXOrkawTggHnUKAqER8q5LgGzt3tBH1ElXM6USudCe0-cFRN9KIlkMrsCjGT3-4FiNdHN-PI3_A9C2o8ZLJw",
+      "expect": {
+        "text": "rpa-control/1\ndata\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n8ab10da91324e43d5eb22c2e78e3b918\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "valid": true
+      }
+    },
+    {
+      "name": "an enrollment",
+      "purpose": "enroll",
+      "fields": {
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "tokenHash": "9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+      "expect": {
+        "text": "rpa-control/1\nenroll\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw\n9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8",
+        "valid": true
+      }
+    },
+    {
+      "name": "an enrollment signed by the current key",
+      "purpose": "enroll-current-key",
+      "fields": {
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "tokenHash": "9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdPFFnbl_js5yJAl-HIANsR-DY3qn1VCnYiFNaQchdXcLMcx2-YV8Ry1nMHiw0pduK4VjaE8PIJk46FWqMBDipA",
+      "signature": "kfokfAsiahhaHg-KiTRxCNJK16c2YC9n4sZbIYDFt7RMqANSZYW7CMnsDbSYRyg5XyCCgYA5gCkTZ0mdmp18IQ",
+      "expect": {
+        "text": "rpa-control/1\nenroll-current-key\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw\n9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8",
+        "valid": true
+      }
+    },
+    {
+      "name": "the machine leg, another nonce",
+      "purpose": "machine",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w",
+      "expect": {
+        "text": "rpa-control/1\nmachine\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "valid": false
+      }
+    },
+    {
+      "name": "the machine leg, another machine id",
+      "purpose": "machine",
+      "fields": {
+        "machine": "another-machine",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "gTIKO7z0CbKmxK2dnAng5SOyR6vdIIHRDt2WaxEyVmFDgB6DPZgmD2KQ9BiXmmH6Ghb1JKW2sowosJmno-Qu6w",
+      "expect": {
+        "text": "rpa-control/1\nmachine\nanother-machine\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "valid": false
+      }
+    },
+    {
+      "name": "the machine leg, signed by another key",
+      "purpose": "machine",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "lKWod6UAVIWWdk7a6pnhPylFG9VJgmhzRaUv2Lc2NH-YrdSPZ5ZMAp9-7Rq-9kWAiyyE7bP-kfxB-hyhXOLoqQ",
+      "expect": {
+        "text": "rpa-control/1\nmachine\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "valid": false
+      }
+    },
+    {
+      "name": "an enrollment proof offered as the current key's",
+      "purpose": "enroll-current-key",
+      "fields": {
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+        "tokenHash": "9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+      "expect": {
+        "text": "rpa-control/1\nenroll-current-key\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw\n9f1369b918e0a0fcf74c54a16b4357ab82973f2d678160accd8fe215796822e8",
+        "valid": false
+      }
+    },
+    {
+      "name": "a data channel signature offered for the machine leg",
+      "purpose": "machine",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
+      "signature": "FUlXOrkawTggHnUKAqER8q5LgGzt3tBH1ElXM6USudCe0-cFRN9KIlkMrsCjGT3-4FiNdHN-PI3_A9C2o8ZLJw",
+      "expect": {
+        "text": "rpa-control/1\nmachine\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "valid": false
+      }
+    },
+    {
+      "name": "a machine id with a line break cannot be signed",
+      "purpose": "machine",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\nx",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "a nonce in uppercase cannot be signed",
+      "purpose": "data",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "AA0CD311E9453E1FB9B9E14FDA1AB4AA2D5858C2A9488A95BE640274F3F8AFA2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "nonce"
+        }
+      }
+    },
+    {
+      "name": "an unknown purpose",
+      "purpose": "login",
+      "fields": {
+        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "purpose"
+        }
+      }
+    }
+  ]
+}

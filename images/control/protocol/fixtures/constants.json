@@ -1,0 +1,52 @@
+{
+  "description": "The names, limits and error codes of rpa-control/1. Every implementation checks its own constants against this file.",
+  "protocol": "rpa-control/1",
+  "headers": {
+    "machine": "X-RPA-Machine",
+    "channel": "X-RPA-Channel",
+    "policyHash": "X-RPA-Policy-Hash",
+    "run": "X-RPA-Run"
+  },
+  "paths": {
+    "machine": "/v1/machine",
+    "connect": "/v1/connect",
+    "data": "/v1/data/",
+    "enroll": "/v1/enroll"
+  },
+  "limits": {
+    "authTimeoutMs": 10000,
+    "maxUnauthenticatedPerAddress": 64,
+    "maxControlMessageBytes": 1048576,
+    "maxDataMessageBytes": 75497472,
+    "heartbeatIntervalMs": 20000,
+    "offlineAfterMs": 60000,
+    "defaultWaitMs": 300000,
+    "maxWaitMs": 3600000,
+    "retryAfterSeconds": 1,
+    "maxRunHeaderChars": 4096,
+    "maxJsonDepth": 32,
+    "maxBotNameChars": 200,
+    "maxErrorMessageChars": 2000
+  },
+  "errors": {
+    "invalid_message": { "http": 400, "close": 4400 },
+    "unknown_type": { "http": null, "close": null },
+    "too_large": { "http": 413, "close": 1009 },
+    "unauthorized": { "http": 401, "close": 4401 },
+    "forbidden": { "http": 403, "close": null },
+    "policy_invalid": { "http": 403, "close": null },
+    "token_invalid": { "http": 403, "close": null },
+    "proof_invalid": { "http": 400, "close": null },
+    "name_taken": { "http": 409, "close": null },
+    "no_free_machine": { "http": 409, "close": null },
+    "lock_lost": { "http": 409, "close": null },
+    "machine_revoked": { "http": 410, "close": 4410 },
+    "machine_pending": { "http": null, "close": 4403 },
+    "machine_released": { "http": null, "close": 4404 },
+    "auth_timeout": { "http": null, "close": 4408 },
+    "machine_duplicate": { "http": null, "close": 4409 },
+    "too_many_connections": { "http": 429, "close": null },
+    "not_leader": { "http": 503, "close": 1012 },
+    "internal_error": { "http": 500, "close": 1011 }
+  }
+}
