@@ -39,13 +39,23 @@ export function scriptHash(script: unknown): string {
  */
 export const desktopBinding = (exe: string): string => `desktop app ${exe}`;
 
-/** desktopBinding of a desktop document, '' when it does not parse. */
-function desktopBindingOf(raw: unknown): string {
+/**
+ * The start a step document binds, defined once for every signature scheme: a desktop step set's desktopBinding, or a
+ * browser document's start URL (its own startUrl, else its absolute first goto) with `bound` its host. Throws the
+ * parse error, `Error(FIRST_STEP_GOTO)` for a browser document with no start of its own, or a TypeError for a start
+ * URL that does not parse.
+ */
+export function documentStart(raw: unknown): { bound: string; url?: URL } {
+  if (isDesktopDocument(raw)) return { bound: desktopBinding(parseDesktopScript(raw).app.exe) };
+  let startUrl: string;
   try {
-    return desktopBinding(parseDesktopScript(raw).app.exe);
-  } catch {
-    return '';
+    startUrl = parseScript(raw).startUrl;
+  } catch (err) {
+    if (err instanceof ScriptShapeError && err.issues.includes(FIRST_STEP_GOTO)) throw new Error(FIRST_STEP_GOTO);
+    throw err;
   }
+  const url = new URL(startUrl);
+  return { bound: url.host, url };
 }
 
 /**
@@ -53,33 +63,29 @@ function desktopBindingOf(raw: unknown): string {
  * (`surface: "desktop"`), its desktopBinding instead.
  */
 export function startHostOf(raw: unknown): string {
-  if (isDesktopDocument(raw)) return desktopBindingOf(raw);
   try {
-    return new URL(parseScript(raw).startUrl).host;
+    return documentStart(raw).bound;
   } catch {
     return '';
   }
 }
 
-/** startHostOf, except that a document with no start of its own (no startUrl, no absolute first goto) throws FIRST_STEP_GOTO. */
+/**
+ * startHostOf for signing: a desktop step set that does not parse and a browser document with no start of its own
+ * (FIRST_STEP_GOTO) throw; any other browser document that does not parse binds ''.
+ */
 function signedStartHost(raw: unknown): string {
-  // A desktop step set has no start URL: it binds its app instead, and only a document that parses is signed.
-  if (isDesktopDocument(raw)) {
-    try {
-      return desktopBinding(parseDesktopScript(raw).app.exe);
-    } catch (err) {
-      throw new Error(err instanceof Error ? err.message : String(err));
-    }
-  }
   try {
-    return new URL(parseScript(raw).startUrl).host;
+    return documentStart(raw).bound;
   } catch (err) {
-    if (err instanceof ScriptShapeError && err.issues.includes(FIRST_STEP_GOTO)) throw new Error(FIRST_STEP_GOTO);
+    if (isDesktopDocument(raw)) throw new Error(err instanceof Error ? err.message : String(err));
+    if (err instanceof Error && !(err instanceof ScriptShapeError) && err.message === FIRST_STEP_GOTO) throw err;
     return '';
   }
 }
 
-function nameAndVersion(raw: unknown): { name: string; version: number } | null {
+/** The document's name and version (a whole number from 1), or null when it has none. */
+export function nameAndVersion(raw: unknown): { name: string; version: number } | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const { name, version } = raw as { name?: unknown; version?: unknown };
   if (typeof name !== 'string' || name === '' || typeof version !== 'number' || !Number.isInteger(version) || version < 1) return null;
