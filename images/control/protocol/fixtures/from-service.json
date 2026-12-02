@@ -121,14 +121,14 @@
       "name": "welcome",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance"
       },
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance"
         }
@@ -138,7 +138,7 @@
       "name": "welcome with features",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -149,7 +149,7 @@
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "features": [
@@ -163,7 +163,7 @@
       "name": "welcome with no features",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": []
@@ -171,7 +171,7 @@
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "features": []
@@ -182,7 +182,7 @@
       "name": "welcome with 32 features",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -223,7 +223,7 @@
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "features": [
@@ -267,7 +267,7 @@
       "name": "welcome with 33 features",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -317,7 +317,7 @@
       "name": "welcome with a feature of 32 characters",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -327,7 +327,7 @@
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "features": [
@@ -340,7 +340,7 @@
       "name": "welcome with a feature of 33 characters",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -358,7 +358,7 @@
       "name": "welcome with a feature in uppercase",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -376,7 +376,7 @@
       "name": "welcome with an empty feature",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -394,7 +394,7 @@
       "name": "welcome with a feature that is not a string",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": [
@@ -412,7 +412,7 @@
       "name": "welcome with features that are not a list",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": "resume"
@@ -428,7 +428,7 @@
       "name": "welcome with features of null",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "features": null
@@ -444,7 +444,7 @@
       "name": "welcome with the old field name machine",
       "message": {
         "type": "welcome",
-        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machine": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance"
       },
@@ -459,7 +459,7 @@
       "name": "welcome with a name holding a space",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOT PC",
         "pool": "finance"
       },
@@ -474,7 +474,7 @@
       "name": "welcome with a name starting with \"_\"",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "_BOT",
         "pool": "finance"
       },
@@ -489,7 +489,7 @@
       "name": "welcome without a pool",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01"
       },
       "expect": {
@@ -503,7 +503,7 @@
       "name": "welcome with a pool of 64 characters",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
       },
@@ -518,14 +518,14 @@
       "name": "welcome with a pool of 63 characters",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
       },
       "expect": {
         "value": {
           "type": "welcome",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp"
         }
@@ -553,7 +553,7 @@
       "name": "welcome: name is checked before pool",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": 1,
         "pool": 1,
         "features": [
@@ -571,7 +571,7 @@
       "name": "welcome: pool is checked before features",
       "message": {
         "type": "welcome",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": 1,
         "features": "x"

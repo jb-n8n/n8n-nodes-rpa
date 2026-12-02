@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace Rpa.Supervisor.Core.Control;
@@ -83,10 +85,14 @@ public static class ControlProtocol
     public const int DefaultWaitMs = 300_000;
     public const int MaxWaitMs = 3_600_000;
     public const int RetryAfterSeconds = 1;
+    /// <summary>A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored.</summary>
+    public const int MaxRetryAfterSeconds = 3600;
     public const int BackoffInitialMs = 1000;
     public const int BackoffMaxMs = 60_000;
-    /// <summary>A machine waiting for approval connects again this often.</summary>
+    /// <summary>A machine waiting for approval, or refused by something that is not RPA Control, connects again this often.</summary>
     public const int PendingRetryMs = 60_000;
+    /// <summary>The backoff starts again only after the machine leg stayed authenticated (after welcome) this long.</summary>
+    public const int StableAfterMs = 60_000;
     public const int MaxRunHeaderChars = 4096;
     /// <summary>JSON nesting: the message's object counts as 1.</summary>
     public const int MaxJsonDepth = 32;
@@ -95,6 +101,10 @@ public static class ControlProtocol
     public const int MaxErrorMessageChars = 2000;
     public const int MaxRunVersion = int.MaxValue;
     public const int MaxFeatures = 32;
+    /// <summary>Frames of one fragmented WebSocket message (more: close 1009); no fragment but the last may be empty (close 1002).</summary>
+    public const int MaxFragments = 8192;
+    /// <summary>A sender's fragments are at least this long, except the last.</summary>
+    public const int MinFragmentBytes = 16_384;
     public const int EnrollmentTokenMaxUses = 500;
     public const int EnrollmentTokenMaxHours = 168;
 
@@ -116,31 +126,33 @@ public static class ControlProtocol
         ["enrollStatus"] = EnrollStatuses.All,
     };
 
-    /// <summary>Every error code: its HTTP status, its WebSocket close code (null where it is never sent that way), and
-    /// who sends it (service, worker, any; null for unknown_type, a parser's result only).</summary>
-    public static readonly IReadOnlyDictionary<string, (int? Http, int? Close, string? Sender)> Errors = new Dictionary<string, (int?, int?, string?)>(StringComparer.Ordinal)
+    /// <summary>Every error code: its HTTP status, its WebSocket close code (null where it is never sent that way), who
+    /// sends it (service, worker, any; null for unknown_type, a parser's result only), and what a machine and a worker do
+    /// when they get it (ControlReconnect): retry, pending or stop; null where that side never gets it.</summary>
+    public static readonly IReadOnlyDictionary<string, (int? Http, int? Close, string? Sender, string? Machine, string? Worker)> Errors =
+        new Dictionary<string, (int?, int?, string?, string?, string?)>(StringComparer.Ordinal)
     {
-        [ControlErrors.InvalidMessage] = (400, 4400, "any"),
-        [ControlErrors.UnknownType] = (null, null, null),
-        [ControlErrors.TooLarge] = (413, 1009, "any"),
-        [ControlErrors.Unauthorized] = (401, 4401, "service"),
-        [ControlErrors.Forbidden] = (403, null, "service"),
-        [ControlErrors.PolicyInvalid] = (403, null, "service"),
-        [ControlErrors.TokenInvalid] = (403, null, "service"),
-        [ControlErrors.ProofInvalid] = (400, null, "service"),
-        [ControlErrors.NameTaken] = (409, null, "service"),
-        [ControlErrors.NoFreeMachine] = (409, 4503, "service"),
-        [ControlErrors.LockLost] = (409, null, "service"),
-        [ControlErrors.MachineRevoked] = (410, 4410, "service"),
-        [ControlErrors.MachinePending] = (null, 4403, "service"),
-        [ControlErrors.MachineReleased] = (null, 4404, "service"),
-        [ControlErrors.AuthTimeout] = (null, 4408, "service"),
-        [ControlErrors.MachineDuplicate] = (null, 4409, "service"),
-        [ControlErrors.RunnerBusy] = (null, 4423, "worker"),
-        [ControlErrors.TooManyConnections] = (429, null, "service"),
-        [ControlErrors.RateLimited] = (429, 4429, "service"),
-        [ControlErrors.NotLeader] = (503, 1012, "service"),
-        [ControlErrors.InternalError] = (500, 1011, "service"),
+        [ControlErrors.InvalidMessage] = (400, 4400, "any", "retry", "stop"),
+        [ControlErrors.UnknownType] = (null, null, null, null, null),
+        [ControlErrors.TooLarge] = (413, 1009, "any", "retry", "stop"),
+        [ControlErrors.Unauthorized] = (401, 4401, "service", "retry", "stop"),
+        [ControlErrors.Forbidden] = (403, null, "service", "pending", "stop"),
+        [ControlErrors.PolicyInvalid] = (403, null, "service", "pending", "stop"),
+        [ControlErrors.TokenInvalid] = (403, null, "service", "pending", "stop"),
+        [ControlErrors.ProofInvalid] = (400, null, "service", "pending", "stop"),
+        [ControlErrors.NameTaken] = (409, null, "service", "pending", "stop"),
+        [ControlErrors.NoFreeMachine] = (409, 4503, "service", "pending", "stop"),
+        [ControlErrors.LockLost] = (409, null, "service", "pending", "stop"),
+        [ControlErrors.MachineRevoked] = (410, 4410, "service", "stop", "stop"),
+        [ControlErrors.MachinePending] = (null, 4403, "service", "pending", "stop"),
+        [ControlErrors.MachineReleased] = (null, 4404, "service", "stop", "stop"),
+        [ControlErrors.AuthTimeout] = (null, 4408, "service", "retry", "retry"),
+        [ControlErrors.MachineDuplicate] = (null, 4409, "service", "retry", "retry"),
+        [ControlErrors.RunnerBusy] = (null, 4423, "worker", null, "retry"),
+        [ControlErrors.TooManyConnections] = (429, null, "service", "retry", "retry"),
+        [ControlErrors.RateLimited] = (429, 4429, "service", "retry", "retry"),
+        [ControlErrors.NotLeader] = (503, 1012, "service", "retry", "retry"),
+        [ControlErrors.InternalError] = (500, 1011, "service", "retry", "retry"),
     };
 }
 
@@ -187,8 +199,9 @@ public static class ControlErrors
 /// a value that was given.</summary>
 public sealed class ControlProtocolException : Exception
 {
-    public ControlProtocolException(string code, string field)
-        : base($"{code}: {(field == "$" ? "the message" : field)} is not valid in {ControlProtocol.Name}")
+    /// <param name="hint">Optional advice for a person (fixed text, never a value that was given).</param>
+    public ControlProtocolException(string code, string field, string? hint = null)
+        : base($"{code}: {(field == "$" ? "the message" : field)} is not valid in {ControlProtocol.Name}{(hint is null ? "" : $" ({hint})")}")
     {
         Code = code;
         Field = field;
@@ -213,7 +226,7 @@ public static class ControlFormats
         ["version"] = @"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$",
         ["errorCode"] = "^[a-z][a-z0-9_]{0,63}$",
         ["waitMs"] = "^(?:0|[1-9][0-9]{0,6})$",
-        ["audience"] = "^[a-z0-9][a-z0-9.:-]{0,252}$",
+        ["audience"] = "^[a-z0-9][a-z0-9.-]{0,252}:[1-9][0-9]{0,4}$",
         ["feature"] = "^[a-z0-9-]{1,32}$",
         ["enumValue"] = "^[A-Za-z][A-Za-z0-9]{0,31}$",
         ["base64url"] = "^[A-Za-z0-9_-]*$",
@@ -397,9 +410,12 @@ public sealed record WorkerReady(string Machine, string Channel, IReadOnlyList<s
     }
 }
 
-/// <summary>A worker's /v1/connect. TargetKind is machine, pool or resume. The client key is not in ToJson, ToString or
-/// a debugger's member list.</summary>
-public sealed record ConnectRequest(string TargetKind, string Target, int WaitMs, string ClientKey, string? PolicyHash, RunMetadata Run) : ControlValue
+/// <summary>A worker's /v1/connect. TargetKind is machine, pool or resume (parsed; version 1 refuses it with 400). The
+/// client key is not in ToJson, ToString, a JsonSerializer's output or a debugger's member list.</summary>
+public sealed record ConnectRequest(
+    string TargetKind, string Target, int WaitMs,
+    [property: JsonIgnore, DebuggerBrowsable(DebuggerBrowsableState.Never)] string ClientKey,
+    string? PolicyHash, RunMetadata Run) : ControlValue
 {
     public override JsonObject ToJsonNode()
     {
@@ -422,13 +438,24 @@ public sealed record DataRequest(string Channel, string MachineId, string Signat
     public override JsonObject ToJsonNode() => new() { ["channel"] = Channel, ["machineId"] = MachineId, ["signature"] = Signature };
 }
 
-/// <summary>An enrollment's body. ToJson is the body as sent, token included; ToString leaves the token out.</summary>
-public sealed record EnrollRequest(string Token, string Name, string PublicKey, string Proof, string? CurrentKeyProof) : ControlValue
+/// <summary>An enrollment's body. The token is not in ToJson, ToString, a JsonSerializer's output or a debugger's member
+/// list; ControlMessages.EnrollBody writes the body as sent, token included.</summary>
+public sealed record EnrollRequest(
+    [property: JsonIgnore, DebuggerBrowsable(DebuggerBrowsableState.Never)] string Token,
+    string Name, string PublicKey, string Proof, string? CurrentKeyProof) : ControlValue
 {
     public override JsonObject ToJsonNode()
     {
-        var o = new JsonObject { ["token"] = Token, ["name"] = Name, ["publicKey"] = PublicKey, ["proof"] = Proof };
+        var o = new JsonObject { ["name"] = Name, ["publicKey"] = PublicKey, ["proof"] = Proof };
         if (CurrentKeyProof is not null) o["currentKeyProof"] = CurrentKeyProof;
+        return o;
+    }
+
+    /// <summary>The body as sent: the token first, then the rest.</summary>
+    internal JsonObject BodyNode()
+    {
+        var o = new JsonObject { ["token"] = Token };
+        foreach (var (k, v) in ToJsonNode()) o[k] = v?.DeepClone();
         return o;
     }
 
@@ -674,12 +701,18 @@ public static class ControlMessages
         return new WorkerReady(machine, channel, Features(m));
     }
 
-    /// <summary>A header by its lowercase name; header names are compared in ASCII without case.</summary>
+    /// <summary>A header by its lowercase name; header names are compared in ASCII without case. A header given more
+    /// than once is refused: unauthorized for Authorization, invalid_message at the header otherwise.</summary>
     private static string? Header(IReadOnlyDictionary<string, string> headers, string lower)
     {
+        string? found = null;
         foreach (var (k, v) in headers)
-            if (AsciiLower(k) == lower) return v;
-        return null;
+        {
+            if (v is null || AsciiLower(k) != lower) continue;
+            if (found is not null) throw lower == "authorization" ? new ControlProtocolException(ControlErrors.Unauthorized, lower) : Invalid(lower);
+            found = v;
+        }
+        return found;
     }
 
     internal static string AsciiLower(string s) => string.Create(s.Length, s, (span, src) =>
@@ -723,7 +756,7 @@ public static class ControlMessages
     /// <summary>A worker's upgrade request to /v1/connect: the query without "?" (values taken as written, never
     /// percent-decoded; a parameter this version does not know is ignored, with or without "=") and the headers.
     /// Checked in this order: Authorization (unauthorized), the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run.
-    /// resume is parsed but not accepted in version 1.</summary>
+    /// resume is parsed; a service that does not support resuming (version 1) refuses it with 400 invalid_message.</summary>
     public static ConnectRequest ParseConnectRequest(string? query, IReadOnlyDictionary<string, string> headers)
     {
         var clientKey = ParseClientKey(headers);
@@ -794,23 +827,45 @@ public static class ControlMessages
 
     // ---- what a machine sends: each built, then read back by its parser, so nothing invalid leaves
 
+    /// <summary>The JSON text of a value to send. A string that is not well-formed UTF-16 (a lone surrogate) cannot be
+    /// written as JSON: it is the protocol's invalid_message at "$", as the parsers say of such a text.</summary>
+    private static string Written(ControlValue value)
+    {
+        try
+        {
+            return value.ToJson();
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or EncoderFallbackException)
+        {
+            throw Invalid("$");
+        }
+    }
+
     public static string AuthMessage(string machineId, string signature)
     {
-        var text = new MachineAuth(machineId, signature).ToJson();
+        var text = Written(new MachineAuth(machineId, signature));
         ParseMachineMessage(text, authenticated: false);
         return text;
     }
 
     public static string HeartbeatMessage(string version, string mode, string session, bool busy, string? channel, string policyHash, IReadOnlyList<string>? features = null)
     {
-        var text = new Heartbeat(version, mode, session, busy, channel, policyHash, features).ToJson();
+        var text = Written(new Heartbeat(version, mode, session, busy, channel, policyHash, features));
         ParseMachineMessage(text, authenticated: true);
         return text;
     }
 
     public static string EnrollBody(string token, string name, string publicKey, string proof, string? currentKeyProof = null)
     {
-        var text = new EnrollRequest(token, name, publicKey, proof, currentKeyProof).ToJson();
+        string text;
+        try
+        {
+            text = new EnrollRequest(token, name, publicKey, proof, currentKeyProof).BodyNode().ToJsonString();
+        }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or EncoderFallbackException)
+        {
+            throw Invalid("$");
+        }
         ParseEnrollRequest(text);
         return text;
     }
@@ -830,7 +885,7 @@ public static class ControlMessages
     public static (int Code, string Reason) CloseFor(string code) =>
         ControlProtocol.Errors.TryGetValue(code, out var e) && e.Close is { } close ? (close, code) : throw Invalid("code");
 
-    /// <summary>Machine and pool names are compared without ASCII case (A to Z only): the key to compare them by.</summary>
+    /// <summary>Machine, pool and queue names are compared without ASCII case (A to Z only): the key to compare them by.</summary>
     public static string NameKey(string name) => AsciiLower(name);
 }
 
@@ -893,14 +948,50 @@ public static class ControlSignatures
             ["audience"] = audience, ["name"] = name, ["publicKey"] = publicKey, ["tokenHash"] = tokenHash,
         });
 
-    /// <summary>The audience a machine signs for the service URL in its connection settings (never one from an answer):
-    /// the host, lowercase, with ":port" only when the port is not 443.</summary>
-    public static string AudienceOf(Uri service)
+    private const string AudienceHint = "give RPA Control a host name with https or wss, such as https://rpa.example.com";
+    private static readonly Regex UrlParts = new(@"\A([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(?:[/?#].*)?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    private static readonly Regex Authority = new(@"\A([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?\z", RegexOptions.CultureInvariant);
+    private static readonly Regex HostName = new(@"\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    private static readonly Regex DottedQuad = new(@"\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\z", RegexOptions.CultureInvariant);
+
+    /// <summary>The audience a machine signs for RPA Control's public URL (from its connection settings, never from an
+    /// answer): the host as written (lowercased, one trailing dot removed), ":", and the port, always written (443 for
+    /// https and wss, 80 for http and ws when the URL has none). The scheme is https or wss; http and ws only for
+    /// localhost and 127.0.0.1. Refused: an IPv6 literal, a user name or password, a backslash, white space or a control
+    /// character, a URL without "//", a host with anything but letters, digits, hyphens and dots (an international name
+    /// in its punycode form), a numeric host that is not four decimal numbers, any other scheme. Read as text, not with
+    /// Uri, so every implementation derives the same audience.</summary>
+    public static string AudienceOf(string url)
     {
-        var port = service.Port >= 0 ? service.Port : service.Scheme is "https" or "wss" ? 443 : 80;
-        var audience = service.IdnHost.ToLowerInvariant() + (port == 443 ? "" : $":{port}");
-        return ControlFormats.Audience.IsMatch(audience) ? audience : throw ControlMessages.Invalid("audience");
+        ControlProtocolException Refuse() => new(ControlErrors.InvalidMessage, "audience", AudienceHint);
+        if (url is null || url.Any(c => c <= '\u0020' || c == '\u007f' || c == '\\')) throw Refuse();
+        var m = UrlParts.Match(url);
+        if (!m.Success) throw Refuse();
+        var scheme = ControlMessages.AsciiLower(m.Groups[1].Value);
+        var authority = Authority.Match(m.Groups[2].Value);
+        if (!authority.Success) throw Refuse();
+        var host = ControlMessages.AsciiLower(authority.Groups[1].Value);
+        if (host.EndsWith('.')) host = host[..^1];
+        if (!HostName.IsMatch(host)) throw Refuse();
+        var last = host[(host.LastIndexOf('.') + 1)..];
+        if (last.All(char.IsAsciiDigit) && !DottedQuad.IsMatch(host)) throw Refuse();
+        var local = host is "localhost" or "127.0.0.1";
+        if (!(scheme is "https" or "wss" || (local && scheme is "http" or "ws"))) throw Refuse();
+        int port;
+        if (!authority.Groups[2].Success) port = scheme is "https" or "wss" ? 443 : 80;
+        else
+        {
+            var digits = authority.Groups[2].Value;
+            if (digits[0] == '0') throw Refuse();
+            port = int.Parse(digits, System.Globalization.CultureInfo.InvariantCulture);
+            if (port > 65535) throw Refuse();
+        }
+        var audience = $"{host}:{port}";
+        return ControlFormats.Audience.IsMatch(audience) ? audience : throw Refuse();
     }
+
+    /// <summary>The audience of a URL as it was written (Uri.OriginalString): see AudienceOf(string).</summary>
+    public static string AudienceOf(Uri service) => AudienceOf(service.OriginalString);
 
     /// <summary>Whether the signature is the key's signature of the text. Malformed input is false, never an exception.</summary>
     public static bool Verify(string? publicKey, string? text, string? signature)
@@ -997,54 +1088,51 @@ public static class ControlReconnect
     public const string Pending = "pending";
     public const string Stop = "stop";
 
-    private static readonly Dictionary<string, (string Machine, string Worker)> Actions = new(StringComparer.Ordinal)
-    {
-        [ControlErrors.InvalidMessage] = (Retry, Stop),
-        [ControlErrors.TooLarge] = (Retry, Stop),
-        [ControlErrors.Unauthorized] = (Retry, Stop),
-        [ControlErrors.Forbidden] = (Stop, Stop),
-        [ControlErrors.PolicyInvalid] = (Stop, Stop),
-        [ControlErrors.TokenInvalid] = (Stop, Stop),
-        [ControlErrors.ProofInvalid] = (Stop, Stop),
-        [ControlErrors.NameTaken] = (Stop, Stop),
-        [ControlErrors.NoFreeMachine] = (Stop, Stop),
-        [ControlErrors.LockLost] = (Stop, Stop),
-        [ControlErrors.MachineRevoked] = (Stop, Stop),
-        [ControlErrors.MachinePending] = (Pending, Stop),
-        [ControlErrors.MachineReleased] = (Stop, Stop),
-        [ControlErrors.AuthTimeout] = (Retry, Retry),
-        [ControlErrors.MachineDuplicate] = (Retry, Retry),
-        [ControlErrors.RunnerBusy] = (Retry, Retry),
-        [ControlErrors.TooManyConnections] = (Retry, Retry),
-        [ControlErrors.RateLimited] = (Retry, Retry),
-        [ControlErrors.NotLeader] = (Retry, Retry),
-        [ControlErrors.InternalError] = (Retry, Retry),
-    };
+    /// <summary>The code of each close code the table knows (the close codes are unique).</summary>
+    private static readonly Dictionary<int, string> CodeOfClose = ControlProtocol.Errors
+        .Where(e => e.Value.Close is not null).ToDictionary(e => e.Value.Close!.Value, e => e.Key);
 
-    /// <summary>retry (back off, then connect again), pending (connect again after PendingRetryMs) or stop. side is
-    /// "machine" or "worker"; code the error code (the JSON body's error, or the close reason); status the HTTP status;
-    /// closeCode the WebSocket close code; ready: the worker had its ready, so a run may have started. A code a client
-    /// does not know goes by its class: a close code 4000 to 4999 as the HTTP status it ends in; other 4xx stop,
-    /// everything else retries.</summary>
-    public static string Action(string side, string? code = null, int? status = null, int? closeCode = null, bool ready = false)
+    /// <summary>retry (back off, then connect again), pending (connect again after PendingRetryMs) or stop. Fed only with
+    /// what the peer sent, never with a close the caller sent itself. side is "machine" or "worker"; code the error code
+    /// (the JSON body's error, or the close reason); status the HTTP status; closeCode the WebSocket close code; ready:
+    /// the worker had its ready; authSent: the machine had sent its auth on that connection. The code's row of
+    /// ControlProtocol.Errors decides; without a usable code, the row of a close code the table knows; without either,
+    /// the class (the status, or a close code 4000 to 4999 as the status it ends in). A machine stops only when RPA
+    /// Control said so: machine_revoked or machine_released in a JSON error body (with its status) or in a close after
+    /// its auth; any other refusal, also a proxy's 4xx, is pending. A worker after ready stops (the outcome of the run is
+    /// unknown) unless the code is runner_busy, which it passes only when the runner refused run.begin before any
+    /// step.</summary>
+    public static string Action(string side, string? code = null, int? status = null, int? closeCode = null, bool ready = false, bool authSent = false)
     {
         if (side is not ("machine" or "worker")) throw ControlMessages.Invalid("side");
         if (side == "worker" && ready) return code == ControlErrors.RunnerBusy ? Retry : Stop;
-        if (code is not null && Actions.TryGetValue(code, out var known)) return side == "machine" ? known.Machine : known.Worker;
+        string? known = code is not null && ControlProtocol.Errors.ContainsKey(code) ? code
+            : closeCode is { } cc && CodeOfClose.TryGetValue(cc, out var byClose) ? byClose
+            : null;
+        var row = known is null ? null : side == "machine" ? ControlProtocol.Errors[known].Machine : ControlProtocol.Errors[known].Worker;
+        if (row == Stop && side == "machine")
+        {
+            var fromBody = status is not null && known == code;
+            var fromClose = closeCode is not null && authSent;
+            return fromBody || fromClose ? Stop : Pending;
+        }
+        if (row is not null) return row;
         var klass = status ?? (closeCode is >= 4000 and <= 4999 ? closeCode - 4000 : null);
         if (klass is null || klass == 429 || klass is >= 500 and <= 599) return Retry;
-        return klass is >= 400 and <= 499 ? Stop : Retry;
+        if (klass is >= 400 and <= 499) return side == "machine" ? Pending : Stop;
+        return Retry;
     }
 
     /// <summary>How long to wait before the next attempt. retry: full jitter, random (0 &lt;= random &lt; 1) times
-    /// min(BackoffMaxMs, BackoffInitialMs * 2^attempt), attempt counting from 0; pending: PendingRetryMs. Never less than
-    /// a Retry-After the answer carried. Whole milliseconds, rounded down.</summary>
-    public static long DelayMs(string action, int attempt, double random, int? retryAfterSeconds = null)
+    /// min(BackoffMaxMs, BackoffInitialMs * 2^attempt), attempt counting from 0 (it starts again only after the leg stayed
+    /// authenticated for StableAfterMs); pending: PendingRetryMs. Never less than a Retry-After the answer carried, read
+    /// as at most MaxRetryAfterSeconds, so Task.Delay always takes the result. Whole milliseconds, rounded down.</summary>
+    public static long DelayMs(string action, int attempt, double random, long? retryAfterSeconds = null)
     {
         if (action is not (Retry or Pending)) throw ControlMessages.Invalid("action");
         if (attempt < 0) throw ControlMessages.Invalid("attempt");
         if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
-        long floor = retryAfterSeconds is > 0 ? retryAfterSeconds.Value * 1000L : 0;
+        long floor = retryAfterSeconds is > 0 ? Math.Min(retryAfterSeconds.Value, ControlProtocol.MaxRetryAfterSeconds) * 1000L : 0;
         var ceiling = Math.Min(ControlProtocol.BackoffMaxMs, ControlProtocol.BackoffInitialMs * Math.Pow(2, Math.Min(attempt, 30)));
         var delay = action == Pending ? ControlProtocol.PendingRetryMs : (long)Math.Floor(random * ceiling);
         return Math.Max(delay, floor);

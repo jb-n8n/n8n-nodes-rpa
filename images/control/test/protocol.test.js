@@ -13,7 +13,7 @@ import {
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
 import {
-  closeFor, connectQuery, dataAuthorization, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
+  audienceOf, closeFor, connectQuery, dataAuthorization, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
   nameKey, newChannelId, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
   parseEnrollRequest, parseErrorAnswer, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
   parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, queuePath, reconnectAction, reconnectDelayMs,
@@ -46,6 +46,7 @@ const RUNNERS = {
   }),
   'worker-message.json': (c) => outcome(() => parseWorkerMessage(textOf(c))),
   'data-request.json': (c) => outcome(() => parseDataRequest(c.path, c.headers)),
+  // The token is readable by name but not enumerable; the fixtures leave it out, and the test below checks it.
   'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
   'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseErrorAnswer(textOf(c))),
@@ -58,6 +59,7 @@ const RUNNERS = {
     if (text.error) return text;
     return { text: text.value, valid: verifySignature(c.publicKey, text.value, c.signature) };
   },
+  'audience.json': (c) => outcome(() => audienceOf(c.url)),
   'reconnect.json': (c) => outcome(() => (c.op === 'delay' ? reconnectDelayMs(c.input) : reconnectAction(c.input))),
 };
 
@@ -209,7 +211,7 @@ test('a signature made with a software P-256 key verifies, with the key as text 
   const key = publicKeyText(publicKey);
   assert.equal(publicKeyText(privateKey), key);
   assert.match(keyFingerprint(key), /^[0-9a-f]{64}$/);
-  const text = signedText('machine', { audience: 'rpa.example.com', machineId: 'm1', nonce: newNonce() });
+  const text = signedText('machine', { audience: 'rpa.example.com:443', machineId: 'm1', nonce: newNonce() });
   const signature = signText(privateKey, text);
   assert.match(signature, /^[A-Za-z0-9_-]{86}$/);
   assert.equal(verifySignature(key, text, signature), true);
@@ -235,4 +237,86 @@ test('reconnecting refuses input it cannot read', () => {
   assert.throws(() => reconnectDelayMs({ action: 'stop', random: 0 }), ControlProtocolError);
   assert.throws(() => reconnectDelayMs({ action: 'retry', random: 1 }), ControlProtocolError);
   assert.throws(() => reconnectDelayMs({ action: 'retry', attempt: -1, random: 0 }), ControlProtocolError);
+});
+
+test('the enrollment token of a parsed enroll request stays out of JSON, logs and copies', () => {
+  for (const c of read('enroll-request.json').cases.filter((x) => x.expect.value)) {
+    const req = parseEnrollRequest(textOf(c));
+    assert.equal(req.token, c.message.token, c.name);
+    assert.equal(Object.keys(req).includes('token'), false);
+    assert.equal(JSON.stringify(req).includes(c.message.token), false);
+    assert.equal(inspect(req, { depth: 5 }).includes(c.message.token), false);
+    assert.equal('token' in { ...req }, false);
+  }
+});
+
+test('the stage flag of parseMachineMessage must be a boolean', () => {
+  const auth = JSON.stringify(read('from-machine.json').cases.find((c) => c.message?.type === 'auth' && c.expect.value).message);
+  const heartbeat = message.heartbeat({ version: '0.3.0', mode: 'unattended', session: 'active', busy: false, policyHash: 'a'.repeat(64) });
+  for (const flag of [null, 0, 1, '', 'yes', 'true', 'BOTPC-01', {}, []]) {
+    assert.throws(() => parseMachineMessage(auth, { authenticated: flag }), TypeError, JSON.stringify(flag));
+    assert.throws(() => parseMachineMessage(heartbeat, { authenticated: flag }), TypeError, JSON.stringify(flag));
+  }
+  // A missing options object or flag stays "not authenticated".
+  assert.equal(parseMachineMessage(auth).type, 'auth');
+  assert.equal(parseMachineMessage(auth, {}).type, 'auth');
+  assert.equal(parseMachineMessage(auth, { authenticated: undefined }).type, 'auth');
+  assert.throws(() => parseMachineMessage(heartbeat), ControlProtocolError);
+  assert.equal(parseMachineMessage(auth, { authenticated: false }).type, 'auth');
+  assert.equal(parseMachineMessage(heartbeat, { authenticated: true }).type, 'heartbeat');
+});
+
+test('a connect request cannot ask to resume in this version', () => {
+  assert.deepEqual(outcome(() => connectQuery({ pool: 'finance', resume: 'a'.repeat(32) })), { error: { code: 'invalid_message', field: 'resume' } });
+});
+
+test('a refused audience says to give a host name', () => {
+  assert.throws(() => audienceOf('https://[2001:db8::1]/'), /host name/);
+});
+
+test('reconnecting: the flags must be booleans', () => {
+  assert.deepEqual(outcome(() => reconnectAction({ side: 'machine', authSent: 1 })), { error: { code: 'invalid_message', field: 'authSent' } });
+  assert.deepEqual(outcome(() => reconnectAction({ side: 'worker', ready: 'yes' })), { error: { code: 'invalid_message', field: 'ready' } });
+});
+
+test('every error code names a machine and a worker action', () => {
+  for (const [code, e] of Object.entries(CONTROL_ERRORS)) {
+    if (code === 'unknown_type') continue;
+    assert.ok(e.machine === null || ['retry', 'pending', 'stop'].includes(e.machine), code);
+    assert.ok(['retry', 'stop'].includes(e.worker), code);
+  }
+  assert.equal(CONTROL_LIMITS.maxRetryAfterSeconds, 3600);
+  assert.equal(CONTROL_LIMITS.stableAfterMs, 60000);
+});
+
+test('constants.json has no section this suite does not read, and every format has samples both ways', () => {
+  assert.deepEqual(Object.keys(k).sort(), [
+    'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
+    'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+  ]);
+  for (const [name, f] of Object.entries(k.formats)) {
+    assert.ok(Array.isArray(f.accept) && f.accept.length > 0, `${name} has accept samples`);
+    assert.ok(Array.isArray(f.refuse) && f.refuse.length > 0, `${name} has refuse samples`);
+  }
+  for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes']) {
+    for (const [name, v] of Object.entries(k[section])) assert.ok(Number.isInteger(v) && v > 0, `${section}.${name}`);
+  }
+});
+
+test('a queue claim answer is read up to 16 MiB of UTF-8 bytes, not characters; one byte more is too large', () => {
+  const limit = QUEUE_LIMITS.maxClaimAnswerBytes;
+  assert.equal(limit, 16 * 1024 * 1024);
+  // 50 items of about 256 KiB of payload stay under the limit; the rest is a field this version does not know.
+  const items = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, payload: { d: 'x'.repeat(260_000) }, attempt: 1 }));
+  const answerOf = (bytes) => {
+    const head = JSON.stringify({ items }).slice(0, -1) + ',"pad":"';
+    const tail = '"}';
+    // "é" is two bytes: the limit counts bytes.
+    const room = bytes - Buffer.byteLength(head) - Buffer.byteLength(tail);
+    const text = head + 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) + tail;
+    assert.equal(Buffer.byteLength(text), bytes);
+    return text;
+  };
+  assert.equal(parseQueueClaimAnswer(answerOf(limit)).items.length, 50);
+  assert.deepEqual(outcome(() => parseQueueClaimAnswer(answerOf(limit + 1))), { error: { code: 'too_large', field: '$' } });
 });

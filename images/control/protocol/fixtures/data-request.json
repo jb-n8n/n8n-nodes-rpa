@@ -5,13 +5,13 @@
       "name": "a data channel",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "value": {
           "channel": "8ab10da91324e43d5eb22c2e78e3b918",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
-          "signature": "iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
         }
       }
     },
@@ -19,13 +19,13 @@
       "name": "the header name in any case",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "AUTHORIZATION": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "AUTHORIZATION": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "value": {
           "channel": "8ab10da91324e43d5eb22c2e78e3b918",
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
-          "signature": "iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
         }
       }
     },
@@ -33,7 +33,7 @@
       "name": "a slash after the channel",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918/",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -46,7 +46,7 @@
       "name": "a query after the channel",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918?x=1",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -59,7 +59,7 @@
       "name": "a channel in uppercase",
       "path": "/v1/data/8AB10DA91324E43D5EB22C2E78E3B918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -72,7 +72,7 @@
       "name": "another path",
       "path": "/v1/machine",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -85,7 +85,7 @@
       "name": "text before the path",
       "path": "x/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -122,7 +122,7 @@
       "name": "a DER signature",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 MEUCIFND89bEFPmAaDpQ_0ilcCaEwCOl2uv4CLogsa4-Un1-AiEAk-UKYe6o9WHV6tcbSwOAUgUkD8jPD6n2jo6L29E_ssY"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg MEYCIQD9bK2Lf-TIza5kW9da1t4dIe_8BwlD_DHhw0k_iFheywIhALAf6oZK1dQQi0BzVvCgIHU6PevpXYgTVkOOWCQ1yb67"
       },
       "expect": {
         "error": {
@@ -135,7 +135,7 @@
       "name": "a signature whose unused bits are not zero",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dh"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqR"
       },
       "expect": {
         "error": {
@@ -148,7 +148,7 @@
       "name": "a signature of 85 characters",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4d"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXq"
       },
       "expect": {
         "error": {
@@ -161,7 +161,7 @@
       "name": "a signature of 87 characters",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dgA"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQA"
       },
       "expect": {
         "error": {
@@ -174,13 +174,13 @@
       "name": "a machine id of 64 characters",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "value": {
           "channel": "8ab10da91324e43d5eb22c2e78e3b918",
           "machineId": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
-          "signature": "iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
         }
       }
     },
@@ -188,7 +188,7 @@
       "name": "a machine id of 65 characters",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -201,7 +201,7 @@
       "name": "the scheme in another case",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "rpa-signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "rpa-signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {
@@ -214,7 +214,7 @@
       "name": "a line break after the signature",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg\n"
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ\n"
       },
       "expect": {
         "error": {
@@ -227,7 +227,7 @@
       "name": "no machine id",
       "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
       "headers": {
-        "authorization": "RPA-Signature iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg"
+        "authorization": "RPA-Signature Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
       },
       "expect": {
         "error": {

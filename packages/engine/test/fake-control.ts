@@ -7,9 +7,10 @@
 // does, with the runner's token), sends `ready`, and carries messages both ways. A machine that does not open in time
 // is skipped until its next heartbeat and the waiter goes back to the head of the line; a worker that leaves the line
 // is removed before any machine is opened for it; a machine is reserved from the open until the channel closes. A
-// close from either side ends the other with the fake's own code, never the peer's; a worker's runner_busy (4423)
-// skips the machine until its next heartbeat. When the wait ends the worker's connection closes with
-// no_free_machine (4503).
+// close from either side ends the other with 1001 and an empty reason, never the peer's code; a worker's runner_busy
+// (4423) skips the machine until its next heartbeat. When the wait ends the worker's connection closes with
+// no_free_machine (4503). Frames are relayed one by one with back pressure: when one side's socket is full, reading
+// from the other pauses until it drains, so the fake never holds a whole data-channel message.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { createServer, type Server } from 'node:https';
@@ -31,6 +32,8 @@ export interface FakeControlMachine {
   runner: FakeRunner;
   /** The machine does not answer an open (its runner never opens). */
   dead?: boolean;
+  /** The machine opens its runner only this long after it was picked (a slow open). */
+  openDelayMs?: number;
 }
 
 export interface FakeControlOptions {
@@ -276,7 +279,10 @@ export class FakeControl {
     this.opens.push(machine.name);
     let runner: { socket: TLSSocket; rest: Buffer };
     try {
-      runner = await withTimeout(machine.dead ? new Promise<never>(() => undefined) : openRunner(machine.runner), this.opts.openTimeoutMs ?? CONTROL_LIMITS.openTimeoutMs);
+      const opening = machine.dead ? new Promise<never>(() => undefined)
+        : machine.openDelayMs ? new Promise<void>((r) => setTimeout(r, machine.openDelayMs)).then(() => openRunner(machine.runner))
+          : openRunner(machine.runner);
+      runner = await withTimeout(opening, this.opts.openTimeoutMs ?? CONTROL_LIMITS.openTimeoutMs);
     } catch {
       // Not opened in time: the machine is skipped until its next heartbeat, the waiter goes back to the head.
       this.reserved.delete(name);
@@ -322,15 +328,15 @@ export class FakeControl {
       }
       if (frame.opcode === OPCODE.ping) { w.socket.write(encodeFrame(OPCODE.pong, frame.payload, false)); return; }
       if (frame.opcode === OPCODE.pong) return;
-      runner.socket.write(encodeFrame(frame.opcode, frame.payload, true));
+      forward(w.socket, runner.socket, encodeFrame(frame.opcode, frame.payload, true));
     }, () => end({ code: 1002 }, { code: 1001 }));
     // Machine to worker: server frames; a close is not forwarded.
     relay(runner.socket, false, (frame) => {
       if (frame.opcode === OPCODE.close) { end({ code: 1001 }, { code: 1000 }); return; }
       if (frame.opcode === OPCODE.ping) { runner.socket.write(encodeFrame(OPCODE.pong, frame.payload, true)); return; }
       if (frame.opcode === OPCODE.pong) return;
-      w.socket.write(encodeFrame(frame.opcode, frame.payload, false));
-    }, () => end({ code: 1011 }, { code: 1002 }), runner.rest);
+      forward(runner.socket, w.socket, encodeFrame(frame.opcode, frame.payload, false));
+    }, () => end({ code: 1001 }, { code: 1002 }), runner.rest);
     runner.socket.resume();
   }
 }
@@ -350,6 +356,13 @@ function relay(socket: Duplex, fromClient: boolean, onFrame: (f: { opcode: numbe
   };
   socket.on('data', onData);
   if (rest?.length) onData(rest);
+}
+
+/** Writes a frame to `to`; when its buffer is full, `from` is not read until `to` drains (back pressure). */
+function forward(from: Duplex, to: Duplex, frame: Buffer): void {
+  if (to.write(frame) || from.isPaused()) return;
+  from.pause();
+  to.once('drain', () => from.resume());
 }
 
 /** Sends a close frame (masked toward a server) and ends the socket. */

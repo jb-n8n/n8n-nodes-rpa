@@ -2,17 +2,18 @@
 // does in RPA Control (Node) and the RPA Supervisor (C#); and the fake RPA Control the transport tests use speaks it.
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import * as engine from '../src/index.js';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CONTROL_AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED, CONTROL_BYTES, CONTROL_ENUMS, CONTROL_ERRORS, CONTROL_FAILURE_KINDS, CONTROL_FORMATS,
   CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_PURPOSES, CONTROL_QUEUE_ITEM_STATUSES, CONTROL_QUEUE_LIMITS,
-  CONTROL_QUEUE_NEXT, CONTROL_SECRET_PREFIXES, controlConnectRequest, controlErrorAnswer, controlNameKey, controlPublicKeyObject,
+  CONTROL_QUEUE_NEXT, CONTROL_SECRET_PREFIXES, CONTROL_WORKER_LIMITS, controlConnectRequest, controlErrorAnswer, controlNameKey, controlPublicKeyObject,
   controlReconnectAction, controlReconnectDelayMs, controlSecretHash, controlSignedText, ControlProtocolError, encodeRunMetadata,
   matchesControlFormat, parseConnectRequest, parseControlErrorAnswer, parseControlSecret, parseControlWorkerMessage, parseDataRequest,
   parseEnrollAnswer, parseEnrollRequest, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
-  parseServiceMessage, verifyControlSignature, type ControlConnectOptions, type ControlFormat, type ControlReconnectInput,
+  parseServiceMessage, queuePath, verifyControlSignature, type ControlConnectOptions, type ControlFormat, type ControlReconnectInput,
   type ControlRunMetadata,
 } from '../src/desktop/control-protocol.js';
 import { MAX_MESSAGE_BYTES } from '../src/desktop/client.js';
@@ -46,6 +47,7 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
   }),
   'worker-message.json': (c) => outcome(() => parseControlWorkerMessage(textOf(c))),
   'data-request.json': (c) => outcome(() => parseDataRequest(c.path as string, headersOf(c))),
+  // The token is readable by name but not enumerable; the fixtures leave it out, and a test below checks it.
   'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
   'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseControlErrorAnswer(textOf(c))),
@@ -65,7 +67,8 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
 
 const KEY = `rpa_ck_${'A'.repeat(43)}`;
 const OTHER_KEY = `rpa_ck_${'Q'.repeat(42)}A`;
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json').sort();
+// audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience.
+const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json' && f !== 'audience.json').sort();
 
 describe('rpa-control/1 fixtures', () => {
   it('every fixture file has a runner, and every runner a file', () => {
@@ -152,14 +155,87 @@ describe('rpa-control/1 constants and builders', () => {
   it('verifies a signature a software P-256 key made over the text the protocol fixes, with the key as text or object', () => {
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const key = publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-    const text = controlSignedText('machine', { audience: 'rpa.example.com', machineId: 'm1', nonce: 'a'.repeat(64) });
-    expect(text).toBe(`rpa-control/1\nmachine\nrpa.example.com\nm1\n${'a'.repeat(64)}`);
+    const text = controlSignedText('machine', { audience: 'rpa.example.com:443', machineId: 'm1', nonce: 'a'.repeat(64) });
+    expect(text).toBe(`rpa-control/1\nmachine\nrpa.example.com:443\nm1\n${'a'.repeat(64)}`);
     const signature = sign('sha256', Buffer.from(text), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
     expect(verifyControlSignature(key, text, signature)).toBe(true);
     expect(verifyControlSignature(controlPublicKeyObject(key)!, text, signature)).toBe(true);
     expect(verifyControlSignature(key, `${text}x`, signature)).toBe(false);
     expect(verifyControlSignature('not a key', text, signature)).toBe(false);
     expect(verifyControlSignature(generateKeyPairSync('ec', { namedCurve: 'SM2' }).publicKey, text, signature)).toBe(false);
+  });
+
+  it('has no section of constants.json it does not read, and samples both ways for every format', () => {
+    expect(Object.keys(k).sort()).toEqual([
+      'auditLimits', 'botNameRefused', 'bytes', 'description', 'enums', 'errors', 'failureKinds', 'formats', 'headers', 'limits',
+      'machineSide', 'paths', 'protocol', 'purposes', 'queueItemStatuses', 'queueLimits', 'queueNext', 'secretPrefixes',
+    ]);
+    for (const [name, f] of Object.entries(k.formats)) {
+      expect(f.accept.length, `${name} accept`).toBeGreaterThan(0);
+      expect(f.refuse.length, `${name} refuse`).toBeGreaterThan(0);
+    }
+    for (const section of ['limits', 'queueNext', 'queueLimits', 'auditLimits', 'bytes']) {
+      for (const [name, v] of Object.entries(k[section] as Record<string, unknown>)) expect(Number.isInteger(v) && (v as number) > 0, `${section}.${name}`).toBe(true);
+    }
+  });
+
+  it('exports only a worker\'s limits from the engine, each the protocol\'s value', () => {
+    expect(Object.hasOwn(engine, 'CONTROL_LIMITS')).toBe(false);
+    for (const [name, v] of Object.entries(CONTROL_WORKER_LIMITS)) expect(v, name).toBe(CONTROL_LIMITS[name as keyof typeof CONTROL_LIMITS]);
+    expect(CONTROL_WORKER_LIMITS).not.toHaveProperty('maxUnauthenticatedTotal');
+    expect(CONTROL_WORKER_LIMITS).not.toHaveProperty('maxPreAuthMessageBytes');
+  });
+
+  it('keeps the enrollment token of a parsed enroll request out of JSON, logs and copies', () => {
+    for (const c of read('enroll-request.json').cases.filter((x) => (x.expect as { value?: unknown }).value)) {
+      const token = (c.message as { token: string }).token;
+      const req = parseEnrollRequest(textOf(c));
+      expect(req.token).toBe(token);
+      expect(Object.keys(req)).not.toContain('token');
+      expect(JSON.stringify(req)).not.toContain(token);
+      expect(inspect(req, { depth: 5 })).not.toContain(token);
+      expect({ ...req }).not.toHaveProperty('token');
+    }
+  });
+
+  it('takes the stage flag as a boolean only; without it a message is read as before authentication', () => {
+    const auth = JSON.stringify((read('from-machine.json').cases.find((c) => (c.message as { type?: string } | undefined)?.type === 'auth' && (c.expect as { value?: unknown }).value))!.message);
+    for (const flag of [null, 0, 1, '', 'yes', 'true', 'BOTPC-01', {}, []]) {
+      expect(() => parseMachineMessage(auth, { authenticated: flag as unknown as boolean }), JSON.stringify(flag)).toThrow(TypeError);
+    }
+    expect(parseMachineMessage(auth).type).toBe('auth');
+    expect(parseMachineMessage(auth, {}).type).toBe('auth');
+    expect(outcome(() => parseMachineMessage(auth, { authenticated: true }))).toEqual({ error: { code: 'invalid_message', field: 'type' } });
+  });
+
+  it('cannot build a resume, which version 1 refuses', () => {
+    const run: ControlRunMetadata = { workflowId: 'w1', executionId: '7', mode: 'run', hash: 'b'.repeat(64) };
+    const withResume = { pool: 'finance', resume: 'a'.repeat(32), clientKey: KEY, run } as ControlConnectOptions;
+    expect(outcome(() => controlConnectRequest(withResume))).toEqual({ error: { code: 'invalid_message', field: 'resume' } });
+  });
+
+  it('builds the path of a queue claim that parseQueuePath reads back, for every name the fixture accepts', () => {
+    for (const c of read('queue-path.json').cases) {
+      const v = (c.expect as { value?: { queue: string } }).value;
+      if (v) expect(queuePath(v.queue)).toBe(c.path);
+    }
+    for (const bad of ['a/b', '_q', 'q'.repeat(64), '', 'in%76oices', 'a b']) expect(outcome(() => queuePath(bad))).toEqual({ error: { code: 'invalid_message', field: 'queue' } });
+  });
+
+  it('reads a queue claim answer up to 16 MiB of UTF-8 bytes and refuses one byte more', () => {
+    const limit = CONTROL_QUEUE_LIMITS.maxClaimAnswerBytes;
+    expect(limit).toBe(16 * 1024 * 1024);
+    const items = Array.from({ length: 50 }, (_, i) => ({ id: `i${i}`, payload: { d: 'x'.repeat(260_000) }, attempt: 1 }));
+    const answerOf = (bytes: number) => {
+      const head = `${JSON.stringify({ items }).slice(0, -1)},"pad":"`;
+      const tail = '"}';
+      const room = bytes - Buffer.byteLength(head) - Buffer.byteLength(tail);
+      const text = head + 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2) + tail;
+      expect(Buffer.byteLength(text)).toBe(bytes);
+      return text;
+    };
+    expect(parseQueueClaimAnswer(answerOf(limit)).items.length).toBe(50);
+    expect(outcome(() => parseQueueClaimAnswer(answerOf(limit + 1)))).toEqual({ error: { code: 'too_large', field: '$' } });
   });
 
   it('makes the JSON body of a refusal, and compares names without ASCII case only', () => {
@@ -342,12 +418,64 @@ describe('the fake RPA Control', () => {
     expect(c['reserved'].size).toBe(0);
   });
 
+  it('frees the machine when the worker leaves while its runner is still opening, and offers it to the next worker', async () => {
+    const { control: c, runner } = await startWith({ heartbeatMs: 60_000 });
+    c['machines'][0].openDelayMs = 200;
+    const a = await connect(c, { machine: 'BOTPC-01', waitMs: 5000 });
+    expect(await until(() => c.opens.length === 1)).toBe(true);
+    a.socket.destroy();
+    // The runner opens after the worker left: the fake closes it and ends the reservation.
+    expect(await until(() => runner.tcpConnections === 1)).toBe(true);
+    expect(await until(() => c['reserved'].size === 0)).toBe(true);
+    const b = await connect(c, { machine: 'BOTPC-01', waitMs: 2000 });
+    expect((await ready(b)).machine).toBe('BOTPC-01');
+    expect(c.opens).toEqual(['BOTPC-01', 'BOTPC-01']);
+  });
+
+  it('puts a waiter whose machine did not open back at the head of the line, ahead of later waiters', async () => {
+    const { control: c, runners: rs } = await startWith({ openTimeoutMs: 150, heartbeatMs: 60_000 }, 2);
+    c['machines'][0].dead = true;
+    rs[1].holdLock();
+    const first = await connect(c, { pool: 'finance', waitMs: 5000 });
+    expect(await until(() => c.opens.length === 1)).toBe(true);
+    const later = await connect(c, { pool: 'finance', waitMs: 5000 });
+    expect(await until(() => c.waiting === 2)).toBe(true);
+    rs[1].expireRun();
+    expect((await ready(first)).machine).toBe('BOTPC-02');
+    expect(c.waiting).toBe(1);
+    later.socket.destroy();
+  });
+
+  it('takes a machine name in any ASCII case, and refuses a pool the client key does not reach', async () => {
+    const { control: c } = await startWith();
+    const a = await connect(c, { machine: 'botpc-01' });
+    expect((await ready(a)).machine).toBe('BOTPC-01');
+    await control!.close();
+    const runner = await FakeRunner.start();
+    runners.push(runner);
+    control = await FakeControl.start({ machines: [{ name: 'BOTPC-09', pool: 'finance', runner }], pools: ['hr'] });
+    const refused = await connect(control, { pool: 'finance' });
+    expect({ status: refused.status, body: parseControlErrorAnswer(refused.body).error }).toEqual({ status: 403, body: 'forbidden' });
+  });
+
+  it('closes the worker with 1001 when the machine\'s side goes away', async () => {
+    const { control: c, runner } = await startWith();
+    const a = await connect(c, { pool: 'finance' });
+    await ready(a);
+    runner.dropConnections();
+    expect(closeOf(await nextMessage(a))).toEqual({ code: 1001, reason: '' });
+  });
+
   it('tears the channel down on either side and offers the machine again; a peer\'s close code is never forwarded', async () => {
     const { control: c, runner } = await startWith();
     const a = await connect(c, { pool: 'finance' });
     await ready(a);
     a.socket.write(encodeFrame(OPCODE.close, Buffer.from([0x0f, 0xa0]), true));
     expect(await until(() => runner.tcpConnections === 1 && c['reserved'].size === 0)).toBe(true);
+    // What the runner got: the fake's own close (1001), not the worker's 4000.
+    const sent = Buffer.concat(runner.bytes[0]);
+    const runnerFrames = new FrameReader(true, MAX_MESSAGE_BYTES).push(sent.subarray(sent.indexOf('\r\n\r\n') + 4));
+    expect(runnerFrames.filter((f) => f.opcode === OPCODE.close).map(closeOf)).toEqual([{ code: 1001, reason: '' }]);
     const b = await connect(c, { pool: 'finance' });
     expect((await ready(b)).machine).toBe('BOTPC-01');
     expect(c.channels.length).toBe(2);
@@ -374,7 +502,10 @@ describe('the fake RPA Control', () => {
     expect(await answer({ pool: 'finance', clientKey: OTHER_KEY, policyHash: 'c'.repeat(64) })).toMatchObject({ status: 401, body: 'unauthorized' });
     expect(await answer({ pool: 'finance', clientKey: c.clientKey })).toMatchObject({ status: 403, body: 'policy_invalid' });
     expect(await answer({ machine: 'OTHER', clientKey: c.clientKey, policyHash: 'c'.repeat(64) })).toMatchObject({ status: 403, body: 'forbidden' });
-    expect(await answer({ resume: 'a'.repeat(32), clientKey: c.clientKey, policyHash: 'c'.repeat(64) })).toMatchObject({ status: 400, body: 'invalid_message' });
+    // The engine cannot build a resume (version 1 refuses it); a hand-made one gets 400.
+    const resumeHeaders = controlConnectRequest({ pool: 'finance', clientKey: c.clientKey, policyHash: 'c'.repeat(64), run }).headers;
+    const resumed = await upgrade(c, `/v1/connect?resume=${'a'.repeat(32)}`, resumeHeaders);
+    expect({ status: resumed.status, body: parseControlErrorAnswer(resumed.body).error }).toEqual({ status: 400, body: 'invalid_message' });
     runner.holdLock();
     expect(await answer({ pool: 'finance', waitMs: 0, clientKey: c.clientKey, policyHash: 'c'.repeat(64) })).toMatchObject({ status: 409, body: 'no_free_machine' });
     c.revoke('botpc-01');

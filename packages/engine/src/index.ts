@@ -67,10 +67,10 @@ export {
   type Lease, type RunnerAddress, type RunnerEndpoint,
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
-// RPA Control (rpa-control/1): the worker leg's request and answer, the protocol's codes, limits and parsers.
-// rpa-control/1: only what the worker leg needs. The other parsers stay in the module for the contract tests.
+// RPA Control (rpa-control/1): only what the worker leg needs (its request and answer, the codes, a worker's limits).
+// The other parsers and the service's limits stay in the module for the contract tests.
 export {
-  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, ControlProtocolError, controlConnectRequest,
+  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, CONTROL_PROTOCOL, ControlProtocolError, controlConnectRequest,
   controlReconnectAction, controlReconnectDelayMs, parseControlErrorAnswer, parseControlWorkerMessage,
 } from './desktop/control-protocol.js';
 export type {

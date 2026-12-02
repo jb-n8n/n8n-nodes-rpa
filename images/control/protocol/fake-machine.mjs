@@ -139,13 +139,15 @@ export class InProcessRunner {
 
 /** Why the machine leg ended before the welcome: the close code and reason, or the HTTP status and error code. */
 export class MachineRefusedError extends Error {
-  constructor({ code, reason, status, retryAfterSeconds }) {
+  /** `authSent`: the machine had sent its auth on that connection (a close then may say revoked or released). */
+  constructor({ code, reason, status, retryAfterSeconds, authSent = false }) {
     super(status === undefined ? `the service closed the machine leg: ${code} ${reason}` : `the service refused the machine leg: HTTP ${status} ${reason ?? ''}`);
     this.name = 'MachineRefusedError';
     this.code = code;
     this.reason = reason;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.authSent = authSent;
   }
 }
 
@@ -154,7 +156,8 @@ const INVALID = CONTROL_ERRORS.invalid_message.close;
 /**
  * A machine. `machineId` is the id RPA Control gave at enrollment (set it after enrolling with enrollBody). Events:
  * welcome, heartbeat (the message sent), open, channel (opened), channelClosed, channelError, resume (ignored in
- * version 1), revoked, close ({ code, reason }), reconnecting ({ action, delayMs, attempt }), stopped ({ reason }).
+ * version 1), revoked, close ({ code, reason, authSent }), reconnecting ({ action, delayMs, attempt }), stopped
+ * ({ reason }). It opens at most one data channel per `open` and at most maxChannelAttempts a minute.
  */
 export class FakeMachine extends EventEmitter {
   /** Heartbeats sent. */
@@ -174,11 +177,16 @@ export class FakeMachine extends EventEmitter {
   #lastHeartbeat = 0;
   #baseUrl;
   #audience;
+  /** When the current leg was welcomed (for stableAfterMs). */
+  #welcomedAt;
+  /** The channel ids an open was acted on for, and when (at most maxChannelAttempts a minute). */
+  #channelAttempts = [];
 
   constructor({
     machineId, privateKey, version = '0.3.0', mode = 'unattended', session = 'active', policyHash, features,
     heartbeatMs = CONTROL_LIMITS.heartbeatIntervalMs, minHeartbeatGapMs = CONTROL_LIMITS.minHeartbeatGapMs,
-    silenceMs = CONTROL_LIMITS.silenceTimeoutMs, runner, tls = {}, reconnectDelay,
+    silenceMs = CONTROL_LIMITS.silenceTimeoutMs, stableAfterMs = CONTROL_LIMITS.stableAfterMs, maxChannelAttempts = 10,
+    runner, tls = {}, reconnectDelay,
   } = {}) {
     super();
     this.machineId = machineId;
@@ -191,6 +199,8 @@ export class FakeMachine extends EventEmitter {
     this.heartbeatMs = heartbeatMs;
     this.minHeartbeatGapMs = minHeartbeatGapMs;
     this.silenceMs = silenceMs;
+    this.stableAfterMs = stableAfterMs;
+    this.maxChannelAttempts = maxChannelAttempts;
     this.runner = runner instanceof InProcessRunner ? runner : new InProcessRunner(runner);
     this.runner.onChange = () => this.#heartbeatSoon();
     this.tls = tls;
@@ -240,9 +250,13 @@ export class FakeMachine extends EventEmitter {
     let attempt = 0;
     const next = (refused) => {
       if (this.stopped) return;
-      const action = reconnectAction({ side: 'machine', code: refused.reason, closeCode: refused.code, status: refused.status });
+      // The backoff starts again only after a leg that stayed authenticated for stableAfterMs.
+      if (refused.stableFor !== undefined && refused.stableFor >= this.stableAfterMs) attempt = 0;
+      const action = reconnectAction({
+        side: 'machine', code: refused.reason || undefined, closeCode: refused.code, status: refused.status, authSent: refused.authSent === true,
+      });
       if (action === 'stop') {
-        this.#stop(refused.reason ?? (refused.status !== undefined ? `HTTP ${refused.status}` : `close ${refused.code}`));
+        this.#stop(refused.reason || (refused.status !== undefined ? `HTTP ${refused.status}` : `close ${refused.code}`));
         return;
       }
       const delayMs = this.reconnectDelay(action, attempt, refused.retryAfterSeconds);
@@ -254,7 +268,6 @@ export class FakeMachine extends EventEmitter {
       if (this.stopped) return;
       this.connect(baseUrl).then(
         () => {
-          attempt = 0;
           this.once('close', (info) => next(info));
         },
         (e) => next(e instanceof MachineRefusedError ? e : { code: 1006, reason: undefined }),
@@ -282,6 +295,7 @@ export class FakeMachine extends EventEmitter {
     resetSilence();
     conn.on('ping', resetSilence);
     conn.on('pong', resetSilence);
+    this.#welcomedAt = undefined;
     conn.on('text', (text) => {
       resetSilence();
       let m;
@@ -311,6 +325,7 @@ export class FakeMachine extends EventEmitter {
             return;
           }
           state = 'welcomed';
+          this.#welcomedAt = Date.now();
           this.connected = true;
           this.emit('welcome', m);
           resolve(m);
@@ -319,8 +334,9 @@ export class FakeMachine extends EventEmitter {
           this.#interval.unref?.();
           return;
         case 'open':
-          // Acted on only when welcomed and holding no channel; otherwise ignored (the service times the open out).
-          if (state !== 'welcomed' || this.channel !== undefined || this.#opening) return;
+          // Acted on only when welcomed and holding no channel, once per channel id, and at most maxChannelAttempts a
+          // minute; otherwise ignored (the service times the open out).
+          if (state !== 'welcomed' || this.channel !== undefined || this.#opening || !this.#mayAttempt(m.channel)) return;
           this.emit('open', m.channel);
           this.#openChannel(m.channel, m.nonce).catch((e) => this.emit('channelError', e));
           return;
@@ -329,6 +345,8 @@ export class FakeMachine extends EventEmitter {
           this.emit('resume', m.channel);
           return;
         case 'revoked':
+          // Only after the auth on this connection: before it, anyone on the path could say so.
+          if (state === 'connecting') return;
           this.emit('revoked');
           this.#stop('machine_revoked');
           conn.close(1000, '');
@@ -343,10 +361,21 @@ export class FakeMachine extends EventEmitter {
       this.connected = false;
       // Every data channel closes with the machine leg.
       this.#dataConn?.destroy();
-      this.emit('close', info);
-      if (state !== 'welcomed') reject(new MachineRefusedError(info));
+      const authSent = state !== 'connecting';
+      const stableFor = this.#welcomedAt === undefined ? undefined : Date.now() - this.#welcomedAt;
+      this.emit('close', { ...info, authSent, stableFor });
+      if (state !== 'welcomed') reject(new MachineRefusedError({ ...info, authSent }));
     });
     conn.start();
+  }
+
+  /** Whether an open for this channel id may be acted on: a new id, and fewer than maxChannelAttempts this minute. */
+  #mayAttempt(channel) {
+    const now = Date.now();
+    this.#channelAttempts = this.#channelAttempts.filter((a) => now - a.at < 60_000);
+    if (this.#channelAttempts.some((a) => a.channel === channel) || this.#channelAttempts.length >= this.maxChannelAttempts) return false;
+    this.#channelAttempts.push({ channel, at: now });
+    return true;
   }
 
   /** A heartbeat at once on a change, but not sooner than minHeartbeatGapMs after the last one. */
@@ -429,6 +458,8 @@ function refusal(e) {
   } catch {
     // A proxy's page: the status alone decides.
   }
-  const retryAfter = Number.parseInt(String(e.headers?.['retry-after'] ?? ''), 10);
-  return new MachineRefusedError({ status: e.status, reason: code, retryAfterSeconds: Number.isInteger(retryAfter) ? retryAfter : undefined });
+  // Whole seconds only (an HTTP date or anything else is ignored); reconnectDelayMs caps it at maxRetryAfterSeconds.
+  const retryAfter = String(e.headers?.['retry-after'] ?? '').trim();
+  const seconds = /^[0-9]{1,15}$/.test(retryAfter) ? Number(retryAfter) : undefined;
+  return new MachineRefusedError({ status: e.status, reason: code, retryAfterSeconds: seconds });
 }

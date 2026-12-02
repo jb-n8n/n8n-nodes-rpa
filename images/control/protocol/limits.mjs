@@ -85,11 +85,15 @@ export const CONTROL_LIMITS = Object.freeze({
   maxWaitMs: 3_600_000,
   /** The Retry-After of a 503 from the replica that does not lead, and of a 429. */
   retryAfterSeconds: 1,
+  /** A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored. */
+  maxRetryAfterSeconds: 3600,
   /** Reconnecting: exponential backoff from backoffInitialMs to backoffMaxMs, with full jitter. */
   backoffInitialMs: 1000,
   backoffMaxMs: 60_000,
-  /** A machine waiting for approval connects again this often. */
+  /** A machine waiting for approval, or refused by something that is not RPA Control, connects again this often. */
   pendingRetryMs: 60_000,
+  /** The backoff starts again only after the machine leg stayed authenticated (after welcome) this long. */
+  stableAfterMs: 60_000,
   /** The X-RPA-Run header's value. */
   maxRunHeaderChars: 4096,
   /** JSON nesting: the message's object counts as 1. */
@@ -101,6 +105,10 @@ export const CONTROL_LIMITS = Object.freeze({
   maxRunVersion: 2_147_483_647,
   /** Tokens in a `features` list. */
   maxFeatures: 32,
+  /** Frames of one fragmented WebSocket message (more: close 1009); no fragment but the last may be empty (close 1002). */
+  maxFragments: 8192,
+  /** A sender's fragments are at least this long, except the last. */
+  minFragmentBytes: 16_384,
   /** An enrollment token is used at most this many times, and for at most this many hours. */
   enrollmentTokenMaxUses: 500,
   enrollmentTokenMaxHours: 168,
@@ -116,15 +124,15 @@ export const CONTROL_FORMATS = Object.freeze({
   channel: '^[0-9a-f]{32}$',
   /** Given by RPA Control at enrollment, from at least 128 random bits. */
   machineId: '^[A-Za-z0-9_-]{1,64}$',
-  /** A machine, pool or queue name: unique and compared without ASCII case, sent and shown as first written. */
+  /** A machine, pool or queue name: unique and compared without ASCII case (A to Z only), sent and shown as first written. */
   name: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$',
   /** An n8n workflow or execution id. */
   n8nId: '^[A-Za-z0-9_-]{1,64}$',
   version: '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$',
   errorCode: '^[a-z][a-z0-9_]{0,63}$',
   waitMs: '^(?:0|[1-9][0-9]{0,6})$',
-  /** The host a machine dialled, lowercase, with ":port" only when the port is not 443. */
-  audience: '^[a-z0-9][a-z0-9.:-]{0,252}$',
+  /** The host and port a machine dialled (see audienceOf in messages.mjs): lowercase, the port always written. */
+  audience: '^[a-z0-9][a-z0-9.-]{0,252}:[1-9][0-9]{0,4}$',
   feature: '^[a-z0-9-]{1,32}$',
   /** A value of an open enumeration (mode, session, run mode, enrollment status). */
   enumValue: '^[A-Za-z][A-Za-z0-9]{0,31}$',
@@ -132,12 +140,13 @@ export const CONTROL_FORMATS = Object.freeze({
   bearer: '^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$',
   signatureAuthorization: '^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$',
   dataPath: '^/v1/data/([0-9a-f]{32})$',
+  /** The queue name has the name format: compared without ASCII case, like machine and pool names. */
   queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
   claimId: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
-  /** RFC 3339 in UTC with milliseconds, from the service's clock. */
+  /** RFC 3339 in UTC with milliseconds, from the service's clock. Besides the pattern, a real time: 31 February is not. */
   time: '^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$',
 });
 
@@ -171,31 +180,33 @@ export const CONTROL_PURPOSES = Object.freeze({
 
 /**
  * Every error code: the HTTP status it is answered with before or instead of an upgrade, the WebSocket close code it
- * ends a connection with (null where the code is never sent that way), and who sends it. unknown_type is a parser's
- * result only: a receiver ignores a message of a type it does not know, and no peer closes a connection over it.
+ * ends a connection with (null where the code is never sent that way), who sends it, and what a machine and a worker
+ * do when they get it (see reconnectAction in messages.mjs): "retry" (back off and connect again), "pending" (connect
+ * again every pendingRetryMs) or "stop"; null where that side never gets the code. unknown_type is a parser's result
+ * only: a receiver ignores a message of a type it does not know, and no peer closes a connection over it.
  */
 export const CONTROL_ERRORS = Object.freeze({
-  invalid_message: { http: 400, close: 4400, sender: 'any' },
-  unknown_type: { http: null, close: null, sender: null },
-  too_large: { http: 413, close: 1009, sender: 'any' },
-  unauthorized: { http: 401, close: 4401, sender: 'service' },
-  forbidden: { http: 403, close: null, sender: 'service' },
-  policy_invalid: { http: 403, close: null, sender: 'service' },
-  token_invalid: { http: 403, close: null, sender: 'service' },
-  proof_invalid: { http: 400, close: null, sender: 'service' },
-  name_taken: { http: 409, close: null, sender: 'service' },
-  no_free_machine: { http: 409, close: 4503, sender: 'service' },
-  lock_lost: { http: 409, close: null, sender: 'service' },
-  machine_revoked: { http: 410, close: 4410, sender: 'service' },
-  machine_pending: { http: null, close: 4403, sender: 'service' },
-  machine_released: { http: null, close: 4404, sender: 'service' },
-  auth_timeout: { http: null, close: 4408, sender: 'service' },
-  machine_duplicate: { http: null, close: 4409, sender: 'service' },
-  runner_busy: { http: null, close: 4423, sender: 'worker' },
-  too_many_connections: { http: 429, close: null, sender: 'service' },
-  rate_limited: { http: 429, close: 4429, sender: 'service' },
-  not_leader: { http: 503, close: 1012, sender: 'service' },
-  internal_error: { http: 500, close: 1011, sender: 'service' },
+  invalid_message: { http: 400, close: 4400, sender: 'any', machine: 'retry', worker: 'stop' },
+  unknown_type: { http: null, close: null, sender: null, machine: null, worker: null },
+  too_large: { http: 413, close: 1009, sender: 'any', machine: 'retry', worker: 'stop' },
+  unauthorized: { http: 401, close: 4401, sender: 'service', machine: 'retry', worker: 'stop' },
+  forbidden: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  policy_invalid: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  token_invalid: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  proof_invalid: { http: 400, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  name_taken: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  no_free_machine: { http: 409, close: 4503, sender: 'service', machine: 'pending', worker: 'stop' },
+  lock_lost: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_pending: { http: null, close: 4403, sender: 'service', machine: 'pending', worker: 'stop' },
+  machine_released: { http: null, close: 4404, sender: 'service', machine: 'stop', worker: 'stop' },
+  auth_timeout: { http: null, close: 4408, sender: 'service', machine: 'retry', worker: 'retry' },
+  machine_duplicate: { http: null, close: 4409, sender: 'service', machine: 'retry', worker: 'retry' },
+  runner_busy: { http: null, close: 4423, sender: 'worker', machine: null, worker: 'retry' },
+  too_many_connections: { http: 429, close: null, sender: 'service', machine: 'retry', worker: 'retry' },
+  rate_limited: { http: 429, close: 4429, sender: 'service', machine: 'retry', worker: 'retry' },
+  not_leader: { http: 503, close: 1012, sender: 'service', machine: 'retry', worker: 'retry' },
+  internal_error: { http: 500, close: 1011, sender: 'service', machine: 'retry', worker: 'retry' },
 });
 for (const v of Object.values(CONTROL_ERRORS)) Object.freeze(v);
 

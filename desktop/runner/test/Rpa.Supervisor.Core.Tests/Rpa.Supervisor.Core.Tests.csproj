@@ -13,11 +13,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rpa.Supervisor.Core\Rpa.Supervisor.Core.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <!-- The rpa-control/1 fixtures, shared with RPA Control (Node) and the engine (TypeScript): every implementation must
-         read each the same way. -->
-    <None Include="..\..\..\..\images\control\protocol\fixtures\*.json" Link="control-fixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-  </ItemGroup>
+  <!-- The rpa-control/1 fixtures (images/control/protocol/fixtures, shared with RPA Control and the engine) are read from
+       the source tree by ControlMessagesTests, not copied into the output, so a fixture removed there is gone here too. -->
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>

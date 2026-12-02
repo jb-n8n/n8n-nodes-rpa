@@ -29,11 +29,12 @@ export const ERROR_CODES = Object.freeze({
  * A message, request or answer that the protocol refuses. `code` is one of ERROR_CODES; `field` names where the problem
  * is: a JSON field ("items.0.payload" inside an array), a query parameter, a lowercase header name, "x-rpa-run.<field>"
  * inside the run metadata, or "$" for the text as a whole. The message never holds a value that was given (it could
- * be a key).
+ * be a key); a hint is fixed advice, such as what to give instead.
  */
 export class ControlProtocolError extends Error {
-  constructor(code, field) {
-    super(`${code}: ${field === '$' ? 'the message' : field} is not valid in rpa-control/1`);
+  /** `hint`: optional advice for a person (fixed text, never a value that was given). */
+  constructor(code, field, hint) {
+    super(`${code}: ${field === '$' ? 'the message' : field} is not valid in rpa-control/1${hint ? ` (${hint})` : ''}`);
     this.name = 'ControlProtocolError';
     this.code = code;
     this.field = field;

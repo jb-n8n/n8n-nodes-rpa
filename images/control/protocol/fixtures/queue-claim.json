@@ -248,6 +248,22 @@
       }
     },
     {
+      "name": "limit 0",
+      "message": {
+        "max": 10,
+        "waitMs": 25000,
+        "lockSeconds": 300,
+        "watcher": "Kd8fQ2xLm0aB7cZp:node-7",
+        "limit": 0
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "limit"
+        }
+      }
+    },
+    {
       "name": "limit 101",
       "message": {
         "max": 10,

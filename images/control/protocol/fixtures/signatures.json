@@ -5,14 +5,14 @@
       "name": "the machine leg",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": true
       }
     },
@@ -20,15 +20,15 @@
       "name": "a data channel",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg",
+      "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ",
       "expect": {
-        "text": "rpa-control/1\ndata\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n8ab10da91324e43d5eb22c2e78e3b918\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "text": "rpa-control/1\ndata\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\n8ab10da91324e43d5eb22c2e78e3b918\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
         "valid": true
       }
     },
@@ -36,15 +36,15 @@
       "name": "an enrollment",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+      "signature": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
       "expect": {
-        "text": "rpa-control/1\nenroll\nrpa.example.com\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
+        "text": "rpa-control/1\nenroll\nrpa.example.com:443\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
         "valid": true
       }
     },
@@ -52,15 +52,15 @@
       "name": "an enrollment signed by the current key",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYGiMccgjQvQ39AWDSfm33i7JolLCsHBHdANUimvBQMqOGU-_2JYpEzXW2rEHGbsjO8mcJIeckcJFcgCiBLGLKg",
-      "signature": "zrbrbqXqMb4m0ql6o0tm4swOjDJBNDo26iPRsGmIFaKQGEIqXrb_IWGTtp3C7_H9nlreQjvuV4JYh_bJrhknaw",
+      "signature": "C7NQJJip6KV3U87VccBlkPiqPEuXq31uvE52ZNm1xkDC3emc7BZWU6wXRsJDZ2tAOrEPOaCP7H75wCHj96_3NQ",
       "expect": {
-        "text": "rpa-control/1\nenroll-current-key\nrpa.example.com\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
+        "text": "rpa-control/1\nenroll-current-key\nrpa.example.com:443\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
         "valid": true
       }
     },
@@ -68,14 +68,14 @@
       "name": "the machine leg, s replaced by n - s (ECDSA signatures are malleable: single use is never keyed on signature bytes)",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqSAxQPzLIkkGIYtY7pHEfvtVEXHxXKW93S1mul4iw7nXQ",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE8lkTSl5PdNiDXSa1xzBfNrvpmS2teU90Yp7ToE64Yt_w",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": true
       }
     },
@@ -83,14 +83,14 @@
       "name": "the machine leg relayed to another service",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.net",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.net:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.net\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.net:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -99,13 +99,13 @@
       "purpose": "machine",
       "fields": {
         "audience": "rpa.example.com:8443",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com:8443\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:8443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -113,14 +113,14 @@
       "name": "the machine leg, another nonce",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
         "valid": false
       }
     },
@@ -128,14 +128,14 @@
       "name": "the machine leg, another machine id",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "machineId": "another-machine",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\nanother-machine\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\nanother-machine\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -143,14 +143,14 @@
       "name": "the machine leg, signed by another key",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "evQjbXMRJ1NJoE_iwaGccBtR2mVsy19fxNDyoZE3471poKZQSSIgNsmKWMg9qwqBzeFB8STYaAHPFFmrZE0fJw",
+      "signature": "d3WPQHabrACoJUhvH3-tMumiyO-PpgTsUxm7WPUZTZro2zH5mOb24e-yHDslgV5kjtVhkPPntpl1QrVEIRB9hA",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -158,14 +158,44 @@
       "name": "the machine leg, a key on another curve (SM2) of the same length",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAE5br44hn7coMyPfGeBbjb45DZ0rkaQZPWm7Kvp9nWUsZYW_w25MrCO6y6LcofdXQbv6PIrXid0IsreIOHYgafAg",
-      "signature": "MEQCIFtxWb1VwZBCZgmdSwUuO2gEAJs-AFo-XR18O7teXBTEAiA0wAfjx_BJHST4zAZ9Oad7f1dr5ZpaCKuyXOaZ3S1JlQ",
+      "signature": "MEMCH2nmUxP1e_xggTmUTwuJe68pXD0o4NWkai7Zg0W8PxECIEUiV0htyePG2Waja_RCgXm5xL1XLLUnpFOg-DKavLIR",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "valid": false
+      }
+    },
+    {
+      "name": "the machine leg, a key naming SM2 with the signer's P-256 point",
+      "purpose": "machine",
+      "fields": {
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
+      "expect": {
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "valid": false
+      }
+    },
+    {
+      "name": "the machine leg, a signature whose unused bits are not zero",
+      "purpose": "machine",
+      "fields": {
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Uh",
+      "expect": {
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -173,14 +203,14 @@
       "name": "the machine leg, a key whose point is not on the curve",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Wg",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -188,14 +218,14 @@
       "name": "the machine leg, a DER signature",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "MEUCIFND89bEFPmAaDpQ_0ilcCaEwCOl2uv4CLogsa4-Un1-AiEAk-UKYe6o9WHV6tcbSwOAUgUkD8jPD6n2jo6L29E_ssY",
+      "signature": "MEYCIQD9bK2Lf-TIza5kW9da1t4dIe_8BwlD_DHhw0k_iFheywIhALAf6oZK1dQQi0BzVvCgIHU6PevpXYgTVkOOWCQ1yb67",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
@@ -203,15 +233,15 @@
       "name": "an enrollment proof offered as the current key's",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+      "signature": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
       "expect": {
-        "text": "rpa-control/1\nenroll-current-key\nrpa.example.com\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
+        "text": "rpa-control/1\nenroll-current-key\nrpa.example.com:443\nBOTPC-01\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\ne7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7",
         "valid": false
       }
     },
@@ -219,38 +249,53 @@
       "name": "a data channel signature offered for the machine leg",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "iepGMQrt4bxkBBW5hKYiVNIkEnUM-aiR1HUmzSdPkjtnxJ36foSgP48JFBthoUSZ_DAKTgx0rIubMt_4I4-4dg",
+      "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ",
       "expect": {
-        "text": "rpa-control/1\nmachine\nrpa.example.com\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
+        "text": "rpa-control/1\nmachine\nrpa.example.com:443\ni8AdfsWD1_s4V5Rk6lEhRg\nb79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543",
         "valid": false
       }
     },
     {
-      "name": "an audience of 253 characters",
+      "name": "an audience whose host has 253 characters",
       "purpose": "machine",
       "fields": {
-        "audience": "a............................................................................................................................................................................................................................................................",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "a............................................................................................................................................................................................................................................................:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-      "signature": "oB2XSKP3D-p0uVZ9nGk9K0OJnkQ-QGhZds6P4wQAWqR_OvwL03bb6HnSnEW47gQSaKEy6DSApxA-HuFKcVQ99A",
+      "signature": "rPJxjTKjW6wnFr2Y0krhZBnC-doW4czAywAwSJc1pE_abstZGwiyeMotlKOM-gyT_k1n0s-Cpz7JzJC-ENz3Ug",
       "expect": {
-        "text": "rpa-control/1\nmachine\na............................................................................................................................................................................................................................................................\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
+        "text": "rpa-control/1\nmachine\na............................................................................................................................................................................................................................................................:443\ni8AdfsWD1_s4V5Rk6lEhRg\naa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2",
         "valid": false
       }
     },
     {
-      "name": "an audience of 254 characters cannot be signed",
+      "name": "an audience whose host has 254 characters cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "a.............................................................................................................................................................................................................................................................",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "a.............................................................................................................................................................................................................................................................:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an audience without its port cannot be signed",
+      "purpose": "machine",
+      "fields": {
+        "audience": "rpa.example.com",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -265,7 +310,7 @@
       "purpose": "machine",
       "fields": {
         "audience": "",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -279,8 +324,8 @@
       "name": "an audience starting with a dot cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": ".example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": ".example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -294,8 +339,8 @@
       "name": "an audience with a path cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com/x",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443/x",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -309,8 +354,23 @@
       "name": "an audience with a scheme cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "https://rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "https://rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "an IPv6 audience cannot be signed",
+      "purpose": "machine",
+      "fields": {
+        "audience": "2001:db8::1:8443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -324,8 +384,8 @@
       "name": "the old field name machine cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machine": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -339,8 +399,8 @@
       "name": "machine: audience with a line break cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com\n",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443\n",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -355,7 +415,7 @@
       "purpose": "machine",
       "fields": {
         "audience": "RPA.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -369,7 +429,7 @@
       "name": "machine: audience missing",
       "purpose": "machine",
       "fields": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -383,8 +443,8 @@
       "name": "machine: machineId with a line break cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg\n",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -398,7 +458,7 @@
       "name": "machine: machineId in a wrong format cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "machineId": "a.b",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
@@ -413,7 +473,7 @@
       "name": "machine: machineId missing",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {
@@ -427,8 +487,8 @@
       "name": "machine: nonce with a line break cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2\n"
       },
       "expect": {
@@ -442,8 +502,8 @@
       "name": "machine: nonce in a wrong format cannot be signed",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "AA0CD311E9453E1FB9B9E14FDA1AB4AA2D5858C2A9488A95BE640274F3F8AFA2"
       },
       "expect": {
@@ -457,8 +517,8 @@
       "name": "machine: nonce missing",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1"
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg"
       },
       "expect": {
         "error": {
@@ -471,8 +531,8 @@
       "name": "data: audience with a line break cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com\n",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443\n",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -488,7 +548,7 @@
       "purpose": "data",
       "fields": {
         "audience": "RPA.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -503,7 +563,7 @@
       "name": "data: audience missing",
       "purpose": "data",
       "fields": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -518,8 +578,8 @@
       "name": "data: machineId with a line break cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg\n",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -534,7 +594,7 @@
       "name": "data: machineId in a wrong format cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "machineId": "a.b",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
@@ -550,7 +610,7 @@
       "name": "data: machineId missing",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -565,8 +625,8 @@
       "name": "data: channel with a line break cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918\n",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -581,8 +641,8 @@
       "name": "data: channel in a wrong format cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
@@ -597,8 +657,8 @@
       "name": "data: channel missing",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
       },
       "expect": {
@@ -612,8 +672,8 @@
       "name": "data: nonce with a line break cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543\n"
       },
@@ -628,8 +688,8 @@
       "name": "data: nonce in a wrong format cannot be signed",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918",
         "nonce": "AA0CD311E9453E1FB9B9E14FDA1AB4AA2D5858C2A9488A95BE640274F3F8AFA2"
       },
@@ -644,8 +704,8 @@
       "name": "data: nonce missing",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": "8ab10da91324e43d5eb22c2e78e3b918"
       },
       "expect": {
@@ -659,7 +719,7 @@
       "name": "enroll: audience with a line break cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com\n",
+        "audience": "rpa.example.com:443\n",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -706,7 +766,7 @@
       "name": "enroll: name with a line break cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01\n",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -722,7 +782,7 @@
       "name": "enroll: name in a wrong format cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "_bot",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -738,7 +798,7 @@
       "name": "enroll: name missing",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
@@ -753,7 +813,7 @@
       "name": "enroll: publicKey with a line break cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\n",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -769,7 +829,7 @@
       "name": "enroll: publicKey in a wrong format cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAE5br44hn7coMyPfGeBbjb45DZ0rkaQZPWm7Kvp9nWUsZYW_w25MrCO6y6LcofdXQbv6PIrXid0IsreIOHYgafAg",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -785,7 +845,7 @@
       "name": "enroll: publicKey missing",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
@@ -800,7 +860,7 @@
       "name": "enroll: tokenHash with a line break cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7\n"
@@ -816,7 +876,7 @@
       "name": "enroll: tokenHash in a wrong format cannot be signed",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -832,7 +892,7 @@
       "name": "enroll: tokenHash missing",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww"
       },
@@ -847,7 +907,7 @@
       "name": "enroll-current-key: audience with a line break cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com\n",
+        "audience": "rpa.example.com:443\n",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -894,7 +954,7 @@
       "name": "enroll-current-key: name with a line break cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01\n",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -910,7 +970,7 @@
       "name": "enroll-current-key: name in a wrong format cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "_bot",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -926,7 +986,7 @@
       "name": "enroll-current-key: name missing",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
@@ -941,7 +1001,7 @@
       "name": "enroll-current-key: publicKey with a line break cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww\n",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -957,7 +1017,7 @@
       "name": "enroll-current-key: publicKey in a wrong format cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAE5br44hn7coMyPfGeBbjb45DZ0rkaQZPWm7Kvp9nWUsZYW_w25MrCO6y6LcofdXQbv6PIrXid0IsreIOHYgafAg",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -973,7 +1033,7 @@
       "name": "enroll-current-key: publicKey missing",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
       },
@@ -988,7 +1048,7 @@
       "name": "enroll-current-key: tokenHash with a line break cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7\n"
@@ -1004,7 +1064,7 @@
       "name": "enroll-current-key: tokenHash in a wrong format cannot be signed",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -1020,7 +1080,7 @@
       "name": "enroll-current-key: tokenHash missing",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww"
       },
@@ -1050,7 +1110,7 @@
       "name": "machine: machineId is checked before nonce",
       "purpose": "machine",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "machineId": 1,
         "nonce": 1
       },
@@ -1081,7 +1141,7 @@
       "name": "data: machineId is checked before channel",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "machineId": 1,
         "channel": 1,
         "nonce": "b79397ae9847146259d1600abb8bdaa0075e9bec5fd00fd2792b0f24f7484543"
@@ -1097,8 +1157,8 @@
       "name": "data: channel is checked before nonce",
       "purpose": "data",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "channel": 1,
         "nonce": 1
       },
@@ -1129,7 +1189,7 @@
       "name": "enroll: name is checked before publicKey",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": 1,
         "publicKey": 1,
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -1145,7 +1205,7 @@
       "name": "enroll: publicKey is checked before tokenHash",
       "purpose": "enroll",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": 1,
         "tokenHash": 1
@@ -1177,7 +1237,7 @@
       "name": "enroll-current-key: name is checked before publicKey",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": 1,
         "publicKey": 1,
         "tokenHash": "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
@@ -1193,7 +1253,7 @@
       "name": "enroll-current-key: publicKey is checked before tokenHash",
       "purpose": "enroll-current-key",
       "fields": {
-        "audience": "rpa.example.com",
+        "audience": "rpa.example.com:443",
         "name": "BOTPC-01",
         "publicKey": 1,
         "tokenHash": 1
@@ -1220,8 +1280,8 @@
       "name": "fields that are a list",
       "purpose": "machine",
       "fields": [
-        "rpa.example.com",
-        "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "rpa.example.com:443",
+        "i8AdfsWD1_s4V5Rk6lEhRg",
         "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       ],
       "expect": {
@@ -1235,8 +1295,8 @@
       "name": "an unknown purpose",
       "purpose": "login",
       "fields": {
-        "audience": "rpa.example.com",
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "audience": "rpa.example.com:443",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
       },
       "expect": {

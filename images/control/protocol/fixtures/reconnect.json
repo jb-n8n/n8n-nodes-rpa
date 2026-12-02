@@ -1,20 +1,8 @@
 {
-  "description": "What a machine's connector (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending or stop. reconnectAction(input); and how long they wait: reconnectDelayMs(input).",
+  "description": "What a machine's RPA Supervisor (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending or stop. reconnectAction(input), fed only with what the peer sent; authSent: the machine had sent its auth on that connection; ready: the worker had its ready. And how long they wait: reconnectDelayMs(input).",
   "cases": [
     {
-      "name": "machine: revoked by close code",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "closeCode": 4410,
-        "code": "machine_revoked"
-      },
-      "expect": {
-        "value": "stop"
-      }
-    },
-    {
-      "name": "machine: revoked by HTTP status",
+      "name": "machine: revoked, JSON body",
       "op": "action",
       "input": {
         "side": "machine",
@@ -26,12 +14,74 @@
       }
     },
     {
-      "name": "machine: released",
+      "name": "machine: revoked by close after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_revoked",
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: revoked by close code alone after the auth (a proxy stripped the reason)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: a close saying revoked before the auth is not believed",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a 410 without a JSON body is not believed",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 410
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: released after the auth",
       "op": "action",
       "input": {
         "side": "machine",
         "closeCode": 4404,
-        "code": "machine_released"
+        "code": "machine_released",
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: a reason that says revoked with another close code after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1000,
+        "code": "machine_revoked",
+        "authSent": true
       },
       "expect": {
         "value": "stop"
@@ -50,23 +100,77 @@
       }
     },
     {
-      "name": "machine: duplicate",
+      "name": "machine: 4403 without a reason",
       "op": "action",
       "input": {
         "side": "machine",
-        "closeCode": 4409,
-        "code": "machine_duplicate"
+        "closeCode": 4403
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: 4408 without a reason is an auth timeout",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408
       },
       "expect": {
         "value": "retry"
       }
     },
     {
-      "name": "machine: unauthorized",
+      "name": "machine: 4409 without a reason is a duplicate",
       "op": "action",
       "input": {
         "side": "machine",
-        "closeCode": 4401,
+        "closeCode": 4409
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: 4401 without a reason is unauthorized",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: 4423 without a reason has no machine row: its class",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4423
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: 4503 without a reason is no_free_machine",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: JSON unauthorized",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 401,
         "code": "unauthorized"
       },
       "expect": {
@@ -80,65 +184,6 @@
         "side": "machine",
         "closeCode": 1012,
         "code": "not_leader"
-      },
-      "expect": {
-        "value": "retry"
-      }
-    },
-    {
-      "name": "machine: 1012 without a reason",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "closeCode": 1012
-      },
-      "expect": {
-        "value": "retry"
-      }
-    },
-    {
-      "name": "machine: not the leader (503)",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "status": 503,
-        "code": "not_leader"
-      },
-      "expect": {
-        "value": "retry"
-      }
-    },
-    {
-      "name": "machine: rate limited",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "closeCode": 4429,
-        "code": "rate_limited"
-      },
-      "expect": {
-        "value": "retry"
-      }
-    },
-    {
-      "name": "machine: too many connections",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "status": 429,
-        "code": "too_many_connections"
-      },
-      "expect": {
-        "value": "retry"
-      }
-    },
-    {
-      "name": "machine: auth timeout",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "closeCode": 4408,
-        "code": "auth_timeout"
       },
       "expect": {
         "value": "retry"
@@ -177,17 +222,6 @@
       }
     },
     {
-      "name": "machine: a proxy's 404 without a JSON body",
-      "op": "action",
-      "input": {
-        "side": "machine",
-        "status": 404
-      },
-      "expect": {
-        "value": "stop"
-      }
-    },
-    {
       "name": "machine: an unknown code with 503",
       "op": "action",
       "input": {
@@ -220,15 +254,15 @@
         "code": "later_code"
       },
       "expect": {
-        "value": "stop"
+        "value": "pending"
       }
     },
     {
-      "name": "machine: an unknown close code 4503",
+      "name": "machine: an unknown code with a known close code: the close code's row",
       "op": "action",
       "input": {
         "side": "machine",
-        "closeCode": 4503,
+        "closeCode": 4409,
         "code": "later_code"
       },
       "expect": {
@@ -244,7 +278,18 @@
         "code": "later_code"
       },
       "expect": {
-        "value": "stop"
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: an unknown close code 4518",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4518
+      },
+      "expect": {
+        "value": "retry"
       }
     },
     {
@@ -259,107 +304,308 @@
       }
     },
     {
-      "name": "worker: no free machine (HTTP)",
+      "name": "machine: a proxy's 400 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 400
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 401 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 401
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 403 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 404 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 404
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 405 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 405
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 407 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 407
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 408 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 408
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 410 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 410
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 413 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 413
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 421 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 421
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 426 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 426
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 451 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 451
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: a proxy's 499 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 499
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: a proxy's 400 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 409,
-        "code": "no_free_machine"
+        "status": 400
       },
       "expect": {
         "value": "stop"
       }
     },
     {
-      "name": "worker: no free machine (close)",
+      "name": "worker: a proxy's 401 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "closeCode": 4503,
-        "code": "no_free_machine"
+        "status": 401
       },
       "expect": {
         "value": "stop"
       }
     },
     {
-      "name": "worker: unauthorized",
+      "name": "worker: a proxy's 403 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 401,
-        "code": "unauthorized"
+        "status": 403
       },
       "expect": {
         "value": "stop"
       }
     },
     {
-      "name": "worker: policy invalid",
+      "name": "worker: a proxy's 404 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 403,
-        "code": "policy_invalid"
+        "status": 404
       },
       "expect": {
         "value": "stop"
       }
     },
     {
-      "name": "worker: the machine asked for was revoked",
+      "name": "worker: a proxy's 405 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "closeCode": 4410,
-        "code": "machine_revoked"
+        "status": 405
       },
       "expect": {
         "value": "stop"
       }
     },
     {
-      "name": "worker: not the leader, before ready",
+      "name": "worker: a proxy's 407 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 503,
-        "code": "not_leader"
+        "status": 407
       },
       "expect": {
-        "value": "retry"
+        "value": "stop"
       }
     },
     {
-      "name": "worker: 1012 before ready",
+      "name": "worker: a proxy's 408 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "closeCode": 1012
+        "status": 408
       },
       "expect": {
-        "value": "retry"
+        "value": "stop"
       }
     },
     {
-      "name": "worker: rate limited",
+      "name": "worker: a proxy's 410 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 429,
-        "code": "rate_limited"
+        "status": 410
       },
       "expect": {
-        "value": "retry"
+        "value": "stop"
       }
     },
     {
-      "name": "worker: internal error before ready",
+      "name": "worker: a proxy's 413 without a JSON body",
       "op": "action",
       "input": {
         "side": "worker",
-        "closeCode": 1011,
-        "code": "internal_error"
+        "status": 413
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: a proxy's 421 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 421
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: a proxy's 426 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 426
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: a proxy's 451 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 451
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: a proxy's 499 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 499
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: 4503 without a reason is no_free_machine",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4503
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: 4408 without a reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4408
       },
       "expect": {
         "value": "retry"
@@ -377,15 +623,14 @@
       }
     },
     {
-      "name": "worker: invalid message",
+      "name": "worker: 1012 before ready",
       "op": "action",
       "input": {
         "side": "worker",
-        "status": 400,
-        "code": "invalid_message"
+        "closeCode": 1012
       },
       "expect": {
-        "value": "stop"
+        "value": "retry"
       }
     },
     {
@@ -414,12 +659,1318 @@
       }
     },
     {
-      "name": "worker: the runner was busy after ready",
+      "name": "worker: the runner refused run.begin as busy before any step",
       "op": "action",
       "input": {
         "side": "worker",
         "code": "runner_busy",
         "ready": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: runner_busy without ready",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "code": "runner_busy"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: forbidden as a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403,
+        "code": "forbidden"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: invalid_message as HTTP 400 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 400,
+        "code": "invalid_message"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: invalid_message as close 4400 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4400,
+        "code": "invalid_message"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4400 without a reason (invalid_message)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4400
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: invalid_message as close 4400 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4400,
+        "code": "invalid_message",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4400 without a reason (invalid_message), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4400,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: invalid_message as HTTP 400 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 400,
+        "code": "invalid_message"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: invalid_message as close 4400 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4400,
+        "code": "invalid_message"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4400 without a reason (invalid_message)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4400
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: too_large as HTTP 413 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 413,
+        "code": "too_large"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: too_large as close 1009 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1009,
+        "code": "too_large"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1009 without a reason (too_large)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1009
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: too_large as close 1009 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1009,
+        "code": "too_large",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1009 without a reason (too_large), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1009,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: too_large as HTTP 413 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 413,
+        "code": "too_large"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: too_large as close 1009 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1009,
+        "code": "too_large"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 1009 without a reason (too_large)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1009
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: unauthorized as HTTP 401 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: unauthorized as close 4401 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4401 without a reason (unauthorized)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: unauthorized as close 4401 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401,
+        "code": "unauthorized",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4401 without a reason (unauthorized), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: unauthorized as HTTP 401 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: unauthorized as close 4401 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4401 without a reason (unauthorized)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4401
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: forbidden as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403,
+        "code": "forbidden"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: forbidden as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 403,
+        "code": "forbidden"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: policy_invalid as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403,
+        "code": "policy_invalid"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: policy_invalid as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 403,
+        "code": "policy_invalid"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: token_invalid as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403,
+        "code": "token_invalid"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: token_invalid as HTTP 403 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 403,
+        "code": "token_invalid"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: proof_invalid as HTTP 400 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 400,
+        "code": "proof_invalid"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: proof_invalid as HTTP 400 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 400,
+        "code": "proof_invalid"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: name_taken as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 409,
+        "code": "name_taken"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: name_taken as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 409,
+        "code": "name_taken"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: no_free_machine as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 409,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: no_free_machine as close 4503 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4503 without a reason (no_free_machine)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: no_free_machine as close 4503 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503,
+        "code": "no_free_machine",
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4503 without a reason (no_free_machine), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503,
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: no_free_machine as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 409,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: no_free_machine as close 4503 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4503,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4503 without a reason (no_free_machine)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4503
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: lock_lost as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 409,
+        "code": "lock_lost"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: lock_lost as HTTP 409 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 409,
+        "code": "lock_lost"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: machine_revoked as HTTP 410 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: machine_revoked as close 4410 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4410 without a reason (machine_revoked)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: machine_revoked as close 4410 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_revoked",
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: close 4410 without a reason (machine_revoked), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: machine_revoked as HTTP 410 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: machine_revoked as close 4410 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4410 without a reason (machine_revoked)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4410
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: machine_pending as close 4403 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4403,
+        "code": "machine_pending"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4403 without a reason (machine_pending)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4403
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: machine_pending as close 4403 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4403,
+        "code": "machine_pending",
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4403 without a reason (machine_pending), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4403,
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: machine_pending as close 4403 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4403,
+        "code": "machine_pending"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4403 without a reason (machine_pending)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4403
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: machine_released as close 4404 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404,
+        "code": "machine_released"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4404 without a reason (machine_released)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: machine_released as close 4404 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404,
+        "code": "machine_released",
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: close 4404 without a reason (machine_released), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404,
+        "authSent": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: machine_released as close 4404 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4404,
+        "code": "machine_released"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: close 4404 without a reason (machine_released)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4404
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: auth_timeout as close 4408 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408,
+        "code": "auth_timeout"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4408 without a reason (auth_timeout)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: auth_timeout as close 4408 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408,
+        "code": "auth_timeout",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4408 without a reason (auth_timeout), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: auth_timeout as close 4408 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4408,
+        "code": "auth_timeout"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 4408 without a reason (auth_timeout)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4408
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: machine_duplicate as close 4409 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4409,
+        "code": "machine_duplicate"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4409 without a reason (machine_duplicate)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4409
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: machine_duplicate as close 4409 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4409,
+        "code": "machine_duplicate",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4409 without a reason (machine_duplicate), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4409,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: machine_duplicate as close 4409 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4409,
+        "code": "machine_duplicate"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 4409 without a reason (machine_duplicate)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4409
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: runner_busy as close 4423 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4423,
+        "code": "runner_busy"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4423 without a reason (runner_busy)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4423
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: runner_busy as close 4423 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4423,
+        "code": "runner_busy",
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4423 without a reason (runner_busy), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4423,
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "worker: runner_busy as close 4423 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4423,
+        "code": "runner_busy"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 4423 without a reason (runner_busy)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4423
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: too_many_connections as HTTP 429 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 429,
+        "code": "too_many_connections"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: too_many_connections as HTTP 429 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 429,
+        "code": "too_many_connections"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: rate_limited as HTTP 429 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: rate_limited as close 4429 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4429 without a reason (rate_limited)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4429
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: rate_limited as close 4429 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4429,
+        "code": "rate_limited",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 4429 without a reason (rate_limited), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4429,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: rate_limited as HTTP 429 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: rate_limited as close 4429 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 4429 without a reason (rate_limited)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4429
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: not_leader as HTTP 503 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 503,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: not_leader as close 1012 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1012 without a reason (not_leader)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: not_leader as close 1012 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012,
+        "code": "not_leader",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1012 without a reason (not_leader), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: not_leader as HTTP 503 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 503,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: not_leader as close 1012 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1012,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 1012 without a reason (not_leader)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1012
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: internal_error as HTTP 500 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 500,
+        "code": "internal_error"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: internal_error as close 1011 with its reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1011,
+        "code": "internal_error"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1011 without a reason (internal_error)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1011
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: internal_error as close 1011 with its reason, after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1011,
+        "code": "internal_error",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: close 1011 without a reason (internal_error), after the auth",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1011,
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: internal_error as HTTP 500 with its JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 500,
+        "code": "internal_error"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: internal_error as close 1011 with its reason",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1011,
+        "code": "internal_error"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: close 1011 without a reason (internal_error)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1011
       },
       "expect": {
         "value": "retry"
@@ -486,6 +2037,92 @@
       }
     },
     {
+      "name": "a fraction of a millisecond is rounded down",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.9999
+      },
+      "expect": {
+        "value": 999
+      }
+    },
+    {
+      "name": "random 1 is refused",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "random"
+        }
+      }
+    },
+    {
+      "name": "a negative random is refused",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": -0.1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "random"
+        }
+      }
+    },
+    {
+      "name": "a negative attempt is refused",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": -1,
+        "random": 0.5
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "attempt"
+        }
+      }
+    },
+    {
+      "name": "stop has no wait",
+      "op": "delay",
+      "input": {
+        "action": "stop",
+        "attempt": 0,
+        "random": 0.5
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "action"
+        }
+      }
+    },
+    {
+      "name": "an unknown side is refused",
+      "op": "action",
+      "input": {
+        "side": "browser",
+        "closeCode": 1006
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "side"
+        }
+      }
+    },
+    {
       "name": "Retry-After is the floor",
       "op": "delay",
       "input": {
@@ -534,6 +2171,97 @@
       },
       "expect": {
         "value": 120000
+      }
+    },
+    {
+      "name": "Retry-After 3600 s",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 3600
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "Retry-After 3601 s reads as 3600",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 3601
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "Retry-After 2147483 s reads as 3600",
+      "op": "delay",
+      "input": {
+        "action": "pending",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 2147483
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "Retry-After 2147484 s (past a 32-bit timer) reads as 3600",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 2147484
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "Retry-After 99999999999 s reads as 3600",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 99999999999
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "Retry-After 0 is ignored",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 0
+      },
+      "expect": {
+        "value": 500
+      }
+    },
+    {
+      "name": "Retry-After that is not whole seconds is ignored",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 1.5
+      },
+      "expect": {
+        "value": 500
       }
     }
   ]

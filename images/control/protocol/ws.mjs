@@ -1,13 +1,25 @@
 // A minimal RFC 6455 WebSocket for the fake machine and the tests: the handshake, the frame format, and a connection
-// that sends and receives messages. It is a zero-dependency test double, so the fakes run with plain `node --test`;
-// RPA Control itself uses the ws package. The engine has its own client in packages/engine/src/desktop/ws.ts (the
-// engine is packaged alone): this file follows that one's frame reader. Extensions are not used.
+// that sends and receives messages. It is a zero-dependency test double, so the fakes run with plain `node --test`.
+// The engine has its own client in packages/engine/src/desktop/ws.ts (the engine is packaged alone): this file follows
+// that one's frame reader. Extensions are not used.
+//
+// It keeps the protocol's frame rules (docs/reference/rpa-control-protocol.md), which any WebSocket code RPA Control
+// uses must keep too: a size limit is checked on a frame header's declared length, before anything is buffered; a
+// control frame over 125 bytes closes with 1002 when its header arrives; a fragmented message has at most
+// maxFragments frames (more: 1009) and no empty fragment but the last (1002); invalid UTF-8 closes with 1007.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { CONTROL_LIMITS } from './limits.mjs';
+
+/** An answer other than 101 is read up to this many bytes. */
+export const MAX_REFUSAL_BODY_BYTES = 64 * 1024;
+/** The handshake must be answered within this long. */
+export const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** Pongs (and other frames) waiting for a peer that does not read; more closes the connection. */
+const MAX_QUEUED_FRAMES = 256;
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -17,6 +29,10 @@ export const CLOSE = Object.freeze({ protocolError: 1002, invalidData: 1007, too
 
 export const acceptKey = (key) => createHash('sha1').update(key + GUID).digest('base64');
 export const newKey = () => randomBytes(16).toString('base64');
+/** A well-formed Sec-WebSocket-Key: 16 bytes in base64. */
+export const isWebSocketKey = (key) => typeof key === 'string' && /^[A-Za-z0-9+/]{22}==$/.test(key) && Buffer.from(key, 'base64').length === 16;
+/** A close code a peer may send (RFC 6455 section 7.4): 1000 to 1003, 1007 to 1014, 3000 to 4999. */
+export const isValidCloseCode = (code) => (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
 
 /** One frame. A client masks its frames (`mask: true`), a server does not. */
 export function encodeFrame(opcode, payload, mask, fin = true) {
@@ -55,8 +71,10 @@ export class WsProtocolError extends Error {
 
 /**
  * Splits a byte stream into frames and joins fragmented messages. Received chunks are kept as a list and joined only
- * once they hold a whole frame, so a large message costs one copy, not one per chunk. A message over maxMessageBytes
- * throws (close 1009).
+ * once they hold a whole frame, so a large message costs one copy, not one per chunk. Limits are checked when a
+ * frame's header arrives, before its payload is buffered: a message over maxMessageBytes or with more than
+ * maxFragments frames throws (close 1009); a control frame over 125 bytes or fragmented, and an empty fragment that is
+ * not the last, throw (close 1002).
  */
 export class FrameReader {
   #chunks = [];
@@ -68,9 +86,10 @@ export class FrameReader {
   #partsBytes = 0;
   #partOpcode = 0;
 
-  constructor(expectMasked, maxMessageBytes) {
+  constructor(expectMasked, maxMessageBytes, maxFragments = CONTROL_LIMITS.maxFragments) {
     this.expectMasked = expectMasked;
     this.maxMessageBytes = maxMessageBytes;
+    this.maxFragments = maxFragments;
   }
 
   /** Feeds bytes; returns the complete messages (text and binary joined) and control frames, in order. */
@@ -90,8 +109,6 @@ export class FrameReader {
         return out;
       }
       if (frame.opcode >= 0x8) {
-        if (!frame.fin || frame.payload.length > 125) throw new WsProtocolError('invalid control frame');
-        if (![OPCODE.close, OPCODE.ping, OPCODE.pong].includes(frame.opcode)) throw new WsProtocolError('unknown opcode');
         out.push(frame);
         continue;
       }
@@ -102,8 +119,9 @@ export class FrameReader {
         if (this.#partOpcode) throw new WsProtocolError('new message inside a fragmented one');
         this.#partOpcode = frame.opcode;
       }
+      if (!frame.fin && frame.payload.length === 0) throw new WsProtocolError('empty fragment');
+      if (this.#parts.length >= this.maxFragments) throw new WsProtocolError(`more than ${this.maxFragments} fragments`, CLOSE.tooBig);
       this.#partsBytes += frame.payload.length;
-      if (this.#partsBytes > this.maxMessageBytes) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`, CLOSE.tooBig);
       this.#parts.push(frame.payload);
       if (frame.fin) {
         out.push({ fin: true, opcode: this.#partOpcode, payload: this.#parts.length === 1 ? this.#parts[0] : Buffer.concat(this.#parts) });
@@ -136,7 +154,13 @@ export class FrameReader {
       len = Number(big);
       at = 10;
     }
-    if (len > this.maxMessageBytes) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`, CLOSE.tooBig);
+    if (opcode >= 0x8) {
+      // A control frame: checked on its header, so a large one is never buffered.
+      if (![OPCODE.close, OPCODE.ping, OPCODE.pong].includes(opcode)) throw new WsProtocolError('unknown opcode');
+      if (!fin || len > 125) throw new WsProtocolError('invalid control frame');
+    } else if (this.#partsBytes + len > this.maxMessageBytes) {
+      throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`, CLOSE.tooBig);
+    }
     const keyAt = at;
     if (isMasked) at += 4;
     if (b.length < at + len) { this.#need = at + len; return undefined; }
@@ -147,7 +171,8 @@ export class FrameReader {
   }
 }
 
-const UTF8 = new TextDecoder('utf-8', { fatal: true });
+/** Fatal on invalid UTF-8; a leading BOM is kept, so it reaches the parser, which refuses it. */
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
  * One WebSocket connection over an upgraded socket. `client`: this end masks what it sends and expects unmasked
@@ -232,6 +257,11 @@ export class WsConnection extends EventEmitter {
         this.emit('text', text);
       } else if (f.opcode === OPCODE.binary) this.emit('binary', f.payload);
       else if (f.opcode === OPCODE.ping) {
+        // A peer that pings and never reads would grow the queue without end.
+        if (this.#queue.length >= MAX_QUEUED_FRAMES) {
+          this.destroy();
+          return;
+        }
         this.#send(OPCODE.pong, f.payload);
         this.emit('ping', f.payload);
       } else if (f.opcode === OPCODE.pong) this.emit('pong', f.payload);
@@ -246,8 +276,13 @@ export class WsConnection extends EventEmitter {
     }
     let info = { code: 1005, reason: '' };
     if (payload.length >= 2) {
+      const code = payload.readUInt16BE(0);
+      if (!isValidCloseCode(code)) {
+        this.close(CLOSE.protocolError, '');
+        return;
+      }
       try {
-        info = { code: payload.readUInt16BE(0), reason: UTF8.decode(payload.subarray(2)) };
+        info = { code, reason: UTF8.decode(payload.subarray(2)) };
       } catch {
         this.close(CLOSE.invalidData, '');
         return;
@@ -318,10 +353,18 @@ function headerLines(headers) {
   }).join('');
 }
 
-/** The server side: answers the upgrade request with 101 (and `headers`) and returns the connection. */
+/**
+ * The server side: answers the upgrade request with 101 (and `headers`) and returns the connection. A request without
+ * a well-formed Sec-WebSocket-Key gets 400 instead, and the result is undefined.
+ */
 export function acceptUpgrade(req, socket, head, { headers = {}, maxMessageBytes } = {}) {
   const extra = headerLines(headers);
-  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(req.headers['sec-websocket-key'] ?? ''))}\r\n${extra}\r\n`);
+  const key = req.headers['sec-websocket-key'];
+  if (!isWebSocketKey(key)) {
+    refuseUpgrade(socket, 400);
+    return undefined;
+  }
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n${extra}\r\n`);
   return new WsConnection(socket, { client: false, head, maxMessageBytes });
 }
 
@@ -346,12 +389,14 @@ export class UpgradeRefusedError extends Error {
 /**
  * The client side: opens `url` (ws:, wss:, http: or https:) as a WebSocket with `headers`. `tls` is passed to the TLS
  * connection (ca, servername). Resolves with the connection, paused (attach listeners, then call start()), and the
- * 101's headers; rejects with UpgradeRefusedError.
+ * 101's headers; rejects with UpgradeRefusedError (its body read up to MAX_REFUSAL_BODY_BYTES), or when no answer
+ * came within handshakeTimeoutMs.
  */
-export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes } = {}) {
+export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS } = {}) {
   const u = new URL(url);
   const secure = u.protocol === 'wss:' || u.protocol === 'https:';
   const key = newKey();
+  let timer;
   return new Promise((resolve, reject) => {
     headerLines(headers);
     const req = (secure ? httpsRequest : httpRequest)({
@@ -359,7 +404,9 @@ export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes } =
       headers: { ...headers, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' },
       ...(secure ? tls : {}),
     });
+    timer = setTimeout(() => req.destroy(new Error(`no answer to the WebSocket handshake within ${handshakeTimeoutMs} ms`)), handshakeTimeoutMs);
     req.on('upgrade', (res, socket, head) => {
+      clearTimeout(timer);
       if (res.headers['sec-websocket-accept'] !== acceptKey(key)) {
         socket.destroy();
         reject(new Error('the answer is not a valid WebSocket upgrade'));
@@ -368,11 +415,26 @@ export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes } =
       resolve({ conn: new WsConnection(socket, { client: true, head, maxMessageBytes, paused: true }), headers: res.headers });
     });
     req.on('response', (res) => {
+      clearTimeout(timer);
       const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => reject(new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers)));
+      let bytes = 0;
+      const done = () => reject(new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers));
+      res.on('data', (c) => {
+        const room = MAX_REFUSAL_BODY_BYTES - bytes;
+        chunks.push(c.subarray(0, room));
+        bytes += Math.min(c.length, room);
+        // Enough read: stop reading the rest of a large body.
+        if (bytes >= MAX_REFUSAL_BODY_BYTES) {
+          res.destroy();
+          done();
+        }
+      });
+      res.on('end', done);
     });
-    req.on('error', reject);
+    req.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
     req.end();
   });
 }

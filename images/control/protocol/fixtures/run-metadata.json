@@ -168,6 +168,24 @@
       }
     },
     {
+      "name": "a mode with an underscore",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "dry_run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "mode"
+        }
+      }
+    },
+    {
       "name": "a field this version does not know",
       "message": {
         "workflowId": "Kd8fQ2xLm0aB7cZp",

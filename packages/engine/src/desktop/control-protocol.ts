@@ -9,6 +9,14 @@
 // three copies together. A parser returns only the fields this version knows (others are ignored) or throws a
 // ControlProtocolError naming the code and the first field that is wrong, in the order the document lists them.
 // Messages never hold a value that was given (it could be a key).
+//
+// Names here and in images/control/protocol/messages.mjs (the same functions; the engine's names say "control"):
+// parseControlWorkerMessage = parseWorkerMessage, parseControlErrorAnswer = parseErrorAnswer, parseControlSecret =
+// parseSecret, controlSecretHash = secretHash, controlSignedText = signedText, verifyControlSignature = verifySignature,
+// controlPublicKeyObject = publicKeyObject, controlReconnectAction = reconnectAction, controlReconnectDelayMs =
+// reconnectDelayMs, controlConnectRequest = connectQuery plus the headers, controlErrorAnswer = errorAnswer,
+// controlReadyMessage = message.ready, controlNameKey = nameKey, matchesControlFormat = matchesFormat, queuePath = queuePath,
+// CONTROL_QUEUE_* = QUEUE_*, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS, CONTROL_BOT_NAME_REFUSED = BOT_NAME_REFUSED.
 
 import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
 import { MAX_MESSAGE_BYTES } from './client.js';
@@ -63,9 +71,14 @@ export const CONTROL_LIMITS = Object.freeze({
   maxWaitMs: 3_600_000,
   /** The Retry-After of a 503 from the replica that does not lead, and of a 429. */
   retryAfterSeconds: 1,
+  /** A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored. */
+  maxRetryAfterSeconds: 3600,
   backoffInitialMs: 1000,
   backoffMaxMs: 60_000,
+  /** A machine waiting for approval, or refused by something that is not RPA Control, connects again this often. */
   pendingRetryMs: 60_000,
+  /** The backoff starts again only after the machine leg stayed authenticated (after welcome) this long. */
+  stableAfterMs: 60_000,
   maxRunHeaderChars: 4096,
   /** JSON nesting: the message's object counts as 1. */
   maxJsonDepth: 32,
@@ -74,8 +87,31 @@ export const CONTROL_LIMITS = Object.freeze({
   maxErrorMessageChars: 2000,
   maxRunVersion: 2_147_483_647,
   maxFeatures: 32,
+  /** Frames of one fragmented WebSocket message (more: close 1009); no fragment but the last may be empty (close 1002). */
+  maxFragments: 8192,
+  /** A sender's fragments are at least this long, except the last. */
+  minFragmentBytes: 16_384,
   enrollmentTokenMaxUses: 500,
   enrollmentTokenMaxHours: 168,
+});
+
+/**
+ * The limits a worker uses (the engine exports these, not the service's own): message sizes, the waits of a connect
+ * request, and reconnecting.
+ */
+export const CONTROL_WORKER_LIMITS = Object.freeze({
+  maxControlMessageBytes: CONTROL_LIMITS.maxControlMessageBytes,
+  maxDataMessageBytes: CONTROL_LIMITS.maxDataMessageBytes,
+  pingIntervalMs: CONTROL_LIMITS.pingIntervalMs,
+  silenceTimeoutMs: CONTROL_LIMITS.silenceTimeoutMs,
+  defaultWaitMs: CONTROL_LIMITS.defaultWaitMs,
+  maxWaitMs: CONTROL_LIMITS.maxWaitMs,
+  maxRetryAfterSeconds: CONTROL_LIMITS.maxRetryAfterSeconds,
+  backoffInitialMs: CONTROL_LIMITS.backoffInitialMs,
+  backoffMaxMs: CONTROL_LIMITS.backoffMaxMs,
+  maxRunHeaderChars: CONTROL_LIMITS.maxRunHeaderChars,
+  maxFragments: CONTROL_LIMITS.maxFragments,
+  minFragmentBytes: CONTROL_LIMITS.minFragmentBytes,
 });
 
 /** Every format as a pattern text, the same in all three copies. `$` is the very end (no line break may follow). */
@@ -88,7 +124,8 @@ export const CONTROL_FORMATS = Object.freeze({
   version: '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$',
   errorCode: '^[a-z][a-z0-9_]{0,63}$',
   waitMs: '^(?:0|[1-9][0-9]{0,6})$',
-  audience: '^[a-z0-9][a-z0-9.:-]{0,252}$',
+  /** The host and port a machine dialled: lowercase, the port always written. */
+  audience: '^[a-z0-9][a-z0-9.-]{0,252}:[1-9][0-9]{0,4}$',
   feature: '^[a-z0-9-]{1,32}$',
   enumValue: '^[A-Za-z][A-Za-z0-9]{0,31}$',
   base64url: '^[A-Za-z0-9_-]*$',
@@ -100,6 +137,7 @@ export const CONTROL_FORMATS = Object.freeze({
   claimId: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
+  /** RFC 3339 in UTC with milliseconds. Besides the pattern, a real time: 31 February is not. */
   time: '^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$',
 });
 export type ControlFormat = keyof typeof CONTROL_FORMATS;
@@ -128,38 +166,43 @@ export const CONTROL_PURPOSES = Object.freeze({
 export type ControlPurpose = keyof typeof CONTROL_PURPOSES;
 
 /**
- * Every error code: its HTTP status and WebSocket close code (null where it is never sent that way) and who sends it.
- * unknown_type is a parser's result only: a receiver ignores a message of a type it does not know.
+ * Every error code: its HTTP status and WebSocket close code (null where it is never sent that way), who sends it, and
+ * what a machine and a worker do when they get it (controlReconnectAction): "retry", "pending" or "stop"; null where
+ * that side never gets it. unknown_type is a parser's result only: a receiver ignores a message of a type it does not
+ * know.
  */
 export const CONTROL_ERRORS = Object.freeze({
-  invalid_message: { http: 400, close: 4400, sender: 'any' },
-  unknown_type: { http: null, close: null, sender: null },
-  too_large: { http: 413, close: 1009, sender: 'any' },
-  unauthorized: { http: 401, close: 4401, sender: 'service' },
-  forbidden: { http: 403, close: null, sender: 'service' },
-  policy_invalid: { http: 403, close: null, sender: 'service' },
-  token_invalid: { http: 403, close: null, sender: 'service' },
-  proof_invalid: { http: 400, close: null, sender: 'service' },
-  name_taken: { http: 409, close: null, sender: 'service' },
-  no_free_machine: { http: 409, close: 4503, sender: 'service' },
-  lock_lost: { http: 409, close: null, sender: 'service' },
-  machine_revoked: { http: 410, close: 4410, sender: 'service' },
-  machine_pending: { http: null, close: 4403, sender: 'service' },
-  machine_released: { http: null, close: 4404, sender: 'service' },
-  auth_timeout: { http: null, close: 4408, sender: 'service' },
-  machine_duplicate: { http: null, close: 4409, sender: 'service' },
-  runner_busy: { http: null, close: 4423, sender: 'worker' },
-  too_many_connections: { http: 429, close: null, sender: 'service' },
-  rate_limited: { http: 429, close: 4429, sender: 'service' },
-  not_leader: { http: 503, close: 1012, sender: 'service' },
-  internal_error: { http: 500, close: 1011, sender: 'service' },
+  invalid_message: { http: 400, close: 4400, sender: 'any', machine: 'retry', worker: 'stop' },
+  unknown_type: { http: null, close: null, sender: null, machine: null, worker: null },
+  too_large: { http: 413, close: 1009, sender: 'any', machine: 'retry', worker: 'stop' },
+  unauthorized: { http: 401, close: 4401, sender: 'service', machine: 'retry', worker: 'stop' },
+  forbidden: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  policy_invalid: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  token_invalid: { http: 403, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  proof_invalid: { http: 400, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  name_taken: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  no_free_machine: { http: 409, close: 4503, sender: 'service', machine: 'pending', worker: 'stop' },
+  lock_lost: { http: 409, close: null, sender: 'service', machine: 'pending', worker: 'stop' },
+  machine_revoked: { http: 410, close: 4410, sender: 'service', machine: 'stop', worker: 'stop' },
+  machine_pending: { http: null, close: 4403, sender: 'service', machine: 'pending', worker: 'stop' },
+  machine_released: { http: null, close: 4404, sender: 'service', machine: 'stop', worker: 'stop' },
+  auth_timeout: { http: null, close: 4408, sender: 'service', machine: 'retry', worker: 'retry' },
+  machine_duplicate: { http: null, close: 4409, sender: 'service', machine: 'retry', worker: 'retry' },
+  runner_busy: { http: null, close: 4423, sender: 'worker', machine: null, worker: 'retry' },
+  too_many_connections: { http: 429, close: null, sender: 'service', machine: 'retry', worker: 'retry' },
+  rate_limited: { http: 429, close: 4429, sender: 'service', machine: 'retry', worker: 'retry' },
+  not_leader: { http: 503, close: 1012, sender: 'service', machine: 'retry', worker: 'retry' },
+  internal_error: { http: 500, close: 1011, sender: 'service', machine: 'retry', worker: 'retry' },
 } as const);
 export type ControlErrorCode = keyof typeof CONTROL_ERRORS;
 
 /** The statuses of a work queue item (deferred: not due yet), and what a failed item's failureKind says. */
 export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned'] as const);
 export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as const);
-/** POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max, limit 1..maxLimit. */
+/**
+ * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max (asked; the answer has what
+ * was granted), limit 1..maxLimit. Queue names are compared without ASCII case, like machine and pool names.
+ */
 export const CONTROL_QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
 /** A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer. */
 export const CONTROL_QUEUE_LIMITS = Object.freeze({ maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024 });
@@ -168,8 +211,9 @@ export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536 });
 
 /** What the protocol refuses: `code` (a ControlErrorCode) and `field`, where the problem is ("$": the text as a whole). */
 export class ControlProtocolError extends Error {
-  constructor(public readonly code: ControlErrorCode, public readonly field: string) {
-    super(`${code}: ${field === '$' ? 'the message' : field} is not valid in ${CONTROL_PROTOCOL}`);
+  /** `hint`: optional advice for a person (fixed text, never a value that was given). */
+  constructor(public readonly code: ControlErrorCode, public readonly field: string, hint?: string) {
+    super(`${code}: ${field === '$' ? 'the message' : field} is not valid in ${CONTROL_PROTOCOL}${hint ? ` (${hint})` : ''}`);
     this.name = 'ControlProtocolError';
   }
 }
@@ -209,11 +253,13 @@ export interface ControlRunMetadata {
   /** SHA-256 of the signing public key's SubjectPublicKeyInfo DER, lowercase hex. */
   keyFingerprint?: string;
 }
-export type ControlConnectTarget = { machine: string } | { pool: string } | { resume: string };
+/** What a worker connects to. (Resuming a channel is not in this version: a service refuses it with 400.) */
+export type ControlConnectTarget = { machine: string } | { pool: string };
 /** A parsed /v1/connect. clientKey is there but not enumerable: it stays out of JSON and logs. */
-export interface ControlConnectRequest { target: ControlConnectTarget; waitMs: number; readonly clientKey: string; policyHash?: string; run: ControlRunMetadata }
+export interface ControlConnectRequest { target: ControlConnectTarget | { resume: string }; waitMs: number; readonly clientKey: string; policyHash?: string; run: ControlRunMetadata }
 export interface ControlDataRequest { channel: string; machineId: string; signature: string }
-export interface ControlEnrollRequest { token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
+/** A parsed enroll request. token is there but not enumerable: it stays out of JSON, logs and copies. */
+export interface ControlEnrollRequest { readonly token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
 export interface ControlEnrollAnswer { machineId: string; name: string; pool: string; status: ControlEnrollStatus }
 export interface ControlErrorAnswer { error: string; message: string }
 export interface ControlQueueClaim { max: number; waitMs: number; lockSeconds: number; watcher: string; limit: number; peek?: boolean; claimId?: string }
@@ -228,15 +274,23 @@ export interface ControlQueueItem {
 }
 export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
 export type ControlReconnectAction = 'retry' | 'pending' | 'stop';
-export interface ControlReconnectInput { side: 'machine' | 'worker'; code?: string; status?: number; closeCode?: number; ready?: boolean }
+/**
+ * What the peer sent when a connection ended or was refused, never a close the caller sent itself. `authSent`: the
+ * machine had sent its auth on that connection. `ready`: the worker had its ready.
+ */
+export interface ControlReconnectInput { side: 'machine' | 'worker'; code?: string; status?: number; closeCode?: number; ready?: boolean; authSent?: boolean }
 
 // ---- formats
 
 const F = Object.freeze(Object.fromEntries(Object.entries(CONTROL_FORMATS).map(([n, p]) => [n, new RegExp(p)]))) as Readonly<Record<ControlFormat, RegExp>>;
 
+/** A time in the time format that is also a real time (it survives a round trip: 31 February does not). */
+const isTime = (v: unknown): v is string => typeof v === 'string' && F.time.test(v) && new Date(v).toISOString() === v;
+
 /** Whether a value has a format of CONTROL_FORMATS. */
 export function matchesControlFormat(format: ControlFormat, value: unknown): boolean {
   if (!Object.hasOwn(F, format)) throw new RangeError(`no format ${format}`);
+  if (format === 'time') return isTime(value);
   return typeof value === 'string' && F[format].test(value);
 }
 
@@ -357,8 +411,12 @@ export function parseServiceMessage(text: unknown): ControlServiceMessage {
   }
 }
 
-/** What the service receives on the machine leg: before authentication only an auth (4096 bytes), after it heartbeats. */
+/**
+ * What the service receives on the machine leg: before authentication only an auth (4096 bytes), after it heartbeats.
+ * `authenticated` must be a boolean (missing: false); anything else is a programming error (TypeError).
+ */
 export function parseMachineMessage(text: unknown, { authenticated = false }: { authenticated?: boolean } = {}): ControlMachineMessage {
+  if (typeof authenticated !== 'boolean') throw new TypeError('parseMachineMessage: authenticated must be true or false');
   const m = decodeObject(text, authenticated ? CONTROL_LIMITS.maxControlMessageBytes : CONTROL_LIMITS.maxPreAuthMessageBytes);
   const type = typeOf(m, ['auth', 'heartbeat'] as const);
   if ((type === 'auth') === authenticated) throw invalid('type');
@@ -406,10 +464,18 @@ export function parseControlWorkerMessage(text: unknown): ControlWorkerMessage {
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
 type Headers = Record<string, string | string[] | undefined>;
-/** A header's value by its lowercase name; names are compared in ASCII without case. */
+/**
+ * A header's value by its lowercase name; names are compared in ASCII without case. A header given more than once
+ * (two names, or a list) is refused: unauthorized for Authorization, invalid_message at the header otherwise.
+ */
 function header(headers: Headers | undefined, lower: string): string | undefined {
-  for (const [k, v] of Object.entries(headers ?? {})) if (asciiLower(k) === lower) return typeof v === 'string' ? v : undefined;
-  return undefined;
+  let found: string | undefined;
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (asciiLower(k) !== lower || v === undefined) continue;
+    if (found !== undefined || typeof v !== 'string') throw lower === 'authorization' ? new ControlProtocolError('unauthorized', lower) : invalid(lower);
+    found = v;
+  }
+  return found;
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -444,10 +510,16 @@ export function parseClientKey(headers: Headers): string {
 const TARGETS = ['machine', 'pool', 'resume'] as const;
 const QUERY_NAMES: readonly string[] = [...TARGETS, 'waitMs'];
 
+/** A secret in a parsed result: readable by name, but not enumerable, so it stays out of JSON, logs and copies. */
+function withSecret<T extends object>(obj: T, name: string, value: string): T {
+  return Object.defineProperty(obj, name, { value, enumerable: false });
+}
+
 /**
  * A worker's /v1/connect: the query without "?" (values taken as written, never percent-decoded; a parameter this
  * version does not know is ignored, with or without "=") and the headers. Checked in this order: Authorization
- * (unauthorized), the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run.
+ * (unauthorized), the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run. `resume` is parsed; a service
+ * that does not support resuming (version 1) refuses it with 400 invalid_message.
  */
 export function parseConnectRequest(query: string, headers: Headers): ControlConnectRequest {
   const clientKey = parseClientKey(headers);
@@ -472,8 +544,8 @@ export function parseConnectRequest(query: string, headers: Headers): ControlCon
   const policyHash = header(headers, 'x-rpa-policy-hash');
   if (policyHash !== undefined && !F.hex64.test(policyHash)) throw invalid('x-rpa-policy-hash');
   const run = runHeader(header(headers, 'x-rpa-run'));
-  const result = defined({ target: { [kind]: q[kind] } as ControlConnectTarget, waitMs, policyHash, run });
-  return Object.defineProperty(result, 'clientKey', { value: clientKey, enumerable: false }) as ControlConnectRequest;
+  const result = defined({ target: { [kind]: q[kind] } as ControlConnectRequest['target'], waitMs, policyHash, run });
+  return withSecret(result, 'clientKey', clientKey) as ControlConnectRequest;
 }
 
 /** A machine's upgrade request for a data channel: the request path (no query) and the headers. */
@@ -487,15 +559,16 @@ export function parseDataRequest(path: string, headers: Headers): ControlDataReq
 
 // ---- enrollment, errors, secrets
 
+/** The body of POST /v1/enroll. The token is in the result, but not enumerable (see withSecret). */
 export function parseEnrollRequest(text: unknown): ControlEnrollRequest {
   const r = decodeObject(text);
-  return defined({
-    token: field(r, 'token', isSecretOf('enrollmentToken')),
+  const token = field(r, 'token', isSecretOf('enrollmentToken'));
+  return withSecret(defined({
     name: field(r, 'name', str(F.name)),
     publicKey: field(r, 'publicKey', isPublicKey),
     proof: field(r, 'proof', isSignature),
     currentKeyProof: optional(r, 'currentKeyProof', isSignature),
-  });
+  }), 'token', token) as ControlEnrollRequest;
 }
 
 /** A status other than `active` counts as not active. */
@@ -538,6 +611,12 @@ export function parseQueuePath(path: string): { queue: string } {
   return { queue: m[1] };
 }
 
+/** The path of a claim for a queue (POST): the builder parseQueuePath reads back. */
+export function queuePath(queue: string): string {
+  if (typeof queue !== 'string' || !F.name.test(queue)) throw invalid('queue');
+  return `${CONTROL_PATHS.queues}${queue}/next`;
+}
+
 export function parseQueueClaim(text: unknown): ControlQueueClaim {
   const r = decodeObject(text);
   return defined({
@@ -563,10 +642,10 @@ function queueItem(item: unknown, at: number): ControlQueueItem {
   const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
   const lock = locked ? {
     lockToken: field(item, 'lockToken', str(F.lockToken), p),
-    lockedUntil: field(item, 'lockedUntil', str(F.time), p),
+    lockedUntil: field(item, 'lockedUntil', isTime, p),
     lockSeconds: field(item, 'lockSeconds', integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds), p),
   } : {};
-  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', str(F.time), p) });
+  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', isTime, p) });
 }
 
 export function parseQueueClaimAnswer(text: unknown): ControlQueueClaimAnswer {
@@ -612,50 +691,52 @@ export function verifyControlSignature(publicKey: string | KeyObject, text: stri
 
 // ---- reconnecting
 
-const ACTIONS: Record<string, [ControlReconnectAction, ControlReconnectAction]> = {
-  invalid_message: ['retry', 'stop'],
-  too_large: ['retry', 'stop'],
-  unauthorized: ['retry', 'stop'],
-  forbidden: ['stop', 'stop'],
-  policy_invalid: ['stop', 'stop'],
-  token_invalid: ['stop', 'stop'],
-  proof_invalid: ['stop', 'stop'],
-  name_taken: ['stop', 'stop'],
-  no_free_machine: ['stop', 'stop'],
-  lock_lost: ['stop', 'stop'],
-  machine_revoked: ['stop', 'stop'],
-  machine_pending: ['pending', 'stop'],
-  machine_released: ['stop', 'stop'],
-  auth_timeout: ['retry', 'retry'],
-  machine_duplicate: ['retry', 'retry'],
-  runner_busy: ['retry', 'retry'],
-  too_many_connections: ['retry', 'retry'],
-  rate_limited: ['retry', 'retry'],
-  not_leader: ['retry', 'retry'],
-  internal_error: ['retry', 'retry'],
-};
+/** The code of each close code the table knows (the close codes are unique). */
+const CODE_OF_CLOSE: Readonly<Record<number, ControlErrorCode>> = Object.freeze(Object.fromEntries(Object.entries(CONTROL_ERRORS)
+  .filter(([, e]) => e.close !== null).map(([code, e]) => [e.close, code as ControlErrorCode])));
 
 /**
- * What a machine's connector or a worker does when a connection ends or is refused (the document's reconnect table).
- * After `ready` a worker stops (the run's outcome is unknown; it is not run again by itself) unless the runner was busy.
+ * What a machine's RPA Supervisor or a worker does when a connection ends or is refused: "retry", "pending" or "stop".
+ * Fed only with what the peer sent, never with a close the caller sent itself. The code's row of CONTROL_ERRORS
+ * decides; without a usable code, the row of a close code the table knows; without either, the class (the HTTP status,
+ * or a close code 4000 to 4999 as the status it ends in). A machine stops only when RPA Control said so (revoked or
+ * released, in a JSON error body or in a close after it sent its auth); any other refusal is "pending". A worker
+ * after `ready` stops (the run's outcome is unknown), unless the code is runner_busy, which it passes only when the
+ * runner refused run.begin as busy before it sent any step.
  */
-export function controlReconnectAction({ side, code, status, closeCode, ready = false }: ControlReconnectInput): ControlReconnectAction {
+export function controlReconnectAction({ side, code, status, closeCode, ready = false, authSent = false }: ControlReconnectInput): ControlReconnectAction {
   if (side !== 'machine' && side !== 'worker') throw invalid('side');
+  if (typeof ready !== 'boolean') throw invalid('ready');
+  if (typeof authSent !== 'boolean') throw invalid('authSent');
   if (side === 'worker' && ready) return code === 'runner_busy' ? 'retry' : 'stop';
-  if (typeof code === 'string' && Object.hasOwn(ACTIONS, code)) return ACTIONS[code][side === 'machine' ? 0 : 1];
+  const known: ControlErrorCode | undefined = typeof code === 'string' && Object.hasOwn(CONTROL_ERRORS, code) ? code as ControlErrorCode
+    : Number.isInteger(closeCode) && Object.hasOwn(CODE_OF_CLOSE, closeCode!) ? CODE_OF_CLOSE[closeCode!]
+      : undefined;
+  const action: ControlReconnectAction | null = known === undefined ? null : CONTROL_ERRORS[known][side];
+  if (action === 'stop' && side === 'machine') {
+    const fromBody = Number.isInteger(status) && known === code;
+    const fromClose = Number.isInteger(closeCode) && authSent;
+    return fromBody || fromClose ? 'stop' : 'pending';
+  }
+  if (action !== null) return action;
   const klass = Number.isInteger(status) ? status!
     : Number.isInteger(closeCode) && closeCode! >= 4000 && closeCode! <= 4999 ? closeCode! - 4000
       : undefined;
-  if (klass === undefined) return 'retry';
-  return klass >= 400 && klass <= 499 && klass !== 429 ? 'stop' : 'retry';
+  if (klass === undefined || klass === 429 || (klass >= 500 && klass <= 599)) return 'retry';
+  if (klass >= 400 && klass <= 499) return side === 'machine' ? 'pending' : 'stop';
+  return 'retry';
 }
 
-/** The wait before the next attempt: full jitter up to min(60 s, 1 s * 2^attempt), or 60 s pending; Retry-After the floor. */
-export function controlReconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }: { action: string; attempt?: number; retryAfterSeconds?: number; random: number }): number {
+/**
+ * The wait before the next attempt: "retry" is full jitter up to min(60 s, 1 s * 2^attempt), "pending" 60 s. Never
+ * less than a Retry-After, read as at most maxRetryAfterSeconds (one that is not a whole number of seconds is ignored).
+ */
+export function controlReconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }: { action: ControlReconnectAction; attempt?: number; retryAfterSeconds?: number; random: number }): number {
   if (action !== 'retry' && action !== 'pending') throw invalid('action');
   if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
   if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
-  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0 ? retryAfterSeconds! * 1000 : 0;
+  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0
+    ? Math.min(retryAfterSeconds!, CONTROL_LIMITS.maxRetryAfterSeconds) * 1000 : 0;
   const base = action === 'pending' ? CONTROL_LIMITS.pendingRetryMs
     : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
   return Math.max(base, floor);
@@ -675,7 +756,6 @@ export function encodeRunMetadata(run: ControlRunMetadata): string {
 export interface ControlConnectOptions {
   machine?: string;
   pool?: string;
-  resume?: string;
   /** How long to wait for a free machine (default 300 000, at most 3 600 000). */
   waitMs?: number;
   clientKey: string;
@@ -689,11 +769,13 @@ export interface ControlConnectOptions {
  */
 export function controlConnectRequest(o: ControlConnectOptions): { path: string; headers: Record<string, string> } {
   if (!isSecretOf('clientKey')(o.clientKey)) throw new ControlProtocolError('unauthorized', 'authorization');
-  const target = defined({ machine: o.machine, pool: o.pool, resume: o.resume });
+  // Not in version 1: the service would refuse it.
+  if ((o as { resume?: unknown }).resume !== undefined) throw invalid('resume');
+  const target = defined({ machine: o.machine, pool: o.pool });
   const kinds = Object.keys(target) as (keyof typeof target)[];
   if (kinds.length !== 1) throw invalid('target');
   const [kind] = kinds;
-  if (!(kind === 'resume' ? F.channel : F.name).test(target[kind]!)) throw invalid(kind);
+  if (!F.name.test(target[kind]!)) throw invalid(kind);
   if (o.waitMs !== undefined && !integer(0, CONTROL_LIMITS.maxWaitMs)(o.waitMs)) throw invalid('waitMs');
   if (o.policyHash !== undefined && !F.hex64.test(o.policyHash)) throw invalid('x-rpa-policy-hash');
   const headers: Record<string, string> = { Authorization: `Bearer ${o.clientKey}` };
@@ -716,5 +798,5 @@ export function controlReadyMessage(o: { machine: string; channel: string; featu
   return text;
 }
 
-/** Machine and pool names are compared without ASCII case (A to Z only): the key to compare them by. */
+/** Machine, pool and queue names are compared without ASCII case (A to Z only): the key to compare them by. */
 export const controlNameKey = (name: string): string => asciiLower(name);

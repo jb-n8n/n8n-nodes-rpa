@@ -18,9 +18,13 @@ import {
 /** Each format of CONTROL_FORMATS as a RegExp, built from the pattern text all three implementations share. */
 const F = Object.freeze(Object.fromEntries(Object.entries(CONTROL_FORMATS).map(([name, pattern]) => [name, new RegExp(pattern)])));
 
+/** A time: the pattern, and a real one (it reads back the same, so 31 February is not a time). */
+const isTime = (v) => typeof v === 'string' && F.time.test(v) && new Date(v).toISOString() === v;
+
 /** Whether a value has a format of CONTROL_FORMATS (the constants test runs shared samples through this). */
 export function matchesFormat(format, value) {
   if (!Object.hasOwn(F, format)) throw new RangeError(`no format ${format}`);
+  if (format === 'time') return isTime(value);
   return typeof value === 'string' && F[format].test(value);
 }
 
@@ -148,9 +152,11 @@ export function parseServiceMessage(text) {
 /**
  * What the service receives on the machine leg. Before authentication (`authenticated: false`, the default) the
  * message is at most maxPreAuthMessageBytes and must be an `auth`; after it, at most maxControlMessageBytes and a
- * heartbeat. A known type in the wrong place is invalid_message at "type".
+ * heartbeat. A known type in the wrong place is invalid_message at "type". `authenticated` must be a boolean (or
+ * absent): anything else is a caller's mistake and throws a TypeError, so a truthy id never opens the check.
  */
 export function parseMachineMessage(text, { authenticated = false } = {}) {
+  if (typeof authenticated !== 'boolean') throw new TypeError('parseMachineMessage: authenticated must be true or false');
   const m = decodeObject(text, authenticated ? CONTROL_LIMITS.maxControlMessageBytes : CONTROL_LIMITS.maxPreAuthMessageBytes);
   const type = typeOf(m, ['auth', 'heartbeat']);
   if ((type === 'auth') === authenticated) throw invalid('type');
@@ -198,10 +204,19 @@ export function parseWorkerMessage(text) {
 
 const asciiLower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 
-/** A header's value by its lowercase name, from an object with header names in any ASCII case; undefined when absent. */
+/**
+ * A header's value by its lowercase name, from an object with header names in any ASCII case; undefined when absent. A
+ * header given more than once is refused: unauthorized for Authorization, invalid_message at the header otherwise.
+ */
 function header(headers, lower) {
-  for (const [k, v] of Object.entries(headers ?? {})) if (asciiLower(k) === lower) return typeof v === 'string' ? v : undefined;
-  return undefined;
+  let found;
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (asciiLower(k) !== lower || v === undefined) continue;
+    // Given more than once (two names, or a list): refused.
+    if (found !== undefined || typeof v !== 'string') throw lower === 'authorization' ? new ControlProtocolError('unauthorized', lower) : invalid(lower);
+    found = v;
+  }
+  return found;
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -239,16 +254,17 @@ export function parseClientKey(headers) {
 const TARGETS = ['machine', 'pool', 'resume'];
 const QUERY_NAMES = [...TARGETS, 'waitMs'];
 
-/** The result keeps the client key out of JSON.stringify and console.log: it is there, but not enumerable. */
-function withClientKey(obj, clientKey) {
-  return Object.defineProperty(obj, 'clientKey', { value: clientKey, enumerable: false });
+/** Keeps a secret out of JSON.stringify, console.log and a spread: readable by name, but not enumerable. */
+function withSecret(obj, name, value) {
+  return Object.defineProperty(obj, name, { value, enumerable: false });
 }
 
 /**
  * The worker's upgrade request to /v1/connect: `query` without "?", `headers` with names in any case. Values in the
  * query are taken as written, never percent-decoded: none of them holds a character that would need it. A parameter
  * this version does not know is ignored, with or without "=". Checked in this order: Authorization (unauthorized),
- * the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run. `resume` is parsed but not accepted in version 1.
+ * the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run. `resume` is parsed; a service that does not support
+ * resuming (every version 1 service) then refuses the request with 400 invalid_message.
  */
 export function parseConnectRequest(query, headers) {
   const clientKey = parseClientKey(headers);
@@ -273,7 +289,7 @@ export function parseConnectRequest(query, headers) {
   const policyHash = header(headers, 'x-rpa-policy-hash');
   if (policyHash !== undefined && !F.hex64.test(policyHash)) throw invalid('x-rpa-policy-hash');
   const run = runHeader(header(headers, 'x-rpa-run'));
-  return withClientKey(defined({ target: { [kind]: q[kind] }, waitMs, policyHash, run }), clientKey);
+  return withSecret(defined({ target: { [kind]: q[kind] }, waitMs, policyHash, run }), 'clientKey', clientKey);
 }
 
 /** A machine's upgrade request for a data channel: the request path (no query) and the headers. */
@@ -287,15 +303,16 @@ export function parseDataRequest(path, headers) {
 
 // ---- enrollment and errors
 
+/** The body of POST /v1/enroll. The token is in the result, but not enumerable (see withSecret). */
 export function parseEnrollRequest(text) {
   const r = decodeObject(text);
-  return defined({
-    token: field(r, 'token', isSecretOf('enrollmentToken')),
+  const token = field(r, 'token', isSecretOf('enrollmentToken'));
+  return withSecret(defined({
     name: field(r, 'name', str(F.name)),
     publicKey: field(r, 'publicKey', isPublicKey),
     proof: field(r, 'proof', isSignature),
     currentKeyProof: optional(r, 'currentKeyProof', isSignature),
-  });
+  }), 'token', token);
 }
 
 /** The 200 answer to an enrollment. A status other than `active` counts as not active. */
@@ -320,7 +337,7 @@ export function parseErrorAnswer(text) {
 
 // ---- work queues
 
-/** The queue of a claim's path, matched as written (never percent-decoded). */
+/** The queue of a claim's path, as written (never percent-decoded); queue names are compared without ASCII case (nameKey). */
 export function parseQueuePath(path) {
   const m = F.queuePath.exec(typeof path === 'string' ? path : '');
   if (!m) throw invalid('queue');
@@ -354,10 +371,10 @@ function queueItem(item, at) {
   const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
   const lock = locked ? {
     lockToken: field(item, 'lockToken', str(F.lockToken), p),
-    lockedUntil: field(item, 'lockedUntil', str(F.time), p),
+    lockedUntil: field(item, 'lockedUntil', isTime, p),
     lockSeconds: field(item, 'lockSeconds', integer(QUEUE_NEXT.minLockSeconds, QUEUE_NEXT.maxLockSeconds), p),
   } : {};
-  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', str(F.time), p) });
+  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', isTime, p) });
 }
 
 /** The 200 answer of a claim: up to maxItems items, none when nothing was ready within waitMs. */
@@ -392,15 +409,39 @@ export function signedText(purpose, fields) {
   return [CONTROL_PROTOCOL, purpose, ...values].join('\n');
 }
 
+const AUDIENCE_HINT = 'give RPA Control a host name with https or wss, such as https://rpa.example.com';
+/** A host name: dot-separated labels of letters, digits and inner hyphens. */
+const HOST_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const DOTTED_QUAD = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
+
 /**
- * The audience a machine signs for a service URL (from its connection settings, never from an answer): the host,
- * lowercase, with ":port" only when the port is not 443. RPA Control compares it with its configured public host names.
+ * The audience a machine signs for RPA Control's public URL (from its connection settings, never from an answer):
+ * the host as written (lowercased, one trailing dot removed), ":", and the port, always written (443 for https and
+ * wss, 80 for http and ws when the URL has none). The scheme is https or wss; http and ws only for localhost and
+ * 127.0.0.1. Refused: an IPv6 literal, a user name or password, a backslash, white space or a control character, a
+ * URL without "//", a host with anything but letters, digits, hyphens and dots (an international name is given in
+ * its punycode form), a numeric host that is not four decimal numbers, any other scheme. The URL is read as text, not
+ * with a URL parser, so every implementation derives the same audience. RPA Control compares it with its configured
+ * public host names.
  */
 export function audienceOf(url) {
-  const u = new URL(url);
-  const port = u.port || (u.protocol === 'https:' || u.protocol === 'wss:' ? '443' : '80');
-  const audience = `${u.hostname.toLowerCase()}${port === '443' ? '' : `:${port}`}`;
-  if (!F.audience.test(audience)) throw invalid('audience');
+  const refuse = () => new ControlProtocolError('invalid_message', 'audience', AUDIENCE_HINT);
+  if (typeof url !== 'string' || /[\u0000-\u0020\u007f\\]/.test(url)) throw refuse();
+  const m = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)(?:[/?#].*)?$/s.exec(url);
+  if (!m) throw refuse();
+  const scheme = asciiLower(m[1]);
+  const authority = /^([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?$/.exec(m[2]);
+  if (!authority) throw refuse();
+  let host = asciiLower(authority[1]);
+  if (host.endsWith('.')) host = host.slice(0, -1);
+  if (!HOST_NAME.test(host)) throw refuse();
+  if (/^[0-9]+$/.test(host.slice(host.lastIndexOf('.') + 1)) && !DOTTED_QUAD.test(host)) throw refuse();
+  const local = host === 'localhost' || host === '127.0.0.1';
+  if (!(scheme === 'https' || scheme === 'wss' || (local && (scheme === 'http' || scheme === 'ws')))) throw refuse();
+  const port = authority[2] === undefined ? (scheme === 'https' || scheme === 'wss' ? 443 : 80) : Number(authority[2]);
+  if (authority[2] !== undefined && (!/^[1-9][0-9]*$/.test(authority[2]) || port > 65535)) throw refuse();
+  const audience = `${host}:${port}`;
+  if (!F.audience.test(audience)) throw refuse();
   return audience;
 }
 
@@ -461,65 +502,66 @@ export const newChannelId = () => randomBytes(CONTROL_BYTES.channel).toString('h
 /** A machine id: 128 random bits in base64url (22 characters). */
 export const newMachineId = () => randomBytes(16).toString('base64url');
 
-/** Machine and pool names are compared without ASCII case (A to Z only): the key to compare them by. */
+/** Machine, pool and queue names are compared without ASCII case (A to Z only): the key to compare them by. */
 export const nameKey = (name) => asciiLower(String(name));
 
 // ---- reconnecting
 
-const ACTIONS = {
-  // code: [machine, worker]
-  invalid_message: ['retry', 'stop'],
-  too_large: ['retry', 'stop'],
-  unauthorized: ['retry', 'stop'],
-  forbidden: ['stop', 'stop'],
-  policy_invalid: ['stop', 'stop'],
-  token_invalid: ['stop', 'stop'],
-  proof_invalid: ['stop', 'stop'],
-  name_taken: ['stop', 'stop'],
-  no_free_machine: ['stop', 'stop'],
-  lock_lost: ['stop', 'stop'],
-  machine_revoked: ['stop', 'stop'],
-  machine_pending: ['pending', 'stop'],
-  machine_released: ['stop', 'stop'],
-  auth_timeout: ['retry', 'retry'],
-  machine_duplicate: ['retry', 'retry'],
-  runner_busy: ['retry', 'retry'],
-  too_many_connections: ['retry', 'retry'],
-  rate_limited: ['retry', 'retry'],
-  not_leader: ['retry', 'retry'],
-  internal_error: ['retry', 'retry'],
-};
+/** The code of each close code the table knows (the close codes are unique). */
+const CODE_OF_CLOSE = Object.freeze(Object.fromEntries(Object.entries(CONTROL_ERRORS)
+  .filter(([, e]) => e.close !== null).map(([code, e]) => [e.close, code])));
 
 /**
- * What a machine's connector (`side: "machine"`) or a worker (`side: "worker"`) does when a connection ends or is
- * refused: "retry" (back off, then connect again), "pending" (connect again after pendingRetryMs) or "stop". `code`
- * is the error code (the JSON body's `error`, or the close reason), `status` the HTTP status, `closeCode` the
- * WebSocket close code; `ready`: the worker had its `ready`, so a run may have started. A code a client does not know
- * goes by its class: a close code 4000 to 4999 as the HTTP status it ends in (4429 as 429); other 4xx stop,
- * everything else retries (5xx, 429, a standard close code, no answer at all).
+ * What a machine's RPA Supervisor (`side: "machine"`) or a worker (`side: "worker"`) does when a connection ends or is
+ * refused: "retry" (back off, then connect again), "pending" (connect again after pendingRetryMs) or "stop". Fed only
+ * with what the peer sent, never with a close the caller sent itself. `code` is the error code (an HTTP refusal's
+ * JSON `error`, or a close reason), `status` the HTTP status, `closeCode` the WebSocket close code.
+ *
+ * The code's row of CONTROL_ERRORS decides; without a usable code, the row of a close code the table knows; without
+ * either, the class: the HTTP status, or a close code 4000 to 4999 as the status it ends in. A machine stops only when
+ * RPA Control said so: machine_revoked or machine_released in a JSON error body (with its status), or in a close on a
+ * connection where the machine had sent its `auth` (`authSent`); any other refusal, also a 4xx without a protocol
+ * body (a proxy's page), is "pending", so one bad proxy never needs a visit to every machine. A worker: an unknown
+ * 4xx stops, 429, 5xx, a standard close code and no answer retry. `ready`: the worker had its `ready`, so a run may
+ * have started: it stops, unless the code is runner_busy, which the worker passes only when the runner refused
+ * run.begin as busy before the worker sent any step (it then closes with 4423 itself and connects again).
  */
-export function reconnectAction({ side, code, status, closeCode, ready = false }) {
+export function reconnectAction({ side, code, status, closeCode, ready = false, authSent = false }) {
   if (side !== 'machine' && side !== 'worker') throw invalid('side');
+  if (!isBool(ready)) throw invalid('ready');
+  if (!isBool(authSent)) throw invalid('authSent');
   if (side === 'worker' && ready) return code === 'runner_busy' ? 'retry' : 'stop';
-  if (typeof code === 'string' && Object.hasOwn(ACTIONS, code)) return ACTIONS[code][side === 'machine' ? 0 : 1];
+  const known = typeof code === 'string' && Object.hasOwn(CONTROL_ERRORS, code) ? code
+    : Number.isInteger(closeCode) && Object.hasOwn(CODE_OF_CLOSE, closeCode) ? CODE_OF_CLOSE[closeCode]
+      : undefined;
+  const action = known === undefined ? null : CONTROL_ERRORS[known][side];
+  if (action === 'stop' && side === 'machine') {
+    const fromBody = Number.isInteger(status) && known === code;
+    const fromClose = Number.isInteger(closeCode) && authSent;
+    return fromBody || fromClose ? 'stop' : 'pending';
+  }
+  if (action !== null) return action;
   const klass = Number.isInteger(status) ? status
     : Number.isInteger(closeCode) && closeCode >= 4000 && closeCode <= 4999 ? closeCode - 4000
       : undefined;
-  if (klass === undefined) return 'retry';
-  if (klass === 429 || (klass >= 500 && klass <= 599)) return 'retry';
-  return klass >= 400 && klass <= 499 ? 'stop' : 'retry';
+  if (klass === undefined || klass === 429 || (klass >= 500 && klass <= 599)) return 'retry';
+  if (klass >= 400 && klass <= 499) return side === 'machine' ? 'pending' : 'stop';
+  return 'retry';
 }
 
 /**
  * How long to wait before the next attempt. "retry": full jitter, `random` (0 <= random < 1) times
- * min(backoffMaxMs, backoffInitialMs * 2^attempt), attempt counting from 0; "pending": pendingRetryMs. Never less
- * than a Retry-After the answer carried. Whole milliseconds, rounded down.
+ * min(backoffMaxMs, backoffInitialMs * 2^attempt), attempt counting from 0 (it starts again only after the leg stayed
+ * authenticated for stableAfterMs); "pending": pendingRetryMs. Never less than a Retry-After the answer carried, read
+ * as at most maxRetryAfterSeconds; a Retry-After that is not a whole number of seconds is ignored. Whole milliseconds,
+ * rounded down; never more than maxRetryAfterSeconds, so every runtime's timer takes it.
  */
 export function reconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }) {
   if (action !== 'retry' && action !== 'pending') throw invalid('action');
   if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
   if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
-  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 0;
+  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0
+    ? Math.min(retryAfterSeconds, CONTROL_LIMITS.maxRetryAfterSeconds) * 1000 : 0;
   const base = action === 'pending' ? CONTROL_LIMITS.pendingRetryMs
     : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
   return Math.max(base, floor);
@@ -554,13 +596,17 @@ export function encodeRunMetadata(run) {
   return value;
 }
 
-/** The query of a worker's /v1/connect, without "?": exactly one of machine, pool and resume, and waitMs if given. */
+/**
+ * The query of a worker's /v1/connect, without "?": exactly one of machine and pool, and waitMs if given. `resume`
+ * is refused: version 1 services always refuse it, so no client builds it.
+ */
 export function connectQuery({ machine, pool, resume, waitMs }) {
-  const target = defined({ machine, pool, resume });
+  if (resume !== undefined) throw invalid('resume');
+  const target = defined({ machine, pool });
   const kinds = Object.keys(target);
   if (kinds.length !== 1) throw invalid('target');
   const [kind] = kinds;
-  if (!(kind === 'resume' ? F.channel : F.name).test(target[kind])) throw invalid(kind);
+  if (!F.name.test(target[kind])) throw invalid(kind);
   if (waitMs !== undefined && !integer(0, CONTROL_LIMITS.maxWaitMs)(waitMs)) throw invalid('waitMs');
   return `${kind}=${target[kind]}${waitMs === undefined ? '' : `&waitMs=${waitMs}`}`;
 }

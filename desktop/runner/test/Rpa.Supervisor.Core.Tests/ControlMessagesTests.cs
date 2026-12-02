@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -6,17 +8,29 @@ using Rpa.Supervisor.Core.Control;
 
 namespace Rpa.Supervisor.Core.Tests;
 
-/// <summary>The rpa-control/1 contract in C#: every fixture in images/control/protocol/fixtures (linked into the test
-/// output as control-fixtures) gives what it says, as it does in RPA Control (Node) and the engine (TypeScript).</summary>
+/// <summary>The rpa-control/1 contract in C#: every fixture in images/control/protocol/fixtures (read from the source
+/// tree, so a fixture removed there is gone here too) gives what it says, as it does in RPA Control (Node) and the
+/// engine (TypeScript).</summary>
 public sealed class ControlMessagesTests
 {
-    private static readonly string FixtureDir = Path.Combine(AppContext.BaseDirectory, "control-fixtures");
+    private static readonly string FixtureDir = FindFixtures();
+
+    /// <summary>The fixtures folder of the checkout the tests were built from: up from the test output.</summary>
+    private static string FindFixtures()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "images", "control", "protocol", "fixtures");
+            if (File.Exists(Path.Combine(candidate, "constants.json"))) return candidate;
+        }
+        throw new DirectoryNotFoundException("images/control/protocol/fixtures was not found above the test output");
+    }
 
     private static JsonObject Fixture(string name) => JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureDir, name)))!.AsObject();
 
     private static readonly string[] Files =
     [
-        "connect-request.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
+        "audience.json", "connect-request.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
         "from-machine.json", "from-service.json", "reconnect.json", "run-metadata.json", "secrets.json", "signatures.json",
         "worker-message.json",
     ];
@@ -91,7 +105,9 @@ public sealed class ControlMessagesTests
         }),
         "worker-message.json" => Outcome(() => ControlMessages.ParseWorkerMessage(TextOf(c)).ToJsonNode()),
         "data-request.json" => Outcome(() => ControlMessages.ParseDataRequest(c["path"]!.GetValue<string>(), Headers(c)).ToJsonNode()),
+        // The token is not in ToJson; the fixtures leave it out, and a test below checks it.
         "enroll-request.json" => Outcome(() => ControlMessages.ParseEnrollRequest(TextOf(c)).ToJsonNode()),
+        "audience.json" => Outcome(() => JsonValue.Create(ControlSignatures.AudienceOf(c["url"]!.GetValue<string>()))),
         "enroll-answer.json" => Outcome(() => ControlMessages.ParseEnrollAnswer(TextOf(c)).ToJsonNode()),
         "error-answer.json" => Outcome(() => ControlMessages.ParseErrorAnswer(TextOf(c)).ToJsonNode()),
         "secrets.json" => Outcome(() => JsonValue.Create(ControlSignatures.SecretHash(ControlSignatures.ParseSecret(c["kind"]!.GetValue<string>(), StringOrNull(c["secret"]))))),
@@ -121,9 +137,15 @@ public sealed class ControlMessagesTests
         var input = c["input"]!.AsObject();
         int? Int(string name) => input[name]?.GetValue<int>();
         if (c["op"]!.GetValue<string>() == "delay")
-            return JsonValue.Create(ControlReconnect.DelayMs(input["action"]!.GetValue<string>(), Int("attempt") ?? 0, input["random"]!.GetValue<double>(), Int("retryAfterSeconds")));
+        {
+            // A Retry-After that is not a whole number of seconds is ignored where the header is read: it never reaches
+            // DelayMs, which takes whole seconds.
+            var ras = input["retryAfterSeconds"]?.GetValue<double>();
+            long? retryAfter = ras is { } r && r == Math.Floor(r) && Math.Abs(r) < 1e15 ? (long)r : null;
+            return JsonValue.Create(ControlReconnect.DelayMs(input["action"]!.GetValue<string>(), Int("attempt") ?? 0, input["random"]!.GetValue<double>(), retryAfter));
+        }
         return JsonValue.Create(ControlReconnect.Action(input["side"]!.GetValue<string>(), StringOrNull(input["code"]), Int("status"), Int("closeCode"),
-            input["ready"]?.GetValue<bool>() ?? false));
+            input["ready"]?.GetValue<bool>() ?? false, input["authSent"]?.GetValue<bool>() ?? false));
     }
 
     /// <summary>Equal as JSON values: same keys, strings by their text, numbers by their value.</summary>
@@ -158,7 +180,7 @@ public sealed class ControlMessagesTests
     {
         var errors = new JsonObject();
         foreach (var (code, e) in ControlProtocol.Errors)
-            errors[code] = new JsonObject { ["http"] = e.Http, ["close"] = e.Close, ["sender"] = e.Sender };
+            errors[code] = new JsonObject { ["http"] = e.Http, ["close"] = e.Close, ["sender"] = e.Sender, ["machine"] = e.Machine, ["worker"] = e.Worker };
         return new JsonObject
         {
             ["protocol"] = ControlProtocol.Name,
@@ -195,15 +217,19 @@ public sealed class ControlMessagesTests
                 ["defaultWaitMs"] = ControlProtocol.DefaultWaitMs,
                 ["maxWaitMs"] = ControlProtocol.MaxWaitMs,
                 ["retryAfterSeconds"] = ControlProtocol.RetryAfterSeconds,
+                ["maxRetryAfterSeconds"] = ControlProtocol.MaxRetryAfterSeconds,
                 ["backoffInitialMs"] = ControlProtocol.BackoffInitialMs,
                 ["backoffMaxMs"] = ControlProtocol.BackoffMaxMs,
                 ["pendingRetryMs"] = ControlProtocol.PendingRetryMs,
+                ["stableAfterMs"] = ControlProtocol.StableAfterMs,
                 ["maxRunHeaderChars"] = ControlProtocol.MaxRunHeaderChars,
                 ["maxJsonDepth"] = ControlProtocol.MaxJsonDepth,
                 ["maxBotNameChars"] = ControlProtocol.MaxBotNameChars,
                 ["maxErrorMessageChars"] = ControlProtocol.MaxErrorMessageChars,
                 ["maxRunVersion"] = ControlProtocol.MaxRunVersion,
                 ["maxFeatures"] = ControlProtocol.MaxFeatures,
+                ["maxFragments"] = ControlProtocol.MaxFragments,
+                ["minFragmentBytes"] = ControlProtocol.MinFragmentBytes,
                 ["enrollmentTokenMaxUses"] = ControlProtocol.EnrollmentTokenMaxUses,
                 ["enrollmentTokenMaxHours"] = ControlProtocol.EnrollmentTokenMaxHours,
             },
@@ -240,6 +266,21 @@ public sealed class ControlMessagesTests
         foreach (var (key, value) in expected)
             Assert.True(Same(value, mine[key]), $"{key}: constants.json {value!.ToJsonString()}, mine {mine[key]!.ToJsonString()}");
         foreach (var name in without) Assert.True(name.Contains('.', StringComparison.Ordinal) || k.ContainsKey(name), name);
+    }
+
+    [Fact]
+    public void Every_format_has_samples_both_ways_and_every_limit_section_whole_positive_numbers()
+    {
+        var k = Fixture("constants.json");
+        foreach (var (name, f) in k["formats"]!.AsObject())
+        {
+            Assert.True(f!["accept"]!.AsArray().Count > 0, $"{name} has accept samples");
+            Assert.True(f["refuse"]!.AsArray().Count > 0, $"{name} has refuse samples");
+        }
+        // Also the sections the machine side does not use (queueNext, queueLimits, auditLimits): none may be emptied.
+        foreach (var section in new[] { "limits", "queueNext", "queueLimits", "auditLimits", "bytes" })
+            foreach (var (name, v) in k[section]!.AsObject())
+                Assert.True(v is JsonValue n && n.GetValueKind() == JsonValueKind.Number && n.GetValue<double>() is var d && d > 0 && d == Math.Floor(d), $"{section}.{name}");
     }
 
     [Fact]
@@ -316,6 +357,11 @@ public sealed class ControlMessagesTests
         Assert.Equal(("invalid_message", "machineId"), (e.Code, e.Field));
         e = Assert.Throws<ControlProtocolException>(() => ControlMessages.DataAuthorization("m1", "short"));
         Assert.Equal(("invalid_message", "signature"), (e.Code, e.Field));
+        // A lone surrogate cannot be written as JSON: the protocol's own error, as the parsers say of such a text.
+        e = Assert.Throws<ControlProtocolException>(() => ControlMessages.HeartbeatMessage("0.3.0", HeartbeatModes.Unattended, HeartbeatSessions.Active, false, null, new string('a', 64), ["\ud800"]));
+        Assert.Equal(("invalid_message", "$"), (e.Code, e.Field));
+        e = Assert.Throws<ControlProtocolException>(() => ControlMessages.AuthMessage("m\udc00", new string('A', 86)));
+        Assert.Equal("invalid_message", e.Code);
     }
 
     [Fact]
@@ -325,16 +371,19 @@ public sealed class ControlMessagesTests
         var publicKey = ControlSignatures.PublicKeyText(key);
         Assert.Matches("^[A-Za-z0-9_-]{122}$", publicKey);
         var audience = ControlSignatures.AudienceOf(new Uri("wss://RPA.Example.com/v1/machine"));
-        Assert.Equal("rpa.example.com", audience);
+        Assert.Equal("rpa.example.com:443", audience);
         Assert.Equal("rpa.example.com:8443", ControlSignatures.AudienceOf(new Uri("https://rpa.example.com:8443")));
+        var refused = Assert.Throws<ControlProtocolException>(() => ControlSignatures.AudienceOf("https://[2001:db8::1]/"));
+        Assert.Equal(("invalid_message", "audience"), (refused.Code, refused.Field));
+        Assert.Contains("host name", refused.Message, StringComparison.Ordinal);
         var nonce = ControlSignatures.NewNonce();
         var text = ControlSignatures.MachineText(audience, "m1", nonce);
-        Assert.Equal($"rpa-control/1\nmachine\nrpa.example.com\nm1\n{nonce}", text);
+        Assert.Equal($"rpa-control/1\nmachine\nrpa.example.com:443\nm1\n{nonce}", text);
         var signature = ControlSignatures.Sign(key, text);
         Assert.Matches("^[A-Za-z0-9_-]{86}$", signature);
         Assert.True(ControlSignatures.Verify(publicKey, text, signature));
         Assert.False(ControlSignatures.Verify(publicKey, text + "x", signature));
-        Assert.False(ControlSignatures.Verify(publicKey, ControlSignatures.MachineText("other.example.com", "m1", nonce), signature));
+        Assert.False(ControlSignatures.Verify(publicKey, ControlSignatures.MachineText("other.example.com:443", "m1", nonce), signature));
         Assert.False(ControlSignatures.Verify("not a key", text, signature));
         Assert.False(ControlSignatures.Verify(publicKey, text, "not a signature"));
         Assert.False(ControlSignatures.Verify(null, text, signature));
@@ -351,15 +400,34 @@ public sealed class ControlMessagesTests
     }
 
     [Fact]
-    public void The_enrollment_token_and_the_client_key_stay_out_of_ToString()
+    public void The_enrollment_token_and_the_client_key_stay_out_of_ToString_ToJson_a_serializer_and_the_debugger()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var token = "rpa_et_" + new string('E', 42) + "A";
-        var enroll = new EnrollRequest(token, "BOT-1", ControlSignatures.PublicKeyText(key), new string('A', 86), null);
-        Assert.Equal(enroll, ControlMessages.ParseEnrollRequest(enroll.ToJson()));
-        Assert.Contains(token, enroll.ToJson(), StringComparison.Ordinal);
+        var body = ControlMessages.EnrollBody(token, "BOT-1", ControlSignatures.PublicKeyText(key), new string('A', 86));
+        Assert.Contains(token, body, StringComparison.Ordinal);
+        var enroll = ControlMessages.ParseEnrollRequest(body);
+        Assert.Equal(token, enroll.Token);
+        Assert.Equal(new EnrollRequest(token, "BOT-1", ControlSignatures.PublicKeyText(key), new string('A', 86), null), enroll);
+        Assert.DoesNotContain(token, enroll.ToJson(), StringComparison.Ordinal);
         Assert.DoesNotContain(token, enroll.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(token, JsonSerializer.Serialize(enroll), StringComparison.Ordinal);
         Assert.Contains("BOT-1", enroll.ToString(), StringComparison.Ordinal);
+        foreach (var (type, name) in new[] { (typeof(EnrollRequest), nameof(EnrollRequest.Token)), (typeof(ConnectRequest), nameof(ConnectRequest.ClientKey)) })
+        {
+            var property = type.GetProperty(name)!;
+            Assert.Equal(DebuggerBrowsableState.Never, property.GetCustomAttribute<DebuggerBrowsableAttribute>()?.State);
+            Assert.NotNull(property.GetCustomAttribute<System.Text.Json.Serialization.JsonIgnoreAttribute>());
+        }
+        // Each case of the shared fixture: the token is read, and only by name.
+        foreach (var c in Fixture("enroll-request.json")["cases"]!.AsArray().Select(n => n!.AsObject()).Where(n => n["expect"]!["value"] is not null))
+        {
+            var given = c["message"]!["token"]!.GetValue<string>();
+            var parsed = ControlMessages.ParseEnrollRequest(TextOf(c));
+            Assert.Equal(given, parsed.Token);
+            Assert.DoesNotContain(given, parsed.ToJson(), StringComparison.Ordinal);
+            Assert.DoesNotContain(given, parsed.ToString(), StringComparison.Ordinal);
+        }
 
         var clientKey = "rpa_ck_" + new string('C', 42) + "A";
         var run = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{{\"workflowId\":\"w1\",\"executionId\":\"7\",\"mode\":\"run\",\"hash\":\"{new string('b', 64)}\"}}"))
@@ -368,6 +436,7 @@ public sealed class ControlMessagesTests
         Assert.Equal(clientKey, request.ClientKey);
         Assert.DoesNotContain(clientKey, request.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(clientKey, request.ToJson(), StringComparison.Ordinal);
+        Assert.DoesNotContain(clientKey, JsonSerializer.Serialize(request), StringComparison.Ordinal);
         Assert.Contains("finance", request.ToString(), StringComparison.Ordinal);
     }
 
@@ -381,11 +450,17 @@ public sealed class ControlMessagesTests
     [Fact]
     public void Reconnecting_backs_off_with_full_jitter_and_honours_Retry_After()
     {
-        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410));
+        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410, authSent: true));
+        Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410));
+        Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", status: 404));
+        Assert.Equal(ControlReconnect.Retry, ControlReconnect.Action("machine", closeCode: 4408));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachinePending, closeCode: 4403));
         Assert.Equal(ControlReconnect.Retry, ControlReconnect.Action("machine", closeCode: 1006));
         Assert.Equal(45_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 1000, 0.75));
         Assert.Equal(2000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0, retryAfterSeconds: 2));
+        Assert.Equal(3_600_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0.5, retryAfterSeconds: 99_999_999_999));
+        // Task.Delay takes at most int.MaxValue milliseconds: the ceiling keeps every delay under it.
+        Assert.True(ControlReconnect.DelayMs(ControlReconnect.Pending, 0, 0.5, retryAfterSeconds: long.MaxValue) <= int.MaxValue);
         var e = Assert.Throws<ControlProtocolException>(() => ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 1));
         Assert.Equal(("invalid_message", "random"), (e.Code, e.Field));
         e = Assert.Throws<ControlProtocolException>(() => ControlReconnect.Action("browser"));

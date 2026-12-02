@@ -29,13 +29,24 @@ A run goes like this:
 Everything runs over TLS. There is no second layer of encryption inside the connection: RPA Control is trusted in the
 way n8n is.
 
+Terms used on this page:
+
+- **Bot user**: the Windows user account on a machine that runs are carried out as.
+- **Step set** (a **bot** in the n8n node): a named, versioned and signed list of steps that the RPA node runs.
+- **Desktop runner**: the program on the Windows machine that carries out desktop steps in the bot user's session. It
+  speaks JSON-RPC (protocol 1) over a WebSocket.
+- **Audit log**: RPA Control's record of who did what (enrollments, channels opened, revocations), kept apart from its
+  ordinary logs.
+- **Admin API**: RPA Control's HTTP API for administrators (approving, revoking and releasing machines, issuing
+  tokens and keys). It is not part of this protocol.
+
 ## Conventions
 
 **Control messages** are JSON objects sent as WebSocket text messages, one object per message, with a `type` field.
 The same rules apply to every JSON body in this protocol (enrollment, errors, run metadata, work queue claims):
 
-- At most **1 MiB** (1,048,576 bytes of UTF-8) per message. Before a machine has authenticated, at most **4,096
-  bytes** (an `auth` is about 200).
+- At most **1 MiB** (1,048,576 bytes of UTF-8) per message, except a work queue claim answer (at most **16 MiB**, see
+  [Work queues](#work-queues)). Before a machine has authenticated, at most **4,096 bytes** (an `auth` is about 200).
 - The text is a JSON object (not an array or a string), nested at most **32** levels deep (the object itself is level
   1), and every string in it, names included, is valid UTF-16 (no unpaired surrogate, escaped or not).
 - **Fields this version does not know are ignored**, so a newer peer can add fields. A **type** this version does not
@@ -45,10 +56,15 @@ The same rules apply to every JSON body in this protocol (enrollment, errors, ru
 - If a field name appears twice, the last one counts.
 - Values are checked in the order the tables below list them, and a refusal names the first field that is wrong. All
   three implementations refuse the same input with the same code and field.
-- Strings are compared exactly, with case, with one exception: machine and pool **names** are compared without regard
-  to ASCII case (A to Z only), everywhere (enrollment, `name_taken`, the connect target, a client key's scope). They
-  are sent and shown as first written. Header names are compared without ASCII case; header values with case
-  (`Bearer` must be written so).
+- Strings are compared exactly, with case, with one exception: machine, pool and queue **names** are compared without
+  regard to ASCII case (A to Z only), everywhere (enrollment, `name_taken`, the connect target, a client key's scope,
+  a queue claim). They are sent and shown as first written. Header names are compared without ASCII case; header
+  values with case (`Bearer` must be written so). A header of this protocol given more than once (two
+  `Authorization` headers, say) is refused: `401` `unauthorized` for `Authorization`, `400` `invalid_message` for the
+  others.
+- A whole number is a JSON number whose value is whole: `3.0` reads as 3.
+- `Retry-After` is a whole number of seconds. A client reads a value above 3,600 as 3,600 and ignores any other form
+  (an HTTP date, a fraction).
 - Field names are camelCase. Stored status values are written as stored (`in_progress`).
 
 **Formats** used throughout. Each is a pattern in `constants.json` that all three implementations build their checks
@@ -56,7 +72,7 @@ from; `^` and `$` mark the very start and end of the value, so no line break can
 
 | Name | Format |
 |---|---|
-| machine id | 1 to 64 of `A-Z a-z 0-9 _ -`. RPA Control makes it at enrollment from at least 128 random bits. |
+| machine id | 1 to 64 of `A-Z a-z 0-9 _ -`. RPA Control makes it at enrollment from at least 128 random bits (16 random bytes in base64url are 22 characters, as in the example under [Signatures](#signatures)). |
 | name (machine, pool, queue) | 1 to 63 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. |
 | nonce | 32 random bytes as 64 lowercase hex digits. |
 | channel id | 16 random bytes as 32 lowercase hex digits. |
@@ -65,12 +81,19 @@ from; `^` and `$` mark the very start and end of the value, so no line break can
 | signature | ECDSA P-256 signature as `r` and `s`, 32 bytes each (64 bytes, the form Windows CNG produces), in base64url without padding (86 characters). |
 | public key | P-256 public key as SubjectPublicKeyInfo DER with an uncompressed point (91 bytes, starting with the bytes that name P-256), in base64url without padding (122 characters). The point must be on the curve, with both coordinates below the field prime. |
 | version | `major.minor.patch` (1 to 9 digits each), optionally `-` and a pre-release label of 1 to 40 of `0-9 A-Z a-z . -`, for example `0.3.0-beta.1`. |
-| audience | The host a machine dialled: 1 to 253 of `a-z 0-9 . : -`, starting with a letter or digit. See [Signatures](#signatures). |
+| audience | The host a machine dialled and its port: a host of 1 to 253 of `a-z 0-9 . -` starting with a letter or digit, `:`, and the port (1 to 65535, no leading zero), for example `rpa.example.com:443`. See [Signatures](#signatures). |
 | feature | 1 to 32 of `a-z 0-9 -`. |
 | enumeration value | 1 to 32 of `A-Z a-z 0-9`, starting with a letter. |
-| time | RFC 3339 in UTC with milliseconds, for example `2026-12-02T09:30:00.000Z`, from RPA Control's clock. |
+| time | RFC 3339 in UTC with milliseconds, for example `2026-12-02T09:30:00.000Z`, from RPA Control's clock. It must be a real time: written back from its value it gives the same text, so 31 February, 29 February of a common year and second 60 are refused. |
 
 Base64url is always the one canonical spelling: no padding, no `+` or `/`, and unused bits at the end are zero.
+
+**WebSocket frames.** "Ping" on this page is a WebSocket ping frame, answered with a pong frame. A peer checks every
+size limit on a frame's declared length when the frame's header arrives, before it buffers the payload. A control
+frame (close, ping, pong) has at most 125 bytes and is never fragmented; a longer one closes the connection with 1002
+at its header. A message has at most **8,192** fragments (more: close 1009), and no fragment but the last may be empty
+(close 1002). A sender's fragments are at least **16 KiB** each, except the last. A close code outside 1000 to 1003,
+1007 to 1014 and 3000 to 4999 is answered with 1002.
 
 **Open enumerations.** Where a receiver only records a value, the value is any enumeration value (format above), and
 the receiver keeps one it does not know as it is:
@@ -100,10 +123,12 @@ knows: never a secret, a value the caller sent, or anything about a machine or p
 that is not such an object (a proxy's error page) is not an error of the client: it goes by the HTTP status alone.
 
 A WebSocket connection that a peer ends for a reason closes with the code's close code and the error code as the close
-reason. RPA Control never forwards a peer's close code: when one side of a joined connection closes, it closes the
-other side with its own code.
+reason. RPA Control never forwards a peer's close code: when one side of a joined connection (a worker and a machine's
+data channel) closes or breaks, RPA Control closes the other side with close code **1001** and an empty reason.
 
-What a client does next (B: back off and retry; P: try again every 60 seconds; S: stop and report):
+What a client does next (B: back off and retry; P: try again every 60 seconds; S: stop and report; empty: that side
+never gets the code). A machine stops only for `machine_revoked` and `machine_released`, and only when RPA Control
+itself said so (see Reconnecting):
 
 | Code | HTTP | Close | Sent by | Machine | Worker | When |
 |---|---|---|---|---|---|---|
@@ -111,34 +136,44 @@ What a client does next (B: back off and retry; P: try again every 60 seconds; S
 | `unknown_type` | | | none | | | A parser's result only: a message of a type this version does not know (ignored). |
 | `too_large` | 413 | 1009 | any | B | S | Over a size limit. |
 | `unauthorized` | 401 | 4401 | service | B | S | A missing or wrong client key, or a machine signature that does not verify. |
-| `forbidden` | 403 | | service | S | S | The client key does not reach that machine or pool. An unknown machine or pool gets the same answer. |
-| `policy_invalid` | 403 | | service | S | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
-| `token_invalid` | 403 | | service | S | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
-| `proof_invalid` | 400 | | service | S | S | Enrollment: a proof does not verify. |
-| `name_taken` | 409 | | service | S | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released. |
-| `no_free_machine` | 409 | 4503 | service | S | S | No machine was free within the wait (409 when RPA Control knows at once, for example `waitMs=0`). |
-| `lock_lost` | 409 | | service | S | S | Work queues: the item's lock token is no longer valid. |
+| `forbidden` | 403 | | service | P | S | The client key does not reach that machine or pool. An unknown machine or pool gets the same answer. |
+| `policy_invalid` | 403 | | service | P | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
+| `token_invalid` | 403 | | service | P | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
+| `proof_invalid` | 400 | | service | P | S | Enrollment: a proof does not verify. |
+| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released. |
+| `no_free_machine` | 409 | 4503 | service | P | S | No machine was free within the wait (409 when RPA Control knows at once, for example `waitMs=0`). |
+| `lock_lost` | 409 | | service | P | S | Work queues: the item's lock token is no longer valid. |
 | `machine_revoked` | 410 | 4410 | service | S | S | The machine was revoked. |
 | `machine_pending` | | 4403 | service | P | S | The machine waits for an admin to approve it. |
 | `machine_released` | | 4404 | service | S | S | An admin released the machine's name; the machine must enroll again. |
 | `auth_timeout` | | 4408 | service | B | B | The machine did not authenticate within 10 seconds. |
 | `machine_duplicate` | | 4409 | service | B | B | Another connection with the same machine id is alive (for example a cloned disk). |
-| `runner_busy` | | 4423 | worker | B | B | The runner refused `run.begin` as busy. |
+| `runner_busy` | | 4423 | worker | | B | The runner refused `run.begin` as busy (RPA Control never forwards it, so a machine never gets it). |
 | `too_many_connections` | 429 | | service | B | B | Too many connections from one address have not authenticated yet. |
 | `rate_limited` | 429 | 4429 | service | B | B | Too many messages from a machine, or a client key over one of its caps. |
 | `not_leader` | 503 | 1012 | service | B | B | This replica does not lead. |
 | `internal_error` | 500 | 1011 | service | B | B | Something failed inside RPA Control. |
 
-**Reconnecting.**
+**Reconnecting.** A client decides on what the peer sent: a refusal's status and JSON body, or a close's code and
+reason. A close the client sent itself is never an input.
 
-- Back off: wait a random time between 0 and min(60 s, 1 s × 2^attempt), attempt counting from 0 and starting again
-  after a connection that worked. Never wait less than a `Retry-After` the answer carried (on 503 and on 429).
-- A code a client does not know goes by its class: the HTTP status, or a close code 4000 to 4999 as the status it ends
-  in (4429 as 429). 5xx and 429 back off and retry, any other 4xx stops. A standard close code (1001, 1006, 1012 and
-  so on) or no answer at all backs off and retries.
-- A worker that had its `ready` does not connect again by itself, whatever the close (also 1012): the run's outcome
-  is unknown, because a write may have gone out. The one exception is `runner_busy`, which the worker sends itself
-  before the run begins.
+- The code decides: the error code of the JSON body or the close reason, when the table knows it. Without a code the
+  table knows (a proxy stripped the reason, or a later version's code), a close code the table knows decides, as its
+  row (4408 alone is `auth_timeout`). Only then does the class decide: the HTTP status, or a close code 4000 to 4999
+  as the status it ends in (4429 as 429). 5xx and 429 back off and retry; any other 4xx is P for a machine and S for a
+  worker. A standard close code (1001, 1006, 1012 and so on) or no answer at all backs off and retries.
+- A machine stops for good only when RPA Control said so: `machine_revoked` or `machine_released` in RPA Control's
+  JSON error body, or as a close (code 4410 or 4404, with or without the reason) on a connection where the machine had
+  sent its `auth`. Every other refusal, also a `4xx` without a protocol body (a proxy's 401, 403 or 404 page), is P:
+  one wrong proxy setting must never need a visit to every machine.
+- Back off: wait a random time between 0 and min(60 s, 1 s × 2^attempt), whole milliseconds rounded down, attempt
+  counting from 0. The attempt count starts again only after a machine leg stayed authenticated (after `welcome`) for
+  **60 seconds**, so a service that closes right after `welcome` backs the machine off. Never wait less than a
+  `Retry-After` the answer carried (on 503 and on 429), read as at most 3,600 seconds.
+- A worker that had its `ready` treats any close it did not send itself as "outcome unknown": it does not connect
+  again by itself, whatever the close (also 1012), because a write may have gone out. The one exception is a
+  `runner_busy` refusal of `run.begin` that the runner gave before the worker sent any step: the worker then closes
+  with 4423 itself and connects again.
 
 ## Secrets
 
@@ -174,19 +209,31 @@ field can contain a line feed, so a text made for one purpose can never read as 
 | `enroll` | `rpa-control/1` `enroll` *audience* *name* *public key* *token hash* | Enrolling: made with the new key |
 | `enroll-current-key` | `rpa-control/1` `enroll-current-key` *audience* *name* *public key* *token hash* | Moving an enrolled name to a new key: made with the key the name has now |
 
-The **audience** is the host the machine dialled, lowercase, with `:port` only when the port is not 443, taken from
-the machine's own connection settings (never from anything a server sent). RPA Control checks it against the public
-host names it is configured with, never against the request's `Host` header, and refuses to start without that
-setting. So a signature made for one RPA Control cannot be relayed to another: an address that only looks like the
-service gets a signature its owner cannot use anywhere else.
+The **audience** is the host and port the machine dialled, taken from RPA Control's public URL in the machine's own
+connection settings (never from anything a server sent). It is read from the URL as text, not with a runtime's URL
+parser, so all implementations derive the same audience:
+
+- The scheme is `https` or `wss`; `http` and `ws` only for `localhost` and `127.0.0.1`.
+- The host is as written, in lower case, with one trailing dot removed: letters, digits, hyphens and dots (an
+  international name in its punycode form, `xn--…`), or an IPv4 address as four decimal numbers.
+- The port is always written: the URL's port (no leading zero), else 443 for `https` and `wss` and 80 for `http` and
+  `ws`. `https://RPA.Example.com/` gives `rpa.example.com:443`.
+- Refused, with a message that says to give RPA Control a host name: an IPv6 literal (`[2001:db8::1]`), a user name or
+  password, a backslash, white space or a control character, a percent sign in the host, a URL without `//`, a host
+  with an underscore, and any other scheme.
+
+RPA Control checks the audience against the public host names and ports it is configured with, never against the
+request's `Host` header, and refuses to start without that setting. So a signature made for one RPA Control is useless
+to another deployment with another public host name: an address that only looks like the service gets a signature its
+owner cannot use anywhere else.
 
 For example, the text a machine signs on the machine leg is:
 
 ```
 rpa-control/1
 machine
-rpa.example.com
-0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1
+rpa.example.com:443
+i8AdfsWD1_s4V5Rk6lEhRg
 aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2
 ```
 
@@ -200,6 +247,9 @@ without the key, and all three implementations accept both forms.
 ## Machine leg
 
 `GET /v1/machine`, upgraded to a WebSocket. The machine sends no credential with the upgrade; it authenticates inside.
+Before `welcome` the only message a machine may send is one `auth`: any other message, also one of a type RPA Control
+does not know, closes the leg with `invalid_message`. RPA Control enforces the 4,096-byte limit before authentication
+on each frame's declared length, before it buffers anything.
 
 1. RPA Control sends `challenge`.
 2. The machine answers `auth` within **10 seconds** of the challenge being sent (else the connection closes with
@@ -216,10 +266,10 @@ without the key, and all three implementations accept both forms.
    change within that second goes with the next heartbeat). RPA Control offers a machine for runs only after its first
    heartbeat.
 
-**Liveness.** RPA Control pings every machine leg every 20 seconds. A machine that received nothing (ping or message)
-for **60 seconds** closes the leg and connects again. RPA Control counts a machine offline when no heartbeat came for
-60 seconds by its own clock, and then closes its leg. After authentication a machine sends at most **30** control
-messages in any 20 seconds; more closes the leg with `rate_limited`.
+**Liveness.** RPA Control sends a WebSocket ping on every machine leg every 20 seconds. A machine that received nothing
+(ping or message) for **60 seconds** closes the leg and connects again. RPA Control counts a machine offline when no
+heartbeat came for 60 seconds by its own clock, and then closes its leg. After authentication a machine sends at most
+**30** control messages in any 20 seconds; more closes the leg with `rate_limited`.
 
 Messages from RPA Control to the machine:
 
@@ -249,7 +299,7 @@ Heartbeat fields:
 | `mode` | How the bot user signs in: `unattended` (the RPA Supervisor signs the user in for each run), `autoSignIn` (Windows signs the user in at start), or `signedIn` (someone signs the user in). |
 | `session` | The bot user's Windows session: `active`, `disconnected`, `signedOut` (none), or `other`. |
 | `busy` | `true` while the runner holds a run. |
-| `channel` | The data channel the machine holds, if any. This is a claim, not a record: RPA Control routes by its own record, and a heartbeat naming a channel RPA Control did not open for that machine closes the leg with `invalid_message`. |
+| `channel` | The data channel the machine holds, if any. This is a claim, not a record: RPA Control routes by its own record. A channel RPA Control opened for that machine on this leg counts, whether it is still open or already closed (a heartbeat can cross the close); only a channel it never opened for that machine closes the leg with `invalid_message`. |
 | `policyHash` | SHA-256 of the machine's local runner policy file, so a change of the machine's policy is visible. |
 | `features` | Optional: see [Conventions](#conventions). |
 
@@ -270,16 +320,20 @@ The machine:
 - accepts one `challenge`, before it sends `auth`. A second challenge, or one after `welcome`, closes the leg with
   `invalid_message`, as does a `welcome` naming another machine id or any message that does not parse.
 - counts a `welcome` only after it sent `auth`; a second `welcome` is ignored.
-- acts on `open` only when welcomed and holding no channel; otherwise it ignores it (RPA Control's 10 second rule
-  then frees the reservation).
-- on `revoked`, closes the leg and stops connecting.
+- acts on `open` only when welcomed and holding no channel or channel being opened; otherwise it ignores it (RPA
+  Control's 10 second rule then frees the reservation). It opens at most one data channel per `open` (a channel id it
+  has tried before is ignored) and tries at most 10 data channels a minute.
+- on `revoked`, or a close that says revoked or released, after it sent its `auth` on that connection: closes the leg
+  and stops connecting. Before its `auth` it ignores such a message (anyone on the path could send it), and a close
+  then is P.
 - ignores `resume` in version 1, and a message of a type it does not know.
 - ends a run when its data channel closes, and closes every data channel when the machine leg closes.
 
 RPA Control:
 
 - sends `challenge` first, `welcome` only after a valid `auth`, and `open` only to a welcomed machine that it counts
-  free.
+  free; closes the leg with `invalid_message` on any message before `welcome` other than one `auth`, and ignores a
+  message of a type it does not know after it.
 - reserves a machine from its `open` until that channel closes; a heartbeat that still says free does not release it.
 - when a machine does not open the data channel within 10 seconds of `open`, skips that machine until a heartbeat
   arrives after that, and offers the waiting worker the next machine.
@@ -293,13 +347,15 @@ Authorization: RPA-Signature <machine id> <signature>
 ```
 
 The signature has purpose `data` over the audience, the machine id, the channel id and the nonce of that `open`. RPA
-Control accepts it once, within 10 seconds of the `open`, from the machine it sent the `open` to; anything else gets
-`401`. The path is exactly `/v1/data/` and the channel id, with no query and nothing after it.
+Control accepts it once, within 10 seconds of the `open`, from the machine it sent the `open` to. The path is exactly
+`/v1/data/` and the channel id, with no query and nothing after it: another path gets `400` `invalid_message`; a
+missing, malformed or wrong `Authorization` gets `401` `unauthorized`.
 
 On the channel, RPA Control passes every message between the worker and the machine unchanged, text or binary, each
-up to **72 MiB** (the size the engine accepts for one runner answer: a 50 MiB file in base64, plus room). It streams
-them with backpressure and never holds a whole message in memory. A channel serves one run; when either side closes it,
-RPA Control closes the other side too, with its own close code.
+up to **72 MiB** (the size the engine accepts for one runner answer: a 50 MiB file in base64, plus room). It relays
+them frame by frame with back pressure (it reads from one side only as fast as the other side takes the frames) and
+never holds a whole message in memory; a WebSocket library that assembles whole messages cannot do this. A channel
+serves one run; when either side closes it, RPA Control closes the other side with 1001.
 
 ## Worker leg
 
@@ -316,7 +372,7 @@ without `=`; a known one given twice, or without `=`, is refused. `resume=<chann
 | Header | Value |
 |---|---|
 | `Authorization` | `Bearer rpa_ck_…`: the client key, `Bearer` as written here, exactly one space. |
-| `X-RPA-Policy-Hash` | Optional: SHA-256 of the RPA policy the worker's n8n instance runs with (the policy file its administrator set for every workflow). With `RPA_CONTROL_REQUIRE_POLICY=1` a request without it is refused with `policy_invalid`; RPA Control checks only that it is present. |
+| `X-RPA-Policy-Hash` | Optional: SHA-256 of the RPA policy the worker's n8n instance runs with (the policy file its administrator set for every workflow). With `RPA_CONTROL_REQUIRE_POLICY=1` (a setting of RPA Control, off by default) a request without it is refused with `policy_invalid`; RPA Control checks only that it is present. |
 | `X-RPA-Run` | The run metadata: a JSON object, UTF-8, in base64url without padding, at most 4,096 characters. |
 
 **Run metadata.** RPA Control writes it into the audit record of every channel, whatever the workflow's RPA node is
@@ -328,23 +384,25 @@ set to log itself:
 | `executionId` | The n8n execution id (same format). |
 | `mode` | `run`, `repair` (AI repair exploring), `proof` (a repair's proof run), `import` (a replay before approval) or `try` (a coding agent's try). An open enumeration. |
 | `bot` | Optional: the step set's name, 1 to 200 characters (UTF-16 code units), none of them a control, invisible or direction character: U+0000 to U+001F, U+007F to U+009F, U+00AD, U+061C, U+180E, U+200B to U+200F, U+2028 to U+202E, U+2060 to U+206F, U+FEFF. |
-| `version` | Optional: the step set's version, a whole number from 1 to 2,147,483,647. |
-| `hash` | The step document's hash, as the step signing scheme defines it. |
+| `version` | Optional: the step set's version, a JSON number with a whole value from 1 to 2,147,483,647 (`3.0` reads as 3). |
+| `hash` | The step document's hash, as the step signing scheme defines it ([Signing and approval](security.md#signing-and-approval)). |
 | `keyFingerprint` | Optional: SHA-256 of the SubjectPublicKeyInfo DER of the public key that signed the steps, lowercase hex. A fingerprint, not a key id, because a key id is a label anyone can type. |
 
 The run metadata and the policy hash are **declared, not verified**: they are what the worker says. No decision about
 scope, machine or policy depends on them; the audit record keeps them as declared, next to the id of the client key
 that authenticated.
 
-**Checks, in order.** RPA Control looks the client key up before it parses or decodes anything else of the request,
-so a caller without a valid key learns nothing about the rest (`401` `unauthorized`). Then: the per-key caps (`429`
-`rate_limited`), the query and headers (`400` `invalid_message`), the policy hash when required (`403`
-`policy_invalid`), the key's scope (`403` `forbidden`, also for a machine or pool that does not exist), a revoked
-machine asked for by name (`410` `machine_revoked`), and with `waitMs=0` a free machine (`409` `no_free_machine`).
+**Checks, in order.** A replica that does not lead answers `503` `not_leader` before it looks at the key. RPA Control
+then looks the client key up before it parses or decodes anything else of the request, so a caller without a valid
+key learns nothing about the rest (`401` `unauthorized`). Then: the per-key caps (`429` `rate_limited`), the query and
+headers (`400` `invalid_message`, also for `resume`, which a service that does not support resuming refuses), the
+policy hash when required (`403` `policy_invalid`), the key's scope (`403` `forbidden`, also for a machine or pool
+that does not exist), a revoked machine asked for by name (`410` `machine_revoked`), and with `waitMs=0` a free
+machine (`409` `no_free_machine`).
 
 **Waiting.** When the request passes, RPA Control answers `101 Switching Protocols` at once, with no headers of this
-protocol, and pings the worker every 20 seconds while it waits. A load balancer in front of RPA Control sees traffic
-on the connection, so it does not cut it as idle.
+protocol, and sends the worker a WebSocket ping every 20 seconds while it waits. A load balancer in front of RPA Control
+sees traffic on the connection, so it does not cut it as idle.
 
 **Ready.** When the machine has opened the data channel, RPA Control sends exactly one control message, as the first
 text message on the connection:
@@ -371,7 +429,9 @@ are skipped.
   does not parse closes the connection with `invalid_message`; one of a type the worker does not know is ignored.
 - When the runner refuses `run.begin` as busy, the worker closes the connection with close code 4423 and reason
   `runner_busy`, and connects again. RPA Control does not offer that machine again until its next heartbeat.
-- When the data channel closes, RPA Control closes the worker's connection, and the other way round.
+- When the data channel closes, RPA Control closes the worker's connection with 1001, and the other way round. A
+  worker treats any close after `ready` that it did not send itself as "outcome unknown" (see
+  [Reconnecting](#errors)).
 
 ## Enrollment
 
@@ -410,8 +470,9 @@ The answer is `200`:
 
 ## Connections RPA Control accepts
 
-- **Client address.** The per-address limit counts the connection's own address, or, when the setting of trusted
-  proxies names the proxy the connection comes from, the address that proxy reports. IPv6 addresses count by their
+- **Client address.** The per-address limit counts the connection's own address, or, when the connection comes from
+  one of the **trusted proxies** (a setting of RPA Control: the addresses of the load balancers in front of it), the
+  client address that proxy reports. IPv6 addresses count by their
   /64. At most **64** connections from one address and **4,096** from all addresses together (a setting) may be open
   without having authenticated; the next gets `429` `too_many_connections` with `Retry-After: 1`.
 - **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
@@ -420,13 +481,14 @@ The answer is `200`:
 ## Work queues
 
 **Claiming items.** `POST /v1/queues/<queue>/next` with `Authorization: Bearer rpa_ck_…`. The queue is a name (format
-above), matched as written and never percent-decoded. The JSON body:
+above), taken as written and never percent-decoded, and compared without ASCII case like machine and pool names. The
+JSON body:
 
 | Field | Value |
 |---|---|
 | `max` | How many items to claim at most, 1 to 50. |
 | `waitMs` | How long to wait for an item, 0 to 25,000. |
-| `lockSeconds` | How long each claimed item stays locked, 30 to 3,600. |
+| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting (30 to 3,600 seconds), so a granted value always parses. |
 | `watcher` | A stable id of the claimer, 1 to 128 of `A-Z a-z 0-9 _ . : -`, for example the workflow id and the trigger node's id. |
 | `limit` | How many items this client key and `watcher` may have in progress together, 1 to 100: the queue trigger node's setting for how many items run at once. |
 | `peek` | Optional: `true` returns items without claiming them (a manual test in the editor). A peek is recorded in the audit log. |
@@ -437,16 +499,16 @@ RPA Control answers at once when items are ready; otherwise it holds the request
 `limit` minus that count, so the caller keeps no count of its own. `limit` caps the caller's own items; it is not a
 fairness rule between workflows. This is plain HTTP long polling: there is no queue WebSocket.
 
-The answer is `200` with `items`, a list of at most 50, at most 16 MiB in all:
+The answer is `200` with `items`, a list of at most 50 (checked before any item), at most 16 MiB of UTF-8 in all:
 
 | Field | Value |
 |---|---|
 | `id` | The item's id, 1 to 64 of `A-Z a-z 0-9 _ -`. |
-| `payload` | A JSON object, at most 262,144 bytes as JSON text. |
-| `attempt` | Which attempt this is, counting from 1. |
+| `payload` | A JSON object, at most 262,144 bytes of UTF-8 as compact JSON text (as `JSON.stringify` writes it, without spaces). Checked before `attempt`. |
+| `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647. |
 | `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. |
 | `lockedUntil` | A time. |
-| `lockSeconds` | The lock's length. Clients act on this duration, never on their own clock. |
+| `lockSeconds` | The lock's length RPA Control granted (30 to 3,600). Clients act on this duration, never on their own clock. |
 | `deadline` | Optional: a time after which the item is abandoned. |
 
 A claimed item has all three of `lockToken`, `lockedUntil` and `lockSeconds`; a peeked one has none of them. A
@@ -495,14 +557,17 @@ connections with close code `1012`. Clients back off as [Errors](#errors) says, 
 | Control messages from a machine | 30 in any 20 s | `maxMachineMessages`, `machineMessageWindowMs` |
 | Wait for a free machine | 300 s by default, at most 3,600 s | `defaultWaitMs`, `maxWaitMs` |
 | `Retry-After` on 503 and 429 | 1 s | `retryAfterSeconds` |
+| Largest `Retry-After` a client honours | 3,600 s | `maxRetryAfterSeconds` |
 | Back off | 1 s up to 60 s, full jitter | `backoffInitialMs`, `backoffMaxMs` |
 | A pending machine tries again every | 60 s | `pendingRetryMs` |
+| The back off starts again after a leg stayed authenticated for | 60 s | `stableAfterMs` |
 | `X-RPA-Run` | 4,096 characters | `maxRunHeaderChars` |
 | JSON nesting | 32 levels | `maxJsonDepth` |
 | Bot name | 200 characters | `maxBotNameChars` |
 | Error message | 2,000 characters | `maxErrorMessageChars` |
 | Run metadata `version` | 2,147,483,647 | `maxRunVersion` |
 | Feature tokens in a list | 32 | `maxFeatures` |
+| Fragments of one WebSocket message; least fragment a sender sends | 8,192; 16 KiB | `maxFragments`, `minFragmentBytes` |
 | Enrollment token | 500 uses, 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
 | Queue claim: items, wait, lock, limit | 50; 25 s; 30 to 3,600 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
@@ -515,6 +580,25 @@ The protocol's name, `rpa-control/1`, is in the machine leg's challenge and in e
 fields, message types and feature tokens, which older peers ignore; anything that changes the meaning of an existing
 field, path or signed text makes a new version.
 
+**Compatibility.** What a version 1 peer does with something a later peer adds:
+
+- A new field: ignored, in every message and body.
+- A new message type: reported as `unknown_type` and dropped; no connection closes over it (except before `welcome`
+  on the machine leg, where only `auth` is allowed).
+- A new value of an open enumeration: kept as given, if it has the enumeration value format.
+- A new feature token: kept and ignored, if it has the feature format and the list stays at 32 tokens.
+- A new error code: kept as given; the client acts on its HTTP status or close code (see Reconnecting).
+- A new close code: handled by its class. Only codes 4400 to 4499 can make an older client stop (a worker) or wait
+  (a machine); every other new code makes it retry.
+
+Two traps: an enumeration value or a feature token outside its format (`auto_sign_in`, `resume_v2`) makes the whole
+message `invalid_message`, and the receiver closes the connection; so a later version keeps to both formats.
+
+These changes need a new protocol version: a new curve or key length, or an `auth` larger than 4,096 bytes; a new
+field in a signed text; a second control message on the worker leg before the pass-through (version 1 allows exactly
+one, `ready`); a new query parameter with a meaning (an older service ignores unknown parameters); a new format for
+enumeration values, feature tokens or times; a change of the audience derivation.
+
 ## For implementers
 
 The three implementations are `images/control/protocol/` (RPA Control, Node.js, no dependencies),
@@ -523,19 +607,21 @@ copy) and `desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs` (t
 side implements everything except the work queues and the audit intake (`constants.json` lists those keys under
 `machineSide.without`).
 
-The shared cases are in `images/control/protocol/fixtures/`: every message kind has a file of cases, each with an
-input and either the value a parser must return or the code and field it must refuse with; `constants.json` holds the
-names, formats (with samples each must accept and refuse), limits and codes of this page, and `reconnect.json` the
-reconnect rules. The keys in `signatures.json` were made for the fixtures only, and every secret in the fixtures is a
-synthetic value. Each implementation runs every file:
+The shared cases are in `images/control/protocol/fixtures/`: every message kind has a file of cases, each with an input
+and either the value a parser must return or the code and field it must refuse with; `constants.json` holds the names,
+formats (with samples each must accept and refuse), limits and codes of this page (with the machine's and the worker's
+action for each code), `reconnect.json` the reconnect rules, and `audience.json` the audience a machine derives from a
+URL (RPA Control and the RPA Supervisor; a worker never derives one). The keys in `signatures.json` were made for the
+fixtures only, and every secret in the fixtures is a synthetic value. Each implementation runs every file:
 
 ```
-node --test images/control/test/protocol.test.js
+node --test "images/control/test/*.test.js"
 pnpm --filter n8n-rpa-engine exec vitest run test/control-protocol.test.ts
 dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests
 ```
 
-A change to the protocol changes this page, the fixtures and all three implementations together. For tests,
-`images/control/protocol/fake-machine.mjs` is a machine with a software key and an in-process runner that follows the
-order of messages above, and `packages/engine/test/fake-control.ts` is an RPA Control that serves the worker leg in
-front of fake runners.
+A change to the protocol changes this page, the fixtures and all three implementations together; a test compares this
+page's error and limits tables with `constants.json`. For tests, `images/control/protocol/fake-machine.mjs` is a
+machine with a software key and an in-process runner that follows the order of messages above,
+`images/control/protocol/ws.mjs` a WebSocket that keeps the frame rules above, and
+`packages/engine/test/fake-control.ts` an RPA Control that serves the worker leg in front of fake runners.

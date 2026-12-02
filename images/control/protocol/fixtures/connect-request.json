@@ -110,6 +110,80 @@
       }
     },
     {
+      "name": "header names in upper case",
+      "query": "pool=finance",
+      "headers": {
+        "AUTHORIZATION": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+        "X-RPA-RUN": "eyJ3b3JrZmxvd0lkIjoiS2Q4ZlEyeExtMGFCN2NacCIsImV4ZWN1dGlvbklkIjoiNDcxMSIsIm1vZGUiOiJydW4iLCJib3QiOiJJbnZvaWNlIGV4cG9ydCIsInZlcnNpb24iOjMsImhhc2giOiJjMGZmZWUwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5RmluZ2VycHJpbnQiOiJmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIn0",
+        "X-RPA-POLICY-HASH": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "value": {
+          "target": {
+            "pool": "finance"
+          },
+          "waitMs": 300000,
+          "clientKey": "rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+          "run": {
+            "workflowId": "Kd8fQ2xLm0aB7cZp",
+            "executionId": "4711",
+            "mode": "run",
+            "bot": "Invoice export",
+            "version": 3,
+            "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+            "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+          },
+          "policyHash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+        }
+      }
+    },
+    {
+      "name": "two Authorization headers",
+      "query": "pool=finance",
+      "headers": {
+        "authorization": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+        "x-rpa-run": "eyJ3b3JrZmxvd0lkIjoiS2Q4ZlEyeExtMGFCN2NacCIsImV4ZWN1dGlvbklkIjoiNDcxMSIsIm1vZGUiOiJydW4iLCJib3QiOiJJbnZvaWNlIGV4cG9ydCIsInZlcnNpb24iOjMsImhhc2giOiJjMGZmZWUwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5RmluZ2VycHJpbnQiOiJmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIn0",
+        "Authorization": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "two policy hash headers",
+      "query": "pool=finance",
+      "headers": {
+        "authorization": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+        "x-rpa-run": "eyJ3b3JrZmxvd0lkIjoiS2Q4ZlEyeExtMGFCN2NacCIsImV4ZWN1dGlvbklkIjoiNDcxMSIsIm1vZGUiOiJydW4iLCJib3QiOiJJbnZvaWNlIGV4cG9ydCIsInZlcnNpb24iOjMsImhhc2giOiJjMGZmZWUwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5RmluZ2VycHJpbnQiOiJmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIn0",
+        "x-rpa-policy-hash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b",
+        "X-RPA-Policy-Hash": "57ccec5e5c18d08dc1f94b16a500d29307748a022709cf0291bc368b5f01178b"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "x-rpa-policy-hash"
+        }
+      }
+    },
+    {
+      "name": "two run headers",
+      "query": "pool=finance",
+      "headers": {
+        "authorization": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+        "x-rpa-run": "eyJ3b3JrZmxvd0lkIjoiS2Q4ZlEyeExtMGFCN2NacCIsImV4ZWN1dGlvbklkIjoiNDcxMSIsIm1vZGUiOiJydW4iLCJib3QiOiJJbnZvaWNlIGV4cG9ydCIsInZlcnNpb24iOjMsImhhc2giOiJjMGZmZWUwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5RmluZ2VycHJpbnQiOiJmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIn0",
+        "X-RPA-Run": "eyJ3b3JrZmxvd0lkIjoiS2Q4ZlEyeExtMGFCN2NacCIsImV4ZWN1dGlvbklkIjoiNDcxMSIsIm1vZGUiOiJydW4iLCJib3QiOiJJbnZvaWNlIGV4cG9ydCIsInZlcnNpb24iOjMsImhhc2giOiJjMGZmZWUwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIiwia2V5RmluZ2VycHJpbnQiOiJmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIn0"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "x-rpa-run"
+        }
+      }
+    },
+    {
       "name": "the longest wait",
       "query": "pool=finance&waitMs=3600000",
       "headers": {

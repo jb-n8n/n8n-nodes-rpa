@@ -4,14 +4,14 @@
     {
       "name": "active",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "status": "active"
       },
       "expect": {
         "value": {
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "status": "active"
@@ -21,14 +21,14 @@
     {
       "name": "pending until an admin approves",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "status": "pending"
       },
       "expect": {
         "value": {
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "status": "pending"
@@ -38,14 +38,14 @@
     {
       "name": "a status this version does not know: kept as given",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "status": "quarantined"
       },
       "expect": {
         "value": {
-          "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
           "name": "BOTPC-01",
           "pool": "finance",
           "status": "quarantined"
@@ -55,7 +55,7 @@
     {
       "name": "a status with a dash",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": "finance",
         "status": "not-active"
@@ -87,7 +87,7 @@
         "name": "BOTPC-01",
         "pool": "finance",
         "status": "active",
-        "machine": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1"
+        "machine": "i8AdfsWD1_s4V5Rk6lEhRg"
       },
       "expect": {
         "error": {
@@ -114,7 +114,7 @@
     {
       "name": "enrollment answer: name is checked before pool",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": 1,
         "pool": 1,
         "status": "active"
@@ -129,7 +129,7 @@
     {
       "name": "enrollment answer: pool is checked before status",
       "message": {
-        "machineId": "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
         "name": "BOTPC-01",
         "pool": 1,
         "status": 1

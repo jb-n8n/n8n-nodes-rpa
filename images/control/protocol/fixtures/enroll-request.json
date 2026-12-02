@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/enroll: the request body. parseEnrollRequest(text).",
+  "description": "POST /v1/enroll: the request body. parseEnrollRequest(text). The parsed token is readable by name but not enumerable (it never prints), so the values below leave it out; each suite checks it separately.",
   "cases": [
     {
       "name": "a new machine",
@@ -7,14 +7,13 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "value": {
-          "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
           "name": "BOTPC-01",
           "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-          "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+          "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
         }
       }
     },
@@ -24,15 +23,14 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
         "currentKeyProof": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg"
       },
       "expect": {
         "value": {
-          "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
           "name": "BOTPC-01",
           "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-          "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+          "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
           "currentKeyProof": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg"
         }
       }
@@ -43,15 +41,14 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
         "pool": "other"
       },
       "expect": {
         "value": {
-          "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
           "name": "BOTPC-01",
           "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-          "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+          "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
         }
       }
     },
@@ -61,7 +58,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERER",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -76,7 +73,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERF",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -91,7 +88,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE=",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -106,7 +103,7 @@
         "token": "ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -121,7 +118,7 @@
         "token": "rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -136,7 +133,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -151,7 +148,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": ".bot",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -166,7 +163,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "_bot",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -181,7 +178,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "CORP\\BOT",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -196,7 +193,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgADT05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7o",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -211,7 +208,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE-j2HCYit4kqtzv9-Tp8GUkb3-AOiVIvmuwg7kujUbYUo_DS9dSIBzx7YHSfUGnpD3zzZ9IFt7Gw5CcMwQZjWjbkJV6DChtKWhx7gabYpj-MzU6Yad-C7ZVIud1dRzl5K",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -226,7 +223,22 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAE5br44hn7coMyPfGeBbjb45DZ0rkaQZPWm7Kvp9nWUsZYW_w25MrCO6y6LcofdXQbv6PIrXid0IsreIOHYgafAg",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "publicKey"
+        }
+      }
+    },
+    {
+      "name": "a key naming SM2 with a point that is on P-256",
+      "message": {
+        "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoEcz1UBgi0DQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -241,7 +253,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Wg",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -256,14 +268,13 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "value": {
-          "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
           "name": "BOTPC-01",
           "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-          "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+          "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
         }
       }
     },
@@ -273,7 +284,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE_____wAAAAEAAAAAAAAAAAAAAAD_______________9mSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -288,7 +299,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ+N8WripO6kGXpO0sKOi1/iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww==",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg"
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ"
       },
       "expect": {
         "error": {
@@ -317,7 +328,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
         "currentKeyProof": null
       },
       "expect": {
@@ -333,7 +344,7 @@
         "token": 1,
         "name": 1,
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET05q2GttppaZ-N8WripO6kGXpO0sKOi1_iwpB4jhI7oMbXlxAOPDWR3ZXUh3tHeBfgpBACdek1AzmdYTNSO2Ww",
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
         "currentKeyProof": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg"
       },
       "expect": {
@@ -349,7 +360,7 @@
         "token": "rpa_et_ERERERERERERERERERERERERERERERERERERERERERE",
         "name": 1,
         "publicKey": 1,
-        "proof": "eIwL3x3lP6P6ARJAzgdkIHOGrNtueRO_o2VVG8RBuKldAoeuERQrYcQatNUoJKMJwhqdZqq-On0PZrh6IaR3Sg",
+        "proof": "v_nZRA1OKsO3G8N4P2OjXvtdn2hCPjnyhiTyDnazFomqrP9IVJ2VV7uI4udFE_76Xp7dPtRA29yHusEWSncovQ",
         "currentKeyProof": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg"
       },
       "expect": {
