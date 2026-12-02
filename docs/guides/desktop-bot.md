@@ -63,7 +63,7 @@ Windows machine. With the compose stack, run it inside the n8n container, in the
 install, and no API key: it works through n8n's own command line.
 
 ```bash
-docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --windows
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows
 ```
 
 For an n8n you installed another way, with the node installed from **Settings → Community nodes**, run it where n8n

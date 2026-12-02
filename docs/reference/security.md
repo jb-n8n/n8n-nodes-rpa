@@ -409,7 +409,7 @@ same happens when workflows move to another n8n, because the Site Login's creden
 To sign the step lists again with the new key:
 1. Make a new key: run the setup command again with `--replace-signing-key`, the way you ran it first, and type
    `REPLACE` when it asks. In the compose stack that needs no API key:
-   `docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --replace-signing-key`
+   `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --replace-signing-key`
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
    `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
    create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in template

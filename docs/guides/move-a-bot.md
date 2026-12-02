@@ -15,7 +15,7 @@ node's **Import Steps** operation. Set it up once, with one command, run where n
 stack:
 
 ```sh
-docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup
 ```
 
 There it works through n8n's own command line and needs no API key. Where you cannot run a command on n8n's machine,

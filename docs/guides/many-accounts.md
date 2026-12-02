@@ -48,7 +48,7 @@ Site Login an import form of its own, beside the one you have, with one command 
 **Sample accounts**, in the compose stack, as in step 2 of the [browser bot guide](browser-bot.md), with no API key):
 
 ```bash
-docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --new-workflow --site-login "Sample accounts" --allow-private-network
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --new-workflow --site-login "Sample accounts" --allow-private-network
 ```
 
 It makes and publishes **RPA: 5 Import a bot (Sample accounts)**, with this Site Login on **Import steps** and **Sign

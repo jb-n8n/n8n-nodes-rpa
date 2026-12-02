@@ -87,7 +87,7 @@ Open http://localhost:5678 and create the owner account. Then set up the import 
 **RPA Site Login**:
 
 ```bash
-RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --browser-url ws://browser:3000/ --sample-site
+RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
 ```
 
 Open the address it prints, upload `docs/samples/sandbox-line-items.steps.json`, review its steps and choose

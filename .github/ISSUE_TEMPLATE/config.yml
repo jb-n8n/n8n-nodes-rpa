@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/SECURITY.md
+    about: Never in an issue, which is public. SECURITY.md says how to report privately through a GitHub Security Advisory.
+  - name: Documentation
+    url: https://github.com/jb-n8n/n8n-nodes-rpa#documentation
+    about: The guides, the step and error references, and the compatibility of n8n versions.

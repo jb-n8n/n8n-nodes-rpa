@@ -62,7 +62,7 @@ const GOLDEN_MESSAGES = [
   'A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.',
 ];
 /** The browser guide's setup command: run in the compose stack's n8n container, where the image installs the package. */
-const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --browser-url ws://browser:3000/';
+const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/';
 const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.';
 
 describe('the README', () => {
@@ -205,9 +205,12 @@ describe('the browser bot guide', () => {
   });
 
   it("runs the setup command where the n8n image installs it, and the first bot needs no chat model and no email server", () => {
-    // docker/n8n.Dockerfile installs the package under /opt/n8n-rpa, and npm links its bin there.
+    // The guides run the setup command from n8n's nodes folder, where Settings → Community nodes installs the package and
+    // where docker/n8n.Dockerfile and its entrypoint put it too: one command for the compose stack and any other n8n.
     expect(read('docker/n8n.Dockerfile')).toContain('npm install --ignore-scripts --omit=dev --omit=peer --no-audit --no-fund /packs/n8n-nodes-rpa-*.tgz');
-    expect(read('docker/n8n.Dockerfile')).toContain('WORKDIR /opt/n8n-rpa');
+    expect(read('docker/n8n.Dockerfile')).toContain('/opt/n8n-rpa/node_modules /home/node/.n8n/nodes/node_modules');
+    expect(read('docker/n8n-entrypoint.sh')).toContain('NODES=/home/node/.n8n/nodes/node_modules');
+    for (const name of Object.keys(PAGES) as Page[]) expect(doc[name], name).not.toContain('/opt/n8n-rpa/node_modules/.bin');
     expect(JSON.parse(read('packages/n8n-nodes-rpa/package.json')).bin).toEqual({ 'n8n-nodes-rpa': 'dist/setup.mjs' });
     const part1 = doc.browserBot.slice(0, doc.browserBot.indexOf('\n## Part 2: Let it repair itself\n'));
     expect(part1.length).toBeGreaterThan(1000);
@@ -240,7 +243,7 @@ describe('the desktop bot guide and the Windows guide', () => {
       'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/5-import-a-bot.json', '**Approve and sign**',
       'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**',
       // The setup command asks for the line only on a Windows setup, tests the machine, and asks about a second machine.
-      'n8n-nodes-rpa setup --windows', 'Paste the Connection Line, which starts', 'The Windows machine is connected.', 'another Windows machine (a)', '`RPA Desktop Runner (<address>)`']) {
+      'n8n-nodes-rpa/dist/setup.mjs setup --windows', 'Paste the Connection Line, which starts', 'The Windows machine is connected.', 'another Windows machine (a)', '`RPA Desktop Runner (<address>)`']) {
       expect(doc.desktopBot, text).toContain(text);
     }
   });
@@ -518,5 +521,18 @@ describe('the templates reference', () => {
     const flat = doc.templates.replace(/\s+/g, ' ');
     for (const text of ['Showing \\d+-\\d+ of (\\d+)', 'every host, form submission, download and pop-up handler', 'not their intents', 'look-alikes for `<`, `>` and `&`', 'an invisible space in each address', 'safety flags first',
       'Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They reuse their row.']) expect(flat, text).toContain(text);
+  });
+});
+
+describe('the architecture page', () => {
+  it("says what the code does: the gate's default session limit, and a Windows package that is attested, not code-signed", () => {
+    const architecture = read('docs/architecture.md');
+    const gate = read('images/browser/gate/gate.mjs');
+    const sessions = /intEnv\('BROWSER_GATE_MAX_SESSIONS', (\d+),/.exec(gate)?.[1];
+    expect(sessions).toBe('4');
+    expect(architecture).toContain('serves up to four sessions at a time (`BROWSER_GATE_MAX_SESSIONS`');
+    expect(architecture).toContain(`token check, up to ${sessions} sessions`);
+    expect(architecture).not.toMatch(/one session at a time|signed package/);
+    expect(architecture).toContain('The Windows package is not code-signed');
   });
 });

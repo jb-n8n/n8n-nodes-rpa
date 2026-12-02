@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in the node, the setup command, the browser image or the Windows package does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security vulnerability goes to a private report, never here: see [SECURITY.md](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/SECURITY.md).
+        Leave real passwords, tokens, signing keys, Connection Lines and customer data out of this issue: describe them, or use the sample site's values.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, and what the node, the command or the Windows machine did. Paste the error code and message as the node shows them.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The smallest way to see it, ideally against the sample site of the compose stack. A step document or workflow helps; remove secrets first.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      options:
+        - The node (n8n-nodes-rpa)
+        - The setup command
+        - The rpa-browser image or the browser service
+        - The Windows package (runner, recorder, installer, policy tool)
+        - The workflows that come with the package
+        - The deploy files (Helm chart, Terraform)
+        - The documentation
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node version
+      description: The version of n8n-nodes-rpa in your n8n (Settings → Community nodes, or the release you installed).
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: n8n-version
+    attributes:
+      label: n8n version, and how it runs
+      description: For example 2.49.9 in Docker, in queue mode. Check the README's Requirements for the supported versions first.
+      placeholder: 2.49.9, Docker, regular mode
+    validations:
+      required: true
+  - type: input
+    id: other-versions
+    attributes:
+      label: Browser or Windows package
+      description: The rpa-browser image tag or other browser service and its mode, or the Windows package version and the Windows version.
+      placeholder: ghcr.io/jb-n8n/rpa-browser:0.2.0, mode Browser Server
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: n8n's log lines around the error, or the runner's log on the Windows machine. Check them for secrets first.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: This is not a security vulnerability (those go to a private report, as SECURITY.md says).
+          required: true
+        - label: I removed passwords, tokens, signing keys, Connection Lines and other people's data from this issue.
+          required: true

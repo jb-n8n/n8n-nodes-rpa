@@ -75,7 +75,7 @@ const INSTALL_DOC = `${DOCS}/reference/operator.md#install-the-node`;
 const LOST_KEY_DOC = `${DOCS}/reference/security.md#if-the-signing-key-is-lost-or-changed`;
 
 /** How to reach the way without an API key, said when it is not possible. */
-const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (in the compose stack: docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup), or use an API key (--api-key).";
+const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (with n8n in Docker: docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup), or use an API key (--api-key).";
 
 /**
  * Which way this run takes: n8n's own command line when no API key was given or asked for, the n8n command is here, and

@@ -6,7 +6,20 @@ Report privately through GitHub: **Security → Report a vulnerability** on [the
 
 Include what you ran (operation, credential mode, options), what happened, what you expected, and a minimal reproduction. Leave real secrets out of the report: describe them, or use the synthetic values from the sandbox.
 
-Please keep the report private until a fixed version is published or we agree on a date. You will get a first answer within a week; this is a personal project, so fixes are best effort.
+Please keep the report private until a fixed version is published or we agree on a date. You will get a first answer within a week.
+
+## Fix times and advisories
+
+Each confirmed report gets a severity from its CVSS score, which GitHub's advisory form computes. These are the target times from confirmation to a published fixed version. They are targets, not commitments: this is a personal project with one maintainer, and a fix that needs a change in n8n, Playwright or Windows waits for theirs.
+
+| Severity | Target |
+|---|---|
+| Critical | 7 days |
+| High | 30 days |
+| Moderate | 90 days |
+| Low | The next release |
+
+Every confirmed vulnerability is published as a GitHub Security Advisory of this repository (**Security → Advisories**), with a CVE identifier requested through GitHub, once the fixed version is out. The advisory names the affected and the fixed versions of each part it touches (the npm package, the `rpa-browser` image, the Windows package) and credits the reporter unless they ask not to be named. The `CHANGELOG.md` section of the fixed version links it. Until then the report stays a private draft advisory, where you can follow and discuss the fix.
 
 ## Supported versions
 

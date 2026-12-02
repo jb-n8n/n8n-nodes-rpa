@@ -70,8 +70,8 @@ those names.
 ## Browser bots
 
 The RPA node does not ship a browser. Its **RPA Browser** credential points at a browser service: here the
-`rpa-browser` image, a gate that checks a token and serves one session at a time, in front of Playwright's server
-and Chromium.
+`rpa-browser` image, a gate that checks a token and serves up to four sessions at a time (`BROWSER_GATE_MAX_SESSIONS`,
+1 to 64), in front of Playwright's server and Chromium.
 
 ```mermaid
 graph LR
@@ -87,7 +87,7 @@ graph LR
     CODE[RPA: 6 One-time code]
   end
   subgraph BRC [rpa-browser container]
-    GATE[Gate :3000<br/>token check, one session]
+    GATE[Gate :3000<br/>token check, up to 4 sessions]
     PWS[Playwright run-server<br/>loopback :3001]
     CHR[Chromium]
   end
@@ -144,7 +144,7 @@ graph LR
     UIA[UI Automation<br/>FlaUI]
     APP[Windows app<br/>ERP, etc.]
     REC[RPA Recorder<br/>person records a bot]
-    INST[Get-Rpa.ps1 / Install-Rpa.ps1<br/>signed package, access rules]
+    INST[Get-Rpa.ps1 / Install-Rpa.ps1<br/>attested package, access rules]
   end
   LLM[Model provider<br/>Claude Sonnet 5.5]
 
@@ -173,6 +173,8 @@ graph LR
 - The runner's local policy limits which apps it may start and which controls count as writes.
 - When an app changed, the chat model sees a screenshot with typed values and secrets blacked out; clicks that could
   write are held back until a person approves the repaired steps.
+- The Windows package is not code-signed (no Authenticode signature). Each file of the release has a build
+  attestation and a SHA-256: check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
 
 Details: [Operator guide](reference/operator.md), [Windows guide](install/windows.md),
 [Security](reference/security.md).
