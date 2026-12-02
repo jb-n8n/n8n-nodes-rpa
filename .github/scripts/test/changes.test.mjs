@@ -1,0 +1,145 @@
+// .github/scripts/changes.sh: which CI jobs a list of changed paths needs, and every class true whenever the range is
+// not a pull request's. Run with: node --test ".github/scripts/test/*.test.mjs"
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('../changes.sh', import.meta.url));
+const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const KEYS = ['engine', 'acceptance', 'packages', 'deploy', 'browser_image', 'images', 'n8n_image'];
+
+const parse = (out) => Object.fromEntries(out.trim().split('\n').map((l) => l.split('=')));
+const classify = (paths) => parse(execFileSync('bash', [SCRIPT, '--stdin'], { input: paths.join('\n'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }));
+const only = (...keys) => Object.fromEntries(KEYS.map((k) => [k, keys.includes(k) ? 'true' : 'false']));
+const ALL = only(...KEYS);
+
+test('prints one key=true|false line per class, in a fixed order', () => {
+  const out = execFileSync('bash', [SCRIPT, '--stdin'], { input: 'docs/guides/browser-bot.md\n', encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+  assert.deepEqual(out.trim().split('\n').map((l) => l.split('=')[0]), KEYS);
+  for (const line of out.trim().split('\n')) assert.match(line, /^[a-z0-9_]+=(true|false)$/);
+});
+
+// What runs for which change: the table in the pull request that introduced the filter.
+const CASES = [
+  ['a guide only', ['docs/guides/browser-bot.md'], only('packages')],
+  ['the changelog only', ['CHANGELOG.md'], only('packages')],
+  ['a sample step document (the engine checks every one)', ['docs/samples/sandbox-rows.steps.json'], only('engine', 'packages')],
+  ['the step reference (the engine checks its JSON blocks; the n8n image bundles it)', ['docs/reference/steps.md'], only('engine', 'packages', 'n8n_image')],
+  ['the root README (the engine checks its JSON blocks)', ['README.md'], only('engine', 'packages')],
+  ['AGENTS.md (the n8n image copies it)', ['AGENTS.md'], only('packages', 'n8n_image')],
+  ['the engine', ['packages/engine/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ["the engine's package.json (the image tests use its playwright-core)", ['packages/engine/package.json'], only('engine', 'acceptance', 'packages', 'browser_image', 'n8n_image')],
+  ['the node package', ['packages/n8n-nodes-rpa/nodes/Playwright/execute.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ["the node package's README (not a .ts file)", ['packages/n8n-nodes-rpa/README.md'], only('acceptance', 'packages', 'n8n_image')],
+  ["the node package's templates (the engine checks their steps)", ['packages/n8n-nodes-rpa/templates/approve-by-email.json'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ['the eval package', ['packages/eval/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ['the sample site', ['sandbox/portal/erp.js'], only('engine', 'acceptance', 'packages', 'n8n_image')],
+  ['the desktop runner', ['desktop/runner/src/Rpa.Runner.Core/RunnerService.cs'], only('packages')],
+  ['Stage.ps1 (the engine pins its Node and browser versions)', ['desktop/installer/build/Stage.ps1'], only('engine', 'packages')],
+  ["the installer (the desktop runner module's Terraform test reads it)", ['desktop/installer/Install-Rpa.ps1'], only('packages', 'deploy')],
+  ['the Helm chart', ['deploy/helm/rpa-browser/values.yaml'], only('packages', 'deploy')],
+  ['a deploy script', ['deploy/scripts/configure-n8n.mjs'], only('packages', 'deploy')],
+  ["the browser image's Dockerfile", ['images/browser/Dockerfile'], only('packages', 'browser_image', 'images')],
+  ['the gate', ['images/browser/gate/gate.mjs'], only('engine', 'acceptance', 'packages', 'browser_image', 'images', 'n8n_image')],
+  ["the browser server's package.json (the engine pins the same playwright)", ['images/browser/server/package.json'], only('engine', 'packages', 'browser_image', 'images')],
+  ['the control service (its Node tests are a clause of the root test script)', ['images/control/server.js'], only('packages', 'images')],
+  ['the compose file (the image tests read it)', ['docker-compose.yml'], only('packages', 'browser_image')],
+  ['the n8n Dockerfile', ['docker/n8n.Dockerfile'], only('packages', 'n8n_image')],
+  ['another workflow', ['.github/workflows/codeql.yml'], only('packages')],
+  ['this workflow', ['.github/workflows/ci.yml'], ALL],
+  ['the change filter itself', ['.github/scripts/changes.sh'], ALL],
+  ['the lockfile', ['pnpm-lock.yaml'], ALL],
+  ['the root package.json', ['package.json'], ALL],
+  ['a TypeScript file anywhere (the engine reads every .ts file)', ['deploy/scripts/new-helper.ts'], only('engine', 'packages', 'deploy')],
+  ['docs and deploy together', ['docs/deploy/kubernetes.md', 'deploy/helm/rpa-browser/Chart.yaml'], only('packages', 'deploy')],
+];
+
+for (const [name, paths, want] of CASES) {
+  test(`${name}: ${paths.join(', ')}`, () => assert.deepEqual(classify(paths), want));
+}
+
+test('no paths at all: every class is true', () => assert.deepEqual(classify([]), ALL));
+
+// The engine suite reads files outside packages/engine by their path from the repository root. Every such path its tests
+// name must make engine true: a test that starts reading another document must be added to the engine class.
+test("every repository path the engine's tests name is an input of the engine class", () => {
+  const dir = join(ROOT, 'packages/engine/test');
+  const files = [];
+  const walk = (d) => readdirSync(d).forEach((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : /\.(ts|js|mjs)$/.test(n) && files.push(join(d, n))));
+  walk(dir);
+  const named = new Set();
+  for (const file of files) {
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue; // comments name documents they do not read
+      for (const m of line.matchAll(/['"`]((?:\.\.\/){3})?((?:README|AGENTS|THIRD-PARTY-NOTICES|SECURITY|CHANGELOG)\.md|(?:docs|desktop|deploy|images|docker|skills|sandbox|packages\/(?!engine\/)[a-z0-9-]+)\/[A-Za-z0-9_./${}-]*)/g)) {
+        named.add(m[2].replace(/\$\{[^}]*\}.*$/, 'x'));
+      }
+    }
+  }
+  assert.ok(named.size >= 5, `found only ${[...named].join(', ')}`);
+  const missed = [...named].filter((p) => classify([p]).engine !== 'true');
+  assert.deepEqual(missed, [], `${relative(ROOT, dir)} reads these, but changes.sh does not count them for the engine`);
+});
+
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+}
+const run = (cwd, event) => parse(execFileSync('bash', [SCRIPT], { cwd, encoding: 'utf8', env: { ...process.env, EVENT: event }, stdio: ['ignore', 'pipe', 'ignore'] }));
+
+/** A repository whose HEAD is a pull request's merge commit: main gets a guide, the branch changes `changed`. */
+function mergeRepo(changed) {
+  const dir = mkdtempSync(join(tmpdir(), 'changes-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'README.md'), 'x\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'base');
+  git(dir, 'checkout', '-q', '-b', 'pr');
+  for (const path of changed) {
+    execFileSync('mkdir', ['-p', join(dir, path, '..')]);
+    writeFileSync(join(dir, path), 'y\n');
+  }
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'change');
+  git(dir, 'checkout', '-q', 'main');
+  execFileSync('mkdir', ['-p', join(dir, 'docs')]);
+  writeFileSync(join(dir, 'docs/other.md'), 'z\n');
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', 'main moves on');
+  git(dir, 'merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+  return dir;
+}
+
+test("a pull request: the merge commit's changes against its base, not main's own", () => {
+  assert.deepEqual(run(mergeRepo(['deploy/helm/rpa-browser/values.yaml']), 'pull_request'), only('packages', 'deploy'));
+});
+
+test('a rename counts as both paths', () => {
+  const dir = mergeRepo(['deploy/old.txt']);
+  git(dir, 'checkout', '-q', '-b', 'pr2');
+  git(dir, 'mv', 'deploy/old.txt', 'docs/old.txt');
+  git(dir, 'commit', '-q', '-m', 'move');
+  git(dir, 'checkout', '-q', 'main');
+  git(dir, 'merge', '-q', '--no-ff', '-m', 'merge 2', 'pr2');
+  assert.equal(run(dir, 'pull_request').deploy, 'true');
+});
+
+for (const event of ['push', 'schedule', 'workflow_dispatch', '']) {
+  test(`not a pull request (${event || 'no event'}): every class is true`, () => assert.deepEqual(run(mergeRepo(['docs/a.md']), event), ALL));
+}
+
+test('a pull request whose HEAD is not a merge commit: every class is true', () => {
+  const dir = mergeRepo(['docs/a.md']);
+  git(dir, 'checkout', '-q', 'pr');
+  assert.deepEqual(run(dir, 'pull_request'), ALL);
+});
+
+test('a pull request whose parents were not fetched (a shallow clone of depth 1): every class is true', () => {
+  const src = mergeRepo(['docs/a.md']);
+  const dir = mkdtempSync(join(tmpdir(), 'changes-shallow-'));
+  git(dir, 'clone', '-q', '--depth', '1', `file://${src}`, 'c');
+  assert.deepEqual(run(join(dir, 'c'), 'pull_request'), ALL);
+});
