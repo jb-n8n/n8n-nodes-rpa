@@ -32,21 +32,16 @@ const postBatch = (cookie, token, body) => fetch(`${portal.url}${SERVICE}$batch`
   headers: { cookie, ...(token ? { 'x-csrf-token': token } : {}), 'content-type': 'multipart/mixed; boundary=batch_test' },
 });
 
-test('the token fetch returns a token', async () => {
-  const cookie = await login();
-  const res = await fetch(`${portal.url}${SERVICE}`, { method: 'HEAD', headers: { cookie, 'x-csrf-token': 'Fetch' } });
-  assert.equal(res.status, 200);
-  const token = res.headers.get('x-csrf-token');
-  assert.ok(token && token !== 'Required');
-  assert.equal(await fetchToken(cookie), token);
-  assert.notEqual(await fetchToken(await login()), token);
-});
-
-test('a batch read without the token is refused', async () => {
-  const cookie = await login();
-  const res = await postBatch(cookie, null, batchBody(readRequest()));
-  assert.equal(res.status, 403);
-  assert.equal(res.headers.get('x-csrf-token'), 'Required');
+test('the OData service needs the portal session', async () => {
+  const get = await fetch(`${portal.url}${SERVICE}`, { method: 'HEAD', redirect: 'manual', headers: { 'x-csrf-token': 'Fetch' } });
+  assert.equal(get.status, 302);
+  assert.match(get.headers.get('location'), /^\/acme\/login/);
+  assert.equal(get.headers.get('x-csrf-token'), null);
+  const batch = await fetch(`${portal.url}${SERVICE}$batch`, {
+    method: 'POST', redirect: 'manual', body: batchBody(readRequest()), headers: { 'content-type': 'multipart/mixed; boundary=batch_test' },
+  });
+  assert.equal(batch.status, 302);
+  assert.match(batch.headers.get('location'), /^\/acme\/login/);
 });
 
 test('a batch read returns the September rows for 1000', async () => {

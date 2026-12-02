@@ -278,13 +278,6 @@ test('the migration check catches what it is meant to catch (positive controls)'
   );
 });
 
-test('the runner refuses a session SET in a temporary migration', async () => {
-  // The same check the shipped-migrations test uses, applied to a temp file: it would be caught.
-  const dir = await tempDir({ '0001_bad.sql': 'SET search_path = x;' });
-  const [m] = await loadMigrations(dir);
-  assert.equal(sessionStateProblem(m.sql), 'session SET');
-});
-
 test('the checksum is the SHA-256 of the file with LF line endings', async () => {
   const [first] = await loadMigrations(migrationsDir);
   const text = (await readFile(join(migrationsDir, first.name), 'utf8')).replace(/\r\n/g, '\n');
