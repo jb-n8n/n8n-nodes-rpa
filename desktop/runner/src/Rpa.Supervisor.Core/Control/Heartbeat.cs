@@ -77,10 +77,12 @@ public sealed class HeartbeatSchedule : IDisposable
         }
     }
 
+    /// <summary>Stops the heartbeats; a second call does nothing.</summary>
     public void Dispose()
     {
         lock (_gate)
         {
+            if (_stopped) return;
             _stopped = true;
             _timer.Dispose();
         }

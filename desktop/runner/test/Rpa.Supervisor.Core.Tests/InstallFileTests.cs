@@ -112,6 +112,9 @@ public sealed class InstallFileTests
     [InlineData("\"Outbound\"")]
     [InlineData("\"relay\"")]
     [InlineData("true")]
+    [InlineData("1")]
+    [InlineData("[\"outbound\"]")]
+    [InlineData("\"\"")]
     public void Any_other_connection_is_refused(string connection)
     {
         var install = Unattended();
@@ -119,6 +122,15 @@ public sealed class InstallFileTests
 
         Assert.Equal("install.json: connection must be \"outbound\" or \"inbound\".",
             Assert.Throws<InvalidDataException>(() => InstallFile.IsOutbound(install.ToJsonString())).Message);
+    }
+
+    [Theory]
+    [InlineData("{ \"connection\": ", "install.json is not valid JSON")]
+    [InlineData("[\"outbound\"]", "install.json is not a JSON object.")]
+    [InlineData("\"outbound\"", "install.json is not a JSON object.")]
+    public void The_connection_of_a_file_that_is_not_a_JSON_object_is_refused(string json, string start)
+    {
+        Assert.StartsWith(start, Assert.Throws<InvalidDataException>(() => InstallFile.IsOutbound(json)).Message);
     }
 
     [Fact]

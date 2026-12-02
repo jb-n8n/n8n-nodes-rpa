@@ -32,6 +32,8 @@ public sealed class ControlConnectorTests : IAsyncLifetime
     private readonly List<string> _signatures = [];
     private readonly Queue<double> _randoms = new();
     private Task<string>? _run;
+    // When set, the machine key fails to sign with it.
+    private Exception? _signFailure;
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -53,6 +55,7 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
     private string Sign(string text)
     {
+        if (_signFailure is { } failure) throw failure;
         var signature = ControlSignatures.Sign(_key, text);
         lock (_signatures) _signatures.Add(signature);
         return signature;
@@ -60,11 +63,17 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
     private ControlConnectorOptions Options(IReadOnlyList<string>? features = null) => new(Service, MachineId, Sign, "0.3.0", features);
 
-    // The jitter: the queued numbers, then 0.5.
+    // The random source: the queued numbers, then 0.5.
     private double Random() => _randoms.Count > 0 ? _randoms.Dequeue() : 0.5;
 
-    private ControlConnector Start(IReadOnlyList<string>? features = null, bool withChannels = true)
+    /// <summary>Starts the connector. firstDial is the random number of the wait before the first dial (0: none); the
+    /// numbers a test queued before go to the backoff after it.</summary>
+    private ControlConnector Start(IReadOnlyList<string>? features = null, bool withChannels = true, double firstDial = 0)
     {
+        var queued = _randoms.ToArray();
+        _randoms.Clear();
+        _randoms.Enqueue(firstDial);
+        foreach (var r in queued) _randoms.Enqueue(r);
         var connector = new ControlConnector(Options(features), _sockets, _status, withChannels ? _channels : null, _log, _time, Random);
         connector.Reconnecting += r => _retries.Writer.TryWrite(r);
         _run = connector.RunAsync(_stop.Token);
@@ -175,6 +184,31 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Equal((4400, "invalid_message"), await socket.Closed());
         Assert.Equal(ControlReconnect.Retry, (await NextRetry()).Action);
         Assert.Single(socket.Sent);
+    }
+
+    [Fact]
+    public async Task A_challenge_the_machine_key_does_not_sign_closes_with_1011_and_retries_naming_only_the_exception_type()
+    {
+        const string Planted = "rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI";
+        _signFailure = new CryptographicException($"the key store said {Planted}");
+        Start();
+        var socket = _sockets.Accept();
+        await _sockets.NextAttempt();
+
+        socket.Push(new Challenge(Nonce).ToJsonNode());
+
+        Assert.Equal((1011, ""), await socket.Closed());
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Retry, retry.Action);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), retry.Delay);
+        Assert.Contains("the machine key did not sign the challenge (CryptographicException)", retry.Reason);
+        Assert.Empty(socket.Sent);
+        Assert.Contains(_log.Failures, f => f.Message.Contains("(CryptographicException)"));
+        Assert.DoesNotContain(_log.Failures, f => f.Message.Contains(Planted) || f.Message.Contains("key store"));
+
+        _signFailure = null;
+        _time.Advance(retry.Delay);
+        await Welcomed();
     }
 
     [Fact]
@@ -468,6 +502,64 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Contains("connecting took longer than 60 s", retry.Reason);
     }
 
+    [Fact]
+    public async Task The_first_dial_waits_a_random_0_to_5_s()
+    {
+        // 0.75 of 5 s.
+        Start(firstDial: 0.75);
+
+        _time.Advance(TimeSpan.FromMilliseconds(3749));
+        Assert.Equal(0, _sockets.Attempts);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        await _sockets.NextAttempt();
+    }
+
+    [Fact]
+    public async Task A_too_large_result_from_the_socket_ends_the_leg_and_retries()
+    {
+        Start();
+        var (socket, _) = await Welcomed();
+
+        socket.Fail(new ControlFrameException(1009));
+
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Retry, retry.Action);
+        Assert.Contains("closed with 1009", retry.Reason);
+    }
+
+    [Fact]
+    public async Task A_send_that_fails_ends_the_leg_with_1001_and_retries()
+    {
+        Start();
+        var (socket, _) = await Welcomed();
+        socket.FailSends = new IOException("the connection was reset");
+
+        _time.Advance(TimeSpan.FromSeconds(20));
+
+        Assert.Equal((1001, ""), await socket.Closed());
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Retry, retry.Action);
+        Assert.Contains("sending to RPA Control failed (IOException)", retry.Reason);
+        _time.Advance(retry.Delay);
+        await _sockets.NextAttempt();
+    }
+
+    [Fact]
+    public async Task A_Reconnecting_handler_that_throws_is_logged_and_the_connector_goes_on()
+    {
+        var connector = Start();
+        connector.Reconnecting += _ => throw new InvalidOperationException("a handler's own trouble");
+        await _sockets.NextAttempt();
+
+        _sockets.Refuse(503);
+
+        var retry = await NextRetry();
+        _time.Advance(retry.Delay);
+        await _sockets.NextAttempt();
+        Assert.Contains(_log.Failures, f => f.Message == "A handler of the connector's Reconnecting event failed (InvalidOperationException).");
+        Assert.False(_run!.IsCompleted);
+    }
+
     // ---- liveness
 
     [Fact]
@@ -491,6 +583,69 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Contains("nothing came from RPA Control for 60 s", retry.Reason);
         _time.Advance(retry.Delay);
         await _sockets.NextAttempt();
+    }
+
+    [Theory]
+    // Nothing comes, not even a challenge.
+    [InlineData(false)]
+    // A challenge, then only pings after the auth.
+    [InlineData(true)]
+    public async Task A_connection_not_welcomed_within_30_s_of_the_upgrade_ends_and_is_dialled_again(bool authSent)
+    {
+        Start();
+        var socket = _sockets.Accept();
+        await _sockets.NextAttempt();
+        if (authSent)
+        {
+            socket.Push(new Challenge(Nonce).ToJsonNode());
+            await socket.NextSent();
+            _time.Advance(TimeSpan.FromSeconds(10));
+            socket.Push(ControlReceive.Ping);
+            await socket.Receiving(3);
+            _time.Advance(TimeSpan.FromSeconds(10));
+            socket.Push(ControlReceive.Ping);
+            await socket.Receiving(4);
+            _time.Advance(TimeSpan.FromMilliseconds(9_999));
+        }
+        else
+        {
+            await socket.Receiving(1);
+            _time.Advance(TimeSpan.FromMilliseconds(29_999));
+        }
+        Assert.Null(socket.Close);
+
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+
+        Assert.Equal((1001, ""), await socket.Closed());
+        var retry = await NextRetry();
+        Assert.Equal(ControlReconnect.Retry, retry.Action);
+        Assert.Contains("did not welcome the machine within 30 s", retry.Reason);
+        Assert.Single(_log.Failures, f => f.Message.Contains("did not welcome"));
+        _time.Advance(retry.Delay);
+        await _sockets.NextAttempt();
+    }
+
+    [Fact]
+    public async Task A_heartbeat_is_skipped_while_the_last_one_is_still_being_sent_and_silence_ends_the_leg()
+    {
+        Start();
+        var (socket, _) = await Welcomed();
+        socket.BlockSends = true;
+
+        // The heartbeat at 20 s never finishes; the one at 40 s is not started.
+        _time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal("heartbeat", Type(await socket.NextSent()));
+        _time.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(3, socket.Sent.Count);
+        _time.Advance(TimeSpan.FromMilliseconds(19_999));
+        Assert.Equal(3, socket.Sent.Count);
+        Assert.Null(socket.Close);
+
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+
+        Assert.Equal((1001, ""), await socket.Closed());
+        Assert.Contains("nothing came from RPA Control for 60 s", (await NextRetry()).Reason);
+        Assert.Equal(3, socket.Sent.Count);
     }
 
     [Fact]
@@ -549,6 +704,21 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Equal(2, socket.Sent.Count);
         Assert.Null(socket.Close);
         Assert.Contains(_log.Failures, f => f.Message == "No heartbeat was sent: the machine's mode is not valid in rpa-control/1.");
+    }
+
+    [Fact]
+    public void A_heartbeat_schedule_disposed_twice_sends_nothing_more()
+    {
+        var sent = 0;
+        var schedule = new HeartbeatSchedule(_time, () => sent++);
+        schedule.Start();
+
+        schedule.Dispose();
+        schedule.Dispose();
+        schedule.Changed();
+        _time.Advance(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(1, sent);
     }
 
     // ---- data channels
@@ -621,6 +791,37 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         Assert.Equal(2, socket.Sent.Count);
     }
 
+    [Theory]
+    // The machine key does not sign the open's nonce.
+    [InlineData(false)]
+    // The data channel fails.
+    [InlineData(true)]
+    public async Task A_data_channel_that_cannot_be_signed_or_fails_is_logged_and_the_leg_stays(bool channelFails)
+    {
+        const string Other = "000000000000000000000000000000b1";
+        Start();
+        var (socket, _) = await Welcomed();
+        if (channelFails) _channels.Fails = new IOException("the data channel's own trouble");
+        else _signFailure = new CryptographicException("the key store's own trouble");
+
+        socket.Push(new OpenChannel(Channel1, OpenNonce).ToJsonNode());
+        socket.Push(ControlReceive.Ping);
+        await socket.Receiving(5);
+
+        Assert.Contains(_log.Failures, f => f.Message == (channelFails
+            ? $"The data channel {Channel1} failed (IOException)."
+            : $"The data channel {Channel1} was not opened: the machine key did not sign (CryptographicException)."));
+        Assert.Null(socket.Close);
+        _channels.Fails = null;
+        _signFailure = null;
+        if (channelFails) Assert.Equal(Channel1, (await _channels.Next()).Request.Channel);
+        Assert.False(_channels.TryNext(out _));
+
+        // The next open, for another channel id, opens.
+        socket.Push(new OpenChannel(Other, OpenNonce).ToJsonNode());
+        Assert.Equal(Other, (await _channels.Next()).Request.Channel);
+    }
+
     [Fact]
     public async Task At_most_10_data_channels_a_minute_and_never_one_channel_id_twice()
     {
@@ -682,6 +883,51 @@ public sealed class ControlConnectorTests : IAsyncLifetime
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _run!.WaitAsync(Patience.Limit));
         Assert.Equal((1001, ""), socket.Close);
         Assert.True(socket.Disposed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stopping_while_it_dials_or_waits_to_dial_again_ends_at_once(bool waiting)
+    {
+        Start();
+        await _sockets.NextAttempt();
+        if (waiting)
+        {
+            _sockets.Refuse(503);
+            await NextRetry();
+        }
+
+        _stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _run!.WaitAsync(Patience.Limit));
+        Assert.Equal(1, _sockets.Attempts);
+    }
+
+    [Fact]
+    public async Task Stopping_while_the_auth_send_is_blocked_ends_at_once()
+    {
+        Start();
+        var socket = _sockets.Accept();
+        socket.BlockSends = true;
+        socket.Push(new Challenge(Nonce).ToJsonNode());
+        Assert.Equal("auth", Type(await socket.NextSent()));
+
+        _stop.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _run!.WaitAsync(Patience.Limit));
+        Assert.Equal((1001, ""), socket.Close);
+        Assert.True(socket.Disposed);
+    }
+
+    [Fact]
+    public async Task A_connector_runs_once()
+    {
+        var connector = Start();
+        await _sockets.NextAttempt();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => connector.RunAsync(CancellationToken.None).WaitAsync(Patience.Limit));
+        Assert.Equal(1, _sockets.Attempts);
     }
 
     // ---- what it writes down

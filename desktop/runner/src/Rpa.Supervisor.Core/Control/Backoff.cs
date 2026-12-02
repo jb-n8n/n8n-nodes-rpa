@@ -12,7 +12,14 @@ namespace Rpa.Supervisor.Core.Control;
 /// <param name="random">A number from 0 up to (not including) 1 for each wait.</param>
 public sealed class Backoff(Func<double> random, TimeProvider time)
 {
+    /// <summary>The first dial after a start waits up to this long (FirstDial), so machines that one update restarted
+    /// at once do not all dial in the same moment.</summary>
+    internal const int FirstDialSpreadMs = 5000;
+
     private long? _welcomedAt;
+
+    /// <summary>The wait before the first dial: 0 up to (not including) FirstDialSpreadMs, in whole milliseconds.</summary>
+    public TimeSpan FirstDial() => TimeSpan.FromMilliseconds(Math.Floor(random() * FirstDialSpreadMs));
 
     /// <summary>The attempt the next wait is for, counting from 0.</summary>
     public int Attempt { get; private set; }

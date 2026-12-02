@@ -1,7 +1,11 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using Microsoft.Extensions.Time.Testing;
 using Rpa.Supervisor.Core.Control;
 
 namespace Rpa.Supervisor.Core.Tests;
@@ -12,15 +16,20 @@ public sealed class ControlWebSocketTests
 {
     private const int Limit = 1024 * 1024;
 
-    /// <summary>A connection in memory: the test feeds what the server sends and reads what the client wrote.</summary>
+    /// <summary>A connection in memory: the test feeds what the server sends and reads what the client wrote. Like a TLS
+    /// stream, it throws on a write that starts while another is under way.</summary>
     private sealed class ScriptedStream : Stream
     {
         private readonly Channel<byte[]> _in = Channel.CreateUnbounded<byte[]>();
         private readonly MemoryStream _written = new();
         private byte[] _current = [];
         private int _offset;
+        private int _writing;
 
-        public bool Disposed { get; private set; }
+        /// <summary>When set, every write waits for it (or for its token) before its bytes count as written.</summary>
+        public Task? WritesWait { get; init; }
+
+        public int Disposals { get; private set; }
 
         public void Feed(byte[] bytes) => _in.Writer.TryWrite(bytes);
 
@@ -51,10 +60,22 @@ public sealed class ControlWebSocketTests
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            lock (_written) _written.Write(buffer.Span);
-            return ValueTask.CompletedTask;
+            if (Interlocked.Increment(ref _writing) > 1)
+            {
+                Interlocked.Decrement(ref _writing);
+                throw new InvalidOperationException("a write started while another was under way");
+            }
+            try
+            {
+                if (WritesWait is { } wait) await wait.WaitAsync(cancellationToken);
+                lock (_written) _written.Write(buffer.Span);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _writing);
+            }
         }
 
         public override void Write(byte[] buffer, int offset, int count)
@@ -87,7 +108,7 @@ public sealed class ControlWebSocketTests
 
         protected override void Dispose(bool disposing)
         {
-            Disposed = true;
+            Disposals++;
             base.Dispose(disposing);
         }
     }
@@ -118,7 +139,10 @@ public sealed class ControlWebSocketTests
         return [.. header, .. payload];
     }
 
-    /// <summary>A frame header alone, declaring a length.</summary>
+    /// <summary>A frame header alone, declaring a length in the 16-bit form (126 to 65,535).</summary>
+    private static byte[] Header16(int opcode, ushort length) => [(byte)(0x80 | opcode), 126, (byte)(length >> 8), (byte)length];
+
+    /// <summary>A frame header alone, declaring a length in the 64-bit form.</summary>
     private static byte[] Header(int opcode, ulong length, bool fin = true)
     {
         var header = new byte[10];
@@ -220,8 +244,8 @@ public sealed class ControlWebSocketTests
         stream.Feed(Frame(0, Text("\"welcome\"}")));
         var socket = new ControlWebSocket(stream);
 
-        Assert.Equal(ControlReceive.Ping, await socket.ReceiveAsync(Limit, CancellationToken.None));
-        Assert.Equal(ControlReceive.OfText("{\"type\":\"welcome\"}"), await socket.ReceiveAsync(Limit, CancellationToken.None));
+        Assert.Equal(ControlReceive.Ping, await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+        Assert.Equal(ControlReceive.OfText("{\"type\":\"welcome\"}"), await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
         var pong = Assert.Single(ClientFrames(stream.Written()));
         Assert.Equal(10, pong.Opcode);
         Assert.Equal(Text("are you there"), pong.Payload);
@@ -235,8 +259,20 @@ public sealed class ControlWebSocketTests
         stream.Feed(Frame(2, [1, 2, 3]));
         var socket = new ControlWebSocket(stream);
 
-        Assert.Equal(ControlReceive.Pong, await socket.ReceiveAsync(Limit, CancellationToken.None));
-        Assert.Equal(ControlReceive.Binary, await socket.ReceiveAsync(Limit, CancellationToken.None));
+        Assert.Equal(ControlReceive.Pong, await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+        Assert.Equal(ControlReceive.Binary, await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+    }
+
+    [Fact]
+    public async Task A_frame_that_arrives_in_pieces_is_read_whole()
+    {
+        var frame = Frame(1, Text("{\"type\":\"welcome\"}"));
+        var stream = new ScriptedStream();
+
+        // One byte of the header, the rest of it with part of the payload, then the rest of the payload.
+        var received = await Receive(stream, Limit, frame[..1], frame[1..5], frame[5..]);
+
+        Assert.Equal(ControlReceive.OfText("{\"type\":\"welcome\"}"), received);
     }
 
     [Fact]
@@ -244,7 +280,7 @@ public sealed class ControlWebSocketTests
     {
         // Only the header arrives: the refusal cannot have waited for the payload.
         var stream = new ScriptedStream();
-        stream.Feed(Header(1, 4097));
+        stream.Feed(Header16(1, 4097));
         var socket = new ControlWebSocket(stream);
 
         var e = await Assert.ThrowsAsync<ControlFrameException>(() => socket.ReceiveAsync(4096, CancellationToken.None).WaitAsync(Patience.Limit));
@@ -259,13 +295,20 @@ public sealed class ControlWebSocketTests
         var stream = new ScriptedStream();
         stream.Feed(Frame(1, Text(new string('a', 4000)), fin: false));
         stream.Feed(Frame(0, Text(new string('b', 96))));
-        Assert.Equal(4096, (await new ControlWebSocket(stream).ReceiveAsync(4096, CancellationToken.None)).Text!.Length);
+        Assert.Equal(4096, (await new ControlWebSocket(stream).ReceiveAsync(4096, CancellationToken.None).WaitAsync(Patience.Limit)).Text!.Length);
 
         var over = new ScriptedStream();
         over.Feed(Frame(1, Text(new string('a', 4000)), fin: false));
         over.Feed(Frame(0, Text(new string('b', 97))));
         var e = await Assert.ThrowsAsync<ControlFrameException>(() => new ControlWebSocket(over).ReceiveAsync(4096, CancellationToken.None).WaitAsync(Patience.Limit));
         Assert.Equal(1009, e.CloseCode);
+    }
+
+    [Fact]
+    public async Task A_continuation_whose_declared_length_would_wrap_the_message_size_closes_with_1009()
+    {
+        // A 1-byte first fragment, then a continuation declaring 2^63 - 1 bytes: 1 + that is past long.MaxValue.
+        await Refused(1009, [0x01, 0x01, 0x61], [0x80, 0x7F, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     }
 
     [Fact]
@@ -303,6 +346,8 @@ public sealed class ControlWebSocketTests
         { "an unknown control opcode", [Frame(11, [])] },
         { "a close payload of one byte", [Frame(8, [3])] },
         { "a length with its top bit set", [Header(1, 0x8000_0000_0000_0000)] },
+        { "a 16-bit length under 126", [[0x81, 0x7E, 0x00, 0x05, .. Text("hello")]] },
+        { "a 64-bit length under 65,536", [[.. Header(1, 300), .. new byte[300]]] },
     };
 
     [Theory]
@@ -373,6 +418,37 @@ public sealed class ControlWebSocketTests
         await Assert.ThrowsAnyAsync<IOException>(() => new ControlWebSocket(stream).ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
     }
 
+    [Theory]
+    // Inside the 16-bit length.
+    [InlineData(new byte[] { 0x81, 0x7E, 0x01 })]
+    // Inside the payload.
+    [InlineData(new byte[] { 0x81, 0x05, 0x68, 0x65 })]
+    public async Task A_connection_that_ends_inside_a_frame_throws_IOException(byte[] bytes)
+    {
+        var stream = new ScriptedStream();
+        stream.Feed(bytes);
+        stream.End();
+
+        await Assert.ThrowsAnyAsync<IOException>(() => new ControlWebSocket(stream).ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+    }
+
+    [Fact]
+    public async Task A_receive_cancelled_inside_a_frame_ends_the_socket()
+    {
+        var stream = new ScriptedStream();
+        stream.Feed([0x81, 0x05, 0x68, 0x65]);
+        var socket = new ControlWebSocket(stream);
+        using var cancel = new CancellationTokenSource();
+        var receive = socket.ReceiveAsync(Limit, cancel.Token);
+
+        cancel.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => receive.WaitAsync(Patience.Limit));
+        // The rest of the frame arrives, but the stream cannot be read on from the middle of a frame.
+        stream.Feed([0x6c, 0x6c, 0x6f]);
+        await Assert.ThrowsAsync<IOException>(() => socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+    }
+
     // ---- sending
 
     [Fact]
@@ -382,11 +458,11 @@ public sealed class ControlWebSocketTests
         var socket = new ControlWebSocket(stream);
         var big = new string('x', 70_000);
 
-        await socket.SendTextAsync("{\"type\":\"auth\"}", CancellationToken.None);
-        await socket.SendTextAsync(big, CancellationToken.None);
-        await socket.CloseAsync(4400, "invalid_message");
-        await socket.SendTextAsync("late", CancellationToken.None);
-        await socket.CloseAsync(1000, "");
+        await socket.SendTextAsync("{\"type\":\"auth\"}", CancellationToken.None).WaitAsync(Patience.Limit);
+        await socket.SendTextAsync(big, CancellationToken.None).WaitAsync(Patience.Limit);
+        await socket.CloseAsync(4400, "invalid_message").WaitAsync(Patience.Limit);
+        await socket.SendTextAsync("late", CancellationToken.None).WaitAsync(Patience.Limit);
+        await socket.CloseAsync(1000, "").WaitAsync(Patience.Limit);
 
         var frames = ClientFrames(stream.Written());
         Assert.Equal([1, 1, 8], frames.Select(f => f.Opcode));
@@ -396,13 +472,66 @@ public sealed class ControlWebSocketTests
     }
 
     [Fact]
-    public async Task Disposing_the_socket_disposes_the_connection()
+    public async Task Each_frame_gets_its_own_mask_and_no_payload_goes_out_in_clear()
     {
         var stream = new ScriptedStream();
+        var socket = new ControlWebSocket(stream);
+        var payload = Text("rpa_ck_0123456789abcdefghijklmno");
+        Assert.Equal(32, payload.Length);
 
-        await new ControlWebSocket(stream).DisposeAsync();
+        await socket.SendTextAsync(Encoding.UTF8.GetString(payload), CancellationToken.None).WaitAsync(Patience.Limit);
+        await socket.SendTextAsync(Encoding.UTF8.GetString(payload), CancellationToken.None).WaitAsync(Patience.Limit);
 
-        Assert.True(stream.Disposed);
+        // Each frame: 2 header bytes, a 4-byte mask, 32 payload bytes.
+        var written = stream.Written();
+        Assert.Equal(2 * (2 + 4 + 32), written.Length);
+        Assert.NotEqual(written[2..6], written[40..44]);
+        Assert.DoesNotContain(Convert.ToHexString(payload), Convert.ToHexString(written));
+        Assert.All(ClientFrames(written), f => Assert.Equal(payload, f.Payload));
+    }
+
+    [Fact]
+    public async Task Two_sends_at_once_go_out_one_after_the_other_and_whole()
+    {
+        var writes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = new ScriptedStream { WritesWait = writes.Task };
+        var socket = new ControlWebSocket(stream);
+
+        var first = socket.SendTextAsync(new string('a', 300), CancellationToken.None);
+        var second = socket.SendTextAsync(new string('b', 300), CancellationToken.None);
+        writes.SetResult();
+
+        await Task.WhenAll(first, second).WaitAsync(Patience.Limit);
+        var texts = ClientFrames(stream.Written()).Select(f => Encoding.UTF8.GetString(f.Payload)).Order().ToList();
+        Assert.Equal([new string('a', 300), new string('b', 300)], texts);
+    }
+
+    [Fact]
+    public async Task A_close_to_a_peer_that_stops_reading_returns_within_the_close_limit()
+    {
+        var time = new FakeTimeProvider();
+        var stream = new ScriptedStream { WritesWait = new TaskCompletionSource().Task };
+        var socket = new ControlWebSocket(stream, time: time);
+
+        var close = socket.CloseAsync(1001, "");
+        time.Advance(ControlWebSocket.CloseWriteLimit - TimeSpan.FromMilliseconds(1));
+        Assert.False(close.IsCompleted);
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        await close.WaitAsync(Patience.Limit);
+        Assert.Empty(stream.Written());
+    }
+
+    [Fact]
+    public async Task Disposing_the_socket_disposes_the_connection_once()
+    {
+        var stream = new ScriptedStream();
+        var socket = new ControlWebSocket(stream);
+
+        await socket.DisposeAsync().AsTask().WaitAsync(Patience.Limit);
+        await socket.DisposeAsync().AsTask().WaitAsync(Patience.Limit);
+
+        Assert.Equal(1, stream.Disposals);
     }
 
     // ---- the upgrade
@@ -433,13 +562,13 @@ public sealed class ControlWebSocketTests
         protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult(stream);
     }
 
-    private static HttpResponseMessage Upgrade(HttpRequestMessage request, Stream connection, string? accept = null)
+    /// <summary>A right answer to the upgrade.</summary>
+    private static HttpResponseMessage Upgrade(HttpRequestMessage request, Stream connection)
     {
         var response = new HttpResponseMessage(HttpStatusCode.SwitchingProtocols) { Content = new ConnectionContent(connection) };
         response.Headers.TryAddWithoutValidation("Upgrade", "websocket");
         response.Headers.TryAddWithoutValidation("Connection", "Upgrade");
-        response.Headers.TryAddWithoutValidation("Sec-WebSocket-Accept",
-            accept ?? ControlWebSocketFactory.AcceptFor(request.Headers.GetValues("Sec-WebSocket-Key").Single()));
+        response.Headers.TryAddWithoutValidation("Sec-WebSocket-Accept", ControlWebSocketFactory.AcceptFor(request.Headers.GetValues("Sec-WebSocket-Key").Single()));
         return response;
     }
 
@@ -450,8 +579,10 @@ public sealed class ControlWebSocketTests
         return response;
     }
 
-    private static Task<IControlSocket> Connect(UpgradeHandler handler, string url = "wss://rpa.example.com/v1/machine", Dictionary<string, string>? headers = null) =>
-        new ControlWebSocketFactory(handler).ConnectAsync(new Uri(url), headers ?? new Dictionary<string, string>(), CancellationToken.None);
+    private static Task<IControlSocket> Connect(UpgradeHandler handler, string url = "wss://rpa.example.com/v1/machine", Dictionary<string, string>? headers = null,
+        bool allowPlainLoopback = false) =>
+        new ControlWebSocketFactory(handler) { AllowPlainLoopback = allowPlainLoopback }
+            .ConnectAsync(new Uri(url), headers ?? new Dictionary<string, string>(), CancellationToken.None).WaitAsync(Patience.Limit);
 
     [Fact]
     public async Task The_upgrade_asks_for_a_WebSocket_over_HTTPS_and_the_connection_carries_frames()
@@ -470,24 +601,214 @@ public sealed class ControlWebSocketTests
         Assert.Equal(16, Convert.FromBase64String(request.Headers.GetValues("Sec-WebSocket-Key").Single()).Length);
         Assert.Equal("RPA-Signature id sig", request.Headers.GetValues("Authorization").Single());
         connection.Feed(Frame(1, Text("{}")));
-        Assert.Equal(ControlReceive.OfText("{}"), await socket.ReceiveAsync(Limit, CancellationToken.None));
+        Assert.Equal(ControlReceive.OfText("{}"), await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
     }
 
-    [Fact]
-    public async Task An_upgrade_answer_with_the_wrong_accept_value_is_refused()
+    public static TheoryData<string, string> WrongUpgrades() => new()
     {
-        var handler = new UpgradeHandler(r => Upgrade(r, new ScriptedStream(), accept: "dGhlIHNhbXBsZSBub25jZQ=="));
+        { "no Sec-WebSocket-Accept", "Sec-WebSocket-Accept" },
+        { "a wrong Sec-WebSocket-Accept", "Sec-WebSocket-Accept" },
+        { "two Sec-WebSocket-Accept", "Sec-WebSocket-Accept" },
+        { "a wrong Upgrade", "Upgrade" },
+        { "no Upgrade", "Upgrade" },
+        { "a wrong Connection", "Connection" },
+        { "no Connection", "Connection" },
+        { "a Sec-WebSocket-Extensions", "Sec-WebSocket-Extensions" },
+        { "a Sec-WebSocket-Protocol", "Sec-WebSocket-Protocol" },
+    };
 
-        await Assert.ThrowsAsync<IOException>(() => Connect(handler));
+    [Theory]
+    [MemberData(nameof(WrongUpgrades))]
+    public async Task An_upgrade_answer_that_breaks_one_rule_is_refused_by_that_rule(string answer, string rule)
+    {
+        var handler = new UpgradeHandler(r =>
+        {
+            var response = Upgrade(r, new ScriptedStream());
+            var headers = response.Headers;
+            switch (answer)
+            {
+                case "no Sec-WebSocket-Accept":
+                    headers.Remove("Sec-WebSocket-Accept");
+                    break;
+                case "a wrong Sec-WebSocket-Accept":
+                    headers.Remove("Sec-WebSocket-Accept");
+                    headers.TryAddWithoutValidation("Sec-WebSocket-Accept", "dGhlIHNhbXBsZSBub25jZQ==");
+                    break;
+                case "two Sec-WebSocket-Accept":
+                    headers.TryAddWithoutValidation("Sec-WebSocket-Accept", ControlWebSocketFactory.AcceptFor(r.Headers.GetValues("Sec-WebSocket-Key").Single()));
+                    break;
+                case "a wrong Upgrade":
+                    headers.Remove("Upgrade");
+                    headers.TryAddWithoutValidation("Upgrade", "h2c");
+                    break;
+                case "no Upgrade":
+                    headers.Remove("Upgrade");
+                    break;
+                case "a wrong Connection":
+                    headers.Remove("Connection");
+                    headers.TryAddWithoutValidation("Connection", "keep-alive");
+                    break;
+                case "no Connection":
+                    headers.Remove("Connection");
+                    break;
+                case "a Sec-WebSocket-Extensions":
+                    headers.TryAddWithoutValidation("Sec-WebSocket-Extensions", "permessage-deflate");
+                    break;
+                case "a Sec-WebSocket-Protocol":
+                    headers.TryAddWithoutValidation("Sec-WebSocket-Protocol", "rpa-control");
+                    break;
+                default:
+                    throw new InvalidOperationException($"no such answer: {answer}");
+            }
+            return response;
+        });
+
+        var e = await Assert.ThrowsAsync<IOException>(() => Connect(handler));
+
+        Assert.Equal($"the answer to the WebSocket upgrade is not valid: {rule}", e.Message);
     }
 
     [Fact]
-    public void The_default_handler_follows_no_redirect_and_sends_no_cookie()
+    public async Task An_answer_other_than_101_is_a_refusal_even_with_the_upgrade_headers()
+    {
+        var empty = new ScriptedStream();
+        empty.End();
+        var handler = new UpgradeHandler(r =>
+        {
+            var response = Upgrade(r, empty);
+            response.StatusCode = HttpStatusCode.OK;
+            return response;
+        });
+
+        var e = await Assert.ThrowsAsync<ControlRefusedException>(() => Connect(handler));
+
+        Assert.Equal(200, e.Status);
+        Assert.Null(e.Code);
+    }
+
+    [Theory]
+    [InlineData("http://rpa.example.com/v1/machine", false)]
+    [InlineData("ws://rpa.example.com/v1/machine", false)]
+    // Loopback, but plain HTTP is not allowed.
+    [InlineData("http://127.0.0.1:8080/v1/machine", false)]
+    // Allowed, but not to a loopback address.
+    [InlineData("http://rpa.example.com/v1/machine", true)]
+    [InlineData("http://localhost:8080/v1/machine", true)]
+    [InlineData("ftp://rpa.example.com/v1/machine", true)]
+    public async Task A_URL_other_than_https_or_wss_is_refused_before_anything_is_sent(string url, bool allowPlainLoopback)
+    {
+        var handler = new UpgradeHandler(r => Upgrade(r, new ScriptedStream()));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => Connect(handler, url, allowPlainLoopback: allowPlainLoopback));
+
+        Assert.Null(handler.Request);
+    }
+
+    [Theory]
+    [InlineData("CR", false)]
+    [InlineData("LF", false)]
+    [InlineData("NUL", false)]
+    [InlineData("CR", true)]
+    [InlineData("LF", true)]
+    public async Task A_header_with_CR_LF_or_NUL_is_refused_without_its_value_in_the_message(string breaker, bool inName)
+    {
+        var character = breaker switch
+        {
+            "CR" => "\r",
+            "LF" => "\n",
+            _ => "\0",
+        };
+        var headers = inName
+            ? new Dictionary<string, string> { [$"X-Rpa{character}Injected"] = "RPA-Signature id sig" }
+            : new Dictionary<string, string> { ["Authorization"] = $"RPA-Signature id sig{character}X-Injected: 1" };
+        var handler = new UpgradeHandler(r => Upgrade(r, new ScriptedStream()));
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => Connect(handler, headers: headers));
+
+        Assert.DoesNotContain("RPA-Signature", e.Message);
+        Assert.Null(handler.Request);
+    }
+
+    [Fact]
+    public void The_default_handler_checks_certificates_takes_TLS_1_2_or_1_3_and_sends_no_credential_cookie_or_redirect()
     {
         using var handler = ControlWebSocketFactory.DefaultHandler();
 
+        Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
+        Assert.Null(handler.SslOptions.ClientCertificates);
+        Assert.Null(handler.SslOptions.LocalCertificateSelectionCallback);
+        Assert.Equal(SslProtocols.Tls12 | SslProtocols.Tls13, handler.SslOptions.EnabledSslProtocols);
         Assert.False(handler.AllowAutoRedirect);
         Assert.False(handler.UseCookies);
+        Assert.False(handler.PreAuthenticate);
+        Assert.Null(handler.Credentials);
+    }
+
+    /// <summary>A server on loopback for one connection: reads the upgrade request, answers 101 and sends a first text
+    /// frame in the same write, echoes one message, closes with 1000 and returns the close code the client answered.</summary>
+    private static async Task<int> ServeOnceAsync(TcpListener listener)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        var stream = client.GetStream();
+        var request = new List<byte>();
+        var one = new byte[1];
+        while (request.Count < 4 || request[^4] != '\r' || request[^3] != '\n' || request[^2] != '\r' || request[^1] != '\n')
+        {
+            if (await stream.ReadAsync(one) == 0) throw new IOException("the upgrade request ended early");
+            request.Add(one[0]);
+        }
+        var key = Regex.Match(Encoding.ASCII.GetString(request.ToArray()), @"^Sec-WebSocket-Key: *(\S+)\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase).Groups[1].Value;
+        var answer = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {ControlWebSocketFactory.AcceptFor(key)}\r\n\r\n");
+        byte[] first = [.. answer, .. Frame(1, Text("{\"type\":\"challenge\"}"))];
+        await stream.WriteAsync(first);
+
+        var (opcode, payload) = await ReadClientFrameAsync(stream);
+        await stream.WriteAsync(Frame(opcode, payload));
+        await stream.WriteAsync(Frame(8, ClosePayload(1000)));
+        var (closeOpcode, closePayload) = await ReadClientFrameAsync(stream);
+        Assert.Equal(8, closeOpcode);
+        return CloseOf(closePayload).Code;
+    }
+
+    /// <summary>One short frame from the client (a payload under 126 bytes), unmasked.</summary>
+    private static async Task<(int Opcode, byte[] Payload)> ReadClientFrameAsync(Stream stream)
+    {
+        var header = new byte[2];
+        await stream.ReadExactlyAsync(header);
+        var length = header[1] & 0x7f;
+        Assert.True(length < 126);
+        var rest = new byte[4 + length];
+        await stream.ReadExactlyAsync(rest);
+        return Assert.Single(ClientFrames([.. header, .. rest]));
+    }
+
+    [Fact]
+    public async Task The_real_handler_upgrades_and_keeps_frame_bytes_that_came_with_the_101()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var server = ServeOnceAsync(listener);
+            using var handler = ControlWebSocketFactory.DefaultHandler();
+            // A proxy set on the machine that runs the tests must not take the loopback connection.
+            handler.UseProxy = false;
+            var factory = new ControlWebSocketFactory(handler) { AllowPlainLoopback = true };
+            var url = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/machine");
+
+            await using var socket = await factory.ConnectAsync(url, new Dictionary<string, string>(), CancellationToken.None).WaitAsync(Patience.Limit);
+
+            Assert.Equal(ControlReceive.OfText("{\"type\":\"challenge\"}"), await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+            await socket.SendTextAsync("{\"type\":\"auth\"}", CancellationToken.None).WaitAsync(Patience.Limit);
+            Assert.Equal(ControlReceive.OfText("{\"type\":\"auth\"}"), await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+            Assert.Equal(ControlReceive.Closed(1000, ""), await socket.ReceiveAsync(Limit, CancellationToken.None).WaitAsync(Patience.Limit));
+            Assert.Equal(1000, await server.WaitAsync(Patience.Limit));
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 
     [Theory]

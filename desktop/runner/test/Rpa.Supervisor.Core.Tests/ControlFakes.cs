@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Rpa.Supervisor.Core.Control;
@@ -14,8 +13,9 @@ public static class Patience
     public static async Task<T> Next<T>(ChannelReader<T> reader) => await reader.ReadAsync().AsTask().WaitAsync(Limit);
 }
 
-/// <summary>A WebSocket to RPA Control in memory: the test pushes what the service sends and reads what the machine
-/// sent. Like the real socket, a text over the receive's limit closes it with 1009 and throws.</summary>
+/// <summary>A WebSocket to RPA Control in memory: the test pushes what the service sends (or what a receive throws) and
+/// reads what the machine sent. It enforces no frame rule itself: a test that wants the real socket's result for a rule
+/// (ControlFrameException) pushes it with Fail.</summary>
 public sealed class FakeControlSocket : IControlSocket
 {
     private readonly Channel<object> _inbound = Channel.CreateUnbounded<object>();
@@ -54,14 +54,15 @@ public sealed class FakeControlSocket : IControlSocket
         }
         var item = await _inbound.Reader.ReadAsync(ct);
         if (item is Exception e) throw e;
-        var received = (ControlReceive)item;
-        if (received.Kind == ControlReceiveKind.Text && Encoding.UTF8.GetByteCount(received.Text!) > maxMessageBytes)
-        {
-            await CloseAsync(1009, ControlErrors.TooLarge);
-            throw new ControlFrameException(1009);
-        }
-        return received;
+        return (ControlReceive)item;
     }
+
+    /// <summary>A send from now on is recorded and then never completes, until its token is cancelled (a peer that
+    /// stopped reading).</summary>
+    public bool BlockSends { get; set; }
+
+    /// <summary>A send from now on is recorded and then fails with this (a connection that broke).</summary>
+    public Exception? FailSends { get; set; }
 
     /// <summary>Waits until the machine has asked for its count-th receive: everything before it was acted on.</summary>
     public Task Receiving(int count)
@@ -79,7 +80,8 @@ public sealed class FakeControlSocket : IControlSocket
     {
         lock (_allSent) _allSent.Add(text);
         _sent.Writer.TryWrite(text);
-        return Task.CompletedTask;
+        if (FailSends is { } failure) return Task.FromException(failure);
+        return BlockSends ? Task.Delay(Timeout.Infinite, ct) : Task.CompletedTask;
     }
 
     public Task CloseAsync(int code, string reason)
@@ -151,8 +153,16 @@ public sealed class FakeDataChannels : IDataChannels
     /// <summary>When false, a channel is never reported open.</summary>
     public bool Opens { get; set; } = true;
 
+    /// <summary>When set, a channel is recorded and then fails with this before it opens.</summary>
+    public Exception? Fails { get; set; }
+
     public async Task ServeAsync(DataChannelRequest request, Action opened, CancellationToken ct)
     {
+        if (Fails is { } failure)
+        {
+            _requests.Writer.TryWrite((request, ct));
+            throw failure;
+        }
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_open) _open[request.Channel] = done;
         if (Opens) opened();

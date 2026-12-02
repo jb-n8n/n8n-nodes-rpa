@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -9,11 +11,12 @@ namespace Rpa.Supervisor.Core.Control;
 /// The client end of a WebSocket (RFC 6455) to RPA Control over a stream, with the frame rules of rpa-control/1
 /// (docs/reference/rpa-control-protocol.md, Conventions). Every size limit is checked on a frame's declared length when
 /// its header arrives, before the payload is read: a message longer than the caller's limit, or of more than
-/// MaxFragments fragments, closes with 1009 (too_large). A control frame longer than 125 bytes or fragmented, a
-/// fragment that is empty but not the last, a continuation without a message or a new message inside one, a masked
-/// frame, a reserved bit, an unknown opcode and a close code outside 1000 to 1003, 1007 to 1014 and 3000 to 4999 close
-/// with 1002; a text or close reason that is not UTF-8 closes with 1007. Pings are answered with a pong. Frames it
-/// sends are masked, and a message goes out as one frame. No extension or subprotocol is offered or accepted.
+/// MaxFragments fragments, closes with too_large's close code (1009). A length not written in the fewest bytes, a
+/// control frame longer than 125 bytes or fragmented, a fragment that is empty but not the last, a continuation without
+/// a message or a new message inside one, a masked frame, a reserved bit, an unknown opcode and a close code outside
+/// 1000 to 1003, 1007 to 1014 and 3000 to 4999 close with 1002; a text or close reason that is not UTF-8 closes with
+/// 1007. Pings are answered with a pong. Frames it sends are masked with a new random key each, one at a time, and a
+/// message goes out as one frame. No extension or subprotocol is offered or accepted.
 /// </summary>
 public sealed class ControlWebSocket : IControlSocket
 {
@@ -23,12 +26,29 @@ public sealed class ControlWebSocket : IControlSocket
     private const int OpClose = 8;
     private const int OpPing = 9;
     private const int OpPong = 10;
+
+    /// <summary>RFC 6455 5.5: a control frame's payload.</summary>
     private const int MaxControlPayload = 125;
-    private static readonly TimeSpan CloseWriteLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>RFC 6455 7.4.1: a frame that breaks the protocol.</summary>
+    private const int ProtocolError = 1002;
+
+    /// <summary>RFC 6455 7.4.1: a text that is not UTF-8.</summary>
+    private const int InvalidPayload = 1007;
+
+    /// <summary>A message over the limit: too_large's close code and reason (the protocol's error table).</summary>
+    private static readonly (int Code, string Reason) TooLarge = ControlMessages.CloseFor(ControlErrors.TooLarge);
+
+    /// <summary>How long a close frame may take to write; the connection ends after a close either way, so a peer that
+    /// stops reading cannot hold a stop.</summary>
+    internal static readonly TimeSpan CloseWriteLimit = TimeSpan.FromSeconds(5);
+
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private readonly Stream _stream;
     private readonly IDisposable? _owner;
+    private readonly TimeProvider _time;
+    // One frame is written at a time: a stream (TLS) takes no overlapping writes.
     private readonly SemaphoreSlim _write = new(1, 1);
     private readonly byte[] _header = new byte[8];
     // The message being received. It lives across receives: a ping between two of its fragments is returned on its own.
@@ -38,13 +58,16 @@ public sealed class ControlWebSocket : IControlSocket
     private bool _closeSent;
     // A close arrived, a rule was broken or a receive was cancelled: nothing more is read.
     private bool _ended;
+    private int _disposed;
 
     /// <param name="stream">The connection after the upgrade.</param>
     /// <param name="owner">Disposed with the socket (the HTTP response that holds the connection).</param>
-    public ControlWebSocket(Stream stream, IDisposable? owner = null)
+    /// <param name="time">The clock of the close's write limit (the system clock when null).</param>
+    public ControlWebSocket(Stream stream, IDisposable? owner = null, TimeProvider? time = null)
     {
         _stream = stream;
         _owner = owner;
+        _time = time ?? TimeProvider.System;
     }
 
     public async Task<ControlReceive> ReceiveAsync(int maxMessageBytes, CancellationToken ct)
@@ -64,20 +87,22 @@ public sealed class ControlWebSocket : IControlSocket
                 {
                     await _stream.ReadExactlyAsync(_header.AsMemory(0, 2), ct);
                     length = BinaryPrimitives.ReadUInt16BigEndian(_header);
+                    // RFC 6455 5.2: a length is written in the fewest bytes.
+                    if (length < 126) throw await FailAsync(ProtocolError);
                 }
                 else if (length == 127)
                 {
                     await _stream.ReadExactlyAsync(_header.AsMemory(0, 8), ct);
                     var declared = BinaryPrimitives.ReadUInt64BigEndian(_header);
-                    if (declared > long.MaxValue) throw await FailAsync(1002);
+                    if (declared > long.MaxValue || declared <= ushort.MaxValue) throw await FailAsync(ProtocolError);
                     length = (long)declared;
                 }
                 // A server never masks its frames, and no extension was agreed, so the reserved bits are 0.
-                if (reserved != 0 || masked) throw await FailAsync(1002);
+                if (reserved != 0 || masked) throw await FailAsync(ProtocolError);
 
                 if (opcode >= OpClose)
                 {
-                    if (!fin || length > MaxControlPayload) throw await FailAsync(1002);
+                    if (!fin || length > MaxControlPayload) throw await FailAsync(ProtocolError);
                     var payload = new byte[length];
                     await _stream.ReadExactlyAsync(payload, ct);
                     switch (opcode)
@@ -90,7 +115,7 @@ public sealed class ControlWebSocket : IControlSocket
                         case OpClose:
                             return await ClosedAsync(payload);
                         default:
-                            throw await FailAsync(1002);
+                            throw await FailAsync(ProtocolError);
                     }
                 }
 
@@ -100,7 +125,7 @@ public sealed class ControlWebSocket : IControlSocket
                     OpText or OpBinary => _message is null,
                     _ => false,
                 };
-                if (!inOrder || (!fin && length == 0)) throw await FailAsync(1002);
+                if (!inOrder || (!fin && length == 0)) throw await FailAsync(ProtocolError);
                 if (opcode != OpContinuation)
                 {
                     _message = new MemoryStream();
@@ -108,8 +133,10 @@ public sealed class ControlWebSocket : IControlSocket
                     _fragments = 0;
                 }
                 var message = _message!;
-                if (++_fragments > ControlProtocol.MaxFragments || message.Length + length > maxMessageBytes)
-                    throw await FailAsync(1009, ControlErrors.TooLarge);
+                // Never a sum of a declared length: message.Length is at most maxMessageBytes, so the difference cannot
+                // wrap, and length is checked against it before anything is read or allocated.
+                if (++_fragments > ControlProtocol.MaxFragments || length > maxMessageBytes - message.Length)
+                    throw await FailAsync(TooLarge.Code, TooLarge.Reason);
                 var chunk = new byte[length];
                 await _stream.ReadExactlyAsync(chunk, ct);
                 message.Write(chunk);
@@ -124,7 +151,7 @@ public sealed class ControlWebSocket : IControlSocket
                 }
                 catch (DecoderFallbackException)
                 {
-                    throw await FailAsync(1007);
+                    throw await FailAsync(InvalidPayload);
                 }
                 return ControlReceive.OfText(text);
             }
@@ -141,14 +168,14 @@ public sealed class ControlWebSocket : IControlSocket
     private async Task<ControlReceive> ClosedAsync(byte[] payload)
     {
         _ended = true;
-        if (payload.Length == 1) throw await FailAsync(1002);
+        if (payload.Length == 1) throw await FailAsync(ProtocolError);
         if (payload.Length == 0)
         {
             await SendCloseAsync([]);
             return ControlReceive.Closed(1005, "");
         }
         int code = BinaryPrimitives.ReadUInt16BigEndian(payload);
-        if (!IsValidCloseCode(code)) throw await FailAsync(1002);
+        if (!IsValidCloseCode(code)) throw await FailAsync(ProtocolError);
         string reason;
         try
         {
@@ -156,7 +183,7 @@ public sealed class ControlWebSocket : IControlSocket
         }
         catch (DecoderFallbackException)
         {
-            throw await FailAsync(1007);
+            throw await FailAsync(InvalidPayload);
         }
         await SendCloseAsync(payload[..2]);
         return ControlReceive.Closed(code, reason);
@@ -184,10 +211,10 @@ public sealed class ControlWebSocket : IControlSocket
         return SendCloseAsync(payload);
     }
 
-    // Best effort: the connection ends after a close either way.
+    // Best effort, within CloseWriteLimit: the connection ends after a close either way.
     private async Task SendCloseAsync(byte[] payload)
     {
-        using var limit = new CancellationTokenSource(CloseWriteLimit);
+        using var limit = new CancellationTokenSource(CloseWriteLimit, _time);
         try
         {
             await SendFrameAsync(OpClose, payload, limit.Token);
@@ -214,7 +241,7 @@ public sealed class ControlWebSocket : IControlSocket
         }
     }
 
-    /// <summary>One final frame from the client: masked with a random key.</summary>
+    /// <summary>One final frame from the client: masked with a new random key.</summary>
     private static byte[] Frame(int opcode, byte[] payload)
     {
         var headerLength = payload.Length < 126 ? 2 : payload.Length <= ushort.MaxValue ? 4 : 10;
@@ -242,8 +269,10 @@ public sealed class ControlWebSocket : IControlSocket
         return frame;
     }
 
+    /// <summary>Ends the connection; a second call does nothing.</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _ended = true;
         await _stream.DisposeAsync();
         _owner?.Dispose();
@@ -252,25 +281,34 @@ public sealed class ControlWebSocket : IControlSocket
 
 /// <summary>
 /// Opens WebSockets to RPA Control through an HttpMessageHandler (HTTP/1.1 upgrade): its proxy and TLS settings apply.
-/// The upgrade carries no credential of its own. A refusal reads at most MaxControlMessageBytes of the body to find RPA
-/// Control's error code, and keeps nothing else of it.
+/// It enforces its own rules, for every caller: https or wss only (plain http and ws only when AllowPlainLoopback is
+/// set, which only tests do, and only to a loopback address); no header name or value with CR, LF or NUL; the upgrade
+/// carries no credential of its own. A refusal reads at most MaxControlMessageBytes of the body to find RPA Control's
+/// error code, and keeps nothing else of it.
 /// </summary>
 public sealed class ControlWebSocketFactory : IControlSocketFactory
 {
     private const string AcceptGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    // A header with one of these could end the header or the request early and add lines of its own.
+    private static readonly char[] LineBreakers = ['\r', '\n', '\0'];
     private readonly HttpMessageInvoker _invoker;
 
     public ControlWebSocketFactory(HttpMessageHandler handler) => _invoker = new HttpMessageInvoker(handler, disposeHandler: false);
 
+    /// <summary>Plain http and ws to a loopback address. Tests only: no setting, variable or file reaches it.</summary>
+    internal bool AllowPlainLoopback { get; init; }
+
     /// <summary>A handler that follows no redirect (a header would go where the machine did not dial), keeps no cookie
-    /// and sends no credential; TLS is checked against the Windows trust store, and the system proxy applies.</summary>
+    /// and sends no credential or client certificate; TLS 1.2 or 1.3 only, the certificate checked against the Windows
+    /// trust store with no way to turn that off; the system proxy applies.</summary>
     public static SocketsHttpHandler DefaultHandler() => new()
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         PreAuthenticate = false,
         ConnectTimeout = TimeSpan.FromSeconds(30),
+        SslOptions = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 },
     };
 
     public async Task<IControlSocket> ConnectAsync(Uri url, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -278,9 +316,12 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
         var scheme = url.Scheme switch
         {
             "https" or "wss" => Uri.UriSchemeHttps,
-            "http" or "ws" => Uri.UriSchemeHttp,
+            "http" or "ws" when AllowPlainLoopback && IPAddress.TryParse(url.Host, out var address) && IPAddress.IsLoopback(address) => Uri.UriSchemeHttp,
             _ => throw new ArgumentException("RPA Control's URL must start with https:// or wss://", nameof(url)),
         };
+        foreach (var (name, value) in headers)
+            if (name.IndexOfAny(LineBreakers) >= 0 || value.IndexOfAny(LineBreakers) >= 0)
+                throw new ArgumentException("a header name or value holds CR, LF or NUL", nameof(headers));
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(url) { Scheme = scheme }.Uri)
         {
@@ -298,12 +339,7 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
         try
         {
             if (response.StatusCode != HttpStatusCode.SwitchingProtocols) throw await RefusalAsync(response, ct);
-            if (!Header(response, "Upgrade").Equals("websocket", StringComparison.OrdinalIgnoreCase)
-                || !Header(response, "Connection").Split(',').Any(t => t.Trim().Equals("Upgrade", StringComparison.OrdinalIgnoreCase))
-                || Header(response, "Sec-WebSocket-Accept") != AcceptFor(key)
-                || response.Headers.NonValidated.Contains("Sec-WebSocket-Extensions")
-                || response.Headers.NonValidated.Contains("Sec-WebSocket-Protocol"))
-                throw new IOException("the answer to the WebSocket upgrade is not valid");
+            if (UpgradeProblem(response, key) is { } problem) throw new IOException($"the answer to the WebSocket upgrade is not valid: {problem}");
             var stream = await response.Content.ReadAsStreamAsync(ct);
             return new ControlWebSocket(stream, response);
         }
@@ -312,6 +348,17 @@ public sealed class ControlWebSocketFactory : IControlSocketFactory
             response.Dispose();
             throw;
         }
+    }
+
+    /// <summary>The header of a 101 that is wrong (RFC 6455 4.1), or null.</summary>
+    private static string? UpgradeProblem(HttpResponseMessage response, string key)
+    {
+        if (!Header(response, "Upgrade").Equals("websocket", StringComparison.OrdinalIgnoreCase)) return "Upgrade";
+        if (!Header(response, "Connection").Split(',').Any(t => t.Trim().Equals("Upgrade", StringComparison.OrdinalIgnoreCase))) return "Connection";
+        if (Header(response, "Sec-WebSocket-Accept") != AcceptFor(key)) return "Sec-WebSocket-Accept";
+        if (response.Headers.NonValidated.Contains("Sec-WebSocket-Extensions")) return "Sec-WebSocket-Extensions";
+        if (response.Headers.NonValidated.Contains("Sec-WebSocket-Protocol")) return "Sec-WebSocket-Protocol";
+        return null;
     }
 
     /// <summary>The Sec-WebSocket-Accept a server answers for a key.</summary>
