@@ -3,15 +3,31 @@
 # docker/test/n8n-compat.sh builds docker/n8n.Dockerfile on that n8n, starts the compose stack, checks that n8n loaded the
 # node and its credentials, runs the setup command, imports the shipped workflows and runs the Hello world example
 # against the sample site. Oldest and stable must pass; beta may fail, and the run's summary and a warning say so.
-# Runs on pull requests, on pushes to main, nightly (a new n8n release is tested the night it is published) and on
-# demand. Uses no repository secrets: the script makes its own tokens. Actions are pinned by full commit SHA.
+# Runs on pull requests that change what it builds or runs, nightly (a new n8n release is tested the night it is
+# published; it also covers main after a merge, which the pull request's run already tested) and on demand. Uses no
+# repository secrets: the script makes its own tokens. Actions are pinned by full commit SHA.
 name: n8n compatibility
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+    # What the script reads: docker/ (the Dockerfile, the entrypoint, the script and its workflow runner), the compose
+    # file and the images it builds (images/, sandbox/), and what docker/n8n.Dockerfile copies from the repository root.
+    paths:
+      - "packages/**"
+      - "docker/**"
+      - "docker-compose.yml"
+      - "images/**"
+      - "sandbox/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - "AGENTS.md"
+      - "skills/**"
+      - "docs/reference/steps.md"
+      - ".dockerignore"
+      - ".github/workflows/n8n-compat.yml"
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
@@ -19,8 +35,10 @@ on:
 permissions:
   contents: read
 
+# One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
+# wins); forks with the same branch name do not.
 concurrency:
-  group: n8n-compat-${{ github.ref }}
+  group: n8n-compat-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:

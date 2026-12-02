@@ -2,7 +2,7 @@
 # The secret scans of CI, run from the root of a checkout that has the full history (fetch-depth: 0).
 #   gitleaks-scan.sh scope         what the run is about (the required check "gitleaks" in ci.yml):
 #     pull_request                 the pull request's own commits: everything reachable from its head but not from the base branch
-#     push, workflow_dispatch on main   the whole history of main
+#     push, schedule, workflow_dispatch on main   the whole history of main (schedule: the nightly run of ci.yml)
 #     workflow_dispatch on another ref  the commits between its merge base with origin/main and the ref
 #   gitleaks-scan.sh all-branches  every branch and tag (gitleaks-all-branches.yml); on a finding it names the branch and the commit
 # Environment: EVENT_NAME (github.event_name), REF_NAME (github.ref_name), and for pull requests BASE_REF
@@ -82,7 +82,7 @@ case "$mode" in
         echo "Scanning the commits of the pull request: $base..$head"
         scan "$base..$head"
         ;;
-      push | workflow_dispatch)
+      push | workflow_dispatch | schedule)
         if [ "${REF_NAME:?REF_NAME is required}" = main ]; then
           echo "Scanning the whole history of main"
           scan "HEAD"
