@@ -12,7 +12,7 @@ export class RpaStepVerifyApi implements ICredentialType {
   properties: INodeProperties[] = [
     {
       displayName:
-        'Run Steps checks signed steps with the public keys listed here. This credential holds no private key: a workflow that has it can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential with Key Type Ed25519.',
+        'Run Steps checks signed steps with the public keys listed here. A public key cannot approve anything: while Legacy HMAC Key is empty, a workflow that has this credential can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential with Key Type Ed25519.',
       name: 'about',
       type: 'notice',
       default: '',
@@ -86,7 +86,16 @@ export class RpaStepVerifyApi implements ICredentialType {
       typeOptions: { password: true },
       default: '',
       description:
-        'Only while bots still have approvals made with an HMAC (0.2) RPA Step Signing key: that same key, so Run Steps can check them. Leave it empty once every bot has an Ed25519 approval.',
+        'The Signing Key of an HMAC (0.2) RPA Step Signing credential, so that bots approved with it keep running until they are approved again with a key pair. A key that checks these approvals can also make them: whoever can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Leave it empty once no 0.2 approval remains.',
+    },
+    {
+      displayName:
+        'This credential holds a Legacy HMAC Key, which can approve steps as well as check them: anyone who can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and running are separate only when this field is empty: approve each 0.2 bot again with a key pair, then empty it.',
+      name: 'legacyNotice',
+      type: 'notice',
+      default: '',
+      // A notice stores no value, so hiding it drops nothing. exists: not undefined, null or ''.
+      displayOptions: { show: { legacySecretKey: [{ _cnd: { exists: true } }] } },
     },
   ];
 }

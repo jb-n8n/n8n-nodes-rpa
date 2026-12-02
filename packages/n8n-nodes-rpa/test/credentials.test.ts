@@ -330,10 +330,12 @@ describe('v2 credential types', () => {
   it('RPA Step Verification: public keys with a Key ID and a use, Revoked Versions and a Legacy HMAC Key, in order', () => {
     const c = new RpaStepVerifyApi();
     expect(c.name).toBe(STEP_VERIFY_CREDENTIAL);
-    expect(c.properties.map((p) => [p.name, p.type])).toEqual([['about', 'notice'], ['keys', 'fixedCollection'], ['revokedVersions', 'string'], ['legacySecretKey', 'string']]);
+    expect(c.properties.map((p) => [p.name, p.type])).toEqual([
+      ['about', 'notice'], ['keys', 'fixedCollection'], ['revokedVersions', 'string'], ['legacySecretKey', 'string'], ['legacyNotice', 'notice'],
+    ]);
     const [about, keys, revoked, legacy] = c.properties;
     expect(about.displayName).toBe(
-      'Run Steps checks signed steps with the public keys listed here. This credential holds no private key: a workflow that has it can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential with Key Type Ed25519.',
+      'Run Steps checks signed steps with the public keys listed here. A public key cannot approve anything: while Legacy HMAC Key is empty, a workflow that has this credential can run approved steps but cannot approve any. Each public key comes from an RPA Step Signing credential with Key Type Ed25519.',
     );
     expect(keys).toMatchObject({ displayName: 'Public Keys', typeOptions: { multipleValues: true }, placeholder: 'Add Public Key' });
     const row = (keys.options as { name: string; displayName: string; values: INodeProperties[] }[])[0];
@@ -356,11 +358,22 @@ describe('v2 credential types', () => {
     );
     expect(legacy).toMatchObject({ displayName: 'Legacy HMAC Key', default: '', typeOptions: { password: true } });
     expect(legacy.description).toBe(
-      'Only while bots still have approvals made with an HMAC (0.2) RPA Step Signing key: that same key, so Run Steps can check them. Leave it empty once every bot has an Ed25519 approval.',
+      'The Signing Key of an HMAC (0.2) RPA Step Signing credential, so that bots approved with it keep running until they are approved again with a key pair. A key that checks these approvals can also make them: whoever can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Leave it empty once no 0.2 approval remains.',
     );
-    // It has no private key field, and no field is hidden (n8n would drop a hidden field's value).
+    // It has no private key field, and no field that holds a value is hidden (n8n would drop a hidden field's value).
     expect(JSON.stringify(c.properties)).not.toMatch(/privateKey/);
-    for (const p of c.properties) expect(p.displayOptions, p.name).toBeUndefined();
+    for (const p of c.properties.filter((x) => x.type !== 'notice')) expect(p.displayOptions, p.name).toBeUndefined();
+  });
+  it('RPA Step Verification: a filled Legacy HMAC Key shows a notice that the credential can then approve 0.2 steps', () => {
+    const c = new RpaStepVerifyApi();
+    const notice = c.properties.find((p) => p.name === 'legacyNotice')!;
+    expect(notice.displayName).toBe(
+      'This credential holds a Legacy HMAC Key, which can approve steps as well as check them: anyone who can use this credential can approve steps in the 0.2 format, and runs accept them while the key is set. Approving and running are separate only when this field is empty: approve each 0.2 bot again with a key pair, then empty it.',
+    );
+    const shown = (legacySecretKey?: string) => NodeHelpers.displayParameter(legacySecretKey === undefined ? {} : { legacySecretKey }, notice, null, null);
+    expect([shown(), shown(''), shown('hmac-signing-key-0123456789abcdef')]).toEqual([false, false, true]);
+    // The notices are the only properties shown or hidden by a value, and they store nothing.
+    expect(c.properties.filter((p) => p.displayOptions).map((p) => [p.name, p.type])).toEqual([['legacyNotice', 'notice']]);
   });
   it('package.json registers exactly the credential types', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { n8n: { credentials: string[] }; homepage?: string };

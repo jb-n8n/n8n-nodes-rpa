@@ -7,9 +7,10 @@ import type { Engine } from './engine.js';
  * - RPA Step Signing (playwrightScriptSigningApi) signs: Key Type Ed25519 (a Key ID and a PKCS#8 private key) or
  *   HMAC (0.2) (the shared Signing Key, read by config.ts signingKey as before). Only Sign Steps holds it.
  * - RPA Step Verification (rpaStepVerifyApi) checks: Ed25519 public keys with their use, Revoked Versions, and the
- *   Legacy HMAC Key for pw-steps/2 approvals. It holds no private key, so nothing read from it can sign: its keys are
- *   StepPublicKey values, and the engine's signStepStatement signs only with a StepSigningKey, which only the signing
- *   credential's Private Key gives.
+ *   Legacy HMAC Key for pw-steps/2 approvals. Its public keys cannot sign: they are StepPublicKey values, and the
+ *   engine's signStepStatement signs only with a StepSigningKey, which only the signing credential's Private Key gives.
+ *   The Legacy HMAC Key is the exception the credential states: a key that checks an HMAC can also make one, so whoever
+ *   can use a verify credential with it filled can approve pw-steps/2 steps. No operation signs with it.
  *
  * The key texts are parsed by the engine (parseStepPublicKey, parseStepPrivateKey: one accepted form each); a refusal
  * names the field and the reason and holds nothing of the text. The engine loads on first use, so the readers take it.
@@ -41,7 +42,7 @@ export interface StepVerify {
   keys: readonly StepVerifyKey[];
   /** Revoked Versions: bot name → the lowest version that may run (versions below it are revoked). */
   revokedBelow: ReadonlyMap<string, number>;
-  /** The Legacy HMAC Key for pw-steps/2 approvals, '' when there is none. Verification only: no operation signs with it. */
+  /** The Legacy HMAC Key for pw-steps/2 approvals, '' when there is none. No operation signs with it, though it could make pw-steps/2 MACs. */
   legacyHmacKey: string;
 }
 

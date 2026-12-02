@@ -48,7 +48,7 @@ export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): I
     const parts = [
       `${v.keys.length} public key(s)${keys.length ? `: ${keys.join('; ')}` : ''}`,
       `${v.revokedBelow.size} bot(s) with revoked versions`,
-      v.legacyHmacKey ? 'a Legacy HMAC Key for HMAC (0.2) approvals' : 'no Legacy HMAC Key',
+      v.legacyHmacKey ? 'a Legacy HMAC Key, which can also approve steps in the 0.2 format: empty it once no 0.2 approval remains' : 'no Legacy HMAC Key',
     ];
     return { status: 'OK', message: `Valid: ${parts.join(', ')}` };
   } catch (error) {

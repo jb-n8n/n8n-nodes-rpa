@@ -140,7 +140,7 @@ describe('RPA Step Verification', () => {
     expect(v.legacyHmacKey).toBe('');
   });
 
-  it('holds nothing that signs: no private key, and none of its keys is accepted by the signing function', () => {
+  it('its public keys cannot sign: no private key, and none of its keys is accepted by the signing function', () => {
     const v = stepVerifyConfig({ ...verifyData(row('approvals-2026', A.publicPem)), legacySecretKey: HMAC }, engine);
     expect(JSON.stringify(v)).not.toContain(PRIVATE);
     const doc = { name: 'orders-export', version: 2, startUrl: 'https://erp-test.example.com/', steps: [{ intent: 'Open', goto: 'https://erp-test.example.com/orders' }] };
@@ -207,7 +207,7 @@ describe('RPA Step Verification', () => {
   it('its test lists each key with its use and fingerprint, the revoked bots and whether a Legacy HMAC Key is set', () => {
     expect(stepVerifyResult({ ...verifyData(row('approvals-2026', A.publicPem), row('old-site', B.publicPem, 'rebind')), revokedVersions: 'orders-export: below 7', legacySecretKey: HMAC }, engine)).toEqual({
       status: 'OK',
-      message: `Valid: 2 public key(s): approvals-2026 (this instance) ${A.fingerprint}; old-site (re-bind source) ${B.fingerprint}, 1 bot(s) with revoked versions, a Legacy HMAC Key for HMAC (0.2) approvals`,
+      message: `Valid: 2 public key(s): approvals-2026 (this instance) ${A.fingerprint}; old-site (re-bind source) ${B.fingerprint}, 1 bot(s) with revoked versions, a Legacy HMAC Key, which can also approve steps in the 0.2 format: empty it once no 0.2 approval remains`,
     });
     expect(stepVerifyResult({}, engine).status).toBe('Error');
     expect(JSON.stringify(stepVerifyResult({ legacySecretKey: HMAC }, engine))).not.toContain(HMAC);
