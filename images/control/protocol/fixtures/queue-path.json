@@ -1,0 +1,112 @@
+{
+  "description": "A queue claim: POST /v1/queues/<queue>/next. parseQueuePath(path): matched as written, never percent-decoded.",
+  "cases": [
+    {
+      "name": "a queue",
+      "path": "/v1/queues/invoices/next",
+      "expect": {
+        "value": {
+          "queue": "invoices"
+        }
+      }
+    },
+    {
+      "name": "a queue name with a dot, a dash and an underscore",
+      "path": "/v1/queues/in.voice-s_2/next",
+      "expect": {
+        "value": {
+          "queue": "in.voice-s_2"
+        }
+      }
+    },
+    {
+      "name": "a queue name of 63 characters",
+      "path": "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next",
+      "expect": {
+        "value": {
+          "queue": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+        }
+      }
+    },
+    {
+      "name": "a queue name of 64 characters",
+      "path": "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "a queue name starting with \"_\"",
+      "path": "/v1/queues/_q/next",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "a percent-encoded queue name",
+      "path": "/v1/queues/in%76oices/next",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "a queue name with a slash",
+      "path": "/v1/queues/a/b/next",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "a query after the path",
+      "path": "/v1/queues/invoices/next?x=1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "a slash at the end",
+      "path": "/v1/queues/invoices/next/",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "no queue",
+      "path": "/v1/queues//next",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    },
+    {
+      "name": "the watch path that does not exist",
+      "path": "/v1/queues/invoices/watch",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "queue"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1354 @@
+{
+  "description": "Worker leg: the run metadata a worker sends, as JSON. parseRunMetadata(text).",
+  "cases": [
+    {
+      "name": "every field",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "only the required fields",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "proof",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "proof",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "mode run",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "mode repair",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "repair",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "repair",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "mode proof",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "proof",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "proof",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "mode import",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "import",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "import",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "mode try",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "try",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "try",
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    },
+    {
+      "name": "a mode this version does not know: kept as given",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "test",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "test",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a mode with a space",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "dry run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "mode"
+        }
+      }
+    },
+    {
+      "name": "a field this version does not know",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+        "later": true
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "version 0",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 0,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "version 1",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 1,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 1,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "version 1.5",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 1.5,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "version as a string",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": "3",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "version written as 3.0 is 3",
+      "text": "{\"workflowId\":\"Kd8fQ2xLm0aB7cZp\",\"executionId\":\"4711\",\"mode\":\"run\",\"bot\":\"Invoice export\",\"version\":3.0,\"hash\":\"c0ffee0000000000000000000000000000000000000000000000000000000000\",\"keyFingerprint\":\"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1\"}",
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "version written as 3e0 is 3",
+      "text": "{\"workflowId\":\"Kd8fQ2xLm0aB7cZp\",\"executionId\":\"4711\",\"mode\":\"run\",\"bot\":\"Invoice export\",\"version\":3e0,\"hash\":\"c0ffee0000000000000000000000000000000000000000000000000000000000\",\"keyFingerprint\":\"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1\"}",
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "version 2147483647",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 2147483647,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 2147483647,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "version 2147483648",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 2147483648,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "version 1e400",
+      "text": "{\"workflowId\":\"Kd8fQ2xLm0aB7cZp\",\"executionId\":\"4711\",\"mode\":\"run\",\"bot\":\"Invoice export\",\"version\":1e400,\"hash\":\"c0ffee0000000000000000000000000000000000000000000000000000000000\",\"keyFingerprint\":\"f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1\"}",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "a bot name with letters outside ASCII and a pair of surrogates",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Rechnungsexport – März 😀",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Rechnungsexport – März 😀",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name of 200 characters",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name of 201 characters",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name of 199 characters and a pair of surrogates (201 UTF-16 code units)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb😀",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "an empty bot name",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+0000",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a\u0000b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+001F",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a\u001fb",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+007F",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "ab",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+0085",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "ab",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+009F",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "ab",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+00AD",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a­b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+061C",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a؜b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+180E",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a᠎b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+200B",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a​b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+200E",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‎b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+200F",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‏b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2028",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+202A",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‪b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+202E",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‮b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2060",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a⁠b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2066",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a⁦b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+206F",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a⁯b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+FEFF",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a﻿b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+0020 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+007E (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a~b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a~b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+00A0 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+00AE (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a®b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a®b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+061B (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a؛b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a؛b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+180D (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a᠍b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a᠍b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+200A (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2010 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‐b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a‐b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2027 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a‧b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a‧b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+202F (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+205F (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+2070 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a⁰b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a⁰b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+FEFE (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a﻾b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a﻾b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a bot name with U+FF00 (allowed)",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "a＀b",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "Kd8fQ2xLm0aB7cZp",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "a＀b",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "no hash",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "hash"
+        }
+      }
+    },
+    {
+      "name": "a key fingerprint in uppercase",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "keyFingerprint"
+        }
+      }
+    },
+    {
+      "name": "a workflow id with a slash",
+      "message": {
+        "workflowId": "a/b",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "workflowId"
+        }
+      }
+    },
+    {
+      "name": "a workflow id of 64 characters",
+      "message": {
+        "workflowId": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "value": {
+          "workflowId": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+          "executionId": "4711",
+          "mode": "run",
+          "bot": "Invoice export",
+          "version": 3,
+          "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+          "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+        }
+      }
+    },
+    {
+      "name": "a workflow id of 65 characters",
+      "message": {
+        "workflowId": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "workflowId"
+        }
+      }
+    },
+    {
+      "name": "an execution id of 65 characters",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "11111111111111111111111111111111111111111111111111111111111111111",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "executionId"
+        }
+      }
+    },
+    {
+      "name": "no execution id",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "executionId"
+        }
+      }
+    },
+    {
+      "name": "an execution id as a number",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": 4711,
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "executionId"
+        }
+      }
+    },
+    {
+      "name": "run metadata: workflowId is checked before executionId",
+      "message": {
+        "workflowId": 1,
+        "executionId": 1,
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "workflowId"
+        }
+      }
+    },
+    {
+      "name": "run metadata: executionId is checked before mode",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": 1,
+        "mode": 1,
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "executionId"
+        }
+      }
+    },
+    {
+      "name": "run metadata: mode is checked before bot",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": 1,
+        "bot": 1,
+        "version": 3,
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "mode"
+        }
+      }
+    },
+    {
+      "name": "run metadata: bot is checked before version",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": 1,
+        "version": "x",
+        "hash": "c0ffee0000000000000000000000000000000000000000000000000000000000",
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "bot"
+        }
+      }
+    },
+    {
+      "name": "run metadata: version is checked before hash",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": "x",
+        "hash": 1,
+        "keyFingerprint": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "version"
+        }
+      }
+    },
+    {
+      "name": "run metadata: hash is checked before keyFingerprint",
+      "message": {
+        "workflowId": "Kd8fQ2xLm0aB7cZp",
+        "executionId": "4711",
+        "mode": "run",
+        "bot": "Invoice export",
+        "version": 3,
+        "hash": 1,
+        "keyFingerprint": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "hash"
+        }
+      }
+    }
+  ]
+}

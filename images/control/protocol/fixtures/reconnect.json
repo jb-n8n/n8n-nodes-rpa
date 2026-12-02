@@ -1,0 +1,540 @@
+{
+  "description": "What a machine's connector (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending or stop. reconnectAction(input); and how long they wait: reconnectDelayMs(input).",
+  "cases": [
+    {
+      "name": "machine: revoked by close code",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: revoked by HTTP status",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: released",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404,
+        "code": "machine_released"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: pending approval",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4403,
+        "code": "machine_pending"
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: duplicate",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4409,
+        "code": "machine_duplicate"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: unauthorized",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: the service restarts (1012)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: 1012 without a reason",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1012
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: not the leader (503)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 503,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: rate limited",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: too many connections",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 429,
+        "code": "too_many_connections"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: auth timeout",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4408,
+        "code": "auth_timeout"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: the connection dropped (1006)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 1006
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: no answer at all",
+      "op": "action",
+      "input": {
+        "side": "machine"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: a proxy's 502 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 502
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: a proxy's 404 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 404
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: an unknown code with 503",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 503,
+        "code": "later_code"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: an unknown code with 429",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 429,
+        "code": "later_code"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: an unknown code with 403",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 403,
+        "code": "later_code"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: an unknown close code 4503",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4503,
+        "code": "later_code"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: an unknown close code 4418",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4418,
+        "code": "later_code"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "machine: an unknown close code 4000",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4000
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: no free machine (HTTP)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 409,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: no free machine (close)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4503,
+        "code": "no_free_machine"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: unauthorized",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 401,
+        "code": "unauthorized"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: policy invalid",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 403,
+        "code": "policy_invalid"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: the machine asked for was revoked",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 4410,
+        "code": "machine_revoked"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: not the leader, before ready",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 503,
+        "code": "not_leader"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: 1012 before ready",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1012
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: rate limited",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 429,
+        "code": "rate_limited"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: internal error before ready",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1011,
+        "code": "internal_error"
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: a proxy's 504 without a JSON body",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 504
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: invalid message",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 400,
+        "code": "invalid_message"
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: a close after ready (the outcome is unknown)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1001,
+        "ready": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: 1012 after ready (the outcome is unknown)",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "closeCode": 1012,
+        "code": "not_leader",
+        "ready": true
+      },
+      "expect": {
+        "value": "stop"
+      }
+    },
+    {
+      "name": "worker: the runner was busy after ready",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "code": "runner_busy",
+        "ready": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "the first retry, random 0.5",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.5
+      },
+      "expect": {
+        "value": 500
+      }
+    },
+    {
+      "name": "the third retry, random 0.999",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 2,
+        "random": 0.999
+      },
+      "expect": {
+        "value": 3996
+      }
+    },
+    {
+      "name": "a late retry is capped at 60 s",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 10,
+        "random": 0.5
+      },
+      "expect": {
+        "value": 30000
+      }
+    },
+    {
+      "name": "a very late retry is capped at 60 s",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 1000,
+        "random": 0.75
+      },
+      "expect": {
+        "value": 45000
+      }
+    },
+    {
+      "name": "random 0 waits no time",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 3,
+        "random": 0
+      },
+      "expect": {
+        "value": 0
+      }
+    },
+    {
+      "name": "Retry-After is the floor",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 0,
+        "random": 0.1,
+        "retryAfterSeconds": 1
+      },
+      "expect": {
+        "value": 1000
+      }
+    },
+    {
+      "name": "Retry-After below the jitter",
+      "op": "delay",
+      "input": {
+        "action": "retry",
+        "attempt": 5,
+        "random": 0.5,
+        "retryAfterSeconds": 2
+      },
+      "expect": {
+        "value": 16000
+      }
+    },
+    {
+      "name": "pending waits 60 s",
+      "op": "delay",
+      "input": {
+        "action": "pending",
+        "attempt": 0,
+        "random": 0.5
+      },
+      "expect": {
+        "value": 60000
+      }
+    },
+    {
+      "name": "pending with a longer Retry-After",
+      "op": "delay",
+      "input": {
+        "action": "pending",
+        "attempt": 0,
+        "random": 0.5,
+        "retryAfterSeconds": 120
+      },
+      "expect": {
+        "value": 120000
+      }
+    }
+  ]
+}
