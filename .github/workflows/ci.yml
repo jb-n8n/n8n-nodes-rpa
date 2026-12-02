@@ -59,9 +59,11 @@ jobs:
           persist-credentials: false
       # pnpm version from "packageManager" in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # Node 24: the node's tests run n8n's vm expression engine, whose isolated-vm 7 needs Node 24 or later and ships
+      # prebuilt binaries for it (none for Node 22). The engine and acceptance jobs keep Node 22, the supported minimum.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build

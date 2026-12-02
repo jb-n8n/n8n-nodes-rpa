@@ -215,8 +215,8 @@ describes. Third-party software and its licences: [THIRD-PARTY-NOTICES.md](THIRD
 
 ## Contributing
 
-You need Node.js 22.12 or later (22.18 or later to build the workflow patterns), pnpm 10.32.1, Docker with Compose,
-and a local Chromium for the engine tests (`npx playwright@1.63.0 install chromium`).
+You need Node.js 22.12 or later (22.18 or later to build the workflow patterns, 24 or later for the node's tests),
+pnpm 10.32.1, Docker with Compose, and a local Chromium for the engine tests (`npx playwright@1.63.0 install chromium`).
 
 ```bash
 pnpm install
