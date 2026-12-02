@@ -109,7 +109,7 @@ describe('parseStepPublicKey', () => {
     expect(message(PRIVATE_PEM)).toBe(
       `${PUBLIC_FIELD} holds a private key. Paste the public key here (BEGIN PUBLIC KEY), and remove the private key from this field: it is not masked here, and only the signing side may hold it.`,
     );
-    expect(message(block(PUBLIC, spki(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey)))).toBe(
+    expect(message(block(PUBLIC, spki(generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey)))).toBe(
       `${PUBLIC_FIELD} does not have the length of an Ed25519 public key (44 bytes): it is a key of another type, such as RSA or EC, or the paste is cut short or has text added.`,
     );
     expect(message(block(PUBLIC, spki(generateKeyPairSync('x25519').publicKey)))).toBe(
