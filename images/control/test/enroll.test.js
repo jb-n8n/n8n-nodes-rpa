@@ -369,6 +369,26 @@ test('a revoked key is never accepted again: not for another name, not after its
   });
 });
 
+test('a repeat with a revoked key is refused: one key under two names, one of them revoked', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const key = machineKey();
+    assert.equal((await post(base, enrollBody({ token, name: 'pc-a', key }))).status, 200);
+    const b = await post(base, enrollBody({ token, name: 'pc-b', key }));
+    assert.equal(b.status, 200);
+    // A plain repeat with a key that is not revoked is a repeat.
+    assert.deepEqual((await post(base, enrollBody({ token, name: 'pc-b', key }))).json, b.json);
+    await pool.query("UPDATE machines SET status = 'revoked' WHERE name = 'pc-a'");
+    const before = await machineRow(pool, 'pc-b');
+    const left = await usesLeft(pool, token);
+    const r = await post(base, enrollBody({ token, name: 'pc-b', key }));
+    assert.equal(r.status, 410);
+    assert.equal(r.json.error, 'machine_revoked');
+    assert.deepEqual(await machineRow(pool, 'pc-b'), before, "nothing changed in pc-b's row");
+    assert.equal(await usesLeft(pool, token), left, 'a refusal uses nothing');
+  });
+});
+
 test('every enrollment, a repeat and a move included, is an audit event with the alert flag, and never holds the token', { skip: dbSkip }, async () => {
   await withControl(async ({ pool, base }) => {
     const token = await newToken(pool, { uses: 10 });

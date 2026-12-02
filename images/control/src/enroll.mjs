@@ -15,8 +15,8 @@
 //   a currentKeyProof made by the name's current key is a move (same id; the status never becomes active: a pending
 //   machine stays pending, and an active one becomes pending when admins approve new machines); anything else is
 //   name_taken.
-// A key that was revoked is never accepted again (revoked_keys, or a revoked machine's row): machine_revoked. Names
-// are compared without ASCII case (names.mjs) and kept as first written.
+// A key that was revoked is never accepted again, a repeat included (revoked_keys, or a revoked machine's row):
+// machine_revoked. Names are compared without ASCII case (names.mjs) and kept as first written.
 //
 // Machine ids are 16 random bytes (newMachineId: 128 bits, base64url on the wire); the machines table keeps the same
 // 128 bits in its uuid column (uuidOf, machineIdOf). Every enrollment, a repeat and a move included, is an audit event
@@ -138,7 +138,7 @@ async function decide(client, request, { audiences: audienceList, approveNewMach
     outcome = 'new_key';
   } else return refused('name_taken');
 
-  if (outcome !== 'repeat' && (await keyRevoked(client, request.publicKey))) return refused('machine_revoked');
+  if (await keyRevoked(client, request.publicKey)) return refused('machine_revoked');
 
   let machine;
   if (outcome === 'repeat') machine = row;
