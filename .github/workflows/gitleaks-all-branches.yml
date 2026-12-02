@@ -1,0 +1,30 @@
+# The wide secret scan: every branch and tag of the repository, once a day and on demand. It is a separate workflow on
+# purpose: it has no pull_request trigger, so it can never be a check of a pull request, and branch protection (which
+# names the "gitleaks" job of ci.yml) can never depend on it. A finding on any branch fails this run, which names the
+# branch and the commit (the value stays redacted); it does not block a merge. Fix it as CONTRIBUTING.md describes.
+# Actions are pinned by full commit SHA; the scan script and the gitleaks image are the ones ci.yml uses.
+name: Secret scan of all branches
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-all-branches
+  cancel-in-progress: false
+
+jobs:
+  gitleaks-all-branches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan every branch for secrets
+        run: .github/scripts/gitleaks-scan.sh all-branches
