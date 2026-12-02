@@ -1,0 +1,720 @@
+// rpa-control/1, the protocol between RPA Control, the n8n workers and the Windows machines
+// (docs/reference/rpa-control-protocol.md). The engine is a worker: it builds the /v1/connect request, reads the
+// `ready` message and the error answers. The parsers for every other message are here too, for the contract tests.
+//
+// Three copies of this contract exist on purpose: this one (the engine is packaged and published alone, so it cannot
+// import RPA Control's), RPA Control's (images/control/protocol/*.mjs) and the RPA Supervisor's
+// (desktop/runner/src/Rpa.Supervisor.Core/Control/ControlMessages.cs: C#). Each checks itself against
+// images/control/protocol/fixtures (constants.json and the cases). A change goes to the document, the fixtures and all
+// three copies together. A parser returns only the fields this version knows (others are ignored) or throws a
+// ControlProtocolError naming the code and the first field that is wrong, in the order the document lists them.
+// Messages never hold a value that was given (it could be a key).
+
+import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
+import { MAX_MESSAGE_BYTES } from './client.js';
+
+export const CONTROL_PROTOCOL = 'rpa-control/1';
+
+export const CONTROL_HEADERS = Object.freeze({
+  /** On the worker's request: the SHA-256 of the policy the worker read, 64 lowercase hex digits. Declared, not verified. */
+  policyHash: 'X-RPA-Policy-Hash',
+  /** On the worker's request: the run metadata, JSON in base64url. Declared, not verified. */
+  run: 'X-RPA-Run',
+});
+
+/** The path prefix /v1 is the protocol version. */
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/' });
+
+/** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
+export const CONTROL_SECRET_PREFIXES = Object.freeze({
+  enrollmentToken: 'rpa_et_',
+  clientKey: 'rpa_ck_',
+  adminKey: 'rpa_ak_',
+  sessionCookie: 'rpa_cs_',
+  channelSecret: 'rpa_ch_',
+});
+export type ControlSecretKind = keyof typeof CONTROL_SECRET_PREFIXES;
+
+/** Bytes of each binary value before it is written as hex or base64url. */
+export const CONTROL_BYTES = Object.freeze({ nonce: 32, channel: 16, signature: 64, publicKey: 91, secret: 32 });
+
+export const CONTROL_LIMITS = Object.freeze({
+  /** From the moment the challenge is sent. */
+  authTimeoutMs: 10_000,
+  /** A machine's time to open the data channel after an `open`. */
+  openTimeoutMs: 10_000,
+  maxUnauthenticatedPerAddress: 64,
+  maxUnauthenticatedTotal: 4096,
+  ipv6PrefixBits: 64,
+  maxPreAuthMessageBytes: 4096,
+  maxControlMessageBytes: 1024 * 1024,
+  /** A message on a data channel: the runner client's own limit. */
+  maxDataMessageBytes: MAX_MESSAGE_BYTES,
+  heartbeatIntervalMs: 20_000,
+  minHeartbeatGapMs: 1000,
+  offlineAfterMs: 60_000,
+  /** RPA Control pings every machine leg and every waiting worker this often. */
+  pingIntervalMs: 20_000,
+  silenceTimeoutMs: 60_000,
+  duplicateProbeMs: 5000,
+  maxMachineMessages: 30,
+  machineMessageWindowMs: 20_000,
+  defaultWaitMs: 300_000,
+  maxWaitMs: 3_600_000,
+  /** The Retry-After of a 503 from the replica that does not lead, and of a 429. */
+  retryAfterSeconds: 1,
+  backoffInitialMs: 1000,
+  backoffMaxMs: 60_000,
+  pendingRetryMs: 60_000,
+  maxRunHeaderChars: 4096,
+  /** JSON nesting: the message's object counts as 1. */
+  maxJsonDepth: 32,
+  /** UTF-16 code units. */
+  maxBotNameChars: 200,
+  maxErrorMessageChars: 2000,
+  maxRunVersion: 2_147_483_647,
+  maxFeatures: 32,
+  enrollmentTokenMaxUses: 500,
+  enrollmentTokenMaxHours: 168,
+});
+
+/** Every format as a pattern text, the same in all three copies. `$` is the very end (no line break may follow). */
+export const CONTROL_FORMATS = Object.freeze({
+  hex64: '^[0-9a-f]{64}$',
+  channel: '^[0-9a-f]{32}$',
+  machineId: '^[A-Za-z0-9_-]{1,64}$',
+  name: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$',
+  n8nId: '^[A-Za-z0-9_-]{1,64}$',
+  version: '^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$',
+  errorCode: '^[a-z][a-z0-9_]{0,63}$',
+  waitMs: '^(?:0|[1-9][0-9]{0,6})$',
+  audience: '^[a-z0-9][a-z0-9.:-]{0,252}$',
+  feature: '^[a-z0-9-]{1,32}$',
+  enumValue: '^[A-Za-z][A-Za-z0-9]{0,31}$',
+  base64url: '^[A-Za-z0-9_-]*$',
+  bearer: '^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$',
+  signatureAuthorization: '^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$',
+  dataPath: '^/v1/data/([0-9a-f]{32})$',
+  queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$',
+  watcher: '^[A-Za-z0-9_.:-]{1,128}$',
+  claimId: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  queueItemId: '^[A-Za-z0-9_-]{1,64}$',
+  lockToken: '^[A-Za-z0-9_-]{1,128}$',
+  time: '^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$',
+});
+export type ControlFormat = keyof typeof CONTROL_FORMATS;
+
+/** Characters a bot name must not hold: inclusive ranges of UTF-16 code units (an explicit list, not a category). */
+export const CONTROL_BOT_NAME_REFUSED: readonly (readonly [number, number])[] = Object.freeze([
+  [0x0000, 0x001f], [0x007f, 0x009f], [0x00ad, 0x00ad], [0x061c, 0x061c], [0x180e, 0x180e],
+  [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfeff, 0xfeff],
+].map((r) => Object.freeze(r as [number, number])));
+
+/** The values each open enumeration knows today; a parser accepts any enumValue and returns it as given. */
+export const CONTROL_ENUMS = Object.freeze({
+  heartbeatMode: Object.freeze(['unattended', 'autoSignIn', 'signedIn'] as const),
+  heartbeatSession: Object.freeze(['active', 'disconnected', 'signedOut', 'other'] as const),
+  runMode: Object.freeze(['run', 'repair', 'proof', 'import', 'try'] as const),
+  enrollStatus: Object.freeze(['active', 'pending'] as const),
+});
+
+/** What each purpose of a signature signs, after the protocol and the purpose, in order. */
+export const CONTROL_PURPOSES = Object.freeze({
+  machine: Object.freeze(['audience', 'machineId', 'nonce'] as const),
+  data: Object.freeze(['audience', 'machineId', 'channel', 'nonce'] as const),
+  enroll: Object.freeze(['audience', 'name', 'publicKey', 'tokenHash'] as const),
+  'enroll-current-key': Object.freeze(['audience', 'name', 'publicKey', 'tokenHash'] as const),
+});
+export type ControlPurpose = keyof typeof CONTROL_PURPOSES;
+
+/**
+ * Every error code: its HTTP status and WebSocket close code (null where it is never sent that way) and who sends it.
+ * unknown_type is a parser's result only: a receiver ignores a message of a type it does not know.
+ */
+export const CONTROL_ERRORS = Object.freeze({
+  invalid_message: { http: 400, close: 4400, sender: 'any' },
+  unknown_type: { http: null, close: null, sender: null },
+  too_large: { http: 413, close: 1009, sender: 'any' },
+  unauthorized: { http: 401, close: 4401, sender: 'service' },
+  forbidden: { http: 403, close: null, sender: 'service' },
+  policy_invalid: { http: 403, close: null, sender: 'service' },
+  token_invalid: { http: 403, close: null, sender: 'service' },
+  proof_invalid: { http: 400, close: null, sender: 'service' },
+  name_taken: { http: 409, close: null, sender: 'service' },
+  no_free_machine: { http: 409, close: 4503, sender: 'service' },
+  lock_lost: { http: 409, close: null, sender: 'service' },
+  machine_revoked: { http: 410, close: 4410, sender: 'service' },
+  machine_pending: { http: null, close: 4403, sender: 'service' },
+  machine_released: { http: null, close: 4404, sender: 'service' },
+  auth_timeout: { http: null, close: 4408, sender: 'service' },
+  machine_duplicate: { http: null, close: 4409, sender: 'service' },
+  runner_busy: { http: null, close: 4423, sender: 'worker' },
+  too_many_connections: { http: 429, close: null, sender: 'service' },
+  rate_limited: { http: 429, close: 4429, sender: 'service' },
+  not_leader: { http: 503, close: 1012, sender: 'service' },
+  internal_error: { http: 500, close: 1011, sender: 'service' },
+} as const);
+export type ControlErrorCode = keyof typeof CONTROL_ERRORS;
+
+/** The statuses of a work queue item (deferred: not due yet), and what a failed item's failureKind says. */
+export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned'] as const);
+export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as const);
+/** POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max, limit 1..maxLimit. */
+export const CONTROL_QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
+/** A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer. */
+export const CONTROL_QUEUE_LIMITS = Object.freeze({ maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024 });
+/** One audit event as JSON text, in UTF-8 bytes. */
+export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536 });
+
+/** What the protocol refuses: `code` (a ControlErrorCode) and `field`, where the problem is ("$": the text as a whole). */
+export class ControlProtocolError extends Error {
+  constructor(public readonly code: ControlErrorCode, public readonly field: string) {
+    super(`${code}: ${field === '$' ? 'the message' : field} is not valid in ${CONTROL_PROTOCOL}`);
+    this.name = 'ControlProtocolError';
+  }
+}
+
+// ---- shapes
+
+/** A value of an open enumeration: the known ones, or any other word a later version sends (recorded, not acted on). */
+type Open<T extends string> = T | (string & {});
+export type ControlHeartbeatMode = Open<(typeof CONTROL_ENUMS.heartbeatMode)[number]>;
+export type ControlHeartbeatSession = Open<(typeof CONTROL_ENUMS.heartbeatSession)[number]>;
+export type ControlRunMode = Open<(typeof CONTROL_ENUMS.runMode)[number]>;
+export type ControlEnrollStatus = Open<(typeof CONTROL_ENUMS.enrollStatus)[number]>;
+
+export type ControlServiceMessage =
+  | { type: 'challenge'; protocol: typeof CONTROL_PROTOCOL; nonce: string }
+  | { type: 'welcome'; machineId: string; name: string; pool: string; features?: string[] }
+  | { type: 'open' | 'resume'; channel: string; nonce: string }
+  | { type: 'revoked' };
+export type ControlMachineMessage =
+  | { type: 'auth'; machineId: string; signature: string }
+  | {
+    type: 'heartbeat'; version: string; protocol: typeof CONTROL_PROTOCOL; mode: ControlHeartbeatMode; session: ControlHeartbeatSession;
+    busy: boolean; channel?: string; policyHash: string; features?: string[];
+  };
+/** The one control message a worker receives after the 101: the machine's name, the channel, the machine's features. */
+export interface ControlWorkerMessage { type: 'ready'; machine: string; channel: string; features?: string[] }
+/** What a worker declares about the run. RPA Control records it in the audit log as declared; nothing depends on it. */
+export interface ControlRunMetadata {
+  workflowId: string;
+  executionId: string;
+  mode: ControlRunMode;
+  /** The step set's name. */
+  bot?: string;
+  version?: number;
+  /** The step document's hash as the signature scheme defines it (64 lowercase hex digits). */
+  hash: string;
+  /** SHA-256 of the signing public key's SubjectPublicKeyInfo DER, lowercase hex. */
+  keyFingerprint?: string;
+}
+export type ControlConnectTarget = { machine: string } | { pool: string } | { resume: string };
+/** A parsed /v1/connect. clientKey is there but not enumerable: it stays out of JSON and logs. */
+export interface ControlConnectRequest { target: ControlConnectTarget; waitMs: number; readonly clientKey: string; policyHash?: string; run: ControlRunMetadata }
+export interface ControlDataRequest { channel: string; machineId: string; signature: string }
+export interface ControlEnrollRequest { token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
+export interface ControlEnrollAnswer { machineId: string; name: string; pool: string; status: ControlEnrollStatus }
+export interface ControlErrorAnswer { error: string; message: string }
+export interface ControlQueueClaim { max: number; waitMs: number; lockSeconds: number; watcher: string; limit: number; peek?: boolean; claimId?: string }
+export interface ControlQueueItem {
+  id: string;
+  payload: Record<string, unknown>;
+  attempt: number;
+  lockToken?: string;
+  lockedUntil?: string;
+  lockSeconds?: number;
+  deadline?: string;
+}
+export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
+export type ControlReconnectAction = 'retry' | 'pending' | 'stop';
+export interface ControlReconnectInput { side: 'machine' | 'worker'; code?: string; status?: number; closeCode?: number; ready?: boolean }
+
+// ---- formats
+
+const F = Object.freeze(Object.fromEntries(Object.entries(CONTROL_FORMATS).map(([n, p]) => [n, new RegExp(p)]))) as Readonly<Record<ControlFormat, RegExp>>;
+
+/** Whether a value has a format of CONTROL_FORMATS. */
+export function matchesControlFormat(format: ControlFormat, value: unknown): boolean {
+  if (!Object.hasOwn(F, format)) throw new RangeError(`no format ${format}`);
+  return typeof value === 'string' && F[format].test(value);
+}
+
+const hex4 = (n: number) => `\\u${n.toString(16).padStart(4, '0')}`;
+const BOT_NAME_REFUSED_CHAR = new RegExp(`[${CONTROL_BOT_NAME_REFUSED.map(([a, b]) => (a === b ? hex4(a) : `${hex4(a)}-${hex4(b)}`)).join('')}]`);
+/**
+ * An unpaired surrogate. RPA Control's copy calls String.prototype.isWellFormed; the engine's TypeScript library
+ * (ES2023) does not declare it, so this is the same check as a pattern (without the u flag it sees UTF-16 code units).
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const wellFormed = (s: string) => !LONE_SURROGATE.test(s);
+
+const P256_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d03010703420004', 'hex');
+
+const invalid = (field: string) => new ControlProtocolError('invalid_message', field);
+
+function base64url(text: unknown, bytes: number): Buffer | undefined {
+  if (typeof text !== 'string' || text.length !== Math.ceil((bytes * 4) / 3) || !F.base64url.test(text)) return undefined;
+  const raw = Buffer.from(text, 'base64url');
+  return raw.length === bytes && raw.toString('base64url') === text ? raw : undefined;
+}
+
+const isSecretOf = (kind: ControlSecretKind) => (v: unknown): v is string =>
+  typeof v === 'string' && v.startsWith(CONTROL_SECRET_PREFIXES[kind]) && base64url(v.slice(CONTROL_SECRET_PREFIXES[kind].length), CONTROL_BYTES.secret) !== undefined;
+const isSignature = (v: unknown): v is string => base64url(v, CONTROL_BYTES.signature) !== undefined;
+
+/** The key object of a protocol public key (uncompressed P-256 SPKI, on the curve), or undefined. Keep it to verify many. */
+export function controlPublicKeyObject(text: unknown): KeyObject | undefined {
+  const raw = base64url(text, CONTROL_BYTES.publicKey);
+  // The prefix names P-256: another curve with an OID of the same length (SM2) would otherwise be a 91-byte key too.
+  if (!raw || !raw.subarray(0, P256_SPKI_PREFIX.length).equals(P256_SPKI_PREFIX)) return undefined;
+  try {
+    return createPublicKey({ key: raw, format: 'der', type: 'spki' });
+  } catch {
+    return undefined;
+  }
+}
+const isPublicKey = (v: unknown): v is string => controlPublicKeyObject(v) !== undefined;
+
+// ---- JSON
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function decodeObject(text: unknown, maxBytes: number = CONTROL_LIMITS.maxControlMessageBytes): Json {
+  if (typeof text !== 'string') throw invalid('$');
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new ControlProtocolError('too_large', '$');
+  if (!wellFormed(text)) throw invalid('$');
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw invalid('$');
+  }
+  if (!isObject(value) || !sound(value, 1)) throw invalid('$');
+  return value;
+}
+
+/** No deeper than maxJsonDepth, and every string (keys too) well-formed UTF-16. */
+function sound(value: object, depth: number): boolean {
+  if (depth > CONTROL_LIMITS.maxJsonDepth) return false;
+  const items: unknown[] = Array.isArray(value) ? value : Object.entries(value).flat();
+  for (const v of items) {
+    if (typeof v === 'string' ? !wellFormed(v) : v !== null && typeof v === 'object' && !sound(v, depth + 1)) return false;
+  }
+  return true;
+}
+
+type Check<T> = (v: unknown) => v is T;
+function field<T>(obj: Json, name: string, ok: Check<T>, prefix = ''): T {
+  if (!Object.hasOwn(obj, name) || !ok(obj[name])) throw invalid(prefix + name);
+  return obj[name] as T;
+}
+const optional = <T>(obj: Json, name: string, ok: Check<T>, prefix = ''): T | undefined => (Object.hasOwn(obj, name) ? field(obj, name, ok, prefix) : undefined);
+const str = (re: RegExp): Check<string> => (v): v is string => typeof v === 'string' && re.test(v);
+const exactly = <T extends string>(want: T): Check<T> => (v): v is T => v === want;
+const isBool: Check<boolean> = (v): v is boolean => typeof v === 'boolean';
+const anyString: Check<string> = (v): v is string => typeof v === 'string';
+const integer = (min: number, max: number): Check<number> => (v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+const enumValue = str(F.enumValue);
+const botName: Check<string> = (v): v is string => typeof v === 'string' && v.length >= 1 && v.length <= CONTROL_LIMITS.maxBotNameChars && !BOT_NAME_REFUSED_CHAR.test(v);
+const errorMessage: Check<string> = (v): v is string => typeof v === 'string' && v.length <= CONTROL_LIMITS.maxErrorMessageChars;
+const features: Check<string[]> = (v): v is string[] => Array.isArray(v) && v.length <= CONTROL_LIMITS.maxFeatures && v.every(str(F.feature));
+const isJsonObject: Check<Json> = (v): v is Json => isObject(v);
+
+/** Drops the fields that are undefined, so an absent optional field is absent in the result. */
+const defined = <T extends object>(obj: T): T => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
+const copied = (list: string[] | undefined) => (list === undefined ? undefined : [...list]);
+
+function typeOf<T extends string>(obj: Json, known: readonly T[]): T {
+  const type = field(obj, 'type', anyString);
+  if (!(known as readonly string[]).includes(type)) throw new ControlProtocolError('unknown_type', 'type');
+  return type as T;
+}
+
+// ---- machine leg
+
+/** What a machine receives on the machine leg. */
+export function parseServiceMessage(text: unknown): ControlServiceMessage {
+  const m = decodeObject(text);
+  const type = typeOf(m, ['challenge', 'welcome', 'open', 'resume', 'revoked'] as const);
+  switch (type) {
+    case 'challenge':
+      return { type, protocol: field(m, 'protocol', exactly(CONTROL_PROTOCOL)), nonce: field(m, 'nonce', str(F.hex64)) };
+    case 'welcome':
+      return defined({
+        type,
+        machineId: field(m, 'machineId', str(F.machineId)),
+        name: field(m, 'name', str(F.name)),
+        pool: field(m, 'pool', str(F.name)),
+        features: copied(optional(m, 'features', features)),
+      });
+    case 'open':
+    case 'resume':
+      return { type, channel: field(m, 'channel', str(F.channel)), nonce: field(m, 'nonce', str(F.hex64)) };
+    default:
+      return { type };
+  }
+}
+
+/** What the service receives on the machine leg: before authentication only an auth (4096 bytes), after it heartbeats. */
+export function parseMachineMessage(text: unknown, { authenticated = false }: { authenticated?: boolean } = {}): ControlMachineMessage {
+  const m = decodeObject(text, authenticated ? CONTROL_LIMITS.maxControlMessageBytes : CONTROL_LIMITS.maxPreAuthMessageBytes);
+  const type = typeOf(m, ['auth', 'heartbeat'] as const);
+  if ((type === 'auth') === authenticated) throw invalid('type');
+  if (type === 'auth') return { type, machineId: field(m, 'machineId', str(F.machineId)), signature: field(m, 'signature', isSignature) };
+  return defined({
+    type,
+    version: field(m, 'version', str(F.version)),
+    protocol: field(m, 'protocol', exactly(CONTROL_PROTOCOL)),
+    mode: field(m, 'mode', enumValue),
+    session: field(m, 'session', enumValue),
+    busy: field(m, 'busy', isBool),
+    channel: optional(m, 'channel', str(F.channel)),
+    policyHash: field(m, 'policyHash', str(F.hex64)),
+    features: copied(optional(m, 'features', features)),
+  });
+}
+
+// ---- worker leg
+
+export function parseRunMetadata(text: unknown): ControlRunMetadata {
+  const r = decodeObject(text);
+  return defined({
+    workflowId: field(r, 'workflowId', str(F.n8nId)),
+    executionId: field(r, 'executionId', str(F.n8nId)),
+    mode: field(r, 'mode', enumValue),
+    bot: optional(r, 'bot', botName),
+    version: optional(r, 'version', integer(1, CONTROL_LIMITS.maxRunVersion)),
+    hash: field(r, 'hash', str(F.hex64)),
+    keyFingerprint: optional(r, 'keyFingerprint', str(F.hex64)),
+  });
+}
+
+/** The one control message a worker receives after the 101 (`ready`); the pass-through starts with the next one. */
+export function parseControlWorkerMessage(text: unknown): ControlWorkerMessage {
+  const m = decodeObject(text);
+  const type = typeOf(m, ['ready'] as const);
+  return defined({
+    type,
+    machine: field(m, 'machine', str(F.name)),
+    channel: field(m, 'channel', str(F.channel)),
+    features: copied(optional(m, 'features', features)),
+  });
+}
+
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+
+type Headers = Record<string, string | string[] | undefined>;
+/** A header's value by its lowercase name; names are compared in ASCII without case. */
+function header(headers: Headers | undefined, lower: string): string | undefined {
+  for (const [k, v] of Object.entries(headers ?? {})) if (asciiLower(k) === lower) return typeof v === 'string' ? v : undefined;
+  return undefined;
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function runHeader(value: string | undefined): ControlRunMetadata {
+  if (value === undefined) throw invalid('x-rpa-run');
+  if (value.length > CONTROL_LIMITS.maxRunHeaderChars) throw new ControlProtocolError('too_large', 'x-rpa-run');
+  if (!F.base64url.test(value) || value.length % 4 === 1) throw invalid('x-rpa-run');
+  const raw = Buffer.from(value, 'base64url');
+  if (raw.toString('base64url') !== value) throw invalid('x-rpa-run');
+  let text: string;
+  try {
+    text = UTF8.decode(raw);
+  } catch {
+    throw invalid('x-rpa-run');
+  }
+  try {
+    return parseRunMetadata(text);
+  } catch (e) {
+    if (!(e instanceof ControlProtocolError)) throw e;
+    throw invalid(e.field === '$' ? 'x-rpa-run' : `x-rpa-run.${e.field}`);
+  }
+}
+
+/** The client key of a request (`Bearer`, case-sensitive), or throws unauthorized. Looked up before anything else. */
+export function parseClientKey(headers: Headers): string {
+  const bearer = F.bearer.exec(header(headers, 'authorization') ?? '');
+  if (!bearer || !isSecretOf('clientKey')(bearer[1])) throw new ControlProtocolError('unauthorized', 'authorization');
+  return bearer[1];
+}
+
+const TARGETS = ['machine', 'pool', 'resume'] as const;
+const QUERY_NAMES: readonly string[] = [...TARGETS, 'waitMs'];
+
+/**
+ * A worker's /v1/connect: the query without "?" (values taken as written, never percent-decoded; a parameter this
+ * version does not know is ignored, with or without "=") and the headers. Checked in this order: Authorization
+ * (unauthorized), the query, the target, waitMs, X-RPA-Policy-Hash, X-RPA-Run.
+ */
+export function parseConnectRequest(query: string, headers: Headers): ControlConnectRequest {
+  const clientKey = parseClientKey(headers);
+  const q: Record<string, string> = {};
+  for (const part of String(query ?? '').split('&')) {
+    if (part === '') continue;
+    const at = part.indexOf('=');
+    const name = at < 0 ? part : part.slice(0, at);
+    if (!QUERY_NAMES.includes(name)) continue;
+    if (at < 0 || Object.hasOwn(q, name)) throw invalid(name);
+    q[name] = part.slice(at + 1);
+  }
+  const given = TARGETS.filter((t) => Object.hasOwn(q, t));
+  if (given.length !== 1) throw invalid('target');
+  const [kind] = given;
+  if (!(kind === 'resume' ? F.channel : F.name).test(q[kind])) throw invalid(kind);
+  let waitMs: number = CONTROL_LIMITS.defaultWaitMs;
+  if (Object.hasOwn(q, 'waitMs')) {
+    if (!F.waitMs.test(q.waitMs) || Number(q.waitMs) > CONTROL_LIMITS.maxWaitMs) throw invalid('waitMs');
+    waitMs = Number(q.waitMs);
+  }
+  const policyHash = header(headers, 'x-rpa-policy-hash');
+  if (policyHash !== undefined && !F.hex64.test(policyHash)) throw invalid('x-rpa-policy-hash');
+  const run = runHeader(header(headers, 'x-rpa-run'));
+  const result = defined({ target: { [kind]: q[kind] } as ControlConnectTarget, waitMs, policyHash, run });
+  return Object.defineProperty(result, 'clientKey', { value: clientKey, enumerable: false }) as ControlConnectRequest;
+}
+
+/** A machine's upgrade request for a data channel: the request path (no query) and the headers. */
+export function parseDataRequest(path: string, headers: Headers): ControlDataRequest {
+  const auth = F.signatureAuthorization.exec(header(headers, 'authorization') ?? '');
+  if (!auth || !isSignature(auth[2])) throw new ControlProtocolError('unauthorized', 'authorization');
+  const m = F.dataPath.exec(typeof path === 'string' ? path : '');
+  if (!m) throw invalid('channel');
+  return { channel: m[1], machineId: auth[1], signature: auth[2] };
+}
+
+// ---- enrollment, errors, secrets
+
+export function parseEnrollRequest(text: unknown): ControlEnrollRequest {
+  const r = decodeObject(text);
+  return defined({
+    token: field(r, 'token', isSecretOf('enrollmentToken')),
+    name: field(r, 'name', str(F.name)),
+    publicKey: field(r, 'publicKey', isPublicKey),
+    proof: field(r, 'proof', isSignature),
+    currentKeyProof: optional(r, 'currentKeyProof', isSignature),
+  });
+}
+
+/** A status other than `active` counts as not active. */
+export function parseEnrollAnswer(text: unknown): ControlEnrollAnswer {
+  const a = decodeObject(text);
+  return {
+    machineId: field(a, 'machineId', str(F.machineId)),
+    name: field(a, 'name', str(F.name)),
+    pool: field(a, 'pool', str(F.name)),
+    status: field(a, 'status', enumValue),
+  };
+}
+
+/**
+ * The JSON body of every refusal over HTTP. A code this version does not know is kept as it is. A body that is not one
+ * (a proxy's page) throws: the caller then goes by the HTTP status alone (controlReconnectAction).
+ */
+export function parseControlErrorAnswer(text: unknown): ControlErrorAnswer {
+  const a = decodeObject(text);
+  return { error: field(a, 'error', str(F.errorCode)), message: field(a, 'message', errorMessage) };
+}
+
+/** A secret of a kind as given, or throws invalid_message at "secret" (or "kind"). */
+export function parseControlSecret(kind: string, secret: unknown): string {
+  if (!Object.hasOwn(CONTROL_SECRET_PREFIXES, kind)) throw invalid('kind');
+  if (!isSecretOf(kind as ControlSecretKind)(secret)) throw invalid('secret');
+  return secret as string;
+}
+
+/** How secrets are stored and compared: SHA-256 of the whole text (prefix included), lowercase hex. */
+export function controlSecretHash(secret: string): string {
+  return createHash('sha256').update(secret, 'utf8').digest('hex');
+}
+
+// ---- work queues
+
+export function parseQueuePath(path: string): { queue: string } {
+  const m = F.queuePath.exec(typeof path === 'string' ? path : '');
+  if (!m) throw invalid('queue');
+  return { queue: m[1] };
+}
+
+export function parseQueueClaim(text: unknown): ControlQueueClaim {
+  const r = decodeObject(text);
+  return defined({
+    max: field(r, 'max', integer(1, CONTROL_QUEUE_NEXT.maxItems)),
+    waitMs: field(r, 'waitMs', integer(0, CONTROL_QUEUE_NEXT.maxWaitMs)),
+    lockSeconds: field(r, 'lockSeconds', integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds)),
+    watcher: field(r, 'watcher', str(F.watcher)),
+    limit: field(r, 'limit', integer(1, CONTROL_QUEUE_NEXT.maxLimit)),
+    peek: optional(r, 'peek', isBool),
+    claimId: optional(r, 'claimId', str(F.claimId)),
+  });
+}
+
+const LOCK_FIELDS = ['lockToken', 'lockedUntil', 'lockSeconds'];
+
+function queueItem(item: unknown, at: number): ControlQueueItem {
+  const p = `items.${at}.`;
+  if (!isObject(item)) throw invalid(`items.${at}`);
+  const id = field(item, 'id', str(F.queueItemId), p);
+  const payload = field(item, 'payload', isJsonObject, p);
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > CONTROL_QUEUE_LIMITS.maxPayloadBytes) throw new ControlProtocolError('too_large', `${p}payload`);
+  const attempt = field(item, 'attempt', integer(1, CONTROL_LIMITS.maxRunVersion), p);
+  const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
+  const lock = locked ? {
+    lockToken: field(item, 'lockToken', str(F.lockToken), p),
+    lockedUntil: field(item, 'lockedUntil', str(F.time), p),
+    lockSeconds: field(item, 'lockSeconds', integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds), p),
+  } : {};
+  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', str(F.time), p) });
+}
+
+export function parseQueueClaimAnswer(text: unknown): ControlQueueClaimAnswer {
+  const a = decodeObject(text, CONTROL_QUEUE_LIMITS.maxClaimAnswerBytes);
+  const items = field(a, 'items', (v): v is unknown[] => Array.isArray(v) && v.length <= CONTROL_QUEUE_NEXT.maxItems);
+  return { items: items.map(queueItem) };
+}
+
+// ---- signatures
+
+const SIGNED_FIELDS: Record<string, Check<string>> = {
+  audience: str(F.audience),
+  machineId: str(F.machineId),
+  nonce: str(F.hex64),
+  channel: str(F.channel),
+  name: str(F.name),
+  publicKey: isPublicKey,
+  tokenHash: str(F.hex64),
+};
+
+/** The exact text a machine signs: the protocol, the purpose, then its fields (audience first), joined by "\n". */
+export function controlSignedText(purpose: string, fields: unknown): string {
+  if (!Object.hasOwn(CONTROL_PURPOSES, purpose)) throw invalid('purpose');
+  if (!isObject(fields)) throw invalid('fields');
+  const values = CONTROL_PURPOSES[purpose as ControlPurpose].map((name) => field(fields, name, SIGNED_FIELDS[name]));
+  return [CONTROL_PROTOCOL, purpose, ...values].join('\n');
+}
+
+const isP256PublicKeyObject = (k: unknown): k is KeyObject => k instanceof KeyObject && k.type === 'public' && k.asymmetricKeyType === 'ec'
+  && k.asymmetricKeyDetails?.namedCurve === 'prime256v1';
+
+/** Whether `signature` (base64url r and s) is the key's ECDSA P-256 SHA-256 signature of the text. Never throws. */
+export function verifyControlSignature(publicKey: string | KeyObject, text: string, signature: string): boolean {
+  const key = typeof publicKey === 'string' ? controlPublicKeyObject(publicKey) : isP256PublicKeyObject(publicKey) ? publicKey : undefined;
+  const sig = base64url(signature, CONTROL_BYTES.signature);
+  if (!key || !sig || typeof text !== 'string') return false;
+  try {
+    return verify('sha256', Buffer.from(text, 'utf8'), { key, dsaEncoding: 'ieee-p1363' }, sig);
+  } catch {
+    return false;
+  }
+}
+
+// ---- reconnecting
+
+const ACTIONS: Record<string, [ControlReconnectAction, ControlReconnectAction]> = {
+  invalid_message: ['retry', 'stop'],
+  too_large: ['retry', 'stop'],
+  unauthorized: ['retry', 'stop'],
+  forbidden: ['stop', 'stop'],
+  policy_invalid: ['stop', 'stop'],
+  token_invalid: ['stop', 'stop'],
+  proof_invalid: ['stop', 'stop'],
+  name_taken: ['stop', 'stop'],
+  no_free_machine: ['stop', 'stop'],
+  lock_lost: ['stop', 'stop'],
+  machine_revoked: ['stop', 'stop'],
+  machine_pending: ['pending', 'stop'],
+  machine_released: ['stop', 'stop'],
+  auth_timeout: ['retry', 'retry'],
+  machine_duplicate: ['retry', 'retry'],
+  runner_busy: ['retry', 'retry'],
+  too_many_connections: ['retry', 'retry'],
+  rate_limited: ['retry', 'retry'],
+  not_leader: ['retry', 'retry'],
+  internal_error: ['retry', 'retry'],
+};
+
+/**
+ * What a machine's connector or a worker does when a connection ends or is refused (the document's reconnect table).
+ * After `ready` a worker stops (the run's outcome is unknown; it is not run again by itself) unless the runner was busy.
+ */
+export function controlReconnectAction({ side, code, status, closeCode, ready = false }: ControlReconnectInput): ControlReconnectAction {
+  if (side !== 'machine' && side !== 'worker') throw invalid('side');
+  if (side === 'worker' && ready) return code === 'runner_busy' ? 'retry' : 'stop';
+  if (typeof code === 'string' && Object.hasOwn(ACTIONS, code)) return ACTIONS[code][side === 'machine' ? 0 : 1];
+  const klass = Number.isInteger(status) ? status!
+    : Number.isInteger(closeCode) && closeCode! >= 4000 && closeCode! <= 4999 ? closeCode! - 4000
+      : undefined;
+  if (klass === undefined) return 'retry';
+  return klass >= 400 && klass <= 499 && klass !== 429 ? 'stop' : 'retry';
+}
+
+/** The wait before the next attempt: full jitter up to min(60 s, 1 s * 2^attempt), or 60 s pending; Retry-After the floor. */
+export function controlReconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }: { action: string; attempt?: number; retryAfterSeconds?: number; random: number }): number {
+  if (action !== 'retry' && action !== 'pending') throw invalid('action');
+  if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
+  if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
+  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0 ? retryAfterSeconds! * 1000 : 0;
+  const base = action === 'pending' ? CONTROL_LIMITS.pendingRetryMs
+    : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
+  return Math.max(base, floor);
+}
+
+// ---- what a worker sends
+
+/** The X-RPA-Run value for run metadata. */
+export function encodeRunMetadata(run: ControlRunMetadata): string {
+  const text = JSON.stringify(defined(run));
+  parseRunMetadata(text);
+  const value = Buffer.from(text, 'utf8').toString('base64url');
+  if (value.length > CONTROL_LIMITS.maxRunHeaderChars) throw new ControlProtocolError('too_large', 'x-rpa-run');
+  return value;
+}
+
+export interface ControlConnectOptions {
+  machine?: string;
+  pool?: string;
+  resume?: string;
+  /** How long to wait for a free machine (default 300 000, at most 3 600 000). */
+  waitMs?: number;
+  clientKey: string;
+  policyHash?: string;
+  run: ControlRunMetadata;
+}
+
+/**
+ * The path (with its query) and headers of a worker's upgrade request to /v1/connect, checked as the service checks
+ * them. The WebSocket headers (Host, Upgrade, Sec-WebSocket-*) are the caller's.
+ */
+export function controlConnectRequest(o: ControlConnectOptions): { path: string; headers: Record<string, string> } {
+  if (!isSecretOf('clientKey')(o.clientKey)) throw new ControlProtocolError('unauthorized', 'authorization');
+  const target = defined({ machine: o.machine, pool: o.pool, resume: o.resume });
+  const kinds = Object.keys(target) as (keyof typeof target)[];
+  if (kinds.length !== 1) throw invalid('target');
+  const [kind] = kinds;
+  if (!(kind === 'resume' ? F.channel : F.name).test(target[kind]!)) throw invalid(kind);
+  if (o.waitMs !== undefined && !integer(0, CONTROL_LIMITS.maxWaitMs)(o.waitMs)) throw invalid('waitMs');
+  if (o.policyHash !== undefined && !F.hex64.test(o.policyHash)) throw invalid('x-rpa-policy-hash');
+  const headers: Record<string, string> = { Authorization: `Bearer ${o.clientKey}` };
+  if (o.policyHash !== undefined) headers[CONTROL_HEADERS.policyHash] = o.policyHash;
+  headers[CONTROL_HEADERS.run] = encodeRunMetadata(o.run);
+  return { path: `${CONTROL_PATHS.connect}?${kind}=${target[kind]}${o.waitMs === undefined ? '' : `&waitMs=${o.waitMs}`}`, headers };
+}
+
+/** The JSON body of a refusal (the fake service in tests; RPA Control makes its own). Name only what the caller knows. */
+export function controlErrorAnswer(code: string, message: string): string {
+  const text = JSON.stringify({ error: code, message });
+  parseControlErrorAnswer(text);
+  return text;
+}
+
+/** The ready message (the fake service in tests). */
+export function controlReadyMessage(o: { machine: string; channel: string; features?: string[] }): string {
+  const text = JSON.stringify(defined({ type: 'ready', ...o }));
+  parseControlWorkerMessage(text);
+  return text;
+}
+
+/** Machine and pool names are compared without ASCII case (A to Z only): the key to compare them by. */
+export const controlNameKey = (name: string): string => asciiLower(name);
