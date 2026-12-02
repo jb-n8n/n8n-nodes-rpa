@@ -143,7 +143,7 @@ const COMPARE_STEPS =
             ? 'visible text'
             : k === 'css'
             ? 'selector'
-            : k ?? 'value'
+            : cut(k ?? 'value')
         )
       )(keys[keys.length - 1], keys[keys.length - 2])
     )(path.filter((x) => typeof x === 'string'));

@@ -172,6 +172,15 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(Date.now() - started).toBeLessThan(60000);
   });
 
+  it('Compared with the approved version: the label of a changed field is cut as a value is (60 characters), so a long key cannot fill the line', () => {
+    const edge = { intent: 'Edge', goto: '/edge' };
+    const label = (len: number) => lineOf([edge, { intent: 'B', goto: '/b', ['k'.repeat(len)]: 'a' }], [edge, { intent: 'B', goto: '/b', ['k'.repeat(len)]: 'b' }]);
+    expect(label(300)).toBe(`${head}step 2: ${'k'.repeat(59)}… "a" → "b".`);
+    expect(label(100000).length).toBeLessThan(1000);
+    // A key of 60 characters or fewer is shown whole; the page and the mail show this same line.
+    expect(label(60)).toBe(`${head}step 2: ${'k'.repeat(60)} "a" → "b".`);
+  });
+
   it('Compared with the approved version: a step is paired by what it does, then by position where nothing else pairs it', () => {
     // a) The weak pairs do not beat the real one: B → B2 is the changed step, A is removed, C is added.
     expect(lineOf([click('Start'), click('A'), click('B'), click('End')], [click('Start'), click('B2', 'Click B'), click('C'), click('End')]))
