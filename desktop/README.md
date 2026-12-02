@@ -572,11 +572,49 @@ version of `desktop/Directory.Build.props` in place of a tag, and never attests 
 
 Then run the dry run once on `main`.
 
-The package is not code-signed: the zips have no signature, and neither have the runner, the policy tool, the ERP
-Demo or the PowerShell scripts in them (the files the browser package ships from other projects, such as `node.exe`
-and Chromium, are as those projects publish them). What a release has instead is each zip's SHA-256 and a build
-attestation. Check both before you unpack a download, with the release's version in place of `<version>` (and the
-same commands for `rpa-browser-windows-x64.zip`):
+### Code signing
+
+The repository variable `RPA_SIGNING` decides whether a release is code-signed (Authenticode):
+
+- `none`, or not set: the package is not code-signed. Its `release.json` says `"signed": false`, the release notes say
+  "Not code-signed", and the installer says `This package is not code-signed` and installs it.
+- `artifact-signing`: the `desktop` workflow's job `sign` signs the staged package with Microsoft Artifact Signing
+  (the service earlier named Trusted Signing): every `.exe`, `.dll`, `.ps1`, `.psd1` and `.psm1` of the package, the
+  browser package's start script, and `Get-Rpa.ps1`, each with SHA-256 and an RFC 3161 timestamp. Node.js and
+  Chromium in the browser package keep their makers' signatures. `release.json` then says `"signed": true` and the
+  publisher, `Get-Rpa.ps1` names the publisher and passes it to the installer as `-Publisher`, and the installer
+  refuses a package with a program or script that this publisher did not sign (`docs/install/windows.md`, section 2).
+  The job `signed-check` then runs the signed `Get-Rpa.ps1` on a clean machine as far as the installer's plan.
+
+The signing job is a job of its own: the job that builds and tests the package runs third-party code (npm, Playwright's
+browser installer, the .NET build), and never holds a signing right. It signs in to Azure with OIDC federation, so no
+secret is stored. To turn signing on, once the Artifact Signing account has an identity validation and a certificate
+profile:
+
+1. In Microsoft Entra ID, register an application and give it the role **Artifact Signing Certificate Profile Signer**
+   on the certificate profile (or the account). Add a federated credential to it: GitHub Actions, organization
+   `jb-n8n`, repository `n8n-nodes-rpa`, entity **Environment**, name `desktop-signing` (subject
+   `repo:jb-n8n/n8n-nodes-rpa:environment:desktop-signing`).
+2. In the repository settings, Environments: create `desktop-signing` with the deployment rules tag `desktop-v*` and
+   branch `main` (for the dry run). Only a job in that environment gets a token the federated credential accepts, so
+   these rules decide which refs can sign; the `environment-check` job refuses to build while they are missing.
+3. Repository variables (Settings, Secrets and variables, Actions, Variables; none is a secret):
+   `ARTIFACT_SIGNING_ENDPOINT` (the account's region endpoint, `https://<region>.codesigning.azure.net/`),
+   `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`, `ARTIFACT_SIGNING_TENANT_ID` and
+   `ARTIFACT_SIGNING_CLIENT_ID` (the Entra tenant and the application of step 1), `RPA_PUBLISHER` (the subject of
+   the signing certificate exactly as Windows shows it, for example `CN=Example, O=Example, L=City, S=State, C=US`:
+   `(Get-AuthenticodeSignature <a signed file>).SignerCertificate.Subject`), and last `RPA_SIGNING=artifact-signing`.
+4. Run the dry run on `main`. It signs, checks every signature against `RPA_PUBLISHER`, and runs the signed package's
+   installer, without publishing anything.
+
+On pull requests the job `signing-test` runs the same signing script with a certificate it makes on its runner, never
+in a release run.
+
+### Checking a download
+
+Whether it is code-signed or not, a release has each zip's SHA-256 and a build attestation. Check both before you
+unpack a download, with the release's version in place of `<version>` (and the same commands for
+`rpa-browser-windows-x64.zip`):
 
 ```sh
 gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \

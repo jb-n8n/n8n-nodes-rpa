@@ -51,12 +51,30 @@ gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow 
 Run the script only when `gh` says the verification succeeded: it runs as administrator, and it holds the hash of each
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
 
+The release notes say whether the release is **code-signed**, and by which publisher. For a code-signed release,
+Windows checks the signature of `Get-Rpa.ps1` itself, so the execution policy is not bypassed:
+
+```powershell
+Set-ExecutionPolicy -Scope Process RemoteSigned -Force
+.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+```
+
+PowerShell may ask `Do you want to run software from this untrusted publisher?` and name the publisher. Answer `R`
+(Run once) only when it is the publisher the release notes name. `A` (Always run) would trust only the certificate of
+this one release, because Artifact Signing issues a new certificate every few days; to trust the publisher for good,
+use an AppLocker or WDAC publisher rule. Do not run `Unblock-File` on `Get-Rpa.ps1`: Windows then no longer checks its
+signature. `Get-Rpa.ps1` passes the publisher on to the installer, which refuses the package unless every program and
+script in it carries a valid signature of that publisher.
+
+For a release that is **not code-signed**, nothing shows who made the script, so the execution policy is bypassed for
+this window only, and the installer says `This package is not code-signed`:
+
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
 ```
 
-The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
+The first line of the download above keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
 the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
 `desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes from the script itself, so it says
 nothing about a copy you did not check first with `gh attestation verify`. It then downloads `rpa-windows-x64.zip` and
@@ -100,6 +118,7 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 | `-RunnerPort`, `-BrowserPort` | Other ports than 8765 and 3000. |
 | `-WithBrowser` | Add the browser (see [Who can reach the ports](#who-can-reach-the-ports)). It needs the browser zip. |
 | `-NoBrowser` | No browser, which is the default. On an install that has the browser, it removes the browser. |
+| `-Publisher '<publisher>'` | Require that every program and script of the package is code-signed by this publisher (as the release notes write it), whatever the package says about itself. The `Get-Rpa.ps1` of a code-signed release gives it by itself; give it to `Install-Rpa.ps1` when you run that from a package you unpacked. |
 | `-Force` | Do not ask, and upgrade even while a run is going on. |
 
 **When n8n cannot reach this machine** (a NAT, a home or office network, another cloud): install with `-NoFirewall`
@@ -472,7 +491,8 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `... holds another build of version ...` or `... holds a package of version ... with no record of the zip it was unpacked from ...` | The package folder of that version was unpacked from another zip, or by hand. `Get-Rpa.ps1` changed nothing. | Remove that folder, then run `Get-Rpa.ps1` again. |
 | `rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it ...` | An install with no sign-in mode, for the bot user an unattended install had, after `Uninstall-Rpa.ps1` without `-RemoveData`. Nobody knows the password the installer made. | Set a new password and add `-Unattended -UserPassword <it>`, then change the runner's certificate (section 10). Or uninstall with `-RemoveData`, remove the user and install again (new tokens and Connection Lines). Or add `-Unattended:$false` to have a person sign the user in. |
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
-| The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process Bypass -Force` in that window first. |
+| The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process RemoteSigned -Force` in that window first for a code-signed release, `Set-ExecutionPolicy -Scope Process Bypass -Force` for one that is not (section 2). |
+| `... is not code-signed, and every program and script of this package must be signed by ...`, `... has a signature that is not valid ...`, `... is signed by ..., not by ...` or `release.json says this package is not code-signed, but ...` | A file of the package is not what the release signed: the package was changed after it was built, or it is not that release's. The installer changed nothing. | Do not install it. Download the zip again from the release and check it (section 12). |
 
 Every error code a run can fail with is in [Errors](../reference/errors.md). Report a problem on
 [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues) without tokens, passwords or host names, and security
@@ -491,7 +511,8 @@ foreach ($f in 'Get-Rpa.ps1', 'rpa-windows-x64.zip') { gh attestation verify $f 
 ```
 
 `Get-Rpa.ps1` names the zip's SHA-256 and prints its own when it starts: compare that with `Get-FileHash Get-Rpa.ps1`
-here. The attestation shows which workflow, tag and commit built each file. It does not show that the commit was
+here. For a code-signed release, `Get-AuthenticodeSignature .\Get-Rpa.ps1` on Windows also shows `Valid` and the
+publisher the release notes name. The attestation shows which workflow, tag and commit built each file. It does not show that the commit was
 reviewed. Copy `rpa-windows-x64.zip`, `rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run
 `.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For the
 browser, download `rpa-browser-windows-x64.zip*` too, check it with the same `gh attestation verify` command, copy it
