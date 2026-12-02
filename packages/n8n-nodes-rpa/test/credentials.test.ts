@@ -22,7 +22,7 @@ vi.hoisted(() => {
   process.env.PLAYWRIGHT_BROWSERS_PATH = '/nonexistent-playwright-browsers';
 });
 
-const SECRET_FIELDS = ['password', 'totpSecret', 'token', 'secretKey', 'connectionLine'];
+const SECRET_FIELDS = ['password', 'sentinelPassword', 'totpSecret', 'token', 'secretKey', 'connectionLine'];
 
 const V2 = [new PlaywrightBrowserApi(), new PlaywrightSiteLoginApi(), new PlaywrightScriptSigningApi(), new PlaywrightRedisApi(), new RpaDesktopRunnerApi(), new RpaSecretVariablesApi()];
 type OptionLike = { name?: string; value?: unknown; description?: string };
@@ -48,13 +48,44 @@ async function closedPort(): Promise<number> {
 }
 
 describe('RPA Redis credential', () => {
+  const props = new PlaywrightRedisApi().properties;
+  const byName = Object.fromEntries(props.map((p) => [p.name, p]));
   it('mirrors the fields the Redis guard store reads, with the TLS verification switch only under SSL', () => {
-    const props = new PlaywrightRedisApi().properties;
     expect(props.map((p) => [p.name, p.default])).toEqual([
-      ['host', 'localhost'], ['port', 6379], ['database', 0], ['user', ''], ['password', ''], ['ssl', false], ['disableTlsVerification', false],
+      ['connectionType', 'server'], ['host', 'localhost'], ['port', 6379], ['sentinels', ''], ['masterName', ''], ['allowedMasterHosts', ''],
+      ['database', 0], ['user', ''], ['password', ''], ['sentinelUser', ''], ['sentinelPassword', ''], ['allowWritesWithoutReplica', false],
+      ['ssl', false], ['disableTlsVerification', false], ['disableSentinelTlsVerification', false],
     ]);
-    expect(props.find((p) => p.name === 'disableTlsVerification')?.displayOptions).toEqual({ show: { ssl: [true] } });
+    expect(byName.disableTlsVerification.displayOptions).toEqual({ show: { ssl: [true] } });
     for (const p of props) expect(p.description, p.name).toBeTruthy();
+  });
+  it('Connection Type: Single Server (the default, so a credential saved before Sentinel stays one server) or Redis Sentinel', () => {
+    expect(byName.connectionType).toMatchObject({ displayName: 'Connection Type', type: 'options', default: 'server' });
+    expect(((byName.connectionType.options ?? []) as OptionLike[]).map((o) => [o.value, o.name])).toEqual([['server', 'Single Server'], ['sentinel', 'Redis Sentinel']]);
+    // n8n fills a field a stored credential lacks with its default before the node reads it.
+    const saved = { host: 'redis.internal', port: 6380, database: 2, user: 'rpa', password: 'redis-password-for-tests', ssl: false };
+    const filled = NodeHelpers.getNodeParameters(props, saved as INodeParameters, true, false, null, null);
+    expect(filled).toMatchObject({ ...saved, connectionType: 'server' });
+  });
+  it('Host and Port only for a single server; Sentinels, Master Name and the sentinel user and password only for Sentinel', () => {
+    for (const name of ['host', 'port']) expect(byName[name].displayOptions, name).toEqual({ show: { connectionType: ['server'] } });
+    for (const name of ['sentinels', 'masterName', 'allowedMasterHosts', 'sentinelUser', 'sentinelPassword', 'allowWritesWithoutReplica']) {
+      expect(byName[name].displayOptions, name).toEqual({ show: { connectionType: ['sentinel'] } });
+    }
+    // Each TLS switch covers its own servers: the sentinels' one shows only with SSL and Sentinel.
+    expect(byName.disableSentinelTlsVerification.displayOptions).toEqual({ show: { ssl: [true], connectionType: ['sentinel'] } });
+    expect(byName.disableTlsVerification.description).toContain('it does not cover the sentinels');
+    for (const name of ['database', 'user', 'password', 'ssl']) expect(byName[name].displayOptions, name).toBeUndefined();
+    expect(byName.sentinels).toMatchObject({ displayName: 'Sentinels', type: 'string', placeholder: 'sentinel-1:26379, sentinel-2:26379, sentinel-3:26379' });
+    expect(byName.masterName).toMatchObject({ displayName: 'Master Name', type: 'string', placeholder: 'mymaster' });
+    expect(byName.sentinelPassword).toMatchObject({ displayName: 'Sentinel Password', typeOptions: { password: true } });
+    expect(byName.allowedMasterHosts).toMatchObject({ displayName: 'Allowed Master Hosts', type: 'string', default: '' });
+    expect(byName.allowedMasterHosts.description).toContain('The Redis password goes to whatever server the sentinels name');
+  });
+  it('Allow Writes Without a Replica is off by default and says what it gives up', () => {
+    expect(byName.allowWritesWithoutReplica).toMatchObject({ displayName: 'Allow Writes Without a Replica', type: 'boolean', default: false });
+    expect(byName.allowWritesWithoutReplica.description).toContain('can lose an open login breaker, a sign-in count or a run lock');
+    expect(byName.allowWritesWithoutReplica.description).toContain("two runs can then hold one account's lock");
   });
 });
 
