@@ -1,0 +1,4 @@
+# The tests that may be skipped when the installer's tests run on Windows as an administrator (the desktop workflow's
+# step "Installer tests"), by their full name (Describe.Context.It). Any other skipped test fails that step.
+# Find-NetRoute is there on Windows: the test is for a machine without it.
+Show-RpaConnection.ps1.the address of the lines.carries the computer's name where Find-NetRoute is not there at all
