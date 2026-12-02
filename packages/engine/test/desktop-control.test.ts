@@ -437,6 +437,13 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(s.upgrades).toHaveLength(1);
   });
 
+  it('treats a frame that breaks the rules after ready as an unknown outcome too', async () => {
+    const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); u.socket.write(frame(0x3, Buffer.from('x'), true)); });
+    const r = failed(await run({ control: endpoint(s) }));
+    expect(r.message).toContain(CONTROL_OUTCOME_UNKNOWN);
+    expect(s.upgrades).toHaveLength(1);
+  });
+
   it('a connection after ready is the runner\'s: a close from RPA Control ends its calls', async () => {
     const s = await scripted((u) => { accept(u); send(u, OPCODE.text, READY); send(u, OPCODE.close, closeFrame(1001)); });
     const client = await connectRunner(transportFor(s, manualClock(0).clock), { timeoutMs: 60_000 });

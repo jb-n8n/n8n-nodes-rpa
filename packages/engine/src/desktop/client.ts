@@ -242,7 +242,7 @@ export class RunnerClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private isClosed = false;
-  /** This end began the close (close(), destroy(), or a breach of the frame rules by the peer). */
+  /** This end chose to end the connection (close() or destroy()). */
   private closedHere = false;
   private peerClose: { code?: number } | undefined;
   private closeError: Error | undefined;
@@ -261,8 +261,9 @@ export class RunnerClient {
   }
 
   /**
-   * The connection ended and this end did not begin it: the peer closed it (`code`: its close code, absent when it sent
-   * none or the connection broke without a close frame). Undefined while open, or when this end closed it.
+   * The connection ended and this end did not choose to end it: the peer closed it (`code`: its close code, absent when
+   * it sent none, broke the frame rules or the connection broke without a close frame). Undefined while open, or when
+   * this end closed it.
    */
   get endedByPeer(): { code?: number } | undefined {
     if (!this.isClosed || this.closedHere) return undefined;
@@ -279,8 +280,8 @@ export class RunnerClient {
     try {
       frames = this.reader.push(chunk);
     } catch (e) {
+      // The peer broke the frame rules: the connection ends here, but not by this end's choice (endedByPeer says so).
       this.closeError = e as Error;
-      this.closedHere = true;
       this.send(OPCODE.close, closePayload(e instanceof WsProtocolError ? e.closeCode : WS_CLOSE.protocolError));
       this.socket.destroy();
       return;
@@ -299,7 +300,7 @@ export class RunnerClient {
         setTimeout(() => this.socket.destroy(), 2_000).unref();
         return;
       } else if (f.opcode === OPCODE.text) this.onMessage(f.payload.toString('utf8'));
-      else if (f.opcode !== OPCODE.pong) { this.closedHere = true; this.socket.destroy(); return; }
+      else if (f.opcode !== OPCODE.pong) { this.socket.destroy(); return; }
     }
   }
 
