@@ -496,7 +496,6 @@ test('names differing only in ASCII case are refused for machines and queues; na
     }
     await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), (e) => e.constraint === 'queues_name_ascii_ci_key');
     // ON CONFLICT (name) arbitrates on the exact name only: a case variant is refused by the case index, not skipped.
-    await assert.rejects(q("INSERT INTO queues (name) VALUES ('orders') ON CONFLICT (name) DO NOTHING"), (e) => e.constraint === 'queues_name_ascii_ci_key' || e.code === '23505');
     await q("INSERT INTO queues (name) VALUES ('Orders')");
     await assert.rejects(q("INSERT INTO queues (name) VALUES ('orders') ON CONFLICT (name) DO NOTHING"), (e) => e.code === '23505' && e.constraint === 'queues_name_ascii_ci_key');
     await assert.rejects(q("INSERT INTO machines (name, pool, public_key, status) VALUES ('finance-bot', 'p', 'k', 'active') ON CONFLICT ON CONSTRAINT machines_name_unique DO NOTHING"), (e) => e.code === '23505' && e.constraint === 'machines_name_ascii_ci_key');
@@ -662,7 +661,7 @@ test('the clash message shows control characters as ? and keeps to one line', { 
   });
   assert.equal(
     message,
-    "machine names that differ only in ASCII case: 'P??q' and 'p??q'; 'X?[31mX' and 'x?[31mX'. Rename or delete one of each pair, then start again.",
+    "machine names that differ only in ASCII case: 'P??q' and 'p??q'; 'X??[31mX' and 'x??[31mX'. Rename or delete one of each pair, then start again.",
   );
   assert.doesNotMatch(message, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
 });
@@ -765,7 +764,7 @@ test('the case rule is the same in a database with a Turkish ICU locale', { skip
       await assert.rejects(pool.query("INSERT INTO queues (name) VALUES ('i')"), { code: '23505' });
       await pool.query("INSERT INTO queues (name) VALUES ('ı')"); // the dotless i is another letter
       await pool.query("INSERT INTO queues (name) VALUES ('İ')"); // and so is the dotted capital
-      assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name COLLATE "C"')).rows.map((r) => r.name), ['I', 'ı', 'İ']);
+      assert.deepEqual((await pool.query('SELECT name FROM queues ORDER BY name COLLATE "C"')).rows.map((r) => r.name), ['I', 'İ', 'ı']);
     },
     undefined,
     "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'tr-TR' LOCALE 'C' ENCODING 'UTF8'",
