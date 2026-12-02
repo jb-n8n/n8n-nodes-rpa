@@ -76,10 +76,36 @@ export interface RedirectGuard {
   whenDecided(method: string, url: string, done: Promise<void>, waitMs: number): Promise<boolean>;
   /**
    * Stops intercepting: answers every request still paused (fails this session's and unattributed hops, lets another
-   * context's requests and unattributed first URLs go on; Local Browser: fails all), then detaches. Call it once the
-   * context is closed. Never throws.
+   * context's requests and unattributed first URLs go on; Local Browser: fails all), then turns Fetch off and detaches.
+   * Call it once the context is closed. Does nothing once sealAndEnd() has begun: that ends the guard itself. Never
+   * throws.
    */
   detach(): Promise<void>;
+  /**
+   * The guard's ending when the context did not close (in time, or its close failed): this context's pages may still
+   * send. From now on the guard is sealed: it answers every request still paused and every one paused later, and lets
+   * none of this session's, and none it is unsure of, go on. Answers are sent without waiting for their replies.
+   *
+   * Local Browser: every request is failed, and the guard stays on until browser.close() ends the browser process;
+   * nothing else is sent.
+   *
+   * Shared browser: a request (first URL or hop) known for sure to be another browser context's goes on (its chain is
+   * known as another context's, or the browser names its frame as another context's); any other is failed, also one
+   * whose owner lookup fails or has not answered by the deadline. Interception must not outlive this client: a browser
+   * started with Playwright's launchServer() keeps a client's browser-level DevTools session after the client is gone,
+   * and every later request in that browser would hang on it (`playwright run-server` gives each connection a browser of
+   * its own and closes it on disconnect; a CDP endpoint drops a closed connection's sessions, and Playwright's contexts
+   * there are disposed with it). So, all within `deadlineMs`, which nothing in the ending adds to:
+   * - the context is closed from the browser side (Target.disposeBrowserContext, sent at once; skipped when the guard
+   *   never learned its context). Once the browser confirms it, nothing of this session exists any more, and what is
+   *   still held, or paused later, is answered by detach()'s rule instead;
+   * - not confirmed (refused, or no answer by the deadline): this session's known pages are closed (Target.closeTarget),
+   *   so that nothing of it sends once interception is off, and owner lookups are waited for until the deadline;
+   * - at the deadline at the latest, every request still held is failed, then Fetch.disable and the detach are sent,
+   *   whatever is still outstanding. A lookup that comes back after that opens no page session.
+   * Resolves true only when the browser confirmed the context's disposal. Never throws.
+   */
+  sealAndEnd(deadlineMs: number): Promise<boolean>;
 }
 
 /** Network ids of chains the guard has seen, with whose they are; the oldest are forgotten past this many (the floor still applies). */
@@ -136,16 +162,31 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   const targets = new Map<string, { ctx: string; type: string }>();
   /** Page and out-of-process frame sessions opened to read frame trees (null: a frame without one); detached with the guard. */
   const sessions = new Map<Page | Frame, Promise<CDPSession | null>>();
+  /** Interception is off (or being turned off): the guard has ended. */
   let detached = false;
+  /** sealAndEnd() has begun: from now on only a request known for sure to be another browser context's goes on. */
+  let sealed = false;
+  /**
+   * The sealed ending's stage (shared browser): owners are still looked up ('lookup'); the deadline has come, so a
+   * request is failed unless its chain is known as another context's ('deadline'); or the browser confirmed the
+   * context's disposal, so requests are answered by detach()'s rule ('disposed').
+   */
+  let stage: 'lookup' | 'deadline' | 'disposed' = 'lookup';
   let contextId: string | undefined;
   let setContextId: (id: string) => void = () => undefined;
   const contextKnown = new Promise<string>((resolve) => { setContextId = resolve; });
 
   const sessionFor = (target: Page | Frame): Promise<CDPSession | null> => {
+    // A lookup that comes back after the guard ended opens nothing.
+    if (detached) return Promise.resolve(null);
     let s = sessions.get(target);
     if (!s) {
       // A same-process frame has no session of its own; if it later moves to its own process, it is a new target.
-      s = context.newCDPSession(target).catch(() => null);
+      s = context.newCDPSession(target).then(async (session) => {
+        if (!detached) return session;
+        await session.detach().catch(() => undefined);
+        return null;
+      }, () => null);
       sessions.set(target, s);
     }
     return s;
@@ -160,8 +201,10 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     for (const page of context.pages()) {
       for (const target of [page, ...page.frames().filter((f) => f !== page.mainFrame())]) {
         const s = await sessionFor(target);
+        if (detached) return undefined;
         if (!s) continue;
         const tree = await s.send('Page.getFrameTree').then((r) => r.frameTree as FrameTree, () => undefined);
+        if (detached) return undefined;
         if (!tree) continue;
         walk(tree, (id, url) => {
           if (opts.shared) setBounded(owners, id, 'ours', MAX_FRAMES);
@@ -205,8 +248,8 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     return { isMain: false, url: (await findFrame(frameId))?.url ?? '' };
   };
 
-  /** Requests paused and not yet answered: whether each is a hop, and its owner once known. detach() answers them. */
-  const pending = new Map<string, { hop: boolean; owner?: Owner }>();
+  /** Requests paused and not yet answered: whether each is a hop, and its owner once known. detach() or sealAndEnd() answers them. */
+  const pending = new Map<string, { hop: boolean; owner?: Owner; frameId: string; networkId?: string }>();
   const sendFail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') =>
     cdp.send('Fetch.failRequest', { requestId, errorReason }).catch(() => undefined);
   const sendContinue = (requestId: string) => cdp.send('Fetch.continueRequest', { requestId }).catch(() => undefined);
@@ -219,14 +262,43 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     const lets = opts.shared && (owner === 'foreign' || (!hop && owner !== 'ours'));
     return lets ? sendContinue(requestId) : sendFail(requestId, 'BlockedByClient');
   };
-  // A decision that comes after detach() is not acted on: detach() has answered the request already.
+  const chainOf = (networkId: string | undefined) => (networkId !== undefined ? chains.get(networkId) : undefined);
+  /** Sealed requests whose owner is still being looked up (shared browser), with what detach()'s rule needs. */
+  const undecided = new Map<string, { hop: boolean; networkId?: string }>();
+  /** The owner lookups of the requests in `undecided`. */
+  const lookups = new Set<Promise<void>>();
+  /** Sends a sealed answer without waiting for its reply. */
+  const answer = (requestId: string, goOn: boolean) => {
+    void (goOn ? sendContinue(requestId) : sendFail(requestId, 'BlockedByClient'));
+  };
+  /**
+   * A request paused, or still held, once sealed. Local Browser: failed. Shared browser: goes on only when known for sure
+   * to be another browser context's, by its chain or (until the deadline) its frame; otherwise failed. Once the context's
+   * disposal is confirmed: detach()'s rule. `owner` is what the normal path had found, if anything.
+   */
+  const onSealed = (requestId: string, frameId: string, hop: boolean, networkId: string | undefined, owner?: Owner) => {
+    if (!opts.shared) return answer(requestId, false);
+    const chain = chainOf(networkId);
+    const known = owner ?? (chain === 'ours' || chain === 'foreign' ? chain : undefined);
+    if (stage === 'disposed') return void onStop(requestId, hop, known);
+    if (known !== undefined) return answer(requestId, known === 'foreign');
+    if (stage === 'deadline') return answer(requestId, false);
+    undecided.set(requestId, { hop, networkId });
+    const lookup = ownerOf(frameId).catch(() => 'unknown' as const).then((found) => {
+      // Answered meanwhile: at the deadline, or by detach()'s rule once the context was disposed.
+      if (undecided.delete(requestId)) answer(requestId, found === 'foreign');
+    });
+    lookups.add(lookup);
+    void lookup.finally(() => lookups.delete(lookup));
+  };
+  // A decision that comes after detach() or seal() is not acted on: they answered the request already.
   const fail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') => {
-    if (detached) return undefined;
+    if (detached || sealed) return undefined;
     pending.delete(requestId);
     return sendFail(requestId, errorReason);
   };
   const cont = (requestId: string) => {
-    if (detached) return undefined;
+    if (detached || sealed) return undefined;
     pending.delete(requestId);
     return sendContinue(requestId);
   };
@@ -268,12 +340,14 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   };
 
   cdp.on('Fetch.requestPaused', (e) => {
+    // Sealed first, also while its ending turns Fetch off: an undisposed context's requests never get detach()'s rule.
+    if (sealed) return onSealed(e.requestId, e.frameId, chainOf(e.networkId) !== undefined || e.redirectedRequestId !== undefined, e.networkId);
     if (detached) {
       // Paused while detaching: answered by the same rule as detach(), from what is known without a lookup.
       const chain = e.networkId !== undefined ? chains.get(e.networkId) : undefined;
       return void onStop(e.requestId, chain !== undefined || e.redirectedRequestId !== undefined, chain);
     }
-    pending.set(e.requestId, { hop: false });
+    pending.set(e.requestId, { hop: false, frameId: e.frameId, networkId: e.networkId });
     // Anything unexpected fails the request: a paused request is never left hanging, nor let through unchecked.
     void handle(e).catch(() => fail(e.requestId, 'BlockedByClient'));
   });
@@ -288,7 +362,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   }
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
 
-  return {
+  const guard: RedirectGuard = {
     async adopt(page) {
       if (!opts.shared) return;
       const s = await context.newCDPSession(page);
@@ -327,17 +401,62 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
       });
     },
     async detach() {
-      if (detached) return;
-      detached = true;
+      if (detached || sealed) return;
       // Chromium lets a paused request go when the session detaches: answer each first.
       const held = [...pending];
       pending.clear();
+      detached = true;
       await Promise.all(held.map(([id, { hop, owner }]) => onStop(id, hop, owner)));
       // Detaching with Fetch on can leave a request that pauses at that instant hanging (seen with Playwright 1.63's Chromium): turn Fetch
       // off first. Chromium lets go of anything paused since the answers above; this session's context is closed by then.
-      await cdp.send('Fetch.disable').catch(() => undefined);
-      await cdp.detach().catch(() => undefined);
-      await Promise.all([...sessions.values()].map(async (s) => (await s)?.detach().catch(() => undefined)));
+      await turnOff();
+    },
+    async sealAndEnd(deadlineMs) {
+      if (sealed || detached) return false;
+      sealed = true;
+      const held = [...pending];
+      pending.clear();
+      if (!opts.shared) {
+        for (const [id] of held) answer(id, false);
+        return false;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<'deadline'>((resolve) => { timer = setTimeout(() => resolve('deadline'), deadlineMs); });
+      const disposing = contextId === undefined
+        ? Promise.resolve(false)
+        : cdp.send('Target.disposeBrowserContext', { browserContextId: contextId }).then(() => true, () => false);
+      for (const [id, { hop, owner, frameId, networkId }] of held) onSealed(id, frameId, hop, networkId, owner);
+      const disposed = (await Promise.race([disposing, deadline])) === true;
+      if (disposed) {
+        // Nothing of this session exists any more: what is still held is answered by detach()'s rule, so other contexts'
+        // requests from frames that are not DevTools targets (same-process frames, workers) are not failed.
+        stage = 'disposed';
+        for (const [id, { hop, networkId }] of undecided) void onStop(id, hop, chainOf(networkId));
+        undecided.clear();
+      } else {
+        // The context may still be alive: close its pages, so that nothing of it sends once interception is off. Owner
+        // lookups get the rest of the time; nothing is waited for past the deadline.
+        const closing = [...targets]
+          .filter(([, t]) => t.ctx === contextId && t.type === 'page')
+          .map(([targetId]) => cdp.send('Target.closeTarget', { targetId }).catch(() => undefined));
+        await Promise.race([Promise.all([...closing, ...lookups]), deadline]);
+        stage = 'deadline';
+        for (const [id] of undecided) answer(id, false);
+        undecided.clear();
+      }
+      clearTimeout(timer);
+      // Sent whatever is still outstanding (answers, closes, lookups): a browser-level session left with Fetch on would
+      // hold every later request in that browser.
+      await turnOff();
+      return disposed;
     },
   };
+  /** Turns Fetch off and detaches; the frame-tree sessions are detached without waiting for them. */
+  const turnOff = async () => {
+    detached = true;
+    await cdp.send('Fetch.disable').catch(() => undefined);
+    await cdp.detach().catch(() => undefined);
+    for (const s of sessions.values()) void s.then((session) => session?.detach().catch(() => undefined));
+  };
+  return guard;
 }
