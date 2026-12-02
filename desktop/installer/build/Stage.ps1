@@ -29,7 +29,7 @@
 #     release.json  {"version":"<version>","signed":false,"publisher":null}: the package is not code-signed.
 #                   Install-Rpa.ps1 reads it before it loads anything else. Sign-Package.ps1 (beside this script) makes a
 #                   code-signed package of the two zips, and writes signed: true and the publisher there.
-#     files.psd1    every other file of the package with its SHA-256 (Get-ReleaseManifest); browser\files.psd1 does the
+#     files.psd1    every other file of the package with its SHA-256 (Write-RpaLists); browser\files.psd1 does the
 #                   same for the browser package. The installer refuses a file that is not listed or not as listed.
 #     licenses\  <component>-<version>\ (the licence and notice files of each third-party component of this package)
 #     runner\    RpaRunner.exe  RpaSupervisor.exe  RpaPolicy.exe  *.dll (their native libraries)  policy.example.json
@@ -104,60 +104,11 @@ $DownloadVariablePrefixes = @('npm_config_playwright_', 'npm_package_config_play
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).ProviderPath
 $installer = Join-Path $repo 'desktop\installer'
-# The installer's own way to walk the package and hash its files, and to tell the browser's files, for the lists of
-# files (Get-ReleaseManifest). Install-Rpa.ps1 runs code at its top level, so only these functions are taken from it.
-$installerAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $installer 'Install-Rpa.ps1'), [ref]$null, [ref]$null)
-foreach ($name in 'Test-RpaBrowserPath', 'Get-RpaPackageFiles', 'Get-RpaFileHash') {
-  $function = @($installerAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))
-  if ($function.Count -ne 1) { throw ('Install-Rpa.ps1 defines no function {0}.' -f $name) }
-  . ([scriptblock]::Create($function[0].Extent.Text))
-}
+# The build's functions, and the installer's own walk of a package, hash of a file and lists of files, which the lists
+# of files are written with (build\RpaBuild.ps1).
+. (Join-Path $PSScriptRoot 'RpaBuild.ps1')
+foreach ($text in Get-RpaSharedFunctions (Join-Path $installer 'Install-Rpa.ps1')) { . ([scriptblock]::Create($text)) }
 $browserSource = Join-Path $repo 'images\browser'
-
-# desktop\installer\Get-Rpa.ps1 as it is published beside the zips: the same text with the version, the SHA-256 of
-# each zip and the publisher of a code-signed release (-Publisher, or nothing) written into its four empty lines for
-# them.
-function Get-ReleaseGetRpa([string]$Source, [string]$Version, [string]$Sha256, [string]$BrowserSha256, [string]$Publisher = '') {
-  if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw ('{0} is not a version.' -f $Version) }
-  foreach ($hash in $Sha256, $BrowserSha256) { if ($hash -notmatch '^[0-9a-f]{64}$') { throw ('{0} is not a SHA-256.' -f $hash) } }
-  # Written into a PowerShell string: printable ASCII only (no line end, none of the other quotes PowerShell reads as
-  # one), and each ' doubled.
-  if ($Publisher -and $Publisher -cnotmatch '^[\x20-\x7E]+$') { throw 'The publisher holds a character other than printable ASCII.' }
-  foreach ($line in "`$Version = ''", "`$PackageSha256 = ''", "`$BrowserPackageSha256 = ''", "`$ReleasePublisher = ''") {
-    if (([regex]::Matches($Source, ('(?m)^{0}\r?$' -f [regex]::Escape($line)))).Count -ne 1) { throw ('Get-Rpa.ps1 does not hold the line {0} exactly once.' -f $line) }
-  }
-  $Source.Replace("`$Version = ''", ("`$Version = '{0}'" -f $Version)).Replace("`$PackageSha256 = ''", ("`$PackageSha256 = '{0}'" -f $Sha256)).Replace("`$BrowserPackageSha256 = ''", ("`$BrowserPackageSha256 = '{0}'" -f $BrowserSha256)).Replace("`$ReleasePublisher = ''", ("`$ReleasePublisher = '{0}'" -f $Publisher.Replace("'", "''")))
-}
-
-# The text of the package's release.json: the version, whether the package is code-signed (a -Publisher is given)
-# and the publisher (null when it is not signed).
-function Get-ReleaseInfo([string]$Version, [string]$Publisher) {
-  $publisherValue = $null
-  if ($Publisher) { $publisherValue = $Publisher }
-  ([ordered]@{ version = $Version; signed = [bool]$Publisher; publisher = $publisherValue } | ConvertTo-Json -Compress) + "`r`n"
-}
-
-# The text of a list of the package's files (files.psd1, browser\files.psd1), which Install-Rpa.ps1 checks every file
-# of the package against: a PowerShell data file with the version and a line '<sha-256>  <path>' for each file below
-# -Root that -Where accepts (given its path relative to -Root, with /). ASCII, Windows line ends; a path that is not
-# printable ASCII stops the script. Its enumeration and hash are the installer's (Get-RpaPackageFiles, Get-RpaFileHash).
-function Get-ReleaseManifest([string]$Root, [string]$Version, [scriptblock]$Where) {
-  $text = New-Object Text.StringBuilder
-  [void]$text.Append("# The files of this part of the RPA Windows package, each with its SHA-256. Install-Rpa.ps1 refuses a package with a`r`n")
-  [void]$text.Append("# file that is not listed here, is not as listed, or is missing. Written by the build.`r`n@{`r`n")
-  [void]$text.Append(("  Version = '{0}'`r`n  Files = @(`r`n" -f $Version))
-  foreach ($path in @(Get-RpaPackageFiles $Root)) {
-    if (-not (& $Where $path)) { continue }
-    if ($path -cnotmatch '^[\x20-\x7E]+$') { throw ('{0} has a character other than printable ASCII in its name.' -f $path) }
-    [void]$text.Append(("    '{0}  {1}'`r`n" -f (Get-RpaFileHash (Join-Path $Root $path)), $path.Replace("'", "''")))
-  }
-  [void]$text.Append("  )`r`n}`r`n")
-  $text.ToString()
-}
-
-function Get-Sha256([string]$File) {
-  (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash.ToLowerInvariant()
-}
 
 # Copies named files, each of which must be there, into a folder that is created when it is missing.
 function Copy-Named([string]$From, [string[]]$Names, [string]$To) {
@@ -463,11 +414,15 @@ $browserNotices = @(
 Write-PackageNotices $browser 'browser\licenses\' ('The browser package (`{0}.zip`)' -f $BrowserPackageName) $browserNotices
 
 Write-Host 'release.json (not code-signed), and the lists of the files of each package'
-[IO.File]::WriteAllText((Join-Path $stage 'release.json'), (Get-ReleaseInfo $version ''), (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $stage 'release.json'), (Get-ReleaseInfo $version $null), (New-Object Text.UTF8Encoding $false))
 # Each list holds every file of its package, with paths as they are once both are unpacked into one folder. Not
-# signed here: Sign-Package.ps1 writes them again for a signed package, and signs them.
-[IO.File]::WriteAllText((Join-Path $stage 'files.psd1'), (Get-ReleaseManifest $stage $version { param($Path) $Path -ne 'files.psd1' }), [Text.Encoding]::ASCII)
-[IO.File]::WriteAllText((Join-Path $browser 'files.psd1'), (Get-ReleaseManifest $browserStage $version { param($Path) $Path -ne 'browser/files.psd1' }), [Text.Encoding]::ASCII)
+# signed here: Sign-Package.ps1 writes them again for a signed package, and signs them. Each is read back as the
+# installer reads it.
+foreach ($list in @(Write-RpaLists $stage $version 'package') + @(Write-RpaLists $browserStage $version 'browser')) {
+  $read = Read-RpaList $list
+  if ($read.Bad -or $read.Version -cne $version) { throw ('{0} is not read back as the list of version {1}.' -f $list, $version) }
+  Write-Host ('{0}: {1} files' -f $list, $read.Files.Count)
+}
 
 Write-Host 'The zips'
 [IO.Directory]::Delete($work, $true)
@@ -479,7 +434,7 @@ $hash = Get-Sha256 $zip
 $browserHash = Get-Sha256 $browserZip
 [IO.File]::WriteAllText(($zip + '.sha256'), ('{0}  {1}.zip' -f $hash, $PackageName), [Text.Encoding]::ASCII)
 [IO.File]::WriteAllText(($browserZip + '.sha256'), ('{0}  {1}.zip' -f $browserHash, $BrowserPackageName), [Text.Encoding]::ASCII)
-[IO.File]::WriteAllText($getRpa, (Get-ReleaseGetRpa (Get-Content -Raw -LiteralPath (Join-Path $installer 'Get-Rpa.ps1')) $version $hash $browserHash), [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText($getRpa, (Get-ReleaseGetRpa (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $installer 'Get-Rpa.ps1')) $version $hash $browserHash), [Text.Encoding]::ASCII)
 
 foreach ($part in @(@{ Name = $PackageName; Folder = $stage; Zip = $zip; Hash = $hash }, @{ Name = $BrowserPackageName; Folder = $browserStage; Zip = $browserZip; Hash = $browserHash })) {
   $files = @(Get-ChildItem -LiteralPath $part.Folder -Recurse -File)
