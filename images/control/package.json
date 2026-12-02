@@ -4,9 +4,14 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "RPA Control: the service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package so far holds the Postgres schema and the migration runner.",
-  "exports": { "./db": "./src/db.mjs" },
+  "description": "RPA Control: the service that holds machine enrollment, pools, work queues and the audit outbox for RPA. So far: the Postgres schema and migration runner, and the service process with its two listeners, health and metrics.",
+  "exports": {
+    "./db": "./src/db.mjs",
+    "./config": "./src/config.mjs",
+    "./server": "./src/server.mjs"
+  },
   "scripts": {
+    "start": "node src/server.mjs",
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {
