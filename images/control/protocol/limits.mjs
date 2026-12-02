@@ -28,6 +28,21 @@ export const CONTROL_PATHS = Object.freeze({
   enroll: '/v1/enroll',
 });
 
+/**
+ * Every secret the service issues is its type's prefix, then 32 random bytes in base64url without padding (43
+ * characters). The prefix makes a leaked secret recognisable, and a secret of one type is never accepted as another.
+ */
+export const CONTROL_SECRET_PREFIXES = Object.freeze({
+  enrollmentToken: 'rpa_et_',
+  clientKey: 'rpa_ck_',
+  /** The break-glass admin key. */
+  adminKey: 'rpa_ak_',
+  /** The console's session cookie value. */
+  sessionCookie: 'rpa_cs_',
+  /** The secret a worker and a machine agree on to resume a channel. */
+  channelSecret: 'rpa_ch_',
+});
+
 export const CONTROL_LIMITS = Object.freeze({
   /** A machine has this long after the upgrade to authenticate, and after an open or resume to open the data channel. */
   authTimeoutMs: 10_000,
@@ -81,3 +96,8 @@ export const CONTROL_ERRORS = Object.freeze({
   internal_error: { http: 500, close: 1011 },
 });
 for (const v of Object.values(CONTROL_ERRORS)) Object.freeze(v);
+
+/** The statuses of a work queue item. deferred: its "not before" time is in the future; the service makes it new then. */
+export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned']);
+/** What a failed item's failureKind says: a business rule refused it, or something broke. */
+export const FAILURE_KINDS = Object.freeze(['business', 'system']);

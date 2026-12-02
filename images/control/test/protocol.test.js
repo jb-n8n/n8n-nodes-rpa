@@ -6,13 +6,13 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import {
-  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL,
+  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, QUEUE_ITEM_STATUSES,
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
 import {
-  connectQuery, dataAuthorization, encodeRunMetadata, errorAnswer, message, newChannelId, newNonce, parseConnectAnswer,
+  connectQuery, dataAuthorization, encodeRunMetadata, errorAnswer, message, newChannelId, newNonce, newSecret, parseConnectAnswer,
   parseConnectRequest, parseDataRequest, parseEnrollAnswer, parseEnrollRequest, parseErrorAnswer, parseMachineMessage,
-  parseRunMetadata, parseServiceMessage, publicKeyText, secretHash, signedText, signText, verifySignature,
+  parseRunMetadata, parseSecret, parseServiceMessage, publicKeyText, secretHash, signedText, signText, verifySignature,
 } from '../protocol/messages.mjs';
 
 const FIXTURES = new URL('../protocol/fixtures/', import.meta.url);
@@ -40,7 +40,7 @@ const RUNNERS = {
   'enroll-request.json': (c) => outcome(() => parseEnrollRequest(textOf(c))),
   'enroll-answer.json': (c) => outcome(() => parseEnrollAnswer(textOf(c))),
   'error-answer.json': (c) => outcome(() => parseErrorAnswer(textOf(c))),
-  'secret-hash.json': (c) => outcome(() => secretHash(c.secret)),
+  'secrets.json': (c) => outcome(() => secretHash(parseSecret(c.kind, c.secret))),
   'signatures.json': (c) => {
     const text = outcome(() => signedText(c.purpose, c.fields));
     if (text.error) return text;
@@ -70,6 +70,9 @@ test('the constants are the ones constants.json fixes', () => {
   assert.deepEqual(CONTROL_PATHS, k.paths);
   assert.deepEqual(CONTROL_LIMITS, k.limits);
   assert.deepEqual(CONTROL_ERRORS, k.errors);
+  assert.deepEqual(CONTROL_SECRET_PREFIXES, k.secretPrefixes);
+  assert.deepEqual(QUEUE_ITEM_STATUSES, k.queueItemStatuses);
+  assert.deepEqual(FAILURE_KINDS, k.failureKinds);
   assert.deepEqual(Object.values(ERROR_CODES).sort(), Object.keys(k.errors).sort());
 });
 
@@ -107,10 +110,17 @@ test('what the builders make, the parsers read back', () => {
   assert.deepEqual(parseMachineMessage(message.heartbeat(hb)), { type: 'heartbeat', protocol: CONTROL_PROTOCOL, ...hb });
   assert.deepEqual(parseMachineMessage(message.heartbeat({ ...hb, channel })), { type: 'heartbeat', protocol: CONTROL_PROTOCOL, ...hb, channel });
   const run = { workflowId: 'w1', executionId: '7', mode: 'run', hash: 'b'.repeat(64) };
-  const headers = { authorization: `Bearer ${'A'.repeat(43)}`, 'x-rpa-run': encodeRunMetadata(run) };
+  const clientKey = newSecret('clientKey');
+  const headers = { authorization: `Bearer ${clientKey}`, 'x-rpa-run': encodeRunMetadata(run) };
   assert.deepEqual(parseConnectRequest(connectQuery({ pool: 'finance', waitMs: 5000 }), headers), {
-    target: { pool: 'finance' }, waitMs: 5000, clientKey: 'A'.repeat(43), run,
+    target: { pool: 'finance' }, waitMs: 5000, clientKey, run,
   });
+  for (const kind of Object.keys(CONTROL_SECRET_PREFIXES)) {
+    const secret = newSecret(kind);
+    assert.match(secret, new RegExp(`^${CONTROL_SECRET_PREFIXES[kind]}[A-Za-z0-9_-]{43}$`));
+    assert.equal(parseSecret(kind, secret), secret);
+  }
+  assert.notEqual(newSecret('clientKey'), clientKey);
   assert.deepEqual(parseErrorAnswer(errorAnswer('no_free_machine', 'none free')), { error: 'no_free_machine', message: 'none free' });
 });
 
@@ -125,7 +135,7 @@ test('the builders refuse what the parsers would refuse', () => {
 test('a signature made with a software P-256 key verifies, and fails for any other text', () => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const key = publicKeyText(publicKey);
-  assert.deepEqual(parseEnrollRequest(JSON.stringify({ token: 'A'.repeat(43), name: 'BOT-1', publicKey: key, proof: 'A'.repeat(86) })).publicKey, key);
+  assert.deepEqual(parseEnrollRequest(JSON.stringify({ token: newSecret('enrollmentToken'), name: 'BOT-1', publicKey: key, proof: 'A'.repeat(86) })).publicKey, key);
   const text = signedText('machine', { machine: 'm1', nonce: newNonce() });
   const signature = signText(privateKey, text);
   assert.match(signature, /^[A-Za-z0-9_-]{86}$/);

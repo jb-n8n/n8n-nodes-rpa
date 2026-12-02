@@ -29,6 +29,17 @@ public static class ControlProtocol
     public const string DataPathPrefix = "/v1/data/";
     public const string EnrollPath = "/v1/enroll";
 
+    /// <summary>Every secret the service issues is its kind's prefix, then 32 random bytes in base64url without padding
+    /// (43 characters). A secret of one kind is never accepted as another.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SecretPrefixes = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [SecretKinds.EnrollmentToken] = "rpa_et_",
+        [SecretKinds.ClientKey] = "rpa_ck_",
+        [SecretKinds.AdminKey] = "rpa_ak_",
+        [SecretKinds.SessionCookie] = "rpa_cs_",
+        [SecretKinds.ChannelSecret] = "rpa_ch_",
+    };
+
     /// <summary>To authenticate after the upgrade, and to open the data channel after an open or resume.</summary>
     public const int AuthTimeoutMs = 10_000;
     public const int MaxUnauthenticatedPerAddress = 64;
@@ -71,6 +82,16 @@ public static class ControlProtocol
         [ControlErrors.NotLeader] = (503, 1012),
         [ControlErrors.InternalError] = (500, 1011),
     };
+}
+
+/// <summary>The kinds of secret the service issues (the keys of ControlProtocol.SecretPrefixes).</summary>
+public static class SecretKinds
+{
+    public const string EnrollmentToken = "enrollmentToken";
+    public const string ClientKey = "clientKey";
+    public const string AdminKey = "adminKey";
+    public const string SessionCookie = "sessionCookie";
+    public const string ChannelSecret = "channelSecret";
 }
 
 /// <summary>The error codes of rpa-control/1.</summary>
@@ -281,7 +302,7 @@ public static class ControlMessages
     private static readonly Regex Version = new(@"\A[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?\z");
     private static readonly Regex ErrorCode = new(@"\A[a-z][a-z0-9_]{0,63}\z");
     private static readonly Regex WaitMs = new(@"\A(?:0|[1-9][0-9]{0,6})\z");
-    private static readonly Regex Bearer = new(@"\ABearer ([A-Za-z0-9_-]{43})\z");
+    private static readonly Regex Bearer = new(@"\ABearer (rpa_ck_[A-Za-z0-9_-]{43})\z");
     private static readonly Regex SignatureAuth = new(@"\ARPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})\z");
     private static readonly Regex DataPath = new(@"\A/v1/data/([0-9a-f]{32})\z");
     private static readonly Regex Base64UrlChars = new(@"\A[A-Za-z0-9_-]*\z");
@@ -507,7 +528,7 @@ public static class ControlMessages
     public static ConnectRequest ParseConnectRequest(string? query, IReadOnlyDictionary<string, string> headers)
     {
         var bearer = Bearer.Match(Header(headers, "authorization") ?? "");
-        if (!bearer.Success || !ControlSignatures.IsSecret(bearer.Groups[1].Value)) throw new ControlProtocolException(ControlErrors.Unauthorized, "authorization");
+        if (!bearer.Success || !ControlSignatures.IsSecret(SecretKinds.ClientKey, bearer.Groups[1].Value)) throw new ControlProtocolException(ControlErrors.Unauthorized, "authorization");
         var q = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var part in (query ?? "").Split('&'))
         {
@@ -559,7 +580,7 @@ public static class ControlMessages
     public static EnrollRequest ParseEnrollRequest(string? text)
     {
         var r = DecodeObject(text);
-        var token = Str(r, "token", ControlSignatures.IsSecret);
+        var token = Str(r, "token", t => ControlSignatures.IsSecret(SecretKinds.EnrollmentToken, t));
         var name = Str(r, "name", Name);
         var publicKey = Str(r, "publicKey", ControlSignatures.IsPublicKey);
         var proof = Str(r, "proof", ControlSignatures.IsSignature);
@@ -689,12 +710,21 @@ public static class ControlSignatures
         return IsPublicKey(text) ? text : throw ControlMessages.Invalid("publicKey");
     }
 
-    /// <summary>How tokens and client keys are stored and compared: SHA-256 of the text, lowercase hex.</summary>
+    /// <summary>A secret of a kind (SecretKinds) as given, or throws invalid_message at "secret" (or "kind").</summary>
+    public static string ParseSecret(string kind, string secret)
+    {
+        if (!ControlProtocol.SecretPrefixes.ContainsKey(kind)) throw ControlMessages.Invalid("kind");
+        return IsSecret(kind, secret) ? secret : throw ControlMessages.Invalid("secret");
+    }
+
+    /// <summary>How secrets are stored and compared: SHA-256 of the whole text (prefix included), lowercase hex.</summary>
     public static string SecretHash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret))).ToLowerInvariant();
 
     public static string NewNonce() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
-    internal static bool IsSecret(string s) => Base64Url(s, SecretBytes) is not null;
+    internal static bool IsSecret(string kind, string s) =>
+        ControlProtocol.SecretPrefixes.TryGetValue(kind, out var prefix) && s.StartsWith(prefix, StringComparison.Ordinal)
+        && Base64Url(s[prefix.Length..], SecretBytes) is not null;
     internal static bool IsSignature(string s) => Base64Url(s, SignatureBytes) is not null;
 
     /// <summary>An uncompressed P-256 point in SubjectPublicKeyInfo DER, with both coordinates below p and on the curve.</summary>

@@ -6,7 +6,7 @@
 
 import { createHash, createPublicKey, randomBytes, sign, verify } from 'node:crypto';
 import { ControlProtocolError } from './errors.mjs';
-import { CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL } from './limits.mjs';
+import { CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_SECRET_PREFIXES } from './limits.mjs';
 
 // ---- formats
 
@@ -21,7 +21,7 @@ const N8N_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const VERSION = /^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$/;
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const WAIT_MS = /^(?:0|[1-9][0-9]{0,6})$/;
-const BEARER = /^Bearer ([A-Za-z0-9_-]{43})$/;
+const BEARER = /^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$/;
 const SIGNATURE_AUTH = /^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$/;
 const DATA_PATH = /^\/v1\/data\/([0-9a-f]{32})$/;
 const CONTROL_CHAR = /\p{Cc}/u;
@@ -46,7 +46,9 @@ function base64url(text, bytes) {
   return raw.length === bytes && raw.toString('base64url') === text ? raw : undefined;
 }
 
-const isSecret = (v) => base64url(v, SECRET_BYTES) !== undefined;
+/** A secret of one kind: its prefix, then 32 bytes in canonical base64url. */
+const isSecretOf = (kind) => (v) => typeof v === 'string' && v.startsWith(CONTROL_SECRET_PREFIXES[kind])
+  && base64url(v.slice(CONTROL_SECRET_PREFIXES[kind].length), SECRET_BYTES) !== undefined;
 const isSignature = (v) => base64url(v, SIGNATURE_BYTES) !== undefined;
 
 /** The key object of a protocol public key (uncompressed P-256 SPKI, on the curve), or undefined. */
@@ -208,7 +210,7 @@ const QUERY_NAMES = [...TARGETS, 'waitMs'];
  */
 export function parseConnectRequest(query, headers) {
   const bearer = BEARER.exec(header(headers, 'authorization') ?? '');
-  if (!bearer || !isSecret(bearer[1])) throw new ControlProtocolError('unauthorized', 'authorization');
+  if (!bearer || !isSecretOf('clientKey')(bearer[1])) throw new ControlProtocolError('unauthorized', 'authorization');
   const q = {};
   for (const part of String(query ?? '').split('&')) {
     if (part === '') continue;
@@ -257,7 +259,7 @@ export function parseDataRequest(path, headers) {
 export function parseEnrollRequest(text) {
   const r = decodeObject(text);
   return defined({
-    token: field(r, 'token', isSecret),
+    token: field(r, 'token', isSecretOf('enrollmentToken')),
     name: field(r, 'name', str(NAME)),
     publicKey: field(r, 'publicKey', isPublicKey),
     proof: field(r, 'proof', isSignature),
@@ -322,13 +324,20 @@ export function publicKeyText(keyObject) {
   return text;
 }
 
-/** How tokens and client keys are stored and compared: SHA-256 of the text, lowercase hex. */
+/** A secret of a kind (a key of CONTROL_SECRET_PREFIXES) as given, or throws invalid_message at "secret" ("kind"). */
+export function parseSecret(kind, secret) {
+  if (!Object.hasOwn(CONTROL_SECRET_PREFIXES, kind)) throw invalid('kind');
+  if (!isSecretOf(kind)(secret)) throw invalid('secret');
+  return secret;
+}
+
+/** How secrets are stored and compared: SHA-256 of the whole text (prefix included), lowercase hex. */
 export function secretHash(secret) {
   return createHash('sha256').update(String(secret), 'utf8').digest('hex');
 }
 
-/** A new secret (enrollment token, client key): 32 random bytes, base64url. */
-export const newSecret = () => randomBytes(SECRET_BYTES).toString('base64url');
+/** A new secret of a kind: its prefix and 32 random bytes in base64url. */
+export const newSecret = (kind) => parseSecret(kind, `${CONTROL_SECRET_PREFIXES[kind]}${randomBytes(SECRET_BYTES).toString('base64url')}`);
 export const newNonce = () => randomBytes(32).toString('hex');
 export const newChannelId = () => randomBytes(16).toString('hex');
 

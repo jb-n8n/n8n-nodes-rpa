@@ -4,64 +4,64 @@
     {
       "name": "a new machine",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "value": {
-          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
           "name": "BOTPC-01",
-          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+          "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
         }
       }
     },
     {
       "name": "a new key for an enrolled name, signed by its current key",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
-        "currentKeyProof": "kfokfAsiahhaHg-KiTRxCNJK16c2YC9n4sZbIYDFt7RMqANSZYW7CMnsDbSYRyg5XyCCgYA5gCkTZ0mdmp18IQ"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg",
+        "currentKeyProof": "K0JDG3Rtnj8WCeTYKz2VRyYuleMIg4Gm1xG58_ipnjrVZotrwouSGBvRQ8IouKGfjiWwKSY8ZoW5WQQBmKskew"
       },
       "expect": {
         "value": {
-          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
           "name": "BOTPC-01",
-          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
-          "currentKeyProof": "kfokfAsiahhaHg-KiTRxCNJK16c2YC9n4sZbIYDFt7RMqANSZYW7CMnsDbSYRyg5XyCCgYA5gCkTZ0mdmp18IQ"
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+          "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg",
+          "currentKeyProof": "K0JDG3Rtnj8WCeTYKz2VRyYuleMIg4Gm1xG58_ipnjrVZotrwouSGBvRQ8IouKGfjiWwKSY8ZoW5WQQBmKskew"
         }
       }
     },
     {
       "name": "a field this version does not know",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg",
         "pool": "other"
       },
       "expect": {
         "value": {
-          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
           "name": "BOTPC-01",
-          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+          "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+          "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
         }
       }
     },
     {
-      "name": "a token of 42 characters",
+      "name": "a token of 42 characters after its prefix",
       "message": {
-        "token": "36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -73,10 +73,10 @@
     {
       "name": "a token whose unused bits are not zero",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22N",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22N",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -88,10 +88,40 @@
     {
       "name": "a token in standard base64",
       "message": {
-        "token": "P36+9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M=",
+        "token": "rpa_et_P36+9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M=",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    },
+    {
+      "name": "a token without its prefix",
+      "message": {
+        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "token"
+        }
+      }
+    },
+    {
+      "name": "a client key offered as an enrollment token",
+      "message": {
+        "token": "rpa_ck_0FTlzj_XIjd2wgH_ZvE7pyigOKp9L2mt4REi5pvCb_k",
+        "name": "BOTPC-01",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -103,10 +133,10 @@
     {
       "name": "a name of 64 characters",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -118,10 +148,10 @@
     {
       "name": "a name starting with \".\"",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": ".bot",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -133,10 +163,10 @@
     {
       "name": "a name with a backslash",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "CORP\\BOT",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -148,10 +178,10 @@
     {
       "name": "a compressed public key",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgADeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgACkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFI",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -163,10 +193,10 @@
     {
       "name": "a P-384 public key",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEHF4ngGhlEEAruuA5zSQ8VTkNN6H-vR6wcvJJ8378PAO2fdYXu_yZogffhwYhLA7kdYbgV98uGOzaWuWd0yQULuJMJNqJLTT9S1ML-T468ZZmaUYitWE-DD7ErmclITqf",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEoPvXQDP7N5QpuAzbrrkU405jOxcVfBE-N98rTzssLuWMHGqpfC_Ty3MIlZPQbJIjDh4QZpl7Bn4Vo8Ae_T4aSWgtmYwoCzevgR_dJ5jM66Sai4jf0coLkAT-v9_wYCZ_",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -178,10 +208,10 @@
     {
       "name": "a public key whose point is not on the curve",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypg",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4w",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -193,27 +223,27 @@
     {
       "name": "a public key with x = 0 (on the curve)",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "value": {
-          "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+          "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
           "name": "BOTPC-01",
           "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-          "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+          "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
         }
       }
     },
     {
       "name": "the same point with x written as p (not reduced)",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
         "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE_____wAAAAEAAAAAAAAAAAAAAAD_______________9mSFx4Di-D1yQzvV2EoGu2VBwq8x2uhxcov4VqF0-T9A",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -225,10 +255,10 @@
     {
       "name": "a public key in standard base64",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz/iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw==",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g==",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg"
       },
       "expect": {
         "error": {
@@ -240,9 +270,9 @@
     {
       "name": "no proof",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw"
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g"
       },
       "expect": {
         "error": {
@@ -254,10 +284,10 @@
     {
       "name": "a current key proof of null",
       "message": {
-        "token": "P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
+        "token": "rpa_et_P36-9RMVkApmOt3OW5aldv6bbXxSd15eeZ81Q5Dk22M",
         "name": "BOTPC-01",
-        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeS85y2FjBWjAz_iPThnupO5CsAYWteY9aVS8VRioLDU3i2rcutJBZUdZASCsmmXOl7YH0GetfzajkETOGnFypw",
-        "proof": "nveQaF0eQUPW94eaN06DQXb1aBxgBGHNd04hYAVMm5XF-o0DO3tOgtoyl_jFsYRRhK5hLif5N0Hf4WBT9q8Bqw",
+        "publicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkzUlHA9PFpTwiATDvv3QN8MC9oIbUStnIN4GMdmNBFKGbEQDrleteBh7xI5Try3yCGQPaaXKG5ioRRsTIwdR4g",
+        "proof": "hs92ZSYAsYbiChB7yVodUfqjkg54GhA30gGzbxPgdV2ouvC7WQW5khPnxRNoB2VTqfEXQSftjrueGiWrJ7B1Qg",
         "currentKeyProof": null
       },
       "expect": {

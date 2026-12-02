@@ -13,6 +13,13 @@
     "data": "/v1/data/",
     "enroll": "/v1/enroll"
   },
+  "secretPrefixes": {
+    "enrollmentToken": "rpa_et_",
+    "clientKey": "rpa_ck_",
+    "adminKey": "rpa_ak_",
+    "sessionCookie": "rpa_cs_",
+    "channelSecret": "rpa_ch_"
+  },
   "limits": {
     "authTimeoutMs": 10000,
     "maxUnauthenticatedPerAddress": 64,
@@ -29,24 +36,94 @@
     "maxErrorMessageChars": 2000
   },
   "errors": {
-    "invalid_message": { "http": 400, "close": 4400 },
-    "unknown_type": { "http": null, "close": null },
-    "too_large": { "http": 413, "close": 1009 },
-    "unauthorized": { "http": 401, "close": 4401 },
-    "forbidden": { "http": 403, "close": null },
-    "policy_invalid": { "http": 403, "close": null },
-    "token_invalid": { "http": 403, "close": null },
-    "proof_invalid": { "http": 400, "close": null },
-    "name_taken": { "http": 409, "close": null },
-    "no_free_machine": { "http": 409, "close": null },
-    "lock_lost": { "http": 409, "close": null },
-    "machine_revoked": { "http": 410, "close": 4410 },
-    "machine_pending": { "http": null, "close": 4403 },
-    "machine_released": { "http": null, "close": 4404 },
-    "auth_timeout": { "http": null, "close": 4408 },
-    "machine_duplicate": { "http": null, "close": 4409 },
-    "too_many_connections": { "http": 429, "close": null },
-    "not_leader": { "http": 503, "close": 1012 },
-    "internal_error": { "http": 500, "close": 1011 }
-  }
+    "invalid_message": {
+      "http": 400,
+      "close": 4400
+    },
+    "unknown_type": {
+      "http": null,
+      "close": null
+    },
+    "too_large": {
+      "http": 413,
+      "close": 1009
+    },
+    "unauthorized": {
+      "http": 401,
+      "close": 4401
+    },
+    "forbidden": {
+      "http": 403,
+      "close": null
+    },
+    "policy_invalid": {
+      "http": 403,
+      "close": null
+    },
+    "token_invalid": {
+      "http": 403,
+      "close": null
+    },
+    "proof_invalid": {
+      "http": 400,
+      "close": null
+    },
+    "name_taken": {
+      "http": 409,
+      "close": null
+    },
+    "no_free_machine": {
+      "http": 409,
+      "close": null
+    },
+    "lock_lost": {
+      "http": 409,
+      "close": null
+    },
+    "machine_revoked": {
+      "http": 410,
+      "close": 4410
+    },
+    "machine_pending": {
+      "http": null,
+      "close": 4403
+    },
+    "machine_released": {
+      "http": null,
+      "close": 4404
+    },
+    "auth_timeout": {
+      "http": null,
+      "close": 4408
+    },
+    "machine_duplicate": {
+      "http": null,
+      "close": 4409
+    },
+    "too_many_connections": {
+      "http": 429,
+      "close": null
+    },
+    "not_leader": {
+      "http": 503,
+      "close": 1012
+    },
+    "internal_error": {
+      "http": 500,
+      "close": 1011
+    }
+  },
+  "queueItemStatuses": [
+    "new",
+    "deferred",
+    "in_progress",
+    "done",
+    "failed",
+    "review",
+    "abandoned"
+  ],
+  "failureKinds": [
+    "business",
+    "system"
+  ]
 }

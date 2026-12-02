@@ -17,7 +17,7 @@ public sealed class ControlMessagesTests
     private static readonly string[] Files =
     [
         "connect-answer.json", "connect-request.json", "data-request.json", "enroll-answer.json", "enroll-request.json",
-        "error-answer.json", "from-machine.json", "from-service.json", "run-metadata.json", "secret-hash.json", "signatures.json",
+        "error-answer.json", "from-machine.json", "from-service.json", "run-metadata.json", "secrets.json", "signatures.json",
     ];
 
     public static TheoryData<string, int, string> Cases()
@@ -76,7 +76,7 @@ public sealed class ControlMessagesTests
         "enroll-request.json" => Outcome(() => ControlMessages.ParseEnrollRequest(TextOf(c)).ToJsonNode()),
         "enroll-answer.json" => Outcome(() => ControlMessages.ParseEnrollAnswer(TextOf(c)).ToJsonNode()),
         "error-answer.json" => Outcome(() => ControlMessages.ParseErrorAnswer(TextOf(c)).ToJsonNode()),
-        "secret-hash.json" => Outcome(() => JsonValue.Create(ControlSignatures.SecretHash(c["secret"]!.GetValue<string>()))),
+        "secrets.json" => Outcome(() => JsonValue.Create(ControlSignatures.SecretHash(ControlSignatures.ParseSecret(c["kind"]!.GetValue<string>(), c["secret"]!.GetValue<string>())))),
         "signatures.json" => Signature(c),
         _ => throw new InvalidOperationException($"no runner for {file}"),
     };
@@ -153,6 +153,8 @@ public sealed class ControlMessagesTests
         };
         Assert.Equal(limits.Select(p => p.Key).Order(StringComparer.Ordinal), mine.Keys.Order(StringComparer.Ordinal));
         foreach (var (key, value) in mine) Assert.True(limits[key]!.GetValue<long>() == value, key);
+        var prefixes = k["secretPrefixes"]!.AsObject();
+        Assert.Equal(ControlProtocol.SecretPrefixes.OrderBy(p => p.Key, StringComparer.Ordinal), prefixes.Select(p => KeyValuePair.Create(p.Key, p.Value!.GetValue<string>())).OrderBy(p => p.Key, StringComparer.Ordinal));
         var errors = k["errors"]!.AsObject();
         Assert.Equal(errors.Select(p => p.Key).Order(StringComparer.Ordinal), ControlProtocol.Errors.Keys.Order(StringComparer.Ordinal));
         foreach (var (code, value) in errors)
@@ -225,7 +227,7 @@ public sealed class ControlMessagesTests
         Assert.False(ControlSignatures.Verify(publicKey, text, "not a signature"));
         Assert.Equal($"RPA-Signature m1 {signature}", ControlMessages.DataAuthorization("m1", signature));
 
-        var enroll = new EnrollRequest(new string('A', 43), "BOT-1", publicKey, signature, null);
+        var enroll = new EnrollRequest("rpa_et_" + new string('A', 43), "BOT-1", publicKey, signature, null);
         Assert.Equal(enroll, ControlMessages.ParseEnrollRequest(enroll.ToJson()));
     }
 
