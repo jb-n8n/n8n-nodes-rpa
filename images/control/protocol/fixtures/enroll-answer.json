@@ -1,0 +1,145 @@
+{
+  "description": "POST /v1/enroll: the 200 answer. parseEnrollAnswer(text). A status other than active counts as not active.",
+  "cases": [
+    {
+      "name": "active",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "active"
+      },
+      "expect": {
+        "value": {
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "name": "BOTPC-01",
+          "pool": "finance",
+          "status": "active"
+        }
+      }
+    },
+    {
+      "name": "pending until an admin approves",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "pending"
+      },
+      "expect": {
+        "value": {
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "name": "BOTPC-01",
+          "pool": "finance",
+          "status": "pending"
+        }
+      }
+    },
+    {
+      "name": "a status this version does not know: kept as given",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "quarantined"
+      },
+      "expect": {
+        "value": {
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "name": "BOTPC-01",
+          "pool": "finance",
+          "status": "quarantined"
+        }
+      }
+    },
+    {
+      "name": "a status with a dash",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "not-active"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "status"
+        }
+      }
+    },
+    {
+      "name": "no machine id",
+      "message": {
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "active"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machineId"
+        }
+      }
+    },
+    {
+      "name": "the old field name machine",
+      "message": {
+        "name": "BOTPC-01",
+        "pool": "finance",
+        "status": "active",
+        "machine": "i8AdfsWD1_s4V5Rk6lEhRg"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machineId"
+        }
+      }
+    },
+    {
+      "name": "enrollment answer: machineId is checked before name",
+      "message": {
+        "machineId": 1,
+        "name": 1,
+        "pool": "finance",
+        "status": "active"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machineId"
+        }
+      }
+    },
+    {
+      "name": "enrollment answer: name is checked before pool",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": 1,
+        "pool": 1,
+        "status": "active"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "name"
+        }
+      }
+    },
+    {
+      "name": "enrollment answer: pool is checked before status",
+      "message": {
+        "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "name": "BOTPC-01",
+        "pool": 1,
+        "status": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "pool"
+        }
+      }
+    }
+  ]
+}
