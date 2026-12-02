@@ -17,7 +17,7 @@ export const call = (tool: string, args: Record<string, unknown> = {}): FakeTurn
 
 /**
  * The ERP Demo v2 repair as the live model did it: Find for Search, Reports opened without closing File first (the
- * stale "Click File" folds, B7), Export line items..., Continue added.
+ * stale "Click File" folds), Export line items..., Continue added.
  */
 export const V2_TURNS: FakeTurn[] = [
   on('use_target', 'Button', 'Find'),

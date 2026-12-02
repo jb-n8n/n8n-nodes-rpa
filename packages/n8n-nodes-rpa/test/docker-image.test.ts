@@ -1,6 +1,6 @@
 // The n8n image builds the package from the repository inside Docker (docker/n8n.Dockerfile). Its build stage copies
 // only what it names; a build step that reads a file from the repository's root that the Dockerfile doesn't copy breaks
-// the image (J20, 2026-12-01: AGENTS.md and skills/ after 154e97c). Read as text; no Docker is started.
+// the image (AGENTS.md and skills/ once did). Read as text; no Docker is started.
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 

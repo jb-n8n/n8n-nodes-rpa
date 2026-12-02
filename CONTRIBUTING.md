@@ -34,7 +34,7 @@ Run one test file with `pnpm --filter n8n-rpa-engine exec vitest run <file>` or
 | Eval | `pnpm --filter n8n-rpa-eval test` | The eval's fixtures and leak detectors. `pnpm --filter n8n-rpa-eval start` runs the live heal-rate eval (needs `ANTHROPIC_API_KEY`). |
 | Sandbox and gate | `pnpm --filter n8n-rpa-sandbox test`, `pnpm --filter n8n-rpa-gate test` | The sample site and the browser's token gate. |
 | Deploy script | `node --test "deploy/scripts/test/*.test.mjs"` | `deploy/scripts/configure-n8n.mjs` against a fake n8n API. |
-| Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. `ACCEPTANCE_COMPOSE=1` adds the compose smoke test (start the stack with `docker-compose.dev.yml` first). |
+| Acceptance | `pnpm acceptance` | The acceptance criteria through the templates. |
 | Desktop | see [`desktop/README.md`](desktop/README.md#building-and-testing) | The runner, the recorder and the installer (.NET and Pester). |
 
 **Stacks.** `docker compose up --build -d` runs n8n with the node built from the source, the browser, the sandbox and

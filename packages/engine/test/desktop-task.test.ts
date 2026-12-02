@@ -209,7 +209,7 @@ describe('desktop task: calls the runner takes as the real one does', () => {
     return { client, surface, ctx };
   }
 
-  it('refreshWindow asks for the smallest valid snapshot and reads the window title (M1)', async () => {
+  it('refreshWindow asks for the smallest valid snapshot and reads the window title', async () => {
     const { client, surface } = await onRun('title');
     await surface.refreshWindow();
     expect(surface.windowTitle()).toBe('ERP Demo - Sign in');
@@ -225,7 +225,7 @@ describe('desktop task: calls the runner takes as the real one does', () => {
     await client.close();
   });
 
-  it('expectFile with no binary room left fails with the run limit and never asks the runner for 0 bytes (M2)', async () => {
+  it('expectFile with no binary room left fails with the run limit and never asks the runner for 0 bytes', async () => {
     const { client, ctx } = await onRun('room');
     const state = newRunState();
     // The run already holds its whole binary allowance (a stand-in buffer: only its length counts).
@@ -240,7 +240,7 @@ describe('desktop task: calls the runner takes as the real one does', () => {
     await client.close();
   });
 
-  it('file.retrieve asks for at most the room left, and the runner caps it at its policy (M3)', async () => {
+  it('file.retrieve asks for at most the room left, and the runner caps it at its policy', async () => {
     runner = await FakeRunner.start({ policy: { ...DEMO_POLICY, maxFileBytes: 64 } });
     const r = failed(await run(E2E));
     expect({ code: r.code, message: r.message }).toEqual({
@@ -263,7 +263,7 @@ describe('desktop task: refusals and runner errors', () => {
     succeeded(await run(doc(SIGN_IN), { busyWaitMs: 5000 }));
   });
 
-  it('the default busy wait outlasts the lease, so a run left by a stopped n8n frees the runner in time (M12)', async () => {
+  it('the default busy wait outlasts the lease, so a run left by a stopped n8n frees the runner in time', async () => {
     expect(defaultBusyWaitMs(DEFAULT_LEASE_MS)).toBe(DEFAULT_LEASE_MS + 15_000);
     expect(defaultBusyWaitMs(60_000)).toBe(75_000);
     // The stopped n8n's run had this run's lease; without busyWaitMs this run waits it out.
@@ -349,13 +349,13 @@ describe('desktop task: refusals and runner errors', () => {
     expect(focused.message).toMatch(/^Step 4 \(Press F5\): the key F5 could reach a declared write control/);
   });
 
-  it('an allowed app whose executable is missing is an installation problem (runner_unavailable), never drift (M5)', async () => {
+  it('an allowed app whose executable is missing is an installation problem (runner_unavailable), never drift', async () => {
     const r = failed(await run(doc(SIGN_IN), {}, { appMissing: true }));
     expect({ code: r.code, message: r.message }).toEqual({ code: 'runner_unavailable', message: runnerAppMissing('ErpDemo.exe') });
     expect(runner!.run).toBeUndefined();
   });
 
-  it('a control that cannot take the action (the driver\'s invalid params) is drift, not incomplete (M5)', async () => {
+  it('a control that cannot take the action (the driver\'s invalid params) is drift, not incomplete', async () => {
     const typeIntoButton = failed(await run(doc([{ intent: 'Type into Sign in', fill: { field: uia('btnSignIn', 'Button'), value: 'x' } }])));
     expect({ code: typeIntoButton.code, message: typeIntoButton.message }).toEqual({
       code: 'drift_detected', message: 'Step 1 (Type into Sign in): the element does not take typed text',
@@ -366,7 +366,7 @@ describe('desktop task: refusals and runner errors', () => {
     });
   });
 
-  it('read outputs (Data values and the log) are masked for the values the run typed from variables, as messages are (M8)', async () => {
+  it('read outputs (Data values and the log) are masked for the values the run typed from variables, as messages are', async () => {
     const d = doc([
       { intent: 'Type the user name', fill: { field: uia('txtUser'), value: 'id:{{var.user}}' } },
       { intent: 'Type a literal into the password', fill: { field: uia('txtPassword'), value: 'literal-text' } },
@@ -409,7 +409,7 @@ describe('desktop task: refusals and runner errors', () => {
     }
   });
 
-  it('a choose step whose run variable is empty says so at once, before any wait, and sends nothing (IW-10)', async () => {
+  it('a choose step whose run variable is empty says so at once, before any wait, and sends nothing', async () => {
     runner = await FakeRunner.start();
     const step = { intent: 'Choose {{var.company_code}} in Company code', select: { field: uia('cmbStatus', 'ComboBox'), option: '{{var.company_code}}' } };
     const f = failed(await run(doc([step]), { vars: { ...VARS, company_code: '' } }));

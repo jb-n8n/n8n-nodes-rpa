@@ -1,5 +1,5 @@
-# Development override: publishes the browser gate on this machine's loopback (port RPA_BROWSER_PORT, default 3000), for local tools and
-# ACCEPTANCE_COMPOSE=1. The gate still needs the token (BROWSER_TOKEN in .env). SANDBOX_SAP=realistic switches the sandbox's
+# Development override: publishes the browser gate on this machine's loopback (port RPA_BROWSER_PORT, default 3000), for local tools.
+# The gate still needs the token (BROWSER_TOKEN in .env). SANDBOX_SAP=realistic switches the sandbox's
 # SAP look-alike to the realistic one (the first Fiori load needs internet access to sdk.openui5.org), SANDBOX_SAP_LOGIN=sso
 # puts single sign-on with MFA in front of it (sso2: email first, then password), and IDP_KMSI=off skips sso2's "Stay signed in?".
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d

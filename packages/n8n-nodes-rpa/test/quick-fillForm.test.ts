@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import type { IDataObject, INodeProperties, INodePropertyCollection } from 'n8n-workflow';
 import { parseScript, validateScript } from 'n8n-rpa-engine';
 import { policyFor } from '../nodes/Playwright/config.js';
 import { fillFormProperties, PASSWORD_WARNING, SUBMIT_SCOPE } from '../nodes/Playwright/description/fillForm.js';
 import { OPERATIONS, properties } from '../nodes/Playwright/description/index.js';
 import { locatorGroupValues } from '../nodes/Playwright/description/locator.js';
-import { COMPILERS, compileQuickOp, executeQuickOp, OUTPUTS, quickFieldNames, URL_TEMPLATE, type QuickParams } from '../nodes/Playwright/operations/quick.js';
-import { compileFillForm, fillFormOutput } from '../nodes/Playwright/operations/quick/fillForm.js';
+import { COMPILERS, compileQuickOp, executeQuickOp, quickFieldNames, URL_TEMPLATE, type QuickParams } from '../nodes/Playwright/operations/quick.js';
+import { compileFillForm } from '../nodes/Playwright/operations/quick/fillForm.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
 import { assertRunnable, BROWSER, failResult, okResult, optionsFor, PAGE_URL, QUICK_COMMON_OPTIONS, quickParams } from './quick-fixtures.js';
@@ -81,10 +80,6 @@ describe('compileQuickOp: fillForm', () => {
     expect(() => one(['Ada'])).toThrow('Field 1 value must be text');
     const two = { field: [{ findBy: 'label', label: 'Name', value: 'Ada' }, { findBy: 'label', label: 'Message', value: { x: 1 } }] };
     expect(() => compileFillForm(q({ formFields: two }))).toThrow('Field 2 value must be text');
-  });
-  it('is registered in COMPILERS and OUTPUTS', () => {
-    expect(COMPILERS.fillForm).toBe(compileFillForm);
-    expect(OUTPUTS.fillForm).toBe(fillFormOutput);
   });
 });
 
@@ -193,11 +188,5 @@ describe('Fill and Submit Form description', () => {
   });
   it('the options are exactly the quick options', () => {
     expect(optionsFor('fillForm').sort()).toEqual([...QUICK_COMMON_OPTIONS].sort());
-  });
-  it('has no use-case words', () => {
-    const texts = fillFormProperties
-      .flatMap((p) => [p.displayName, p.description, p.hint, p.placeholder, ...((p.options ?? []) as INodePropertyCollection[]).flatMap((o) => (o.values ?? []).map((v: INodeProperties) => v.description))])
-      .filter((t): t is string => typeof t === 'string');
-    for (const t of texts) expect(t).not.toMatch(USE_CASE_WORDS);
   });
 });

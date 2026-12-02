@@ -1237,7 +1237,7 @@ describe('Import Steps: a step document', () => {
     for (const key of ['steps', 'hash', 'signature', 'writeSteps']) expect(withShown[key], key).toEqual(without[key]);
   });
 
-  it('a desktop step that finds its control by its row or its place says so on the review page (IW-6); Sign Steps checks the mark, and an item made before it existed still signs', async () => {
+  it('a desktop step that finds its control by its row or its place says so on the review page; Sign Steps checks the mark, and an item made before it existed still signs', async () => {
     const doc = {
       surface: 'desktop', app: { exe: 'ErpDemo.exe' },
       steps: [
@@ -1471,7 +1471,7 @@ describe('Import Steps: a step document', () => {
       expect((await sign(engine, { ...item, reviewSteps: shown.map(({ each: _e, ...r }) => r) as unknown as IDataObject[] })).error).toMatch(/not the steps to sign/);
     });
 
-    it('a browser step whose selector picks by place (an nth child, a first row, an XPath index) says so (IW-6); a named control does not; Sign Steps checks it', async () => {
+    it('a browser step whose selector picks by place (an nth child, a first row, an XPath index) says so; a named control does not; Sign Steps checks it', async () => {
       const doc = { startUrl: START, steps: [SIGN_IN, OPEN,
         { intent: 'Click the first row', click: { css: 'table.results tbody tr:nth-child(1) a' } },
         { intent: 'Click the last row', click: { css: 'tr:last-child td' } },
