@@ -363,6 +363,32 @@ jobs:
             exit 1
           fi
           echo "every action is pinned by a full commit SHA"
+      # A workflow whose action the repository's Actions settings do not allow fails at start, and nothing else notices.
+      # .github/allowed-actions.txt mirrors that setting's list; GitHub's own actions and local paths are always allowed.
+      - name: Every action is allowed by the repository's Actions settings
+        run: |
+          set -euo pipefail
+          mapfile -t allowed < <(grep -vE '^[[:space:]]*(#|$)' .github/allowed-actions.txt)
+          bad=""
+          while IFS= read -r hit; do
+            ref="${hit#*uses:}"; ref="${ref#"${ref%%[![:space:]]*}"}"; ref="${ref%%[[:space:]]*}"
+            ref="${ref#\"}"; ref="${ref%\"}"; ref="${ref#\'}"; ref="${ref%\'}"
+            case "$ref" in ./*|actions/*|github/*) continue ;; esac
+            # owner/repo of owner/repo[/path]@ref
+            action="${ref%%@*}"; owner="${action%%/*}"; rest="${action#*/}"; repo="${rest%%/*}"
+            ok=false
+            for pattern in "${allowed[@]}"; do
+              # shellcheck disable=SC2053 # the pattern is a glob on purpose (owner/*)
+              if [[ "${pattern%@\*}" == *"/"* ]] && [[ "$owner/$repo" == ${pattern%@\*} ]]; then ok=true; break; fi
+            done
+            [ "$ok" = true ] || bad+="$hit"$'\n'
+          done < <(grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:' .github --include='*.yml' --include='*.yaml')
+          if [ -n "$bad" ]; then
+            echo "::error::these actions are not allowed by the repository's Actions settings (.github/allowed-actions.txt mirrors them; change both together):"
+            printf '%s' "$bad"
+            exit 1
+          fi
+          echo "every action is GitHub's own, local, or in .github/allowed-actions.txt"
 
   gitleaks:
     runs-on: ubuntu-latest
