@@ -9,6 +9,7 @@ import type { GuardStoreDeps } from '../guard-store.js';
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPUT_NOT_BUILT } from '../output.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
+import { allowedDirectRunner } from '../policy-gate.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import { stepsIdentity, trustInput, withVariableHint, type RunStepsParams } from './runStepsParams.js';
@@ -53,6 +54,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     if (p.aiRepair && p.deliverUnconfirmed) throw new ConfigError(DESKTOP_NO_UNCONFIRMED);
     // Desktop steps read no rows, so a configured row check would silently never run.
     if (p.output) throw new ConfigError(DESKTOP_NO_ROW_CHECKS);
+    await allowedDirectRunner(ctx);
     runner = desktopRunnerConfig(await ctx.getCredentials(CREDENTIALS.desktopRunner, i));
     if (credentialId(ctx, CREDENTIALS.signing) !== undefined) key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
   } catch (error) {
