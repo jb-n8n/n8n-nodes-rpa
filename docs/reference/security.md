@@ -416,45 +416,74 @@ External Secrets**. n8n saves it as `={{ $secrets.vault.portal_password }}`. Not
 
 **What it needs.** Self-hosted n8n 2.45 or later (the versions this node supports, [Compatibility](compatibility.md)) with
 n8n's External Secrets feature, which is part of n8n's Enterprise plan and needs its licence. Which stores n8n
-connects to is n8n's list, not this node's. The credential must be allowed to use the store: n8n's own rules for a
-project's access to a store apply. Without the licence, or with the store not connected, a `$secrets` reference
-cannot be read (see below). Only the three secret fields take it. **Login Page URL** and the lists of sites are set
-directly on the credential, as [Settings you must type](#settings-you-must-type) says.
+connects to is n8n's list, not this node's. n8n 2.x's new execution engine (Engine v2) does not support `$secrets` yet:
+there the run stops with n8n's own message. Only the three secret fields take a reference. **Login Page URL** and the
+lists of sites take no expression at all: n8n hands them over as text, so a reference there is refused as not a URL or
+not a site, and they are never read from an item (see [Settings you must type](#settings-you-must-type) for the
+node's own settings).
+
+**Who chooses which secret is read.** n8n's rules for a project's access to a store are the only boundary: any secret
+in a store the credential may use can be read by a reference, and the value is typed into the portal as the password.
+So never let item data choose the secret's name freely. `{{ $secrets.vault[$json.account] }}` lets whoever writes the
+items (the person who edits the account sheet, a webhook caller, an editor of the workflow who may not read the store)
+pick any secret the credential can reach, have it typed into the portal, and learn from the run whether a name exists;
+a Username looked up this way is shown unmasked as `account`. Instead:
+- put a fixed prefix in the expression, `{{ $secrets.vault['portal_' + $json.account] }}`, so that an item can reach
+  only that family of names;
+- keep the bot's logins in a store (or a connection scoped to the project) that holds nothing else;
+- never build a Username from `$secrets` and item data.
 
 **When it is read.** n8n reads the secret each time Run Steps, Sign Steps or Import Steps reads the credential (once per
-item, so each item may also use `{{ $json… }}` in another field), and gives the node the value. The node keeps none of
-it: not in a table, in static data or in an output. The node never reads the Site Login in a trigger, so a
-trigger or a sub-workflow reads it exactly as an ordinary node of that execution does. n8n keeps a copy of the store's
-values and refreshes it itself, so a changed secret reaches the runs after n8n's next refresh of that store.
+item, so each item may also use `{{ $json… }}` in another field) and gives the node the value. The node never reads
+the Site Login in a trigger. n8n keeps a copy of the store's values and refreshes it itself, so a changed secret
+reaches the runs after n8n's next refresh of that store.
 
-**When a secret rotates.** The next run uses the new value. Nothing the node stores depends on a value:
+**When a secret rotates.** The next run uses the new value.
 - The credential's id is what a signature binds, so approved steps stay approved.
-- The login breaker's key is the id and a hash of the user name. After a login the site refused, a new password (or a new
-  TOTP Secret) gets one new try, as with a typed one ([Errors](errors.md)). A new user name is another account with
-  its own breaker.
-- Rotate in the store first, wait for n8n's refresh, and keep the old password valid until a run has signed in with
-  the new one.
+- After a login the site refused, a new password or a new TOTP Secret gets one new try, as with a typed one
+  ([Errors](errors.md)). A new user name is another account with its own breaker.
+- Rotate in the store first, wait for n8n's refresh, and keep the old password valid until a run has signed in with the
+  new one.
 
-**When a secret cannot be read.** The run stops before a browser opens, with a configuration error, no sign-in and no change to
+**When a secret cannot be read.** The item stops before a browser opens, with a configuration error and no change to
 the breaker:
-- n8n could not read it (the secret does not exist, the store is not connected, the feature is not licensed, or this
-  worker does not have the store): `The RPA Site Login's secret could not be read (Could not load secrets), so no sign-in was tried.` followed by what to check.
-- The field still holds the expression, because n8n did not resolve it (for example a value saved without the leading
-  `=`): `The Password of the RPA Site Login still holds a $secrets expression: its secret could not be read, so no
-  sign-in was tried.` The text is never typed into a page.
-- The secret exists and is empty: `Username and Password are required`.
+- n8n could not read it (the secret does not exist, the store is not connected, the project may not use the store,
+  the feature is not licensed, or Engine v2): `The RPA Site Login's secret could not be read (Could not load secrets:
+  …), so no sign-in was tried.` The reason in brackets is n8n's: its description tells a store that cannot be reached
+  from a secret that was not found.
+- A field still holds a reference, because n8n did not resolve it (a value saved without the leading `=`, for example):
+  `The Password of the RPA Site Login still holds a $secrets reference …`. Text with `$secrets.` or `$secrets[` in it is
+  never typed into a page.
+- A TOTP Secret that came back as something other than text (an object, a number, null: what n8n hands over when a
+  reference has a typo or fails) is refused: `The TOTP Secret … came back as something other than text`.
+- A Username or Password that came back empty or not as text: `Username and Password are required: one came back
+  empty or not as text …`. Check the reference.
+- A TOTP Secret that is empty is a Site Login without one: no one-time code is made, and the run goes on and ends as it
+  does for a Site Login without a TOTP Secret when the site asks for a code (`auth_blocked`). n8n cannot tell an empty
+  secret, or a reference with a typo that n8n turns into no value, from a blank field.
 
-**What the node does and does not see.**
-- It gets the values n8n resolved, in memory, for the run. It sees the store's name and the secret's name only in an
-  error from n8n, which carries no value.
-- It masks them as it masks typed ones ([Browser runs](#browser-runs)): in outputs, errors, logs, traces and
-  screenshots, in the usual encodings. The user name is shown as `account` on the run's items, as for a typed one,
-  and is not masked as a secret, so keep a user name that must stay hidden out of items by not using it as the account.
-- It does not see who in n8n may read the store or the audit log of the store: n8n and the store keep those.
-- **Test connection** on the credential checks the sites and the shape of the fields on the resolved values and shows none
-  of them. It does not sign in; the first run does. If n8n cannot read a secret, the test shows n8n's own message.
-- Unlike a Password that reads the account's item (`{{ $json.password }}`), a `$secrets` reference puts no password in
-  an item, so it is not in the executions n8n saves ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
+**What the node sees, keeps and shows.**
+- It gets the values n8n resolved, in memory, for the run.
+- It masks the Password and the TOTP Secret as it masks typed ones ([Browser runs](#browser-runs)): in outputs, errors,
+  logs, traces and screenshots, in the usual encodings. No output item and no table holds them.
+- The user name is not treated as a secret, whether it is typed or comes from a store. It is shown as `account` on the
+  run's items, given to the One-Time Code workflow, and a hash of it is part of the breaker's key. There is no option
+  to hide it.
+- After a login the site refused, the breaker keeps in the workflow's static data a salted, slow hash of the user name
+  and password (and of the TOTP Secret when there is one), so that a corrected login gets one try. Whoever can edit the
+  workflow or read its static data through n8n's API can read it, and could test guesses against it offline. A
+  password rotated in the store is a different hash.
+- Unlike a Password that reads the account's item (`{{ $json.password }}`), a reference puts no password in an item, so
+  it is not in the executions n8n saves ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
+- **Test connection** on the credential checks the sites and the shape of the fields on the values n8n resolved and shows
+  none of them. It does not sign in. n8n resolves the reference for the test without the project's restriction on
+  stores, which it applies only when a run reads the credential, so the test can pass while every run fails: the first
+  run is the real check. If n8n cannot read a secret the test shows n8n's own message.
+
+**What was checked.** The unit tests run n8n's expression engines over a stub store with n8n's `$secrets` rules, and
+n8n's source was read for the rest (version 2.45.7). Not run: a licensed n8n with a real store, a queue-mode worker
+(it reads the secret itself, so it needs the store too) and a sub-workflow. Check those once on your own n8n before you
+rely on them.
 
 ## If the signing key is lost or changed
 

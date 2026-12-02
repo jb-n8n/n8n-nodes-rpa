@@ -57,9 +57,14 @@ export function slotNote(ctx: NodeContext, type: string): string {
   return ` Its slot shows when Runs On is ${[...shownOn, 'browserAndDesktop' as const].map((on) => RUNS_ON_NAMES[on]).join(' or ')}.`;
 }
 
+/** What n8n throws when it cannot read an external secret: n8n-core's `$secrets` proxy, and Engine v2, which has no external secrets. */
+const SECRET_READ_FAILURE = /^(?:Could not load secrets|External secrets \(\$secrets\) are not supported on Engine v2 yet)$/;
+
 /**
- * The RPA Site Login's data as n8n resolves it for this item (an external secrets expression is already its value).
- * When n8n cannot read a secret it throws; the error then says so and that no sign-in was tried, and keeps n8n's reason.
+ * The RPA Site Login's data as n8n resolves it for this item (an external secrets reference is already its value).
+ * When n8n cannot read a secret it throws; the error then says so and that no sign-in was tried, and keeps n8n's message
+ * and its description (the only text that tells a store that cannot be reached from a secret that was not found).
+ * Any other error passes through unchanged.
  */
 export async function siteLoginData(ctx: NodeContext, i: number): Promise<Record<string, unknown>> {
   let failure: unknown;
@@ -69,8 +74,10 @@ export async function siteLoginData(ctx: NodeContext, i: number): Promise<Record
   });
   if (data !== undefined) return data;
   const reason = errorMessage(failure).replace(/ \[Error resolving credentials\]$/, '');
-  const unread = `The RPA Site Login's secret could not be read (${reason}), so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`;
-  throw /secrets?\b/i.test(reason) ? new ConfigError(unread) : failure;
+  if (!(failure instanceof Error) || !SECRET_READ_FAILURE.test(reason)) throw failure;
+  const description = (failure as { description?: unknown }).description;
+  const why = typeof description === 'string' && description !== '' ? `${reason}: ${description}` : reason;
+  throw new ConfigError(`The RPA Site Login's secret could not be read (${why}), so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`);
 }
 
 /**

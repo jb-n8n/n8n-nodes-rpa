@@ -183,11 +183,14 @@ const SITE_LOGIN_LABELS = {
   start: 'Login Page URL', nav: 'Sites the Browser May Open', sub: 'Sites It May Load Files From', login: 'Password page', submit: 'Form', read: 'Read-only request',
 } as const;
 
-/** What a Site Login field says when it still holds an external secrets expression: the secret was not read, and nothing is typed. */
+/** What a Site Login field says when it still holds an external secrets reference: the secret was not read, and nothing is typed. */
 export const secretUnread = (label: string): string =>
-  `The ${label} of the RPA Site Login still holds a $secrets expression: its secret could not be read, so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`;
-/** A `{{ … $secrets … }}` block: n8n resolves it before the node reads the credential, so text like this means it did not. */
-const SECRETS_EXPRESSION = /\{\{[^}]*\$secrets\b[^}]*\}\}/;
+  `The ${label} of the RPA Site Login still holds a $secrets reference: its secret could not be read, so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`;
+/**
+ * Text that reads like a reference to the secrets store: `$secrets.` or `$secrets[`, in any case, with or without braces
+ * or "=". n8n resolves a real reference before the node reads the credential, so text like this means it did not.
+ */
+const SECRETS_REFERENCE = /\$secrets\s*[.[]/i;
 
 /**
  * RPA Site Login credential (playwrightSiteLoginApi) → the engine's policy and secrets (SiteLogin). Security settings only
@@ -203,15 +206,22 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
   if (start.username || start.password) throw new ConfigError(`${l.start} must not contain a username or password: use the Username and Password fields`);
   if (start.hostname.endsWith('.')) throw new ConfigError(`${l.start} host must not end with a dot`);
   const startHost = normalizeHost(`${start.protocol}//${start.host}`);
-  // n8n resolves `={{ $secrets… }}` before it hands the node the credential. A value that still reads like one was not
-  // resolved (no external secrets here, or the "=" was lost): it must never be typed into a login form.
+  // n8n resolves `={{ $secrets… }}` before it hands the node the credential. A value that still reads like a reference
+  // was not resolved (no external secrets here, or the "=" was lost): it must never be typed into a login form.
   for (const [name, label] of [['username', 'Username'], ['password', 'Password'], ['totpSecret', 'TOTP Secret']] as const) {
     const value = data[name];
-    if (typeof value === 'string' && SECRETS_EXPRESSION.test(value)) throw new ConfigError(secretUnread(label));
+    if (typeof value === 'string' && SECRETS_REFERENCE.test(value)) throw new ConfigError(secretUnread(label));
+  }
+  // A TOTP Secret that is present but not text (null, an object, a number) is what n8n hands over when a reference fails
+  // or has a typo: the sign-in must not go on without it. Empty or missing is a Site Login without a TOTP Secret.
+  if (data.totpSecret !== undefined && data.totpSecret !== '' && typeof data.totpSecret !== 'string') {
+    throw new ConfigError('The TOTP Secret of the RPA Site Login came back as something other than text, so no sign-in was tried. If it is a $secrets reference, check the reference.');
   }
   const username = text(data, 'username');
   const password = typeof data.password === 'string' ? data.password : '';
-  if ((!username || !password) && !opts.loginOptional) throw new ConfigError('Username and Password are required');
+  if ((!username || !password) && !opts.loginOptional) {
+    throw new ConfigError('Username and Password are required: one came back empty or not as text. If it is a $secrets reference or another expression, check that the reference is right.');
+  }
   const navHosts = [...new Set([startHost, ...parseHosts(text(data, 'navHosts'))])];
   const subresourceHosts = parseHosts(text(data, 'subresourceHosts'));
   const frameHosts = parseHosts(text(data, 'frameHosts'));
