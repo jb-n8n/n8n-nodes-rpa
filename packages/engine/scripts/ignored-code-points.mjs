@@ -5,7 +5,8 @@
 //   Default_Ignorable_Code_Point from DerivedCoreProperties.txt and every UTS 46 entry of IdnaMappingTable.txt that
 //   maps to nothing (status `ignored`, or `mapped`/`deviation` with an empty mapping);
 // - src/ascii-mappings.ts: every code point above U+007F that UTS 46 maps (status `mapped` or `deviation`) to a
-//   non-empty text made only of `a-z`, `0-9`, `.` and `-`, with that text.
+//   non-empty text made only of `a-z`, `0-9`, `.` and `-`, with that text. A mapping is followed through the table
+//   until nothing in it maps further: U+1E9E maps to U+00DF, which maps to `ss`, as older versions map U+1E9E itself.
 //
 // Usage (from packages/engine):
 //   node scripts/ignored-code-points.mjs [unicode version]          fetches the files from www.unicode.org
@@ -44,22 +45,36 @@ const points = new Set();
 const add = ([a, b]) => {
   for (let cp = a; cp <= b; cp++) points.add(cp);
 };
-/** Code point to the ASCII text UTS 46 maps it to. */
-const mappings = new Map();
+/** Code point to the non-empty text UTS 46 maps it to. */
+const maps = new Map();
 for (const line of idna.split('\n')) {
   const body = line.split('#')[0];
   if (!body.trim()) continue;
   const fields = body.split(';').map((f) => f.trim());
   const status = fields[1];
-  const maps = status === 'mapped' || status === 'deviation';
-  const mapsToNothing = status === 'ignored' || (maps && fields.length > 2 && fields[2] === '');
+  const mapped = status === 'mapped' || status === 'deviation';
+  const mapsToNothing = status === 'ignored' || (mapped && fields.length > 2 && fields[2] === '');
   if (mapsToNothing) add(range(fields[0]));
-  else if (maps && fields.length > 2) {
+  else if (mapped && fields.length > 2) {
     const to = fields[2].split(/\s+/).map((h) => String.fromCodePoint(parseInt(h, 16))).join('');
-    if (!/^[a-z0-9.-]+$/.test(to)) continue;
     const [a, b] = range(fields[0]);
-    for (let cp = Math.max(a, 0x80); cp <= b; cp++) mappings.set(cp, to);
+    for (let cp = a; cp <= b; cp++) maps.set(cp, to);
   }
+}
+/** A text with each code point the table maps replaced by its mapping, until nothing in it maps further. */
+const resolved = (to) => {
+  for (let round = 0; round < 8; round++) {
+    const next = [...to].map((c) => maps.get(c.codePointAt(0)) ?? c).join('');
+    if (next === to) return to;
+    to = next;
+  }
+  throw new Error(`a mapping does not settle: ${to}`);
+};
+/** Code point above U+007F to the ASCII text UTS 46 maps it to. */
+const mappings = new Map();
+for (const [cp, to] of maps) {
+  const ascii = resolved(to);
+  if (cp > 0x7f && /^[a-z0-9.-]+$/.test(ascii)) mappings.set(cp, ascii);
 }
 for (const line of ucd.split('\n')) {
   const body = line.split('#')[0];
@@ -107,7 +122,8 @@ export const ASCII_MAPPINGS_UNICODE_VERSION = '${VERSION}';
 
 /**
  * Every code point above U+007F that UTS 46 maps (status \`mapped\` or \`deviation\`) to a text made only of \`a-z\`,
- * \`0-9\`, \`.\` and \`-\`, with that text, in ascending order. ${entries.length} code points.
+ * \`0-9\`, \`.\` and \`-\`, followed through the table (U+1E9E to U+00DF to \`ss\`), with that text, in ascending order.
+ * ${entries.length} code points.
  */
 export const ASCII_MAPPINGS: ReadonlyArray<readonly [number, string]> = [
 ${rows.join('\n')}

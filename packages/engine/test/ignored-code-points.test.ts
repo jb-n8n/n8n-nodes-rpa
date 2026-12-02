@@ -50,9 +50,9 @@ describe('the ignored code point table', () => {
 });
 
 describe('the ASCII mapping table', () => {
-  it('is generated from Unicode 18.0.0: 1,233 code points above U+007F, each with the letters, digits, dots or hyphens UTS 46 maps it to, with the digest of the generator output', () => {
+  it('is generated from Unicode 18.0.0: 1,234 code points above U+007F, each with the letters, digits, dots or hyphens UTS 46 maps it to, with the digest of the generator output', () => {
     expect(ASCII_MAPPINGS_UNICODE_VERSION).toBe('18.0.0');
-    expect(ASCII_MAPPINGS).toHaveLength(1233);
+    expect(ASCII_MAPPINGS).toHaveLength(1234);
     for (let i = 0; i < ASCII_MAPPINGS.length; i++) {
       const [cp, to] = ASCII_MAPPINGS[i];
       expect(cp).toBeGreaterThan(0x7f);
@@ -60,9 +60,9 @@ describe('the ASCII mapping table', () => {
       expect(to, hex(cp)).toMatch(/^[a-z0-9.-]+$/);
       expect(inTable(cp), hex(cp)).toBe(false);
     }
-    expect(sha256(JSON.stringify(ASCII_MAPPINGS))).toBe('996aada696d344ea08bd4d102210557ac7692582fc7b1bb8e289a7cde7d7f36f');
+    expect(sha256(JSON.stringify(ASCII_MAPPINGS))).toBe('89e9972688c360901513ea7a7bf1a7f8ebc7572f8efdf79b6b6a16744459da75');
     const mapping = new Map(ASCII_MAPPINGS);
-    expect([0xdf, 0x17f, 0x209d, 0x3002, 0xa7f1, 0xff45, 0x1d6a6, 0x1df95].map((cp) => mapping.get(cp))).toEqual(['ss', 's', 'w', '.', 's', 'e', 'ss', 'ss']);
+    expect([0xdf, 0x17f, 0x1e9e, 0x209d, 0x3002, 0xa7f1, 0xff45, 0x1d6a6, 0x1df95].map((cp) => mapping.get(cp))).toEqual(['ss', 's', 'ss', 'w', '.', 's', 'e', 'ss', 'ss']);
   });
 
   it('replaces every code point of the table in the host view by the text it maps to', () => {
