@@ -446,9 +446,9 @@ test('the case rule is the third migration and spells out the same expression th
   const fragment = foldSql('name');
   assert.equal(fragment, `translate(name, '${ALPHABET_UP}', '${ALPHABET_UP.toLowerCase()}')`);
   // Both unique indexes use exactly the helper's text, and the migration does not use lower().
-  const index = (table) => new RegExp(`CREATE UNIQUE INDEX \\w+ ON ${table} \\(\\(${fragment.replace(/[()]/g, '\\$&')}\\)\\);`);
-  assert.match(list[2].sql, index('machines'));
-  assert.match(list[2].sql, index('queues'));
+  for (const [table, name] of [['machines', 'machines_name_ascii_ci_key'], ['queues', 'queues_name_ascii_ci_key']]) {
+    assert.ok(list[2].sql.includes(`CREATE UNIQUE INDEX ${name} ON ${table} ((${fragment}));`), `${table} index`);
+  }
   assert.doesNotMatch(topLevelSql(list[2].sql).replace(/'[^']*'/g, ''), /\blower\s*\(/i);
 });
 
