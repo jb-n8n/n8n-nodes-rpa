@@ -538,7 +538,7 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
   `policy_violation`.
 - `timeoutMs` on a desktop step is 100 to 120000.
 - **AI repair** works on signed desktop steps: see [AI Repair](#ai-repair).
-- **Not there yet** for desktop steps: a replay before approval of an import, an RPA Site Login, row checks, pop-up
+- **Not there yet** for desktop steps (what works per technology: [Desktop support](desktop-support.md)): a replay before approval of an import, an RPA Site Login, row checks, pop-up
   handlers (`interrupts`), loops, right-click, scroll, drag and hover, `when` on hidden elements or variables, a
   screenshot step, putting a file on the machine, and more than one app per run.
 
