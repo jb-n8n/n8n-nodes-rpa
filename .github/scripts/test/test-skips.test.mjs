@@ -39,8 +39,11 @@ const SKIPS = [
   ['packages/n8n-nodes-rpa/test/guard-store.test.ts', '!process.env.REDIS_URL', { job: 'ci.yml packages', env: ['REDIS_URL', 'redis://localhost:6379/15'] }],
   ['packages/n8n-nodes-rpa/test/description.test.ts', '!existsSync(DIST_NODE)', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
   ['packages/n8n-nodes-rpa/test/lazy-engine.test.ts', '!built', { job: 'ci.yml packages', why: "the package's test script compiles the node before vitest runs" }],
+  ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', "process.platform === 'win32'", LINUX_PACKAGES],
+  ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', "process.getuid?.() === 0 || process.platform === 'win32'", { job: 'ci.yml packages', os: 'linux', why: 'and the runner is not root' }],
+  ['packages/n8n-nodes-rpa/test/cli-input-swap.test.ts', 'process.getuid?.() === 0', { job: 'ci.yml packages', why: 'the runner is not root' }],
+  ['packages/n8n-nodes-rpa/test/redis-sentinel.integration.test.ts', '!PROJECT', { job: 'ci.yml packages', env: ['REDIS_SENTINEL_TEST_PROJECT', 'rpa-redis-sentinel'] }],
   ['packages/eval/acceptance/acceptance.test.ts', '!LIVE', { none: 'a live model needs ANTHROPIC_API_KEY, and CI holds no secrets by policy (ci.yml and publish.yml set it empty); run by hand' }],
-  ['packages/eval/acceptance/acceptance.test.ts', '!COMPOSE', { none: 'ACCEPTANCE_COMPOSE=1 needs the compose stack up with docker-compose.dev.yml and a browser token; no job starts it (a manual smoke test)' }],
   // node:test
   ['deploy/scripts/test/desktop-testbed.test.mjs', "!PWSH && process.env.RPA_REQUIRE_PWSH !== '1' && '…'", { job: 'ci.yml packages', env: ['RPA_REQUIRE_PWSH', '1'] }],
   ['images/browser/test/container.test.js', 'skip', { job: 'ci.yml browser-image', env: ['RPA_DOCKER_TESTS', '1'] }],
@@ -151,11 +154,21 @@ test('each row names a job that exists, and its condition is false there as far 
   assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
 });
 
-test('the skips counted: listed rows, sites, and the ones no job runs', (t) => {
+// The skips no job runs, by name: a new `none` row must be added here too, so it is a decision a reviewer sees. No
+// count of rows or sites is pinned: pull requests built in parallel would each change the same number.
+const NO_JOB = [
+  'packages/eval/acceptance/acceptance.test.ts: !LIVE',
+  "desktop/installer/test/RpaInstall.Tests.ps1: $env:OS -eq 'Windows_NT'",
+  'desktop/installer/test/RpaInstall.Tests.ps1: [bool](Get-Command Find-NetRoute -ErrorAction SilentlyContinue)',
+];
+
+test('no row is listed twice, and the skips no job runs are the ones NO_JOB names', (t) => {
   const found = skipsFound();
+  const keys = SKIPS.map(([file, cond]) => `${file}: ${cond}`);
+  const twice = keys.filter((k, i) => keys.indexOf(k) !== i);
+  assert.deepEqual(twice, [], 'SKIPS lists these twice: remove one');
+  const none = SKIPS.filter(([, , w]) => w.none !== undefined).map(([file, cond]) => `${file}: ${cond}`);
+  assert.deepEqual([...none].sort(), [...NO_JOB].sort(), 'the rows with `none` differ from NO_JOB: a skip no job runs is added (or removed) in both, by name');
   const sites = [...found.values()].reduce((n, lines) => n + lines.length, 0);
-  const none = SKIPS.filter(([, , w]) => w.none !== undefined);
-  const noneSites = none.reduce((n, [file, cond]) => n + (found.get(`${file}\n${cond}`)?.length ?? 0), 0);
-  t.diagnostic(`${SKIPS.length} rows, ${sites} skip sites; ${none.length} rows (${noneSites} sites) that no job runs`);
-  assert.equal(found.size, SKIPS.length);
+  t.diagnostic(`${SKIPS.length} rows, ${sites} skip sites; ${none.length} rows that no job runs`);
 });
