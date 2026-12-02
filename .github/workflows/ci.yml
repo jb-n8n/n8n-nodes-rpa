@@ -1,5 +1,5 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
-# rpa-browser image build and its docker tests (plus a native arm64 build when images/ changed), a check that every
+# rpa-browser image build and its docker tests (plus a native arm64 build when images/browser/ changed), a check that every
 # action is pinned by a full commit SHA, and a secret scan. The chart's end-to-end drain check on a kind cluster is
 # kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
 # Actions are pinned by full commit SHA; downloaded tools by version and SHA-256.
@@ -172,7 +172,7 @@ jobs:
             console.log(`${pkg.name} ${pkg.version}: ${pkg.n8n.nodes.length} node(s) and ${pkg.n8n.credentials.length} credential(s) load`);
           '
 
-  # Did this change touch images/? GitHub's paths filter works per workflow, not per job, so the arm64 build below asks
+  # Did this change touch images/browser/? GitHub's paths filter works per workflow, not per job, so the arm64 build below asks
   # git: a pull request's merge commit against its base, a push against the previous head of the branch. Anything else
   # (a dispatch, a new branch, an unknown previous head) counts as a change.
   changes:
@@ -202,11 +202,11 @@ jobs:
             # shellcheck disable=SC2086 # two revisions
             changed="$(git diff --name-only $range)"
             # Not piped into grep -q: with pipefail, grep's early exit could fail git diff with SIGPIPE.
-            grep -q '^images/' <<<"$changed" || images=false
+            grep -q '^images/browser/' <<<"$changed" || images=false
           fi
           echo "images=$images" | tee -a "$GITHUB_OUTPUT"
 
-  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/ changed: the
+  # The same image built natively for linux/arm64 (build only, no tests, never pushed), when images/browser/ changed: the
   # published image is multi-arch (browser-image.yml builds arm64 under QEMU), so an arm64-only break shows up here
   # first. ubuntu-24.04-arm runners are free for public repositories and billed per minute for private ones.
   browser-image-arm64:
@@ -222,28 +222,41 @@ jobs:
         run: docker build --platform linux/arm64 -t rpa-browser:ci-arm64 images/browser
 
   # RPA Control's database tests (images/control): the schema and migrations against a real Postgres, directly and
-  # through PgBouncer in transaction mode, which is how production runs. RPA_CONTROL_REQUIRE_DB=1 makes a missing
-  # database fail the run instead of skipping the tests. The Postgres major is the one docker-compose.queue.yml pins.
+  # through PgBouncer in transaction mode, which is how production runs, on the Postgres majors we support (17 is the
+  # one docker-compose.queue.yml pins). The tests run as the documented owner role (not a superuser) and one test
+  # uses the runtime role; the superuser only creates both roles in the setup step. RPA_CONTROL_REQUIRE_DB=1 makes a
+  # missing database fail the run instead of skipping the tests, which is why this job is meant to be a required
+  # check: the required `test` job runs these tests without a database, so they skip there. It is unconditional on
+  # purpose (no path filter, no `if`) so a required check is always reported.
   control-db:
+    name: control-db (postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: 17
+            postgres_image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+          - postgres: 16
+            postgres_image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     services:
       postgres:
-        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        image: ${{ matrix.postgres_image }}
         env:
-          POSTGRES_USER: rpa_control
-          POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: rpa_control
+          POSTGRES_PASSWORD: ci-only-superuser-password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U rpa_control -d rpa_control" --health-interval 5s --health-timeout 3s --health-retries 10
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
+      # auth_dbname keeps the pooler's own lookup connection on rpa_control, so tests can create and drop databases.
       pgbouncer:
         image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
         env:
           DB_HOST: postgres
-          DB_USER: rpa_control
-          DB_PASSWORD: ci-only-password
+          DB_USER: postgres
+          DB_PASSWORD: ci-only-superuser-password
+          AUTH_DBNAME: rpa_control
           POOL_MODE: transaction
           AUTH_TYPE: scram-sha-256
           MAX_CLIENT_CONN: "200"
@@ -252,6 +265,8 @@ jobs:
           - 6432:5432
     env:
       RPA_CONTROL_REQUIRE_DB: "1"
+      RPA_CONTROL_OWNER_PASSWORD: ci-only-owner-password
+      RPA_CONTROL_APP_PASSWORD: ci-only-app-password
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -262,14 +277,20 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Create the owner and runtime roles and the database
+        run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql
+        env:
+          PGPASSWORD: ci-only-superuser-password
       - name: Tests, direct to Postgres
         run: pnpm --filter n8n-rpa-control test
         env:
-          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control:ci-only-password@localhost:5432/rpa_control
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:5432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:5432/rpa_control
       - name: Tests, through PgBouncer (transaction mode)
         run: pnpm --filter n8n-rpa-control test
         env:
-          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control:ci-only-password@localhost:6432/rpa_control
+          RPA_CONTROL_TEST_DATABASE_URL: postgres://rpa_control_owner:${{ env.RPA_CONTROL_OWNER_PASSWORD }}@localhost:6432/rpa_control
+          RPA_CONTROL_TEST_APP_DATABASE_URL: postgres://rpa_control_app:${{ env.RPA_CONTROL_APP_PASSWORD }}@localhost:6432/rpa_control
 
   # Every action is pinned by a full commit SHA: a tag or a branch can be moved to other code. The repository's Actions
   # settings can require the same ("Require actions to be pinned to a full-length commit SHA"); this check holds in

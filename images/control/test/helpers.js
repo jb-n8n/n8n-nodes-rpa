@@ -6,6 +6,8 @@ import pg from 'pg';
 
 const url = process.env.RPA_CONTROL_TEST_DATABASE_URL;
 const required = process.env.RPA_CONTROL_REQUIRE_DB === '1';
+// A connection as the runtime role (data rights only), for the test that the role cannot change the schema.
+const appUrl = process.env.RPA_CONTROL_TEST_APP_DATABASE_URL;
 
 export const dbSkip = url
   ? false
@@ -16,8 +18,44 @@ export const dbSkip = url
 /** True when the run must have a database but none is configured: the one test that reports it fails. */
 export const dbMissing = required && !url;
 
+export const appSkip = appUrl
+  ? dbSkip
+  : required
+    ? false
+    : 'no runtime role: set RPA_CONTROL_TEST_APP_DATABASE_URL (see README, "Running the database tests")';
+export const appMissing = required && !appUrl;
+
 export function newPool(max = 4) {
   return new pg.Pool({ connectionString: url, max });
+}
+
+export function newAppPool(max = 2) {
+  return new pg.Pool({ connectionString: appUrl, max });
+}
+
+/**
+ * Runs fn(pool, databaseName, admin) against a freshly created database (the test URL's server and role; the role
+ * needs CREATEDB) and drops it by name afterwards.
+ */
+export async function withDatabase(fn, afterCreate) {
+  const admin = newPool(1);
+  const name = `rpa_t_${randomBytes(6).toString('hex')}`;
+  await admin.query(`CREATE DATABASE "${name}"`);
+  let pool;
+  try {
+    if (afterCreate) await afterCreate(admin, name);
+    const u = new URL(url);
+    u.pathname = `/${name}`;
+    pool = new pg.Pool({ connectionString: u.toString(), max: 2 });
+    return await fn(pool, name, admin);
+  } finally {
+    if (pool) await pool.end();
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    } finally {
+      await admin.end();
+    }
+  }
 }
 
 export function schemaName() {

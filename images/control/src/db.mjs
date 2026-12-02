@@ -2,7 +2,9 @@
 //
 // Migrations are numbered SQL files (0001_name.sql, 0002_name.sql, ...) in ../migrations. Each runs in its own
 // transaction and is recorded in schema_migrations with the SHA-256 of its text. The runner refuses to start when
-// the numbers have a gap, when an applied file was edited or renamed, or when the database is ahead of the files.
+// the numbers have a gap or when an applied file was edited or renamed. A database that is AHEAD of the files (more
+// versions applied than this build has, the first ones matching) is not refused: replicas roll one at a time and an
+// image can be rolled back one release, so older code starts on the newer schema (migrate reports it as `ahead`).
 //
 // It works through a connection pooler in transaction mode: it keeps no session state (only SET LOCAL inside a
 // transaction), takes no advisory lock and uses no LISTEN. Two processes starting at once are serialised by a row
@@ -21,7 +23,7 @@ const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const RACE_CODES = new Set(['23505', '42P07', '42P06', '42710']);
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'ahead'} code */
+  /** @param {'gap'|'name'|'checksum'|'lock'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -53,11 +55,20 @@ export async function loadMigrations(dir = migrationsDir) {
   return list;
 }
 
+/**
+ * Runs fn in a transaction at READ COMMITTED (a database default of REPEATABLE READ or SERIALIZABLE would break the
+ * lock-then-reread step). The client gets an 'error' listener while checked out: a server that kills an idle
+ * transaction or fails over raises 'error' on the client, which would otherwise crash the process.
+ */
 async function inTransaction(pool, schema, fn) {
   const client = await pool.connect();
   let broken = false;
+  const onError = () => {
+    broken = true;
+  };
+  client.on('error', onError);
   try {
-    await client.query('BEGIN');
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     if (schema) await client.query(`SET LOCAL search_path TO "${schema}"`);
     const result = await fn(client);
     await client.query('COMMIT');
@@ -70,6 +81,7 @@ async function inTransaction(pool, schema, fn) {
     }
     throw err;
   } finally {
+    client.removeListener('error', onError);
     client.release(broken);
   }
 }
@@ -98,54 +110,95 @@ async function bootstrap(pool, schema) {
     } catch (err) {
       // Two processes creating the bookkeeping tables at once: the loser retries and finds them there.
       if (!RACE_CODES.has(err.code) || attempt >= 5) throw err;
-      await new Promise((r) => setTimeout(r, 25 * attempt));
+      await sleep(25 * attempt);
     }
   }
 }
 
+/** Checks the recorded migrations against the files. Returns the versions the database has beyond the files. */
 function check(files, rows) {
   rows.forEach((r, i) => {
     if (r.version !== i + 1) {
       throw new MigrationError('gap', `the database records migration ${r.version} where ${i + 1} was expected: a migration is missing from schema_migrations`);
     }
   });
-  if (rows.length > files.length) {
-    throw new MigrationError('ahead', `the database has ${rows.length} migrations applied but this build has ${files.length}: it was migrated by a newer version`);
-  }
-  rows.forEach((r, i) => {
+  rows.slice(0, files.length).forEach((r, i) => {
     const f = files[i];
     if (r.name !== f.name || r.checksum !== f.checksum) {
       throw new MigrationError('checksum', `migration ${f.name} differs from what was applied (${r.name}): applied migrations must never be edited or renamed; add a new numbered file instead`);
     }
   });
+  return rows.slice(files.length).map((r) => r.version);
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Applies pending migrations, one transaction each.
  * @param {{connect(): Promise<any>}} pool a pg Pool (or anything with connect())
- * @param {{dir?: string, schema?: string, lockTimeoutMs?: number}} [options] schema: keep everything in this schema
- *   (for tests and shared databases); it is created when missing and selected with SET LOCAL in each transaction.
- * @returns {Promise<{applied: {version: number, name: string}[], current: number}>}
+ * @param {{dir?: string, schema?: string, lockTimeoutMs?: number, migrationLockTimeoutMs?: number,
+ *   attempts?: number, retryPauseMs?: number, log?: (message: string) => void}} [options]
+ *   schema: keep everything in this schema (for tests and shared databases); it is created when missing and
+ *   selected with SET LOCAL in each transaction.
+ *   lockTimeoutMs: how long to wait for the runner's own lock row (another runner finishing its migration).
+ *   migrationLockTimeoutMs: lock_timeout inside a migration once the runner's lock is held. A migration that waits
+ *   long for an ACCESS EXCLUSIVE lock queues every other query on that table behind it, so it gives up fast and
+ *   retries the whole migration (attempts times, with a growing pause of retryPauseMs).
+ * @returns {Promise<{applied: {version: number, name: string}[], current: number, ahead: number[]}>}
  */
 export async function migrate(pool, options = {}) {
-  const { dir = migrationsDir, schema, lockTimeoutMs = 120_000 } = options;
+  const {
+    dir = migrationsDir,
+    schema,
+    lockTimeoutMs = 120_000,
+    migrationLockTimeoutMs = 5000,
+    attempts = 5,
+    retryPauseMs = 200,
+    log = (m) => console.warn(m),
+  } = options;
   if (schema !== undefined && !IDENT.test(schema)) throw new TypeError(`invalid schema name "${schema}"`);
   const files = await loadMigrations(dir);
   await bootstrap(pool, schema);
   const applied = [];
   for (;;) {
-    const step = await inTransaction(pool, schema, async (c) => {
-      await c.query(`SET LOCAL lock_timeout = ${Math.trunc(lockTimeoutMs)}`);
-      await c.query('SELECT id FROM schema_migrations_lock WHERE id FOR UPDATE');
-      const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
-      check(files, rows);
-      const next = files[rows.length];
-      if (!next) return { done: true, current: rows.length };
-      await c.query(next.sql);
-      await c.query('INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)', [next.version, next.name, next.checksum]);
-      return { done: false, migration: { version: next.version, name: next.name } };
-    });
-    if (step.done) return { applied, current: step.current };
+    let step;
+    for (let attempt = 1; ; attempt++) {
+      let holdingLock = false;
+      let name = '(none yet)';
+      try {
+        step = await inTransaction(pool, schema, async (c) => {
+          await c.query(`SET LOCAL lock_timeout = '${Math.trunc(lockTimeoutMs)}ms'`);
+          await c.query('SELECT id FROM schema_migrations_lock WHERE id FOR UPDATE');
+          holdingLock = true;
+          await c.query(`SET LOCAL lock_timeout = '${Math.trunc(migrationLockTimeoutMs)}ms'`);
+          await c.query('SET LOCAL statement_timeout = 0');
+          await c.query('SET LOCAL idle_in_transaction_session_timeout = 0');
+          const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
+          const ahead = check(files, rows);
+          const next = files[rows.length];
+          if (!next) return { done: true, current: rows.length, ahead };
+          name = next.name;
+          await c.query(next.sql);
+          await c.query('INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)', [next.version, next.name, next.checksum]);
+          return { done: false, migration: { version: next.version, name: next.name } };
+        });
+        break;
+      } catch (err) {
+        // Lock not available or a deadlock inside the migration itself: roll back (done) and try the whole
+        // migration again. Waiting for the runner's own lock row is not retried here.
+        if (!holdingLock || (err.code !== '55P03' && err.code !== '40P01')) throw err;
+        if (attempt >= attempts) {
+          throw new MigrationError('lock', `migration ${name} could not get the locks it needs after ${attempts} attempts (${err.code}): another transaction holds a conflicting lock; nothing was changed, try again when it is idle`);
+        }
+        await sleep(retryPauseMs * attempt);
+      }
+    }
+    if (step.done) {
+      if (step.ahead.length > 0) {
+        log(`the database has migrations ${step.ahead.join(', ')} applied that this build does not have: it was migrated by a newer version; continuing`);
+      }
+      return { applied, current: step.current, ahead: step.ahead };
+    }
     applied.push(step.migration);
   }
 }

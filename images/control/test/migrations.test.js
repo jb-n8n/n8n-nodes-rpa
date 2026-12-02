@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { migrate, migrationsDir, MigrationError, loadMigrations } from '../src/db.mjs';
-import { dbSkip, dbMissing, withSchema, inSchema, newPool, schemaName } from './helpers.js';
+import { dbSkip, dbMissing, appMissing, withSchema, withDatabase, inSchema, newPool, schemaName } from './helpers.js';
 
 test('the database tests have a database when one is required', () => {
   assert.equal(dbMissing, false, 'RPA_CONTROL_REQUIRE_DB=1 but RPA_CONTROL_TEST_DATABASE_URL is not set');
+  assert.equal(appMissing, false, 'RPA_CONTROL_REQUIRE_DB=1 but RPA_CONTROL_TEST_APP_DATABASE_URL is not set');
 });
 
 async function tempDir(files) {
@@ -114,14 +115,23 @@ test('an edited migration refuses to start and changes nothing', { skip: dbSkip 
   });
 });
 
-test('a renamed migration, one missing from disk, and a database ahead of the files all refuse', { skip: dbSkip }, async () => {
+test('a renamed migration refuses; a database ahead of the files does not', { skip: dbSkip }, async () => {
   await withSchema(async (pool, schema) => {
     const two = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)' });
     await migrate(pool, { schema, dir: two });
     const renamed = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_other.sql': 'CREATE TABLE b (id int)' });
     await assert.rejects(migrate(pool, { schema, dir: renamed }), { code: 'checksum' });
+    // Older code on a newer schema: every file matches, so it starts, warns once and reports the extra versions.
     const behind = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)' });
-    await assert.rejects(migrate(pool, { schema, dir: behind }), { code: 'ahead' });
+    const logs = [];
+    const r = await migrate(pool, { schema, dir: behind, log: (m) => logs.push(m) });
+    assert.deepEqual(r.applied, []);
+    assert.deepEqual(r.ahead, [2]);
+    assert.equal(r.current, 2);
+    assert.equal(logs.length, 1);
+    // ... but an edited file below the extra versions still refuses.
+    const edited = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int, x int)' });
+    await assert.rejects(migrate(pool, { schema, dir: edited, log: () => {} }), { code: 'checksum' });
   });
 });
 
@@ -183,20 +193,199 @@ test('two processes starting at once apply each migration exactly once', { skip:
   }
 });
 
+// Session state breaks behind a transaction-mode pooler: SET x = y, SET x TO y (not SET LOCAL), advisory locks,
+// LISTEN. Dollar-quoted function bodies are skipped: statements inside them run in the caller's transaction.
+const SESSION_SET = /\bSET\s+(?!LOCAL\b)(SESSION\s+)?\w+(\s*=|\s+TO\b)/i;
+const TX_CONTROL = /^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION|END|ABORT|SAVEPOINT|RELEASE)\b/im;
+
+function topLevelSql(sql) {
+  return sql
+    .replace(/\$([A-Za-z_]*)\$[\s\S]*?\$\1\$/g, '$$$$')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/--.*$/gm, '');
+}
+
+function sessionStateProblem(sql) {
+  const code = topLevelSql(sql);
+  if (/advisory/i.test(code)) return 'advisory lock';
+  if (/\b(LISTEN|NOTIFY|UNLISTEN)\b/i.test(code)) return 'LISTEN or NOTIFY';
+  if (SESSION_SET.test(code)) return 'session SET';
+  if (/\bset_config\s*\([^)]*,\s*(false)\s*\)/i.test(code)) return 'session set_config';
+  if (TX_CONTROL.test(code)) return 'transaction control';
+  return null;
+}
+
 test('the runner uses no session state: no advisory locks, no LISTEN, no session SET', async () => {
   const src = await readFile(new URL('../src/db.mjs', import.meta.url), 'utf8');
+  // Strings inside the JavaScript hold SQL: look at the template and string literals as well as the code.
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(code, /advisory/i);
   assert.doesNotMatch(code, /\bLISTEN\b|\bNOTIFY\b/i);
-  assert.doesNotMatch(code, /\bSET\s+(?!LOCAL\b)(SESSION\s+)?[a-z_]+\s*(=|TO)\b/i);
+  assert.doesNotMatch(code, SESSION_SET);
+});
+
+test('the shipped migrations contain no session state and no transaction control at top level', async () => {
   for (const f of await readdir(migrationsDir)) {
     const sql = await readFile(join(migrationsDir, f), 'utf8');
-    assert.doesNotMatch(sql.replace(/^--.*$/gm, ''), /advisory|\bLISTEN\b|^\s*SET\s+(?!LOCAL)/im, f);
+    assert.equal(sessionStateProblem(sql), null, f);
   }
+});
+
+test('the migration check catches what it is meant to catch (positive controls)', () => {
+  for (const [sql, what] of [
+    ['SET search_path = x;', 'session SET'],
+    ['SET search_path TO x;', 'session SET'],
+    ['SET SESSION statement_timeout = 0;', 'session SET'],
+    ['SELECT pg_advisory_lock(1);', 'advisory lock'],
+    ['LISTEN x;', 'LISTEN or NOTIFY'],
+    ['SELECT set_config(\'a.b\', \'c\', false);', 'session set_config'],
+    ['BEGIN;', 'transaction control'],
+    ['CREATE TABLE a (id int);\nCOMMIT;', 'transaction control'],
+    ['ROLLBACK;', 'transaction control'],
+  ]) {
+    assert.equal(sessionStateProblem(sql), what, sql);
+  }
+  // Allowed: SET LOCAL, ON DELETE SET NULL, and BEGIN/SET inside a dollar-quoted function body.
+  assert.equal(sessionStateProblem('SET LOCAL search_path TO x;'), null);
+  assert.equal(sessionStateProblem('CREATE TABLE a (b int REFERENCES c ON DELETE SET NULL);'), null);
+  assert.equal(
+    sessionStateProblem('CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n  SET x = 1;\n  RETURN 1;\nEND\n$$;'),
+    null,
+  );
+});
+
+test('the runner refuses a session SET in a temporary migration', async () => {
+  // The same check the shipped-migrations test uses, applied to a temp file: it would be caught.
+  const dir = await tempDir({ '0001_bad.sql': 'SET search_path = x;' });
+  const [m] = await loadMigrations(dir);
+  assert.equal(sessionStateProblem(m.sql), 'session SET');
 });
 
 test('the checksum is the SHA-256 of the file with LF line endings', async () => {
   const [first] = await loadMigrations(migrationsDir);
   const text = (await readFile(join(migrationsDir, first.name), 'utf8')).replace(/\r\n/g, '\n');
   assert.equal(first.checksum, createHash('sha256').update(text).digest('hex'));
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A second connection holds a lock the migration needs (ACCESS EXCLUSIVE for ALTER TABLE conflicts with any lock).
+async function holdLock(pool, schema, table) {
+  const c = await pool.connect();
+  await c.query('BEGIN');
+  await c.query(`SET LOCAL search_path TO "${schema}"`);
+  await c.query(`LOCK TABLE ${table} IN ACCESS SHARE MODE`);
+  return {
+    async release() {
+      await c.query('ROLLBACK');
+      c.release();
+    },
+  };
+}
+
+test('a migration that cannot get a lock rolls back, retries, and succeeds after the lock is released', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    const one = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)' });
+    await migrate(pool, { schema, dir: one });
+    const dir = await tempDir({
+      '0001_a.sql': 'CREATE TABLE a (id int)',
+      '0002_b.sql': 'CREATE TABLE b (id int); ALTER TABLE a ADD COLUMN x int',
+    });
+    const held = await holdLock(pool, schema, 'a');
+    const t0 = Date.now();
+    const run = migrate(pool, { schema, dir, migrationLockTimeoutMs: 150, retryPauseMs: 100 });
+    await sleep(700); // several attempts have failed by now
+    await held.release();
+    const r = await run;
+    assert.deepEqual(r.applied.map((m) => m.version), [2]);
+    assert.ok(Date.now() - t0 >= 600, 'it waited for the lock instead of failing at once');
+    const cols = await inSchema(pool, schema, (c) => c.query("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'a'"));
+    assert.deepEqual(cols.rows.map((x) => x.column_name).sort(), ['id', 'x']);
+  });
+});
+
+test('a lock held past every attempt fails with a message that names the migration, and changes nothing', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)' }) });
+    const dir = await tempDir({
+      '0001_a.sql': 'CREATE TABLE a (id int)',
+      '0002_b.sql': 'CREATE TABLE b (id int); ALTER TABLE a ADD COLUMN x int',
+    });
+    const held = await holdLock(pool, schema, 'a');
+    try {
+      await assert.rejects(
+        migrate(pool, { schema, dir, migrationLockTimeoutMs: 100, retryPauseMs: 20, attempts: 3 }),
+        (e) => e instanceof MigrationError && e.code === 'lock' && /0002_b\.sql/.test(e.message) && /3 attempts/.test(e.message),
+      );
+    } finally {
+      await held.release();
+    }
+    assert.ok(!(await tables(pool, schema)).includes('b'));
+    // Released: the next start applies it.
+    assert.deepEqual((await migrate(pool, { schema, dir })).applied.map((m) => m.version), [2]);
+  });
+});
+
+test('a connection killed while the runner holds it does not crash the process', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    const dir = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)' });
+    const admin = newPool(1);
+    const unhandled = [];
+    const onUncaught = (e) => unhandled.push(e);
+    process.on('uncaughtException', onUncaught);
+    try {
+      // The wrapper kills the runner's backend between two of its queries, so the server closes an idle client.
+      const wrapped = {
+        async connect() {
+          const c = await pool.connect();
+          const query = c.query.bind(c);
+          c.query = async (...args) => {
+            const result = await query(...args);
+            if (typeof args[0] === 'string' && args[0].startsWith('SELECT id FROM schema_migrations_lock')) {
+              // The real backend pid (c.processID is the pooler's when going through one).
+              const pid = (await query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+              await admin.query('SELECT pg_terminate_backend($1)', [pid]);
+              await sleep(300);
+            }
+            return result;
+          };
+          return c;
+        },
+      };
+      await assert.rejects(migrate(wrapped, { schema, dir }));
+      await sleep(200);
+      assert.deepEqual(unhandled, [], 'no unhandled error event');
+      // The pool recovers and a normal run applies everything.
+      const r = await migrate(pool, { schema, dir });
+      assert.deepEqual(r.applied.map((m) => m.version), [1, 2]);
+    } finally {
+      process.off('uncaughtException', onUncaught);
+      await admin.end();
+    }
+  });
+});
+
+test('migrations run at READ COMMITTED even when the database default is stricter', { skip: dbSkip }, async () => {
+  await withDatabase(
+    async (pool) => {
+      const dir = await tempDir({ '0001_a.sql': "CREATE TABLE iso AS SELECT current_setting('transaction_isolation') AS level" });
+      await migrate(pool, { dir });
+      const r = await pool.query('SELECT level FROM iso');
+      assert.equal(r.rows[0].level, 'read committed');
+      const d = await pool.query("SELECT current_setting('default_transaction_isolation') AS level");
+      assert.equal(d.rows[0].level, 'serializable', 'the database default really was stricter');
+    },
+    (admin, name) => admin.query(`ALTER DATABASE "${name}" SET default_transaction_isolation = 'serializable'`),
+  );
+});
+
+test('the default path works: no schema option, a fresh database', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool) => {
+    const files = await loadMigrations(migrationsDir);
+    const r = await migrate(pool);
+    assert.equal(r.current, files.length);
+    const t = await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1");
+    assert.ok(t.rows.map((x) => x.table_name).includes('items'));
+    assert.deepEqual((await migrate(pool)).applied, []);
+  });
 });
