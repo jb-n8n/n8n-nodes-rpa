@@ -287,7 +287,12 @@ describe('one-time-sign-in-code.json: one mailbox for many logins', () => {
     const plain = { Subject: 'Your code 252525', snippet: 'user-a 252525', From: 'no-reply@example.com', internalDate: String(Date.parse(at(3))) };
     expect(await find([plain], {}, store)).toEqual(found('252525'));
     expect(await find([plain], {}, store)).toEqual(found(''));
-    expect(JSON.stringify(store)).not.toMatch(/232323|242424|252525/);
+    // No code is kept, in any form: the store holds exactly the mails' ids (or sender and time) as keys, and as values the
+    // times they were taken. A Date.now() time may hold any six-digit run, so the values are checked as times, not text.
+    expect(Object.keys(store)).toEqual(['usedCodeMails']);
+    const used = store.usedCodeMails as Record<string, unknown>;
+    expect(Object.keys(used).sort()).toEqual(['AAMk-1', 'AAMk-2', `no-reply@example.com|${Date.parse(at(3))}`]);
+    for (const taken of Object.values(used)) expect(typeof taken === 'number' && taken > 1e12).toBe(true);
   });
 
   it('remembers a used mail for 7 days: older entries are dropped when the next code is taken', async () => {

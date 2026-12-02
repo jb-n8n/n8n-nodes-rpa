@@ -82,6 +82,19 @@ describe('withTimeout', () => {
     expect(cleaned).toBe(true);
     await expect(withTimeout(Promise.resolve(5), 20, async () => undefined, 'x')).resolves.toBe(5);
   });
+  it('says it timed out even when the cleanup makes the promise fail first (a cancelled download)', async () => {
+    // download.cancel() rejects the pending createReadStream with "canceled" before the cleanup itself returns.
+    let cancel: (e: Error) => void = () => undefined;
+    const stream = new Promise<never>((_, reject) => { cancel = reject; });
+    const late = withTimeout(stream, 20, async () => { cancel(new Error('download.createReadStream: canceled')); await new Promise((r) => setTimeout(r, 5)); }, 'download did not finish within 20 ms');
+    await expect(late).rejects.toThrow('download did not finish within 20 ms');
+  });
+  it('a failure before the time is up keeps its own message, and no cleanup runs', async () => {
+    let cleaned = false;
+    const early = withTimeout(Promise.reject(new Error('download.saveAs: the file is gone')), 1000, async () => { cleaned = true; }, 'download did not finish within 1000 ms');
+    await expect(early).rejects.toThrow(/^download\.saveAs: the file is gone$/);
+    expect(cleaned).toBe(false);
+  });
 });
 
 describe('download / submit / popup', () => {

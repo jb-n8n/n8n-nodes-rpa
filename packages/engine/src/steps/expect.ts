@@ -1,5 +1,6 @@
 import type { Page } from 'playwright-core';
 import type { Expect } from '../types.js';
+import { PAGE_CLOSED } from '../messages.js';
 import { describeLocator, isVisibleNow } from './locator.js';
 import { poll } from './poll.js';
 import { maskSessionSegments } from './urls.js';
@@ -16,7 +17,7 @@ function where(page: Page): string {
 
 export async function checkExpect(page: Page, expect: Expect, timeoutMs: number): Promise<void> {
   const ok = await poll(async () => {
-    if (page.isClosed()) throw new Error(`expectation abandoned: the page was closed (at ${where(page)})`);
+    if (page.isClosed()) throw new Error(`expectation abandoned: ${PAGE_CLOSED} (at ${where(page)})`);
     if (expect.url && !page.url().includes(expect.url)) return false;
     if (expect.heading && !(await page.getByRole('heading', { name: expect.heading }).first().isVisible().catch(() => false))) return false;
     if (expect.visible && !(await isVisibleNow(page, expect.visible))) return false;

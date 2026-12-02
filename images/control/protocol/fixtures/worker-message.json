@@ -1,0 +1,240 @@
+{
+  "description": "Worker leg: the one control message a worker receives after the 101, before the pass-through. parseWorkerMessage(text).",
+  "cases": [
+    {
+      "name": "ready",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "BOTPC-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "ready with features",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "features": [
+          "later-thing"
+        ]
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "BOTPC-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "features": [
+            "later-thing"
+          ]
+        }
+      }
+    },
+    {
+      "name": "ready with a field this version does not know",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "later": 1
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "BOTPC-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "ready with a machine id instead of a name",
+      "message": {
+        "type": "ready",
+        "machine": "i8AdfsWD1_s4V5Rk6lEhRg",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "ready with a name holding a space",
+      "message": {
+        "type": "ready",
+        "machine": "BOT PC",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "ready with a name holding a dot",
+      "message": {
+        "type": "ready",
+        "machine": "bot.pc-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "bot.pc-01",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "ready with a name of 63 characters",
+      "message": {
+        "type": "ready",
+        "machine": "Bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "value": {
+          "type": "ready",
+          "machine": "Bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+        }
+      }
+    },
+    {
+      "name": "ready with a name of 64 characters",
+      "message": {
+        "type": "ready",
+        "machine": "Bxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "ready without a channel",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "ready with a channel in uppercase",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8AB10DA91324E43D5EB22C2E78E3B918"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "ready with features that are not a list",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "features": {}
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "features"
+        }
+      }
+    },
+    {
+      "name": "ready: machine is checked before channel",
+      "message": {
+        "type": "ready",
+        "machine": 1,
+        "channel": 1,
+        "features": [
+          "x"
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "machine"
+        }
+      }
+    },
+    {
+      "name": "ready: channel is checked before features",
+      "message": {
+        "type": "ready",
+        "machine": "BOTPC-01",
+        "channel": 1,
+        "features": "x"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "a type this version does not know",
+      "message": {
+        "type": "progress"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "a machine-leg message",
+      "message": {
+        "type": "open",
+        "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+        "nonce": "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2"
+      },
+      "expect": {
+        "error": {
+          "code": "unknown_type",
+          "field": "type"
+        }
+      }
+    },
+    {
+      "name": "not JSON (the pass-through has begun)",
+      "text": "{\"jsonrpc\":\"2.0\"",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "$"
+        }
+      }
+    }
+  ]
+}
