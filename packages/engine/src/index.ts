@@ -8,8 +8,10 @@ export {
 export * from './sign.js';
 // pw-steps/3, approvals signed with Ed25519. keyFingerprintOf names a signing key; desktop/client's fingerprintOf a TLS pin.
 export {
-  ENVELOPE_PREFIX, keyFingerprintOf, MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_STATEMENT_BYTES, portableHash, signStatement, STATEMENT_DOMAIN, statementFor,
-  verifySignedSteps, verifyStatement, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementFields, type StatementRefusal, type StepsStatement,
+  CLOCK_SKEW_SECONDS, ENVELOPE_PREFIX, KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_KID, MAX_SECONDS,
+  MAX_STATEMENT_BYTES, MAX_TRUSTED_KEYS, portableHash, signStatement, STATEMENT_DOMAIN, StatementError, statementFor, verifySignedSteps, verifyStatement,
+  type KeyInputErrorCode, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementErrorCode, type StatementFields, type StatementRefusal,
+  type StepsStatement, type TrustedKeys, type VerifyOptions, type VerifyStepsOptions,
 } from './sign3.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
