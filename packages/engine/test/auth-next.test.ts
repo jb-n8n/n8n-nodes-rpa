@@ -226,7 +226,8 @@ describe('signIn with next', () => {
     try {
       const state = newRunState();
       const renamed: Step = { intent: 'Sign in', signIn: { ...(SIGN_IN as Extract<Step, { signIn: unknown }>).signIn, next: { role: 'button', name: 'Continue' } } };
-      const r = await runSteps(ctx, [renamed], state);
+      // A missing button fails after the whole wait, so a short one is enough.
+      const r = await runSteps({ ...ctx, defaultTimeoutMs: 1000 }, [renamed], state);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.failure.message).toMatch(/No element found for Role and Name button "Continue"/);
       expect(state.credentialsSubmitted).toBe(false);
@@ -332,7 +333,7 @@ describe('signIn with next', () => {
   it('the change list shows next', () => {
     expect(describeStep(SIGN_IN)).toBe('Sign in (sign in with label "Email", next role "button" name "Next", label "Password", submit role "button" name "Sign in")');
     expect(describeStep(WITH_CODE)).toBe('Sign in (sign in with label "Email", next role "button" name "Next", label "Password", submit role "button" name "Sign in", code in label "Code", submit role "button" name "Verify")');
-    // A one-page signIn reads exactly as before.
+    // A one-page signIn names no next.
     const { next: _drop, ...onePage } = (SIGN_IN as Extract<Step, { signIn: unknown }>).signIn;
     expect(describeStep({ intent: 'Sign in', signIn: onePage })).toBe('Sign in (sign in with label "Email", label "Password", submit role "button" name "Sign in")');
   });

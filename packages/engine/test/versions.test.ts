@@ -16,9 +16,13 @@ describe('versions', () => {
     expect(host).toBe(dependencies('packages/engine/package.json')['playwright-core']);
   });
 
-  it('Stage.ps1 names Node 22.23.4', () => {
+  it("Stage.ps1 packages the Node version the desktop build tests with, and checks the download's SHA-256", () => {
     const stage = text('desktop/installer/build/Stage.ps1');
-    expect(stage).toContain("$NodeVersion = '22.23.4'");
+    const packaged = /^\$NodeVersion = '(\d+\.\d+\.\d+)'\r?$/m.exec(stage)?.[1];
+    expect(packaged).toMatch(/^\d+\.\d+\.\d+$/);
+    const tested = [...text('.github/workflows/desktop.yml').matchAll(/^\s*node-version:\s*['"]?([^'"\s]+)/gm)].map((m) => m[1]);
+    expect(tested.length).toBeGreaterThan(0);
+    for (const v of tested) expect(v).toBe(packaged);
     // The download is checked against a SHA-256 written in the script.
     expect(stage).toMatch(/\$NodeSha256 = '[0-9a-f]{64}'/);
   });

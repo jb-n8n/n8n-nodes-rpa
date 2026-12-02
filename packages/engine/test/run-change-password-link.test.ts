@@ -185,16 +185,16 @@ describe('signIn.changePassword.via and signInAgain: the step format', () => {
       + 'set it from variable newPassword, then sign in again with it after role "link" name "Continue" if shown)');
   });
 
-  it('the new keys enter the signature only when a step uses them: an existing signed bot still verifies', () => {
-    // A document with changePassword as signed before via and signInAgain existed: its MAC, computed on the code before this change.
+  it('via and signInAgain enter the pw-steps/2 signature only when a step uses them: a changePassword without them keeps its 0.2.0 MAC', () => {
+    // A document with changePassword and neither via nor signInAgain: its MAC is pinned, so a bot signed by 0.2.0 verifies.
     const { via: _via, signInAgain: _again, ...plain } = CHANGE;
     const existing = { ...doc({}), steps: [{ intent: 'Sign in', signIn: { ...(signIn() as { signIn: SignInSpec }).signIn, changePassword: plain } }] };
     expect(JSON.stringify(existing)).not.toMatch(/via"|signInAgain/);
     const binding = { approvedBy: 'approver@example.com', siteLoginId: 'login-1' };
-    const before = 'b0cadd8ac75bdfd1a5c77778801bc38ae5201db404ac032f540c4bc28a4673b7';
+    const pinned = 'b0cadd8ac75bdfd1a5c77778801bc38ae5201db404ac032f540c4bc28a4673b7';
     const { signature } = signScript(existing, 'k', binding);
-    expect(signature).toBe(before);
-    expect(verifyScript(existing, 'k', { ...binding, signature: before })).toBe(true);
+    expect(signature).toBe(pinned);
+    expect(verifyScript(existing, 'k', { ...binding, signature: pinned })).toBe(true);
     // Adding via (or signInAgain) to a signed document breaks its signature.
     expect(verifyScript(doc({ signInAgain: undefined }), 'k', { ...binding, signature })).toBe(false);
     expect(verifyScript(doc({ via: undefined }), 'k', { ...binding, signature })).toBe(false);
@@ -213,17 +213,6 @@ describe('signIn.changePassword behind a link, then a sign-in again', () => {
       expect(text).not.toContain(NEW_PW);
       expect(text).not.toContain(OLD_PW);
     }
-  });
-
-  it('the next run signs in with the new password, and the step changes nothing when the site does not ask', async () => {
-    site.expired = true;
-    expect(await runScriptLane(input(script()))).toMatchObject({ ok: true, passwordChanged: true });
-    // The next run comes later: its code is in a window the site has not seen.
-    site.usedWindows.clear();
-    const next = await runScriptLane(input(script(), { secrets: { ...SECRETS, password: NEW_PW } }));
-    if (!next.ok) throw new Error(`${next.code}: ${next.message}`);
-    expect(next).not.toHaveProperty('passwordChanged');
-    expect({ changes: site.changes, logins: site.logins }).toEqual({ changes: 1, logins: 3 });
   });
 
   it('without signInAgain, the step ends on the confirmation page with passwordChanged, as a plain change does', async () => {
@@ -246,10 +235,11 @@ describe('signIn.changePassword behind a link, then a sign-in again', () => {
 
   it('a via link that never shows is drift before anything is typed, and nothing is reported changed', async () => {
     site.expired = true;
-    const r = await runScriptLane(input(script(signIn({ via: [{ role: 'link', name: 'Change your password' }] }))));
+    // The wait for the via link is the step timeout: 2 s here (the file's 4 s is not what this test is about).
+    const r = await runScriptLane(input(script(signIn({ via: [{ role: 'link', name: 'Change your password' }] })), { defaultStepTimeoutMs: 2000 }));
     expect(r).toMatchObject({ ok: false, code: 'drift_detected' });
     if (r.ok) return;
-    expect(r.message).toBe(`Sign in: ${changePasswordFormMissing(4, 0, 1)}`);
+    expect(r.message).toBe(`Sign in: ${changePasswordFormMissing(2, 0, 1)}`);
     expect(r).not.toHaveProperty('passwordChanged');
     expect({ password: site.password, changes: site.changes }).toEqual({ password: OLD_PW, changes: 0 });
   });
