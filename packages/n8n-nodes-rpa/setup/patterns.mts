@@ -61,13 +61,21 @@ const SIGNING: Fill = {
   decidedBy: 'agent',
 };
 
+/** For a pattern that leaves the One-Time Code Workflow out of Options: an agent adds it when the site sends a code. */
+const CODE_WORKFLOW: Fill = {
+  node: 'Run steps',
+  field: 'options.codeWorkflowId',
+  why: 'Only when the site sends a one-time code at sign-in (by email, or one a person types) and the RPA Site Login has no TOTP Secret: add Options → One-Time Code Workflow, RPA: 6 One-time code, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: \'id\', value: \'<its id>\' }. Typed, never an expression. Without it, a sign-in that asks for a code cannot finish. Leave it out otherwise.',
+  decidedBy: 'agent',
+};
+
 export const PATTERNS: readonly Pattern[] = [
   {
     name: 'one-bot-schedule',
     summary: 'one browser bot on a schedule, with a run log.',
     code: oneBotCode,
     json: oneBotJson,
-    fill: [SCHEDULE, BROWSER, siteLogin(), SIGNING],
+    fill: [SCHEDULE, BROWSER, siteLogin(), SIGNING, CODE_WORKFLOW],
   },
   {
     name: 'many-logins-code-export',
@@ -134,6 +142,7 @@ export const PATTERNS: readonly Pattern[] = [
       BROWSER,
       siteLogin(),
       SIGNING,
+      CODE_WORKFLOW,
       { node: 'Run steps', field: 'goal', why: 'What the bot is for, in plain words: the chat model reads it when it repairs the steps.', decidedBy: 'agent' },
       {
         node: 'Chat model',
