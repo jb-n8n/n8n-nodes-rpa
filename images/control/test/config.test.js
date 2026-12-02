@@ -1,0 +1,329 @@
+// Settings: RPA_CONTROL_* from the environment, secrets only from files. No database needed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { inspect } from 'node:util';
+import { loadConfig, ConfigError, SETTINGS, KUBERNETES_SERVICE_LINK, closeSetting } from '../src/config.mjs';
+
+// A made-up password that must never appear in an error, a warning or a printed config.
+const PASSWORD = 'wrong-pass-123';
+const URL_WITH_PASSWORD = `postgres://rpa_control_app:${PASSWORD}@db.internal:5432/rpa_control`;
+const URL_NO_PASSWORD = 'postgres://rpa_control_app@db.internal:5432/rpa_control';
+
+/** A file reader over a fixed map, so the tests write no file. Throws ENOENT for anything else. */
+function files(map) {
+  return (path) => {
+    if (Object.hasOwn(map, path)) return map[path];
+    const err = new Error(`ENOENT: no such file or directory, open '${path}'`);
+    err.code = 'ENOENT';
+    throw err;
+  };
+}
+
+const base = {
+  RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
+  RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url',
+};
+const baseFiles = { '/run/secrets/db-url': `${URL_WITH_PASSWORD}\n` };
+
+const load = (env, map = baseFiles) => loadConfig(env, { readFile: files(map) });
+
+/** Asserts that fn throws a ConfigError whose message matches re and holds neither the password nor a file path. */
+function refused(fn, re) {
+  assert.throws(fn, (err) => {
+    assert.ok(err instanceof ConfigError, `a ConfigError, got ${err}`);
+    assert.match(err.message, re);
+    assert.ok(!err.message.includes(PASSWORD), 'the message never holds the secret');
+    assert.ok(!err.message.includes('/run/secrets'), 'the message never holds a file path');
+    return true;
+  });
+}
+
+test('the minimum: public host names and a database URL from a file; defaults for the rest', () => {
+  const c = load(base);
+  assert.deepEqual(c.publicHosts, ['rpa.example.com']);
+  assert.equal(c.database.connectionString, URL_WITH_PASSWORD, 'read from the file, trailing newline dropped');
+  assert.equal(c.database.poolMax, 10);
+  assert.equal(c.database.allowNewerSchema, false);
+  assert.deepEqual(c.service, { host: undefined, port: 8080, maxConnections: 8192 });
+  assert.deepEqual(c.admin, { host: '127.0.0.1', port: 8081 }, 'the admin listener is on loopback unless set otherwise');
+  assert.deepEqual(c.trustedProxies, []);
+  assert.equal(c.requirePolicy, false);
+  assert.deepEqual(c.warnings, []);
+  assert.ok(Object.isFrozen(c));
+});
+
+test('no public host names: refuses to start', () => {
+  refused(() => load({ RPA_CONTROL_DATABASE_URL_FILE: base.RPA_CONTROL_DATABASE_URL_FILE }), /RPA_CONTROL_PUBLIC_HOSTS is required/);
+  refused(() => load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: '  ' }), /RPA_CONTROL_PUBLIC_HOSTS is required/);
+  refused(() => load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: ' , ,' }), /RPA_CONTROL_PUBLIC_HOSTS is required/);
+});
+
+test('public host names: lowercase, :port only when not 443, as the audience line writes them', () => {
+  const c = load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: 'RPA.Example.com, rpa-2.example.com:8443 ,rpa.example.com,10.0.0.5' });
+  assert.deepEqual(c.publicHosts, ['rpa.example.com', 'rpa-2.example.com:8443', '10.0.0.5'], 'lowercased, trimmed, duplicates dropped');
+  for (const bad of [
+    'rpa.example.com:443',
+    'https://rpa.example.com',
+    'rpa.example.com/',
+    'rpa example.com',
+    'rpa.example.com:0',
+    'rpa.example.com:65536',
+    'rpa.example.com:08443',
+    'rpa.example.com:',
+    ':8443',
+    '.rpa.example.com',
+    'rpa..example.com',
+    'rpa.example.com.',
+    '-rpa.example.com',
+    '[::1]',
+    'répa.example.com',
+    `${'a'.repeat(64)}.example.com`,
+  ]) {
+    refused(() => load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: bad }), /RPA_CONTROL_PUBLIC_HOSTS must list/);
+  }
+  // 253 characters in labels of 63 pass; 254 are refused by the length rule, not by a label.
+  const label = 'a'.repeat(63);
+  const at253 = `${label}.${label}.${label}.${'b'.repeat(61)}`;
+  assert.equal(at253.length, 253);
+  assert.deepEqual(load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: at253 }).publicHosts, [at253]);
+  refused(() => load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: `${at253}b` }), /RPA_CONTROL_PUBLIC_HOSTS must list/);
+});
+
+test('public host names: at most 32', () => {
+  const hosts = (n) => Array.from({ length: n }, (_, i) => `rpa-${i}.example.com`).join(',');
+  assert.equal(load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: hosts(32) }).publicHosts.length, 32);
+  refused(() => load({ ...base, RPA_CONTROL_PUBLIC_HOSTS: hosts(33) }), /RPA_CONTROL_PUBLIC_HOSTS lists more than 32/);
+});
+
+test('an inline secret is refused: the database URL with a password in it', () => {
+  refused(() => load({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: URL_WITH_PASSWORD }), /RPA_CONTROL_DATABASE_URL holds a password.*RPA_CONTROL_DATABASE_URL_FILE|RPA_CONTROL_DATABASE_PASSWORD_FILE/);
+  refused(
+    () => load({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: `${URL_NO_PASSWORD}?sslmode=require&password=${PASSWORD}` }),
+    /RPA_CONTROL_DATABASE_URL holds a password/,
+  );
+});
+
+test('an inline secret is refused: any RPA_CONTROL_ setting named like a secret, known or not', () => {
+  for (const name of [
+    'RPA_CONTROL_ADMIN_KEY',
+    'RPA_CONTROL_DATABASE_PASSWORD',
+    'RPA_CONTROL_SIEM_TOKEN',
+    'RPA_CONTROL_SIGNING_SECRET',
+    'RPA_CONTROL_OWNER_PASSWORD',
+    'RPA_CONTROL_DB_PASSWD',
+    'RPA_CONTROL_SIEM_CREDENTIAL',
+    'RPA_CONTROL_SIEM_CREDENTIALS',
+    'rpa_control_admin_key',
+  ]) {
+    refused(() => load({ ...base, [name]: PASSWORD }), new RegExp(`${name} is a secret.*${name}_FILE`));
+  }
+});
+
+test('an inline secret is refused: PGPASSWORD, which the database driver would read on its own', () => {
+  refused(() => load({ ...base, PGPASSWORD: PASSWORD }), /PGPASSWORD/);
+});
+
+test('the database URL without a password, and the password from its own file', () => {
+  const c = load(
+    { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: URL_NO_PASSWORD, RPA_CONTROL_DATABASE_PASSWORD_FILE: '/run/secrets/db-pw' },
+    { '/run/secrets/db-pw': `p@ss:w/rd%${PASSWORD}\r\n` },
+  );
+  const u = new URL(c.database.connectionString);
+  assert.equal(decodeURIComponent(u.password), `p@ss:w/rd%${PASSWORD}`, 'the password goes into the URL, encoded');
+  assert.equal(u.username, 'rpa_control_app');
+  assert.equal(u.host, 'db.internal:5432');
+  // A URL with no password and no password file is allowed (a lab with trust, or a client certificate).
+  const open = load({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: URL_NO_PASSWORD });
+  assert.equal(open.database.connectionString, URL_NO_PASSWORD);
+});
+
+test('the database settings: exactly one source, one password, a postgres URL', () => {
+  refused(() => load({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com' }), /RPA_CONTROL_DATABASE_URL_FILE.*required/);
+  refused(() => load({ ...base, RPA_CONTROL_DATABASE_URL: URL_NO_PASSWORD }), /not both/);
+  refused(() => load({ ...base, RPA_CONTROL_DATABASE_PASSWORD_FILE: '/run/secrets/db-pw' }, { ...baseFiles, '/run/secrets/db-pw': 'x' }), /two passwords|already holds a password/);
+  refused(() => load(base, { '/run/secrets/db-url': `mysql://u:${PASSWORD}@h/d` }), /RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:\/\//);
+  refused(() => load(base, { '/run/secrets/db-url': `not a url ${PASSWORD}` }), /RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:\/\//);
+  refused(() => load(base, { '/run/secrets/db-url': '\n' }), /RPA_CONTROL_DATABASE_URL_FILE is empty/);
+  refused(() => load({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'http://db/x' }), /RPA_CONTROL_DATABASE_URL must be a postgres:\/\//);
+  // A port in the query that is not one would make the driver fail without an answer.
+  for (const port of ['abc', '99999', '0', '']) {
+    refused(() => load(base, { '/run/secrets/db-url': `${URL_WITH_PASSWORD}?port=${port}` }), /RPA_CONTROL_DATABASE_URL_FILE must hold a postgres:\/\/.*port from 1 to 65535/);
+  }
+  assert.ok(load(base, { '/run/secrets/db-url': `${URL_WITH_PASSWORD}?port=6432` }));
+  const pg = load(base, { '/run/secrets/db-url': URL_WITH_PASSWORD.replace('postgres:', 'postgresql:') });
+  assert.match(pg.database.connectionString, /^postgresql:/);
+});
+
+test('a secret file that cannot be read names the setting and the error code, never the path', () => {
+  refused(() => load(base, {}), /cannot read RPA_CONTROL_DATABASE_URL_FILE \(ENOENT\)/);
+  refused(() => load({ ...base, RPA_CONTROL_DATABASE_URL_FILE: 'relative/path' }), /RPA_CONTROL_DATABASE_URL_FILE must be an absolute path/);
+});
+
+test('a secret file holds one line of text: a control character or NUL (a UTF-16 file) is refused', () => {
+  refused(() => load(base, { '/run/secrets/db-url': `${URL_WITH_PASSWORD}\nsecond line` }), /RPA_CONTROL_DATABASE_URL_FILE must hold one line of UTF-8 text/);
+  refused(() => load(base, { '/run/secrets/db-url': Buffer.from(URL_WITH_PASSWORD, 'utf16le').toString('latin1') }), /must hold one line of UTF-8 text/);
+  refused(() => load(base, { '/run/secrets/db-url': `${URL_WITH_PASSWORD}\u0007` }), /must hold one line of UTF-8 text/);
+});
+
+/** A new folder with real files, for the tests of the file checks (the other tests read no file). */
+const tempDir = () => mkdtempSync(join(tmpdir(), 'rpa-control-config-'));
+
+test('a secret file is read from disk only when it is a regular file of at most 8 KiB', () => {
+  const dir = tempDir();
+  const ok = join(dir, 'db-url');
+  writeFileSync(ok, `${URL_WITH_PASSWORD}\n`);
+  assert.equal(loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: ok }).database.connectionString, URL_WITH_PASSWORD);
+  const at = join(dir, 'at-limit');
+  writeFileSync(at, URL_WITH_PASSWORD.padEnd(8192 - 1, ' ') + '\n');
+  assert.equal(loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: at }).database.connectionString, URL_WITH_PASSWORD, '8192 bytes pass');
+  const big = join(dir, 'big');
+  writeFileSync(big, 'x'.repeat(8193));
+  refused(() => loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: big }), /RPA_CONTROL_DATABASE_URL_FILE is larger than 8192 bytes/);
+  const folder = join(dir, 'folder');
+  mkdirSync(folder);
+  refused(() => loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: folder }), /RPA_CONTROL_DATABASE_URL_FILE must name a regular file/);
+  if (process.platform !== 'win32') {
+    refused(() => loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: '/dev/zero' }), /RPA_CONTROL_DATABASE_URL_FILE must name a regular file/);
+  }
+});
+
+// Named pipes are made with mkfifo, which Windows has not; the CI jobs that run these tests are on Linux.
+test('a secret file that is a FIFO is refused at once instead of hanging the start', { skip: process.platform === 'win32' && 'no mkfifo on Windows', timeout: 5000 }, () => {
+  const fifo = join(tempDir(), 'fifo');
+  execFileSync('mkfifo', [fifo]);
+  refused(() => loadConfig({ ...base, RPA_CONTROL_DATABASE_URL_FILE: fifo }), /RPA_CONTROL_DATABASE_URL_FILE must name a regular file/);
+});
+
+test('the connection string is not shown when the config is printed, logged or serialised', () => {
+  const c = load(base);
+  for (const text of [JSON.stringify(c), inspect(c, { depth: 10, showHidden: false }), String(c.database), `${JSON.stringify(c.database)}`]) {
+    assert.ok(!text.includes(PASSWORD), `no password in ${text}`);
+  }
+  assert.ok(!inspect(c.database).includes('db.internal'), 'nor the host it names');
+});
+
+test('listeners: [host:]port each, on different ports', () => {
+  const c = load({ ...base, RPA_CONTROL_SERVICE_LISTEN: '0.0.0.0:9443', RPA_CONTROL_ADMIN_LISTEN: '127.0.0.1:9444' });
+  assert.deepEqual(c.service, { host: '0.0.0.0', port: 9443, maxConnections: 8192 });
+  assert.deepEqual(c.admin, { host: '127.0.0.1', port: 9444 });
+  assert.deepEqual(load({ ...base, RPA_CONTROL_ADMIN_LISTEN: '0.0.0.0:8081' }).admin, { host: '0.0.0.0', port: 8081 }, 'every address only when set');
+  const v6 = load({ ...base, RPA_CONTROL_ADMIN_LISTEN: '[::1]:9000' });
+  assert.deepEqual(v6.admin, { host: '::1', port: 9000 });
+  const portOnly = load({ ...base, RPA_CONTROL_SERVICE_LISTEN: '9001' });
+  assert.deepEqual(portOnly.service, { host: undefined, port: 9001, maxConnections: 8192 });
+  assert.deepEqual(load({ ...base, RPA_CONTROL_ADMIN_LISTEN: '9002' }).admin, { host: undefined, port: 9002 }, 'a port alone means every address');
+  refused(() => load({ ...base, RPA_CONTROL_SERVICE_LISTEN: '9000', RPA_CONTROL_ADMIN_LISTEN: '127.0.0.1:9000' }), /RPA_CONTROL_ADMIN_LISTEN must use another port than RPA_CONTROL_SERVICE_LISTEN/);
+  refused(() => load({ ...base, RPA_CONTROL_ADMIN_LISTEN: '8080' }), /another port/);
+  for (const bad of ['0', '65536', 'x', 'host:', ':80', '::1:80', 'a b:80', '[abc]:80']) {
+    refused(() => load({ ...base, RPA_CONTROL_SERVICE_LISTEN: bad }), /RPA_CONTROL_SERVICE_LISTEN must be/);
+  }
+});
+
+test('switches take 1 or 0 (unset is 0); anything else is refused', () => {
+  const on = load({ ...base, RPA_CONTROL_REQUIRE_POLICY: '1', RPA_CONTROL_ALLOW_NEWER_SCHEMA: '1' });
+  assert.equal(on.requirePolicy, true);
+  assert.equal(on.database.allowNewerSchema, true);
+  const off = load({ ...base, RPA_CONTROL_REQUIRE_POLICY: '0', RPA_CONTROL_ALLOW_NEWER_SCHEMA: '' });
+  assert.equal(off.requirePolicy, false);
+  assert.equal(off.database.allowNewerSchema, false);
+  for (const bad of ['true', 'yes', 'on', '2', 'TRUE']) {
+    refused(() => load({ ...base, RPA_CONTROL_REQUIRE_POLICY: bad }), /RPA_CONTROL_REQUIRE_POLICY must be 1 or 0/);
+  }
+});
+
+test('the database pool size: a whole number from 1 to 100', () => {
+  assert.equal(load({ ...base, RPA_CONTROL_DATABASE_POOL_MAX: '25' }).database.poolMax, 25);
+  assert.equal(load({ ...base, RPA_CONTROL_DATABASE_POOL_MAX: '1' }).database.poolMax, 1);
+  assert.equal(load({ ...base, RPA_CONTROL_DATABASE_POOL_MAX: '100' }).database.poolMax, 100);
+  for (const bad of ['0', '101', '2.5', '-1', 'ten']) {
+    refused(() => load({ ...base, RPA_CONTROL_DATABASE_POOL_MAX: bad }), /RPA_CONTROL_DATABASE_POOL_MAX must be/);
+  }
+});
+
+test('the service connection cap: a whole number from 64 to 65536', () => {
+  assert.equal(load({ ...base, RPA_CONTROL_SERVICE_MAX_CONNECTIONS: '64' }).service.maxConnections, 64);
+  assert.equal(load({ ...base, RPA_CONTROL_SERVICE_MAX_CONNECTIONS: '65536' }).service.maxConnections, 65_536);
+  for (const bad of ['63', '65537', '0', 'many']) {
+    refused(() => load({ ...base, RPA_CONTROL_SERVICE_MAX_CONNECTIONS: bad }), /RPA_CONTROL_SERVICE_MAX_CONNECTIONS must be a whole number from 64 to 65536/);
+  }
+});
+
+test('trusted proxies: addresses and CIDR ranges, IPv4 /8 or narrower and IPv6 /16 or narrower; empty means the connection address counts', () => {
+  // ::/96 (IPv4-compatible, not IPv4-mapped) does not hold the mapped addresses, so it matches no IPv4 client.
+  const c = load({ ...base, RPA_CONTROL_TRUSTED_PROXIES: '10.0.0.0/8, 192.168.1.10 ,fd00::/16,::1,2001:db8::/32,64:ff9b::/96,::/96' });
+  assert.deepEqual(c.trustedProxies, ['10.0.0.0/8', '192.168.1.10', 'fd00::/16', '::1', '2001:db8::/32', '64:ff9b::/96', '::/96']);
+  for (const bad of ['10.0.0.0/33', 'fd00::/129', 'example.com', '10.0.0.256', '10.0.0.0/', '*', '0.0.0.0/0', '::/0']) {
+    refused(() => load({ ...base, RPA_CONTROL_TRUSTED_PROXIES: bad }), /RPA_CONTROL_TRUSTED_PROXIES must list/);
+  }
+});
+
+test('trusted proxies: a range wide enough to let any client choose its address is refused', () => {
+  for (const bad of [
+    '0.0.0.0/1,128.0.0.0/1', // two halves of the IPv4 space
+    '10.0.0.0/7',
+    '::/1',
+    'fd00::/15',
+    '::/16', // holds ::ffff:0:0/96, which matches every IPv4 client
+    '::ffff:0:0/96',
+    '::ffff:10.0.0.0/104', // an IPv4-mapped range
+    '::ffff:10.1.2.3', // an IPv4-mapped address: write 10.1.2.3
+    '0:0:0:0:0:ffff:a01:203',
+  ]) {
+    refused(() => load({ ...base, RPA_CONTROL_TRUSTED_PROXIES: bad }), /RPA_CONTROL_TRUSTED_PROXIES must list/);
+  }
+});
+
+test('an RPA_CONTROL_ name close to a known one is refused, naming both, never its value', () => {
+  for (const [name, known] of [
+    ['RPA_CONTROL_REQUIRE_POLICIES', 'RPA_CONTROL_REQUIRE_POLICY'],
+    ['RPA_CONTROL_ADMIN_LISTN', 'RPA_CONTROL_ADMIN_LISTEN'],
+    ['RPA_CONTROL_REQUIREPOLICY', 'RPA_CONTROL_REQUIRE_POLICY'],
+    ['rpa_control_require_policy', 'RPA_CONTROL_REQUIRE_POLICY'],
+    ['RPA_CONTROL_TRUSTED_PROXY', 'RPA_CONTROL_TRUSTED_PROXIES'],
+    ['RPA_CONTROL_PUBLIC_HOST', 'RPA_CONTROL_PUBLIC_HOSTS'],
+    ['RPA_CONTROL_ALLOW_NEWER_SCHEMAS', 'RPA_CONTROL_ALLOW_NEWER_SCHEMA'],
+  ]) {
+    refused(() => load({ ...base, [name]: `1${PASSWORD}` }), new RegExp(`^${name} is not a setting; did you mean ${known}\\?`));
+  }
+});
+
+test('an RPA_CONTROL_ name far from every known one is reported, never its value, and the start goes on', () => {
+  const c = load({ ...base, RPA_CONTROL_QUEUE_SWEEP_SECONDS: `1${PASSWORD}` });
+  assert.deepEqual(c.warnings, ['RPA_CONTROL_QUEUE_SWEEP_SECONDS is not a setting of this version and is ignored']);
+});
+
+test('no two known settings are close to each other, so a misspelling points at one', () => {
+  for (const name of Object.keys(SETTINGS)) {
+    const others = Object.keys(SETTINGS).filter((n) => n !== name);
+    assert.equal(others.find((o) => closeSetting(o) === name && o !== name), undefined, name);
+  }
+});
+
+test('Kubernetes service links (a Service named rpa-control) are neither warned about nor refused', () => {
+  const c = load({
+    ...base,
+    RPA_CONTROL_SERVICE_HOST: '10.96.0.10',
+    RPA_CONTROL_SERVICE_PORT: '443',
+    RPA_CONTROL_SERVICE_PORT_HTTPS: '443',
+    RPA_CONTROL_PORT: 'tcp://10.96.0.10:443',
+    RPA_CONTROL_PORT_443_TCP: 'tcp://10.96.0.10:443',
+    RPA_CONTROL_PORT_443_TCP_PROTO: 'tcp',
+    RPA_CONTROL_PORT_443_TCP_PORT: '443',
+    RPA_CONTROL_PORT_443_TCP_ADDR: '10.96.0.10',
+    RPA_CONTROL_ADMIN_SERVICE_HOST: '10.96.0.11',
+    RPA_CONTROL_ADMIN_PORT: 'tcp://10.96.0.11:8081',
+  });
+  assert.deepEqual(c.warnings, []);
+  assert.deepEqual(c.service, { host: undefined, port: 8080, maxConnections: 8192 }, 'not taken for a setting');
+});
+
+test('no setting of ours can be mistaken for a Kubernetes service link', () => {
+  for (const name of Object.keys(SETTINGS)) {
+    assert.ok(name.startsWith('RPA_CONTROL_'), name);
+    assert.ok(!KUBERNETES_SERVICE_LINK.test(name), `${name} looks like a service link`);
+  }
+});
