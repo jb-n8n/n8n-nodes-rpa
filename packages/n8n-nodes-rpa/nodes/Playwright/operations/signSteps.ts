@@ -24,6 +24,31 @@ export const APPROVAL_FORM_PAGE_INVALID = 'Approval Form Page must be the name o
 export const notSignedIn = (page: string) =>
   `No n8n user signed in on the form page "${page}": with Approver set to who signed in to n8n, the form must use n8n User Auth (Authentication on its form trigger), and Approval Form Page must name the page where the approver decides`;
 export const SIGN_NEEDS_KEY = 'Sign Steps needs an RPA Step Signing credential';
+/**
+ * The execution modes the approval paths run in (n8n 2.45), the only ones Sign Steps signs or records a decision in:
+ * 'webhook', the import form's Form Trigger and its later pages (a resumed execution keeps its mode); 'integrated',
+ * RPA: 3 Approve steps as a sub-workflow, also after its approval email resumes it. Every other mode is refused: a test
+ * run ('manual': the editor, a form's test address, the MCP's test_workflow, where any node's output can be pinned), a
+ * retry or an evaluation that replays earlier data, and any mode n8n adds later. Check Only still answers in every mode.
+ */
+const SIGNING_MODES: readonly string[] = ['webhook', 'integrated'];
+/** Why Sign Steps does not sign in this execution, naming its mode. */
+export const noSigningIn = (mode: unknown) => {
+  const shown = String(mode ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'unknown';
+  return `Sign Steps does not sign in ${shown === 'manual' ? 'a test run' : 'this execution'} (execution mode ${shown}): approve on the import form or by email`;
+};
+/**
+ * A workflow with Available in MCP on (n8n's workflow setting availableInMCP) can be changed and run by an agent
+ * connected through the n8n MCP, so Sign Steps signs nothing there, in any mode. The approval workflows are hidden from
+ * the MCP; a sub-workflow reads its own settings. Check Only still answers.
+ */
+export const NO_SIGNING_IN_MCP =
+  'Sign Steps does not sign in a workflow the n8n MCP can see (Available in MCP is on in its settings): approve on the import form or by email';
+/** Steps imported with another Site Login than the one this node signs for (Import Steps names it on the item). The command names no Site Login: the item's name is not put in a command line. */
+export const otherSiteLogin = (imported: unknown, own: string | null) => {
+  const name = (v: unknown) => `"${String(v ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029"]/g, ' ').trim().slice(0, 80)}"`;
+  return `these steps were imported with the RPA Site Login ${name(imported)}, and this node signs for ${own === null ? 'no RPA Site Login' : name(own)}: a bot that runs them with ${name(imported)} would fail script_untrusted. Approve them on the import form of ${name(imported)} (npx n8n-nodes-rpa setup --new-workflow --site-login "<its name>" makes one)`;
+};
 export const SHOWN_TEXT_CHANGED = 'the evidence, change list or safety line changed after it was reviewed';
 export const RECORD_HOLDS_SECRET = 'the Repaired steps contain a credential secret';
 export const SAFETY_FLAGS_INCOMPLETE = 'the safety flags do not list every host, form submission, download and pop-up handler the steps have';
@@ -461,6 +486,10 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   let groupsText: string;
   let allowText: string;
   try {
+    const mode = ctx.getMode();
+    if (!SIGNING_MODES.includes(mode)) throw new ConfigError(noSigningIn(mode));
+    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+    if (typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true) throw new ConfigError(NO_SIGNING_IN_MCP);
     // n8n cannot make a credential required for one operation only: checked here.
     if (credentialId(ctx, CREDENTIALS.signing) === undefined) throw new ConfigError(SIGN_NEEDS_KEY);
     // Who may approve is part of the security configuration: never taken from the incoming data.
@@ -514,6 +543,9 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
 
   // An empty id would be bound as "no Site Login" (Run Steps refuses the same credential).
   if (siteLoginId === '') return refuse([SITE_LOGIN_NO_ID]);
+  // Steps Import Steps imported with another Site Login: signed here, they would fail script_untrusted with that one.
+  const importedWith = isObject(json.siteLogin) && typeof json.siteLogin.id === 'string' ? json.siteLogin : undefined;
+  if (importedWith && importedWith.id !== (siteLoginId ?? '')) return refuse([otherSiteLogin(importedWith.name, credentialName(ctx, CREDENTIALS.siteLogin))]);
   if (!p.digest) return refuse([NOT_REPAIRED_STEPS]);
   if (p.name === null || p.version === null) return refuse([MISSING_NAME_OR_VERSION]);
   if (signInPage !== undefined) {

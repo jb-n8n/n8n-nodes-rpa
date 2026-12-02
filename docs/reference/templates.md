@@ -12,6 +12,7 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `3-approve-steps.json` | `RPA: 3 Approve steps` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
 | `5-import-a-bot.json` | `RPA: 5 Import a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `6-one-time-code.json` | `RPA: 6 One-time code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
+| `7-agent-entry.json` | `RPA: 7 Agent entry` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
 
 Templates 2, 3 and 5, and the workflow the import form hands over, create the two Data Tables when they are missing,
 first, before anything reads or writes them.
@@ -20,6 +21,12 @@ first, before anything reads or writes them.
 
 - **Settings**: `approval` is `on this form` (the default) or `by email`. `showDetails` (false) puts each step list's
   safety flags, evidence and change list on the review page.
+- **By email**, **Approval by email?** sends each step list to **Approve steps** (RPA: 3 Approve steps), except one
+  that needs a request allowed: its test run stopped at a request it sends (partly replayed) or blocked one. By email
+  no request can be allowed, so the last page says that list was not sent, why, and to approve it on this form. The
+  last page counts as waiting only the step lists **Approve steps** started an approval for: with the node turned
+  off, it says that nothing was sent. An update by the setup command keeps **Approve steps** on when it was on with a
+  workflow picked.
 - **Import a bot** asks for the **Bot file**, **Source (optional)** and **Name for the steps**. For every upload but an
   RPA recording and a step document it asks on a second page, **The file it downloads**, for a file name pattern and
   required columns. Leave both empty when the bot downloads nothing in a browser. A step document's download steps
@@ -121,24 +128,32 @@ first, before anything reads or writes them.
   comes from each account's data, not from an RPA Secret Variables credential.
 - **Review and approve** shows each step list: what it opens, whether it signs in, forms it submits, files it returns,
   what the replay proved, the steps it left out, and the numbered steps. For desktop steps it asks "Which of these steps
-  save, send or submit?". A new bot's ticks start from the rule (every candidate but a key pressed in a secret
-  field); a bot changed, signed again or uploaded again under its name starts from its approved version's own marks,
-  ticked boxes and typed numbers alike, only when **Sign steps**' check says that version's signature fits this form,
-  and the page says so. When it does not fit or could not be checked, the stored row's marks are not shown (it may have
-  been edited in the table): the rule, an empty numbers box, and a sentence saying why. A step that differs from the
+  save, send or submit?". The boxes are the rule's candidates and the steps the steps given mark as writes (on the
+  change path, the stored row's marks). A new bot's ticks start from the rule (every candidate but a key pressed in a
+  secret field); a bot changed, signed again or uploaded again under its name starts from its approved version's own
+  marks, ticked boxes and typed numbers alike, only when **Sign steps**' check says that version's signature fits this
+  form, and the page says so. When it does not fit or could not be checked, the stored row's marks are not ticked (it
+  may have been edited in the table): the rule, an empty numbers box, a sentence saying why, and the marked steps listed
+  unticked with `Step 7 is marked as a write in the steps given, which this page cannot check: it starts unticked, so
+  tick it again if it saves, sends or submits.` A step that differs from the
   approved one always falls back to the rule, a value changed on the values page included; when that moves its tick
   or number, the page names the step (`Step 6 changed since the approved version, so whether it may save or send
   starts from the rule: check it.`). For browser steps it lists the requests the test run blocked
   (`Step 7 sends POST portal.example.com/export.asp`) to tick under **Requests to allow**, and takes **Other requests
   to allow** and **Steps that run only when a variable is true** as lines (`10 POST portal.example.com/path`,
   `9-14 exportSales`). Ticks and lines start empty, or from the approved version under the same rule as the desktop
-  marks; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
+  marks. What the stored version had that does not start filled in is named above the boxes, as the boxes take it
+  (`Not filled in from the approved version, because their steps changed: optional group 2-3 exportSales.`, or, when
+  its signature does not fit, `Not filled in: the stored version had these, but its signature does not fit this form,
+  so they are not taken from it: …`), so a group or request is not dropped without a word; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
   ([Steps](steps.md#allowed-requests)). The
   **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
   signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
-  open at the same time, may have been answered first. Then nothing is signed or rejected, and **Approved meanwhile**
-  says that another version was approved or rejected meanwhile and to start again. The check runs a moment before
+  open at the same time, may have been answered first, or a repair of the data feed sent for approval by email. Then
+  nothing is signed or rejected, and **Approved meanwhile** (titled Another version came first) says that another
+  version was approved or rejected meanwhile, that it waits for its approver by email, or that it was approved by email
+  but could not be signed (`failed`), and to start again. The check runs a moment before
   **Save signed steps** writes, not in one step with it (n8n has no transaction across nodes): two answers sent within
   that moment, well under a second, can still both be saved. A reader of `playwright_steps` then sees two rows of that
   name and version, the one saved last `active` and the other `superseded` (**Supersede older versions** takes only
@@ -175,8 +190,14 @@ first, before anything reads or writes them.
   user who submitted it, and **Sign steps** takes the one who submitted **Review and approve** as the approver
   (**Approver**: who signed in to n8n on the approval form). That person must be on the **Approver Allowlist**.
 - For approvers with no n8n account, set **Authentication** to **Basic Auth** and pick a Basic Auth credential. **Sign
-  steps** then takes **Approved By**: empty, it records the one address on the allowlist. With Basic Auth, the pages
+  steps** then takes **Approved By**: empty, it records the one address on the allowlist. With more than one address
+  on the allowlist, Sign steps refuses every approval, and the last page says to keep one address there. With Basic Auth, the pages
   after the first are not behind the password: anyone who has a page's address can open and submit it.
+- **Notify approvers** mails the addresses on the **Approver Allowlist** after each signed version: the bot's name,
+  the version, who approved it and that it was approved on the form. It comes turned off: pick an SMTP credential on
+  it and turn it on ([Agents and the n8n MCP](security.md#agents-and-the-n8n-mcp)).
+- Sign Steps signs only at the form's production address, never in a test run (the form's test address, **Execute
+  workflow**).
 - Keep **Authentication** on: an anonymous form could start logins with the attached Site Login and approve steps.
   The form's page stays open until the import ends. Behind a reverse proxy, set its read timeout above twice
   **Max Seconds** (for nginx, `proxy_read_timeout`). Do not submit the form again after a timeout: the first import
@@ -184,7 +205,7 @@ first, before anything reads or writes them.
 
 ### Set it up by hand
 
-`npx n8n-nodes-rpa setup` does this in one command ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
+The setup command, `n8n-nodes-rpa setup`, does this in one command ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
 By hand:
 
 1. Import `packages/n8n-nodes-rpa/templates/5-import-a-bot.json` and follow its green **Set once** note.
@@ -212,7 +233,9 @@ with no model call.
 - **Get active steps**: the newest `active` row of that name. **Run steps** runs it with **Require Signed Steps** on,
   **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
   `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your site.
-- **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again.
+- **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
+  no `failed` row newer than the version in use: an approval that **RPA: 3 Approve steps** could not sign, which a new
+  repair would meet again. **Get pending** reads both.
 - **The first run.** With no active row, the model builds version 1 from the **Goal**, and the only output is the
   Repaired steps item, which goes to approval. Nothing reads the site's data until version 1 is approved. Each such run
   signs in and spends model tokens.
@@ -221,14 +244,30 @@ with no model call.
   run row** (the run row, with the message and what to do), then **Stop and Error**, so a failed run shows as failed
   under **Executions**, with the message and what to do.
 - **While steps wait for approval**, a failed run's message and its alert email name the version that waits and say
-  to approve it from the approval email; AI Repair stays off until it is approved, rejected or expires.
+  to approve it from the approval email; AI Repair stays off until it is approved, rejected or expires. After a
+  `failed` row, they say that the approved version could not be signed and that AI Repair stays off until that row is
+  deleted (once the cause is fixed: the approver's email says it) or a newer version is approved.
 - **A new site**: copy the feed and change `name`, the Site Login, the **Goal** and the **ID Pattern**. With another
   Site Login, copy workflow 3 too and pick the new Site Login on its **Sign steps**.
 
 ## RPA: 3 Approve steps
 
-Called by the data feed, or by template 5 with `approval` set to `by email`. It writes a `pending` row that expires
-after `approvalTimeoutHours` (72), then:
+Called by the data feed, by template 5 with `approval` set to `by email`, or by **RPA: 7 Agent entry**'s `approve`.
+With several in a project (one per site), the setup command puts on the entry's **Send for approval** the one the
+import form's **Approve steps** picks, else the one **Send for approval** names already, else the one whose **Sign
+steps** signs for the entry's Site Login, else the only one; when several still fit, it picks none and names them,
+and you pick one there and run the setup command again.
+It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
+steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again as the same version
+reuse their row (every write finds its row by hash, name and version, so the same steps as another version get a row
+of their own and leave the row of the version in use as it is), and every write after **Mark pending** changes the row
+only while it is `pending`, so an approval never changes a row another one made `active`;
+when they are already the `active` row of that version, **Version taken** answers `Not sent for approval: these steps
+of <name> are already approved as version N, and they are the ones in use. Nothing changed.` and the row stays
+`active`. While they still wait for the approver, a second approval of them is refused the same way (`Not sent for
+approval: these steps of <name> already wait for the approver as version N.`). A rejected, expired or failed version may
+be proposed again. Then it writes a `pending` row that expires after
+`approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or site), the evidence, the change list and the
   before and after screenshots. Then an approval email with the same steps (⚠ before such a description), **Approve**
@@ -247,9 +286,12 @@ after `approvalTimeoutHours` (72), then:
   even when its intent reads the same. For an import, where every entry is a step added, the emails leave it out: it
   would repeat the steps. Sign Steps builds the steps and that list again and refuses to sign when they differ; it
   never reads the stored row the emails compare with.
-  By email no optional group and no allowed request is signed. Steps an import's test run stopped in after it blocked a
-  request they send (partly replayed) are not sent for approval: **Partly replayed?** marks the row rejected and the run
-  stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
+  By email no optional group and no allowed request is signed. So steps that need a request allowed are not sent for
+  approval: an import's test run stopped in them at a request they send (partly replayed), or blocked one or more
+  requests they send (a background save, for example), which approved by email would stop at that request on every run.
+  **Partly replayed?** marks the row rejected, **Email refusal** tells the approver why, and the run stops with
+  `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.` Template 5 and
+  RPA: 7 Agent entry do not send such steps: they say to approve them on the import form.
 - **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
   **Review and decide** button, to a form with **Decision** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
@@ -262,10 +304,23 @@ after `approvalTimeoutHours` (72), then:
   version N marked them (a candidate write as a tick, another write by its number), only from that row; when version N
   is no longer the one in use, a line says so and none starts ticked. Writes are always ticked again: Sign Steps signs
   only the ticked ones. A desktop AI repair that is not a higher version than the active one is not sent for approval:
-  **Record refusal** marks the request `rejected` and **Not a higher version** stops the run with why.
-- Approve: **Sign steps** signs, the row becomes `active`, older `active` rows of the name become `superseded`, and
-  **Email signed steps** confirms. Reject or a refused signature: `rejected`. No answer in time: `expired`.
-- Rejected Repaired steps can come back unchanged if the next repair produces the same steps. They reuse their row.
+  **Record refusal** marks the request `rejected`, **Email refusal** tells the approver, and **Not a higher version**
+  stops the run with why.
+- Approve: **Versions in use now** reads the name's `active` rows again. A repair (browser or desktop) whose version is
+  no longer higher than the version in use, because a higher one was approved meanwhile (on the import form, for
+  example), would never run: it is not signed, **Record failure** marks its row `failed` and **Email not signed** tells
+  the approver. Otherwise **Sign steps** signs, the row becomes `active`, older `active` rows of the name become
+  `superseded`, and **Email signed steps** tells the approver, for every signed version, the bot's name, the version,
+  who approved it and that it was approved by email. Reject: `rejected`. No answer in time: `expired`.
+- A signature **Sign steps** refuses after Approve is not a rejection: the approver not on its **Approver Allowlist**
+  (when **Settings → approver** changed and the allowlist did not), a missing credential, steps changed after review.
+  **Record failure** marks the row `failed`, and **Email not signed** tells the approver `could not be signed:` and
+  Sign steps' reason; when the approver is not on the allowlist, it says to type **Settings → approver** in **Sign
+  steps → Approver Allowlist**. While a `failed` row is newer than the version in use, the data feed does not repair
+  that name again. Once the cause is fixed, delete the row (or send the same steps again as that version: they reuse
+  it).
+- Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They
+  reuse their row.
 - Approval links need a real desktop browser: n8n ignores clicks from link scanners. The compose stack's Mailpit keeps
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.
@@ -347,7 +402,7 @@ Site Login's user name). It returns one item with `code`. **Settings**:
 | `signature` | string | The HMAC with the Step Signing key |
 | `approvedBy` | string | Who decided: the n8n user who approved on the form, or the address on the Approver Allowlist |
 | `approvedAt` | string | When (ISO 8601) |
-| `status` | string | `pending`, `active`, `superseded`, `rejected` or `expired` |
+| `status` | string | `pending`, `active`, `superseded`, `rejected`, `expired` or `failed` (approved by email, not signed) |
 | `expiresAt` | string | When a `pending` row stops blocking a new repair |
 
 `playwright_runs` gets one row per run of the data feed, and of every workflow the import form hands over. A table
@@ -374,7 +429,8 @@ In the workflow the import form hands over, a value that was not counted is left
 when the steps read no rows (for example a run that returns a file), and `lane`, `durationMs` and `llmTokens` for a run
 refused before it started (`locked_out`, `busy`).
 
-The workflow the import form hands over writes the columns the table has. A `playwright_runs` made by an earlier
+The workflow the import form hands over writes the columns the table has, as **Create run log table** reports them;
+when it reports none, it writes only the ten columns every table has (below). A `playwright_runs` made by an earlier
 version keeps its columns, and a run never fails on it: the newer columns are left out of its rows. To have them, add
 them to the table in n8n (**Data tables** → `playwright_runs` → add a column, with the name and type above), or delete
 the table and its rows: the next run makes it again. Rows are written by column name, so a table made in the earlier

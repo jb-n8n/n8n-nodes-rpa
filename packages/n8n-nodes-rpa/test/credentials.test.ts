@@ -12,7 +12,7 @@ import { PlaywrightScriptSigningApi } from '../credentials/PlaywrightScriptSigni
 import { PlaywrightSiteLoginApi } from '../credentials/PlaywrightSiteLoginApi.credentials.js';
 import { RpaDesktopRunnerApi } from '../credentials/RpaDesktopRunnerApi.credentials.js';
 import { RpaSecretVariablesApi } from '../credentials/RpaSecretVariablesApi.credentials.js';
-import { CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
+import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
 import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
 
 // The Local Browser test needs playwright-core to find no Chromium. vi.hoisted runs before the imports above, so
@@ -124,6 +124,31 @@ describe('v2 credential types', () => {
     expect(notice('playwright')).toContain('Private Network Endpoint stays off');
     expect(notice('local')).toContain('npx playwright install chromium');
     expect(notice('cdp').length).toBeGreaterThan(20);
+  });
+  it('RPA Browser: the fields that decide where the browser runs and what gets the token take no expression', () => {
+    const props = new PlaywrightBrowserApi().properties;
+    const fixed = ['mode', 'connectionLine', 'wsUrl', 'token', 'fingerprint', 'privateNetwork'];
+    for (const name of fixed) expect(props.find((p) => p.name === name)?.noDataExpression, name).toBe(true);
+    // Saved earlier, or through the API, with an expression: n8n keeps the "=" on save and drops it on a run (as
+    // CredentialsHelper.applyDefaultsAndOverwrites calls getNodeParameters), so the text is never evaluated. The run stops
+    // on a configuration error that names the field: item data never chooses where the token goes.
+    const base = { mode: 'cdp', wsUrl: 'wss://cdp.example.com/', token: 't'.repeat(40) };
+    for (const [field, value, label] of [
+      ['wsUrl', '=wss://{{ $json.host }}/', 'Endpoint URL'],
+      ['wsUrl', '={{ $json.endpoint }}', 'Endpoint URL'],
+      ['token', '={{ $json.token }}', 'Token'],
+      ['mode', '={{ $json.mode }}', 'Mode'],
+      ['privateNetwork', '={{ $json.private }}', 'Private Network Endpoint'],
+    ] as const) {
+      const saved = NodeHelpers.getNodeParameters(props, { ...base, [field]: value }, false, false, null, null) ?? {};
+      expect(saved[field], field).toBe(value);
+      const read = NodeHelpers.getNodeParameters(props, saved, true, false, null, null) ?? {};
+      expect(read[field], field).toBe(value.slice(1));
+      expect(() => browserConfig(read as never), `${field} ${value}`).toThrow(`${label} in the RPA Browser credential must be typed in, not set with an expression.`);
+    }
+    // Typed values read as before.
+    const typed = NodeHelpers.getNodeParameters(props, NodeHelpers.getNodeParameters(props, { ...base, privateNetwork: true }, false, false, null, null) ?? {}, true, false, null, null) ?? {};
+    expect(browserConfig(typed as never)).toMatchObject({ mode: 'cdp', wsUrl: 'wss://cdp.example.com/', token: 't'.repeat(40), privateNetwork: true });
   });
   it('RPA Browser: Certificate Fingerprint (SHA-256) comes after Token and shows in Browser Server mode only', () => {
     const props = new PlaywrightBrowserApi().properties;
@@ -281,7 +306,7 @@ describe('v2 credential tests', () => {
     const r = await browserTestResult({ mode: 'playwright', wsUrl: `ws://127.0.0.1:${port}/?token=abc123`, token: 'tok-7f3a9c' }, engine);
     expect(r).toEqual({
       status: 'Error',
-      message: `Could not connect to the browser server at ws://127.0.0.1:${port}/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).`,
+      message: `Could not connect to the browser server at ws://127.0.0.1:${port}/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\\Program Files\\RPA Runner\\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).`,
     });
     expect(r.message).not.toContain('tok-7f3a9c');
     expect(r.message).not.toContain('abc123');

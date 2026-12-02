@@ -24,6 +24,8 @@ const SETTINGS_APPROVER = "={{ $('Settings').item.json.approver }}";
  * link of it: a zero-width space (U+200B) inside "://" and after each ".".
  */
 const unlinked = (address: string) => address.split('://').join(':\u200b//').split('.').join('.\u200b');
+/** $('…') of a node that did not run, for an email rendered without the nodes before it. */
+const NOT_RUN = () => ({ isExecuted: false, all: () => [] });
 
 describe('3-approve-steps.json', () => {
   const t = load('3-approve-steps.json');
@@ -49,7 +51,10 @@ describe('3-approve-steps.json', () => {
     expect(targets(t, 'Settings')).toEqual([['Create steps table', 'Desktop steps?']]);
     expect(byName(t, 'Create steps table').position[1]).toBeLessThan(byName(t, 'Desktop steps?').position[1]);
     expect(targets(t, 'Create steps table')).toEqual([['Create run log table']]);
-    expect(targets(t, 'Create run log table')).toEqual([['Mark pending']]);
+    // Steps whose name and version another row already holds stop here, before any row is written or mail sent.
+    expect(targets(t, 'Create run log table')).toEqual([['Rows of this version']]);
+    expect(targets(t, 'Rows of this version')).toEqual([['Version taken?']]);
+    expect(targets(t, 'Version taken?')).toEqual([['Version taken'], ['Mark pending']]);
     expect(targets(t, 'Mark pending')).toEqual([['The approved version']]);
     expect(targets(t, 'The approved version')).toEqual([['Check the approved version']]);
     expect(targets(t, 'Check the approved version')).toEqual([['The active version']]);
@@ -61,12 +66,16 @@ describe('3-approve-steps.json', () => {
     expect(String(JSON.stringify(byName(t, 'Partly replayed?').parameters))).toContain('evidence?.stoppedAt !== undefined');
     expect(String(byName(t, 'Not a higher version').parameters.errorMessage)).toContain('Approve it on the import form, where the requests it needs can be ticked');
     expect(targets(t, 'Higher than the version in use?')).toEqual([['Ask for approval (desktop steps)'], ['Record refusal']]);
-    expect(targets(t, 'Record refusal')).toEqual([['Not a higher version']]);
+    expect(targets(t, 'Record refusal')).toEqual([['Email refusal']]);
+    expect(targets(t, 'Email refusal')).toEqual([['Not a higher version']]);
     expect(targets(t, 'Email repaired steps')).toEqual([['Ask for approval']]);
     expect(targets(t, 'Ask for approval')).toEqual([['Timed out?']]);
     expect(targets(t, 'Ask for approval (desktop steps)')).toEqual([['Desktop answer']]);
     expect(targets(t, 'Desktop answer')).toEqual([['Timed out?']]);
-    expect(targets(t, 'Timed out?')).toEqual([['Record expiry'], ['Repaired steps to sign']]);
+    // After the answer, the active rows are read again: an approved repair lower than a version approved meanwhile is not signed.
+    expect(targets(t, 'Timed out?')).toEqual([['Record expiry'], ['Versions in use now']]);
+    expect(targets(t, 'Versions in use now')).toEqual([['Still higher than the version in use?']]);
+    expect(targets(t, 'Still higher than the version in use?')).toEqual([['Repaired steps to sign'], ['Record failure']]);
     expect(targets(t, 'Repaired steps to sign')).toEqual([['Sign steps']]);
     // Settings keeps the item (and its screenshots, which Set 3.4 passes on) for the review email, and adds the approver.
     expect(byName(t, 'Settings').parameters).toMatchObject({
@@ -97,15 +106,34 @@ describe('3-approve-steps.json', () => {
       status: 'pending', expiresAt: EXPIRES_AT,
     });
   });
-  it('the upsert and every update are keyed by hash (and the Settings name)', () => {
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection']) {
+  const ROW_NODES = ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection', 'Record refusal', 'Record failure'];
+  it('the upsert and every update are keyed by hash, the Settings name and the version; every update changes only a pending row', () => {
+    for (const name of ROW_NODES) {
       expect(table(byName(t, name)).operation).toBe(name === 'Mark pending' ? 'upsert' : 'update');
-      expect(conditions(name).map((c) => [c.keyName, c.condition])).toEqual([['hash', 'eq'], ['name', 'eq']]);
+      expect(conditions(name).map((c) => [c.keyName, c.condition]), name).toEqual([['hash', 'eq'], ['name', 'eq'], ['version', 'eq'], ...(name === 'Mark pending' ? [] : [['status', 'eq']])]);
+      if (name !== 'Mark pending') expect(conditions(name)[3].keyValue, name).toBe('pending');
       expect(conditions(name)[1].keyValue).toBe(`={{ ${SETTINGS_NAME} }}`);
+      expect(conditions(name)[2].keyValue).toBe("={{ $('Repaired steps received').item.json.version }}");
     }
     // Save signed steps updates the pending row of the reviewed hash and writes the signed hash: they differ only for
     // desktop steps with Write steps (the declared write flags are part of what is signed).
-    for (const name of ['Mark pending', 'Record expiry', 'Save signed steps', 'Record rejection']) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
+    for (const name of ROW_NODES) expect(conditions(name)[0].keyValue).toBe("={{ $('Repaired steps received').item.json.hash }}");
+  });
+  it('the same steps sent as the next version (signed again unchanged, by email) leave the active row of the version in use as it is', () => {
+    // The table as n8n's Data Table filters it (All Conditions), with the active version 3 of these very steps.
+    const rows: IDataObject[] = [{ id: 1, name: 'orders', version: 3, hash: 'h', status: 'active', signature: 's3' }];
+    const json = { name: 'orders', version: 4, baseVersion: null, hash: 'h' };
+    const $ = (name: string) => ({ item: { json: name === 'Settings' ? { name: 'orders', approver: APPROVER, approvalTimeoutHours: 72 } : json } });
+    const scope = { $, $now: { plus: () => ({ toISO: () => '2026-12-03T12:00:00.000Z' }), toISO: () => '2026-11-30T12:00:00.000Z' } };
+    const hits = (name: string) => rows.filter((r) => conditions(name).every((c) => {
+      const want = String(c.keyValue).startsWith('=') ? evaluate(String(c.keyValue), scope) : c.keyValue;
+      return typeof r[c.keyName] === 'number' ? r[c.keyName] === Number(want) : r[c.keyName] === want;
+    }));
+    // Mark pending finds no row of version 4, so it inserts one; no update touches version 3.
+    expect(hits('Mark pending')).toEqual([]);
+    for (const name of ROW_NODES) expect(hits(name), name).toEqual([]);
+    rows.push({ id: 2, name: 'orders', version: 4, hash: 'h', status: 'pending' });
+    for (const name of ROW_NODES) expect(hits(name).map((r) => r.id), name).toEqual([2]);
     expect(table(byName(t, 'Record expiry')).columns?.value).toEqual({ status: 'expired' });
     expect(table(byName(t, 'Save signed steps')).columns?.value).toEqual({
       status: 'active', steps: '={{ $json.steps }}', hash: '={{ $json.hash }}', signature: '={{ $json.signature }}', approvedBy: '={{ $json.approvedBy }}', approvedAt: '={{ $json.approvedAt }}',
@@ -148,15 +176,15 @@ describe('3-approve-steps.json', () => {
     expect(render(p.subject, scope(signed))).toBe('Signed: steps version 1 for erp are active');
     // A step marked as a write changes the hash: one sentence says so.
     expect(render(p.text, scope(signed))).toBe(
-      `Steps version 1 for erp are signed and active, approved by ${APPROVER} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash changed because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
+      `Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: step 16 (Click Save). The hash changed because step 16 was marked as a write.\n\nReference: hash h1, review digest d0.`,
     );
     const two = { ...signed, writeSteps: [{ step: 4, intent: 'Press Enter' }, { step: 16, intent: 'Click Save' }], writeLine: 'Signed as writes: step 4 (Press Enter), step 16 (Click Save)' };
     expect(render(p.text, scope(two)).split('\n')[1]).toBe('Signed as writes: step 4 (Press Enter), step 16 (Click Save). The hash changed because steps 4 and 16 were marked as writes.');
     const none = { ...signed, hash: 'h0', writeSteps: [], writeLine: 'Signed as writes: none' };
-    expect(render(p.text, scope(none))).toBe(`Steps version 1 for erp are signed and active, approved by ${APPROVER} at 2026-10-29T12:00:00.000Z.\nSigned as writes: none.\n\nReference: hash h0, review digest d0.`);
+    expect(render(p.text, scope(none))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\nSigned as writes: none.\n\nReference: hash h0, review digest d0.`);
     // Browser steps: no write line.
     const { writeLine: _w, writeSteps: _s, ...browser } = { ...signed, hash: 'h0' };
-    expect(render(p.text, scope(browser))).toBe(`Steps version 1 for erp are signed and active, approved by ${APPROVER} at 2026-10-29T12:00:00.000Z.\n\nReference: hash h0, review digest d0.`);
+    expect(render(p.text, scope(browser))).toBe(`Steps version 1 for erp are signed and active, approved by email by ${unlinked(APPROVER)} at 2026-10-29T12:00:00.000Z.\n\nReference: hash h0, review digest d0.`);
   });
   it('Ask for approval waits at most approvalTimeoutHours; Timed out? is true when send-and-wait resumed without an answer', () => {
     const ask = byName(t, 'Ask for approval').parameters;
@@ -171,7 +199,7 @@ describe('3-approve-steps.json', () => {
     expect(evaluate(timedOut.conditions.conditions[0].leftValue, { $json: { name: 'feed', hash: 'h', status: 'pending' } })).toBe(true);
     expect(evaluate(timedOut.conditions.conditions[0].leftValue, { $json: { data: { approved: false } } })).toBe(false);
   });
-  it('Sign steps signs the restored Repaired steps item; signed → Save signed steps; rejected or refused (error output, index 1) → Record rejection', () => {
+  it('Sign steps signs the restored Repaired steps item; signed → Save signed steps; rejected → Record rejection; refused (error output, index 1) → Record failure after Approve, Record rejection after Reject', () => {
     expect(byName(t, 'Repaired steps to sign').parameters).toEqual({ mode: 'raw', jsonOutput: "={{ $('Repaired steps received').item.json }}", options: {} });
     const sign = byName(t, 'Sign steps');
     expect(sign).toMatchObject({ type: NODE_TYPE, onError: 'continueErrorOutput' });
@@ -181,7 +209,8 @@ describe('3-approve-steps.json', () => {
     });
     expect(nodeOutputs('signSteps', undefined)).toHaveLength(1);
     expect(loadInN8n(sign).outputs).toEqual(['Success', 'Error']);
-    expect(targets(t, 'Sign steps')).toEqual([['Signed?'], ['Record rejection']]);
+    expect(targets(t, 'Sign steps')).toEqual([['Signed?'], ['Approved, not signed?']]);
+    expect(targets(t, 'Approved, not signed?')).toEqual([['Record failure'], ['Record rejection']]);
     expect(targets(t, 'Signed?')).toEqual([['Save signed steps'], ['Record rejection']]);
     const signed = byName(t, 'Signed?').parameters as { conditions: { conditions: { leftValue: string; rightValue: string; operator: unknown }[] } };
     expect(signed.conditions.conditions).toEqual([expect.objectContaining({ leftValue: '={{ $json.status }}', rightValue: 'active', operator: { type: 'string', operation: 'equals' } })]);
@@ -217,6 +246,7 @@ describe('3-approve-steps.json', () => {
     expect(await run(false)).toMatchObject({ status: 'rejected', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
     expect(await run(true)).toMatchObject({ status: 'active', name: 'example-feed', version: 2, hash: received.hash, approvedBy: APPROVER });
   });
+  const answer0 = () => String(byName(t, 'Desktop answer').parameters.jsonOutput);
   it('desktop steps get one email whose form has Decision and the candidate writes as tick boxes, none ticked; Desktop answer gives Sign steps approved and the ticked and typed numbers', () => {
     const branch = byName(t, 'Desktop steps?').parameters as { conditions: { conditions: { leftValue: string }[] } };
     const isDesktop = (steps: unknown) => evaluate(branch.conditions.conditions[0].leftValue, { $: () => ({ item: { json: { steps } } }) });
@@ -293,8 +323,20 @@ describe('3-approve-steps.json', () => {
     ]);
     // No candidate: no tick boxes.
     expect(jsonFormFields(String(ask.jsonOutput), { $: () => ({ item: { json: { ...received, safetyFlags: [] } } }) }).map((f) => f.fieldLabel)).toEqual(['Decision', 'Any other step that saves, sends or submits (its number)']);
+    // Steps the steps given marked as writes that the rule does not flag (Import steps' writeCandidates, `marked`: a
+    // stored row's marks when a bot is signed again after a new key) are tick boxes too, after the rule's, never ticked:
+    // this form cannot check such a mark. The text above the form says to tick them again (launch review I5).
+    const marked = { ...received, writeCandidates: [{ step: 2, intent: 'Click Save' }, { step: 4, intent: 'Type into Date <to>', marked: true }, { step: 5, intent: 'Read the count', marked: true }] };
+    const markedFields = jsonFormFields(String(ask.jsonOutput), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) });
+    expect(markedFields[1]).toEqual({ fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: [
+      { option: 'Step 2: Click Save; then $& close' }, { option: 'Step 7: Press Enter' }, { option: 'Step 4: Type into Date \u2039to\u203a' }, { option: 'Step 5: Read the count' },
+    ] } });
+    expect(markedFields[2]).toEqual(fields[2]);
+    expect(render(String((ask.options as IDataObject).responseFormDescription), { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : marked } }) }))
+      .toBe(description.replace('; none is ticked for you.', '; none is ticked for you. Steps 4 and 5 are marked as a write in the steps given, which this form cannot check: tick them again if they save, send or submit.'));
+    expect(evaluate(answer0(), { $json: { data: { Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 5: Read the count'], respondedAt: 'x' } } })).toEqual({ data: { approved: true, writeSteps: '5' } });
     // send-and-wait answers are keyed by label (emailSend 2.1); a checkbox answers with the labels ticked.
-    const answer = String(byName(t, 'Desktop answer').parameters.jsonOutput);
+    const answer = answer0();
     const data = (d: IDataObject) => ({ $json: { data: { ...d, respondedAt: 'x' } } });
     expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': ['Step 7: Press Enter'], 'Any other step that saves, sends or submits (its number)': '9' }))).toEqual({ data: { approved: true, writeSteps: '7 9' } });
     expect(evaluate(answer, data({ Decision: 'Approve and sign', 'Steps that save, send or submit': [], 'Any other step that saves, sends or submits (its number)': '' }))).toEqual({ data: { approved: true, writeSteps: '' } });
@@ -450,7 +492,7 @@ describe('template 3 review email', () => {
     evidenceLine: '7 rows <img src=x onerror=alert(1)>',
     changeList: 'step 2 now clicks "Next"\n<div style="display:none">', safetyLine: "host: a.example' <script>",
   };
-  const out = render(html, { $json: hostile });
+  const out = render(html, { $: NOT_RUN, $json: hostile });
 
   it('shows every value from the run as text, with look-alikes for <, > and & as the approval email does, so page or model text cannot restyle or hide parts of the email', () => {
     expect(out).not.toMatch(/<img|<script|<div|<b>feed/);
@@ -461,7 +503,7 @@ describe('template 3 review email', () => {
   });
 
   it('names the attached screenshots from attachmentNames: both, after only (a first run), or none', () => {
-    const sentence = (attachmentNames: unknown) => render(html, { $json: { ...hostile, attachmentNames } });
+    const sentence = (attachmentNames: unknown) => render(html, { $: NOT_RUN, $json: { ...hostile, attachmentNames } });
     expect(sentence('before,after')).toContain('Screenshots before and after the change are attached. The next email has the Approve and Reject buttons.');
     const first = sentence('after');
     expect(first).toContain('A screenshot after the change is attached (a first run has no before). The next email has the Approve and Reject buttons.');
@@ -474,20 +516,30 @@ describe('template 3 review email', () => {
     expect(out).toContain('Safety flags (what these steps do besides reading pages):');
   });
 
+  it('names the Site Login Sign steps signs for, as Check the approved version (which has the same one) names it, as the import form does', () => {
+    const checked = (siteLogin: string | null) => (name: string) => (name === 'Check the approved version'
+      ? { isExecuted: true, all: () => [{ json: { checkOnly: true, siteLogin, approvedVersion: null } }] } : { isExecuted: false, all: () => [] });
+    const named = render(html, { $: checked('Riverside <b>portal</b>'), $json: hostile });
+    expect(named).toContain('<p>Signs for the Site Login named "<b>Riverside \u2039b\u203aportal\u2039/b\u203a</b>". The workflow that runs the bot must use this Site Login.</p>');
+    expect(named.indexOf('Signs for the Site Login')).toBeLessThan(named.indexOf('Safety flags'));
+    expect(render(html, { $: checked(null), $json: hostile })).toContain('<p>Signs for no RPA Site Login. The workflow that runs the bot must have none.</p>');
+    expect(out).not.toContain('Signs for');
+  });
+
   it('shows the safety flags before any page- or model-derived text', () => {
     expect(out.indexOf('Safety flags')).toBeLessThan(out.indexOf('Evidence'));
     expect(out.indexOf('Safety flags')).toBeLessThan(out.indexOf('What changed'));
   });
 
   it('never says that browser steps that were not replayed ran: the labels follow the evidence line', () => {
-    const shown = render(html, { $json: { ...hostile, evidenceLine: NOT_REPLAYED_LINE } });
+    const shown = render(html, { $: NOT_RUN, $json: { ...hostile, evidenceLine: NOT_REPLAYED_LINE } });
     expect(shown).toContain(`<b>Evidence:</b> ${NOT_REPLAYED_LINE}`);
     expect(shown).toContain('<b>What changed (as written; these steps were never run):</b><br>step 2 now clicks');
     expect(shown).not.toContain('as reported by the run');
   });
 
   it('shows the left-out steps in red under their own heading, after the safety flags and before the evidence; with none, nothing', () => {
-    const shown = render(html, { $json: { ...hostile, leftOutList: 'step 4, Pick <b>Status</b>: only one option\nstep 9, Wait' } });
+    const shown = render(html, { $: NOT_RUN, $json: { ...hostile, leftOutList: 'step 4, Pick <b>Status</b>: only one option\nstep 9, Wait' } });
     expect(shown).toContain(`<p style="color:#b00020"><b>${LEFT_OUT_HEADING}</b><br>step 4, Pick \u2039b\u203aStatus\u2039/b\u203a: only one option<br>step 9, Wait</p>`);
     expect(shown.indexOf('Safety flags')).toBeLessThan(shown.indexOf(LEFT_OUT_HEADING));
     expect(shown.indexOf(LEFT_OUT_HEADING)).toBeLessThan(shown.indexOf('Evidence'));
@@ -517,7 +569,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   const ask = (json: object) => render(message, { $: (name: string) => ({ item: { json: name === 'Settings' ? { approvalTimeoutHours: 72 } : json } }) });
 
   it('the review email: the sentences built from the steps, a description that names another action in red, a harmless one in grey, then the change list in the details', () => {
-    const out = render(html, { $json: item });
+    const out = render(html, { $: NOT_RUN, $json: item });
     expect(out).toContain('<ol><li>Type into From: "2026-09-01" <i style="color:#7e8186">(the author calls it: Type the first day of September 2026 into From)</i></li>'
       + '<li>Click Export \u2039b\u203a</li>'
       + '<li>Page through with Next, at most 3 pages, 1 step on each <i style="color:#7e8186">(the author calls it: Read every page)</i>'
@@ -542,7 +594,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   it('an item without reviewSteps (from Run Steps or older), or with a list that does not fit the steps, shows the change list alone, as before', () => {
     const { reviewSteps: _r, ...older } = item;
     for (const json of [older, { ...item, reviewSteps: reviewed.slice(1) }, { ...item, reviewSteps: [] }]) {
-      expect(render(html, { $json: json })).not.toContain('The steps');
+      expect(render(html, { $: NOT_RUN, $json: json })).not.toContain('The steps');
       expect(ask(json)).not.toContain('The steps');
       expect(ask(json)).toContain('What changed (as reported by the run):');
     }
@@ -555,7 +607,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
       { intent: 'Click it', click: { role: 'button', name: `Save${MARK}Delete all) <i>` } },
     ];
     const json = { ...item, steps: { startUrl: 'https://a.example/', steps: odd }, reviewSteps: reviewSteps(odd, { desktop: false, shownUrl: (u: string) => u }) };
-    const page = render(html, { $json: json });
+    const page = render(html, { $: NOT_RUN, $json: json });
     expect(page).toContain('<li>Type into Amount: "1" <b style="color:#b00020">(described differently as: Open the list (described differently as: Click Pay now) \u2039b\u203a)</b></li>'
       + '<li>Click "Save (described differently as: Delete all) \u2039i\u203a" <i style="color:#7e8186">(the author calls it: Click it)</i></li>');
     expect(ask(json)).toContain('1. Type into Amount: "1" ⚠ (described differently as: Open the list (described differently as: Click Pay now) \u2039b\u203a)\n'
@@ -571,12 +623,12 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
   it('What changed: left out of both emails for an import (every entry Added, every step listed); for a repair, each entry from the step\'s sentence', () => {
     // An import: the change list is every step again, as Added, led by the author's description. Not shown.
     const imported = { ...item, changes: steps.map((s) => ({ was: null, now: String(s.intent) })) };
-    expect(render(html, { $json: imported })).not.toContain('What changed');
+    expect(render(html, { $: NOT_RUN, $json: imported })).not.toContain('What changed');
     expect(ask(imported)).not.toContain('What changed');
     expect(ask(imported)).toContain(`\nSafety flags: host: ${unlinked('a.example')}\n\nApprove: `);
     // Without the step list (an item from Run Steps), or with one that does not fit, the change list stays as before.
     const { reviewSteps: _r, ...older } = imported;
-    expect(render(html, { $json: older })).toContain('<b>What changed (as reported by the run):</b><br>Added: Type the first day');
+    expect(render(html, { $: NOT_RUN, $json: older })).toContain('<b>What changed (as reported by the run):</b><br>Added: Type the first day');
     expect(ask(older)).toContain('\nWhat changed (as reported by the run):\nAdded: Type the first day');
     // A repair: each entry names its step by number, with the sentence built from the step and the description marked.
     const base = { startUrl: 'https://a.example/', steps: [steps[0], { intent: 'Click Export', click: { role: 'button', name: 'Export' } }] };
@@ -623,7 +675,7 @@ describe('template 3 emails lead with what browser steps do (reviewSteps), as th
     ];
     const json = { ...item, name: 'feed.example', steps: { startUrl: 'https://shop.example/', steps: linked }, reviewSteps: reviewSteps(linked, { desktop: false, shownUrl: (u: string) => u, startUrl: 'https://shop.example/' }),
       changeList: `Added: ${LINK}`, evidenceLine: 'Proven at https://shop.example/cart', leftOutList: 'step 2, go to http://evil.example/y' };
-    const review = render(html, { $json: json });
+    const review = render(html, { $: NOT_RUN, $json: json });
     const approval = ask(json);
     // What a plain-text view of the HTML shows (tags removed): the same text.
     const plain = review.replace(/<[^>]*>/g, ' ');
@@ -821,5 +873,177 @@ describe('the comparison runs in n8n as it runs here', () => {
       }
     }
     expect(blocks).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe('3-approve-steps.json refuses a version another row of the name already holds', () => {
+  const t3 = load('3-approve-steps.json');
+  const NOW = Date.parse('2026-11-30T12:00:00.000Z');
+  const taken = (item: { hash: string; version: number }, rows: { hash: string; status: string; expiresAt?: string }[]) => evaluate(
+    String((byName(t3, 'Version taken?').parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue),
+    {
+      $: (name: string) => (name === 'Rows of this version' ? { all: () => rows.map((json) => ({ json })) } : { item: { json: item } }),
+      $now: { toMillis: () => NOW },
+    },
+  );
+  it('other steps active, superseded or waiting at this version: refused with a stop, before Mark pending', () => {
+    for (const status of ['active', 'superseded', 'pending']) expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status }]), status).toBe(true);
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-12-02T00:00:00.000Z' }])).toBe(true);
+    expect(byName(t3, 'Version taken').type).toBe('n8n-nodes-base.stopAndError');
+    expect(String(byName(t3, 'Version taken').parameters.errorMessage)).toContain('already has other steps in playwright_steps');
+    expect(byName(t3, 'Version taken?').executeOnce).toBe(true);
+    const rows = table(byName(t3, 'Rows of this version'));
+    expect(rows.filters?.conditions.map((c) => c.keyName)).toEqual(['name', 'version']);
+    expect(rows.filters?.conditions[0].keyValue).toBe("={{ $('Settings').item.json.name }}");
+  });
+  it('the same steps while their own row still waits for the approver: refused, so a second approval cannot settle the first', () => {
+    expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'pending' }])).toBe(true);
+    expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-12-02T00:00:00.000Z' }])).toBe(true);
+  });
+  it('the same steps sent again after their own row stopped waiting, a rejected or expired version, or no row: sent as before', () => {
+    expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-11-29T00:00:00.000Z' }])).toBe(false);
+    expect(taken({ hash: 'a', version: 3 }, [{ hash: 'a', status: 'expired' }, { hash: 'a', status: 'rejected' }, { hash: 'a', status: 'failed' }])).toBe(false);
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'rejected' }, { hash: 'c', status: 'expired' }])).toBe(false);
+    expect(taken({ hash: 'b', version: 3 }, [{} as { hash: string; status: string }])).toBe(false);
+    // A pending row past its expiresAt no longer waits (as Approval facts and the data feed read it): not taken.
+    expect(taken({ hash: 'b', version: 3 }, [{ hash: 'a', status: 'pending', expiresAt: '2026-11-29T00:00:00.000Z' }])).toBe(false);
+  });
+});
+
+describe('3-approve-steps.json: what cannot be approved by email, a signature Sign steps refuses, and a late approval (launch review 2026-11-30)', () => {
+  const t3 = load('3-approve-steps.json');
+  const NOW = Date.parse('2026-11-30T12:00:00.000Z');
+  const cond = (name: string) => String((byName(t3, name).parameters.conditions as { conditions: { leftValue: string }[] }).conditions[0].leftValue);
+  const item = (over: IDataObject = {}): IDataObject => ({ name: 'orders', version: 4, baseVersion: 3, hash: 'h4', steps: { steps: [] }, evidence: { count: 1, total: 1, diff: { missing: [], extra: [] } }, ...over });
+  /** n8n's $() for these expressions: the trigger's item, Settings, Timed out?'s answer, rows of the table and Sign steps' outputs. */
+  const scope = (j: IDataObject, o: { rows?: IDataObject[]; active?: IDataObject[]; approved?: boolean; refused?: string } = {}) => ({
+    $: (name: string) => ({
+      isExecuted: name !== 'Sign steps' || o.refused !== undefined,
+      item: { json: name === 'Settings' ? { name: j.name, approver: APPROVER } : name === 'Timed out?' ? { data: { approved: o.approved ?? true } } : j },
+      all: (branch?: number) => (
+        name === 'Rows of this version' ? o.rows ?? []
+          : name === 'Versions in use now' ? o.active ?? [{}]
+          : name === 'Sign steps' && branch === 1 && o.refused !== undefined ? [{ error: o.refused, message: o.refused }]
+          : []
+      ).map((json) => ({ json })),
+    }),
+    $now: { toMillis: () => NOW, toISO: () => new Date(NOW).toISOString() },
+  });
+
+  it('browser steps whose test run blocked a request they send are refused as partly replayed ones are, with the reason, and the approver is told', () => {
+    const blocked = item({ baseVersion: null, version: 1, evidence: { count: 1, total: 1, diff: { missing: [], extra: [] }, blocked: [{ step: 3, method: 'POST', host: 'portal.example.com', path: '/keepalive' }] } });
+    expect(evaluate(cond('Partly replayed?'), scope(blocked))).toBe(true);
+    expect(evaluate(cond('Partly replayed?'), scope(item({ evidence: { stoppedAt: 2, blocked: [{ step: 2 }] } })))).toBe(true);
+    expect(evaluate(cond('Partly replayed?'), scope(item()))).toBe(false);
+    expect(evaluate(cond('Partly replayed?'), scope(item({ evidence: { count: 1, total: 1, diff: { missing: [], extra: [] }, blocked: [] } })))).toBe(false);
+    const said = render(String(byName(t3, 'Not a higher version').parameters.errorMessage), scope(blocked));
+    expect(said).toBe("Not sent for approval: the import's test run of steps version 1 for orders blocked a request they send, and approval by email cannot allow one: approved by email, the steps would stop at it on every run. Approve it on the import form, where the requests it needs can be ticked. Nothing was signed.");
+    // Record refusal → Email refusal (to the approver, the same sentence; a mail that fails does not hide the stop) → Not a higher version.
+    expect(targets(t3, 'Record refusal')).toEqual([['Email refusal']]);
+    expect(targets(t3, 'Email refusal')).toEqual([['Not a higher version']]);
+    const mail = byName(t3, 'Email refusal');
+    expect(mail).toMatchObject({ type: 'n8n-nodes-base.emailSend', onError: 'continueRegularOutput', parameters: { toEmail: SETTINGS_APPROVER, emailFormat: 'text' } });
+    expect(render(String(mail.parameters.text), scope(blocked))).toBe(said);
+    expect(render(String(mail.parameters.subject), scope(blocked))).toBe('Not sent for approval: steps version 1 for orders');
+  });
+
+  it('a signature Sign steps refuses after Approve is not a rejection: the row is failed and the approver gets why, with the list to fix', () => {
+    expect(targets(t3, 'Sign steps')).toEqual([['Signed?'], ['Approved, not signed?']]);
+    expect(targets(t3, 'Approved, not signed?')).toEqual([['Record failure'], ['Record rejection']]);
+    expect(evaluate(cond('Approved, not signed?'), scope(item(), { approved: true }))).toBe(true);
+    expect(evaluate(cond('Approved, not signed?'), scope(item(), { approved: false }))).toBe(false);
+    expect(targets(t3, 'Record failure')).toEqual([['Email not signed']]);
+    const record = table(byName(t3, 'Record failure'));
+    expect(record).toMatchObject({ resource: 'row', operation: 'update', dataTableId: { value: STEPS_TABLE }, matchType: 'allConditions' });
+    expect(record.filters?.conditions.map((c) => [c.keyName, c.condition, c.keyValue])).toEqual([
+      ['hash', 'eq', "={{ $('Repaired steps received').item.json.hash }}"], ['name', 'eq', `={{ ${SETTINGS_NAME} }}`],
+      ['version', 'eq', "={{ $('Repaired steps received').item.json.version }}"], ['status', 'eq', 'pending'],
+    ]);
+    expect(record.columns?.value).toEqual({ status: 'failed', approvedBy: SETTINGS_APPROVER, approvedAt: '={{ $now.toISO() }}' });
+    expect(byName(t3, 'Record failure').alwaysOutputData).toBe(true);
+    const mail = byName(t3, 'Email not signed');
+    expect(mail).toMatchObject({ type: 'n8n-nodes-base.emailSend', executeOnce: true, parameters: { toEmail: SETTINGS_APPROVER, emailFormat: 'text' } });
+    const notOnList = scope(item(), { refused: 'Sign Steps refused: Approved By is not on the Approver Allowlist' });
+    expect(render(String(mail.parameters.subject), notOnList)).toBe('Not signed: steps version 4 for orders');
+    const text = render(String(mail.parameters.text), notOnList);
+    // Text from the refusal and the approver's address as plain text: a zero-width space after each "." and ":".
+    const plain = (x: string) => x.replace(/[.:]/g, (ch) => `${ch}\u200b`);
+    expect(text).toBe(`Steps version 4 for orders were approved by email but could not be signed: ${plain('Sign Steps refused: Approved By is not on the Approver Allowlist')}. In RPA: 3 Approve steps, Settings → approver is ${APPROVER.split('.').join('.​')}: type that same address in Sign steps → Approver Allowlist, and publish the workflow.\n`
+      + 'Nothing was signed, and the version in use keeps running. The row of version 4 in playwright_steps is now failed: while it is newer than the version in use, RPA: 2 Data feed does not repair orders again. When the cause is fixed, delete that row, or send the steps again.');
+    const other = render(String(mail.parameters.text), scope(item(), { refused: 'Sign Steps refused: the steps changed after review' }));
+    expect(other.split('\n')[0]).toBe(`Steps version 4 for orders were approved by email but could not be signed: ${plain('Sign Steps refused: the steps changed after review')}.`);
+  });
+
+  it('an approval that comes after a higher version was approved meanwhile is not signed: the row is failed and the approver is told why', () => {
+    expect(targets(t3, 'Timed out?')).toEqual([['Record expiry'], ['Versions in use now']]);
+    expect(targets(t3, 'Versions in use now')).toEqual([['Still higher than the version in use?']]);
+    expect(targets(t3, 'Still higher than the version in use?')).toEqual([['Repaired steps to sign'], ['Record failure']]);
+    const now = table(byName(t3, 'Versions in use now'));
+    expect(byName(t3, 'Versions in use now').alwaysOutputData).toBe(true);
+    expect(now).toMatchObject({ resource: 'row', operation: 'get', dataTableId: { value: STEPS_TABLE }, returnAll: true });
+    expect(now.filters?.conditions).toEqual([{ keyName: 'name', condition: 'eq', keyValue: `={{ ${SETTINGS_NAME} }}` }, { keyName: 'status', condition: 'eq', keyValue: 'active' }]);
+    expect(byName(t3, 'Still higher than the version in use?').executeOnce).toBe(true);
+    const higher = (j: IDataObject, active: IDataObject[], approved = true) => evaluate(cond('Still higher than the version in use?'), scope(j, { active, approved }));
+    expect(higher(item(), [{ version: 3 }])).toBe(true);
+    expect(higher(item(), [{}])).toBe(true);
+    expect(higher(item(), [{ version: 5 }])).toBe(false);
+    expect(higher(item(), [{ version: 3 }, { version: 4 }])).toBe(false);
+    expect(higher(item({ evidence: { proof: {} } }), [{ version: 6 }])).toBe(false);
+    // A rejection still goes to Sign steps (it records it), and an import (no base version) replaces what runs, as before.
+    expect(higher(item(), [{ version: 5 }], false)).toBe(true);
+    expect(higher(item({ baseVersion: null }), [{ version: 5 }])).toBe(true);
+    const text = render(String(byName(t3, 'Email not signed').parameters.text), scope(item(), { active: [{ version: 5 }, { version: 2 }] }));
+    expect(text.split('\n')[0]).toBe('Steps version 4 for orders were approved by email but could not be signed: version 5 of orders was approved meanwhile and is the one in use, so version 4 would never run.');
+  });
+
+  it('the same steps already active at this version are not sent again: the answer says so, and nothing changes', () => {
+    const taken = (rows: IDataObject[]) => evaluate(cond('Version taken?'), scope(item(), { rows }));
+    expect(taken([{ hash: 'h4', status: 'active' }])).toBe(true);
+    expect(taken([{ hash: 'h4', status: 'pending' }])).toBe(true);
+    expect(taken([{ hash: 'h4', status: 'rejected' }, { hash: 'h4', status: 'failed' }])).toBe(false);
+    const stop = String(byName(t3, 'Version taken').parameters.errorMessage);
+    expect(render(stop, scope(item(), { rows: [{ hash: 'h4', status: 'active', version: 4 }] }))).toBe('Not sent for approval: these steps of orders are already approved as version 4, and they are the ones in use. Nothing changed.');
+    expect(render(stop, scope(item(), { rows: [{ hash: 'h9', status: 'active', version: 4 }] }))).toBe('Not sent for approval: version 4 of orders already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed.');
+    expect(render(stop, scope(item(), { rows: [{ hash: 'h4', status: 'pending', version: 4 }] }))).toBe('Not sent for approval: these steps of orders already wait for the approver as version 4. Wait for that answer. Nothing was signed.');
+  });
+
+  it('two approvals of the same steps: the second is refused, and the active row the first made survives a later timeout', () => {
+    /** playwright_steps as n8n's Data Table filters it (All Conditions); each node's update writes its status. */
+    const rows: IDataObject[] = [];
+    const j = item();
+    const at = (name: string): IDataObject[] => {
+      const s = scope(j, { rows: rows.filter((r) => r.name === 'orders' && r.version === 4) });
+      const want = (v: unknown) => (typeof v === 'string' && v.startsWith('=') ? evaluate(v, { ...s, $now: { ...s.$now, plus: () => ({ toISO: () => '2026-12-03T12:00:00.000Z' }) } }) : v);
+      return rows.filter((r) => (table(byName(t3, name)).filters?.conditions ?? []).every((c) => {
+        const v = want(c.keyValue);
+        const same = typeof r[c.keyName] === 'number' ? r[c.keyName] === Number(v) : r[c.keyName] === v;
+        return c.condition === 'eq' ? same : c.condition === 'neq' ? !same : false;
+      }));
+    };
+    const settle = (name: string) => { for (const r of at(name)) r.status = (table(byName(t3, name)).columns?.value as IDataObject).status; };
+    const markPending = () => {
+      const hit = at('Mark pending');
+      if (hit.length) for (const r of hit) Object.assign(r, { status: 'pending' });
+      else rows.push({ id: rows.length + 1, name: 'orders', version: 4, hash: 'h4', status: 'pending' });
+    };
+    const taken = () => evaluate(cond('Version taken?'), scope(j, { rows: rows.filter((r) => r.version === 4) }));
+    // The first approval is sent: its row waits.
+    expect(taken()).toBe(false);
+    markPending();
+    // A second approval of the same steps is refused while it waits.
+    expect(taken()).toBe(true);
+    // Two that overlapped (both read the table before either wrote): both wait on the one row.
+    markPending();
+    expect(rows).toHaveLength(1);
+    // The first is approved: the row is active.
+    settle('Save signed steps');
+    expect(rows[0].status).toBe('active');
+    // The other times out, is rejected, refused or fails later: the active row stays as it is.
+    for (const name of ['Record expiry', 'Record rejection', 'Record refusal', 'Record failure', 'Save signed steps']) {
+      settle(name);
+      expect(rows[0].status, name).toBe('active');
+    }
+    // And once active, the same steps are not sent again.
+    expect(taken()).toBe(true);
   });
 });

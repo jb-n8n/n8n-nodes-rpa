@@ -22,32 +22,40 @@ an accounts list, and these three fields added:
 
 Read them as `{{ $json.details.code }}` and `{{ $json.details.guidance }}`. Because the input item's values are there
 too, send on only the fields you need, never the whole item: it may carry a password. The workflow the import form hands over
-shows the code, the message and the guidance in its **Stop and Error** message and writes them to its run log row.
+shows the code, the message and the guidance in its **Stop and Error** message (with many accounts, of the first
+failure, then how many more failed and their codes; the run log names each account) and writes them to its run log row. On a run log table made by
+an earlier version whose columns n8n does not report, it writes only the first version's columns.
 The error output is output 1 on every operation, and output 2 on Run Steps with AI Repair on and on Import Steps.
 
 A configuration error (a missing credential, a bad option, a setting that must be typed given as an expression) is
 not a run failure. On the error output it has `details` `{ configError: true, code: null, ..., guidance }`, the
-guidance reading `Check the node parameters and the RPA credentials.` A Sign Steps refusal reads
+guidance reading `Check the node parameters and the RPA credentials.` An optional group's variable that is neither
+true nor false is a configuration error too, with its own guidance: set it in **Run Steps → Options → Variables**
+([Optional groups](steps.md#optional-groups)). A Sign Steps refusal reads
 `Sign Steps refused: <reasons>`.
 
 ## Codes
+
+The same codes, with these fixes and who acts on each (`agent`, the coding agent that builds the bot, or `person`),
+ship in the package as `dist/error-catalogue.json`. `npx n8n-nodes-rpa explain` reads a failed execution and answers
+with them; Import Steps' error item has `details.guidance` and `details.decidedBy`.
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `login_failed` | The site rejected the username or password. No further login is tried with them (the login breaker opens). | Correct the username or password in the RPA Site Login or, when its Username and Password are expressions, in the data they read: the next run tries once. If they were right, type a new value (any text, such as today's date) in **Options → Login Breaker Reset Key**. |
 | `account_locked` | The site says the account is locked. | Unlock it with the site owner, then change **Options → Login Breaker Reset Key**. |
-| `auth_blocked` | The site asked for a second factor this run could not answer. The message says which: no TOTP Secret; the One-Time Code Workflow gave no code (for example because it is not published, or timed out); several code mails fitted the sign-in (template 6 took none); or the site refused the workflow's code twice, or the workflow gave the refused code back. After a refused code the login breaker opens for that account, as for `login_failed`; when no code was typed it does not. | Add the TOTP Secret to the Site Login, or fix and publish the One-Time Code Workflow. For a code by email, check `sender`, `subjectHas`, `mailFor` and `codePattern` in template 6's Settings, and let logins that share a mailbox sign in one after another. After a refused code, type a new **Options → Login Breaker Reset Key** once the workflow is fixed. A push message or a hardware key needs a person to sign in. |
+| `auth_blocked` | The site asked for a second factor this run could not answer. The message says which: no TOTP Secret; the site refused the code made from the TOTP Secret (a wrong key, or the n8n host's clock off: the login breaker opens for that account as for a wrong password, and a corrected TOTP Secret gets one try); the One-Time Code Workflow gave no code (for example because it is not published, or timed out); several code mails fitted the sign-in (template 6 took none); or the site refused the workflow's code twice, or the workflow gave the refused code back. After a refused code the login breaker opens for that account, as for `login_failed`; when no code was typed it does not. | Add the TOTP Secret to the Site Login, or fix and publish the One-Time Code Workflow. For a code by email, check `sender`, `subjectHas`, `mailFor` and `codePattern` in template 6's Settings, and let logins that share a mailbox sign in one after another. After a refused code, type a new **Options → Login Breaker Reset Key** once the workflow is fixed. A push message or a hardware key needs a person to sign in. |
 | `site_down` | The site did not answer, returned a server error, or the first page did not load in time. | Try again later. |
-| `browser_unavailable` | The browser could not be reached, refused the token or the certificate. | Check the RPA Browser credential ([Where the browser runs](../../README.md#where-the-browser-runs)). On a Windows machine, run `rpa status` there. |
+| `browser_unavailable` | The browser could not be reached, refused the token or the certificate. | Check the RPA Browser credential ([Where the browser runs](../../README.md#where-the-browser-runs)). On a Windows machine, run `rpa.cmd status` there ([the rpa command](../install/windows.md#5-the-rpa-command)). |
 | `drift_detected` | A step did not find what it expected: no element, more than one, or one that could not take the action. For a browser control that is not there, the message also says what the page shows instead. | Correct the step, or record it again and approve the new version. Browser and desktop steps can repair themselves with AI Repair. |
 | `not_found` | The page or the data was not found. | Check the URL, the Goal and the trace. |
 | `incomplete` | Not every row the page states was read, a capture failed, a limit was hit, the run timed out, or it was cancelled. | Check the trace. Raise **Options → Max Seconds** if runs time out. When self-repair stopped, see [A repair that stops](#a-repair-that-stops). |
 | `script_untrusted` | Nothing ran: the steps are not signed, or the signature does not fit (another Step Signing key, Site Login, name, version or start site), or their row was changed after they were approved. | Approve the steps again after reading every step on the form. If nobody changed the setup, check who edited the `playwright_steps` table. See [Security](security.md#if-the-signing-key-is-lost-or-changed) for a changed key. |
 | `policy_violation` | The run tried something its rules do not allow, and stopped. The message says what: a site that is not allowed, a write, a password field, an app the runner's policy does not allow, or a desktop write that was not marked. | If it was meant, change the rule that refused it where it is kept: in the RPA Site Login, the RPA Secret Variables credential, the node's Options, or the desktop runner's policy. For a desktop step that saves or sends, the rule is its mark as a write, set when its steps are approved. |
-| `locked_out` | No login was tried, because an earlier one with this Site Login failed (a rejected login, or a one-time code the site refused), or a run changed its password earlier in this execution. | Correct the login in the RPA Site Login or in the data its expressions read, or change the reset key (as for `login_failed`). After a password change, store the new password where the Site Login reads it. |
+| `locked_out` | No login was tried, because an earlier one with this Site Login failed (a rejected login, or a one-time code the site refused), or a run changed its password earlier in this execution. | Correct the login (username, password or TOTP Secret) in the RPA Site Login or in the data its expressions read, or change the reset key (as for `login_failed`). After a password change, store the new password where the Site Login reads it. |
 | `busy` | Another run with this Site Login or this desktop runner is going on. This run was skipped. | Nothing, or run less often. |
 | `password_change_failed` | A sign-in set a new password and the site did not confirm it. The login breaker stays closed. | Keep the pending password, and check the site's password rules ([Sign-in](steps.md#sign-in)). |
-| `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. | Check the RPA Desktop Runner credential, then run `rpa status` on the Windows machine ([Windows guide](../install/windows.md#11-when-something-fails)). |
+| `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. | Check the RPA Desktop Runner credential, then run `rpa.cmd status` on the Windows machine ([the rpa command](../install/windows.md#5-the-rpa-command), [Windows guide](../install/windows.md#11-when-something-fails)). |
 
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
@@ -60,18 +68,21 @@ The messages you meet most, word for word:
 
 | Situation | Message |
 |---|---|
-| No server reachable | `browser_unavailable`: `Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).` |
+| No server reachable | `browser_unavailable`: `Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\Program Files\RPA Runner\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).` |
 | Wrong token | `browser_unavailable`: `The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.` |
 | Version mismatch | `browser_unavailable`: `The browser server is version X but this node needs Y. Use image mcr.microsoft.com/playwright:vY.` |
 | Every browser session busy for 60 s | `browser_unavailable`: `The browser service at ws://browser:3000/ had no free browser session for 60 s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.` |
 | Local Chromium missing | `browser_unavailable`: `Chromium not found. Run: npx playwright install chromium` |
 | Certificate not trusted (Browser Server mode, no fingerprint) | `browser_unavailable`: `n8n does not trust the browser server's certificate. If the server uses a certificate of its own, put its SHA-256 fingerprint in Certificate Fingerprint (SHA-256) on the RPA Browser credential.` When the certificate is that of the configured address itself, no request and no token was sent. Read the fingerprint from the certificate file on the server (`openssl x509 -in <certificate file> -noout -fingerprint -sha256`). |
 | Certificate not trusted (CDP mode) | `browser_unavailable`: `n8n does not trust the browser server's certificate. Use a certificate that n8n's Node.js process trusts, for example one from an authority listed in NODE_EXTRA_CA_CERTS.` When the certificate is that of the configured address itself, no request and no token was sent. |
+| CDP discovery names another host | `browser_unavailable`: `The Chrome DevTools Protocol endpoint at https://cdp.example.com/ gave a browser address on another host (browser-17.vendor.example). The token is sent only to the host in Endpoint URL: if that other host is meant, put its wss:// address in Endpoint URL.` Nothing was sent to the other host. |
+| CDP discovery redirects | `browser_unavailable`: `The Chrome DevTools Protocol endpoint at https://cdp.example.com/ answered with a redirect, which is not followed: the token is sent only to the address in Endpoint URL. Put the address it redirects to in Endpoint URL.` |
 | Certificate does not match the fingerprint | `browser_unavailable`: `The browser server's certificate does not match the Certificate Fingerprint in the RPA Browser credential.` No request and no token was sent. Check on the server whether its certificate was replaced. If not, something else answers at that address. |
 | Malformed fingerprint | `browser_unavailable`: `The certificate fingerprint must be 64 hexadecimal characters (SHA-256), with or without colons.` |
 | Fingerprint with a `ws://` address | `browser_unavailable`: `A certificate fingerprint needs a wss:// Endpoint URL in Browser Server mode.` |
 | Not http(s) | `policy_violation`: `URL must start with http:// or https:// (got "file:").` |
 | Private address | `policy_violation`: `Blocked: intranet.example resolves to a private network address. Turn on Options → Allow Private Network if this site is on your own network.` |
+| Private address in a try or an agent's import, on a site nobody named | `policy_violation`: `Blocked: sandbox:8080 resolves to a private network address, and this run opens one only on a site named on the node: add sandbox:8080 to Options → Also Allow These Sites.` Allow Private Network is on, but a try (Import Steps with **Try Only**, the agent entry's `try`), and an import in a workflow with **Available in MCP** on (the agent entry's `approve`), open a private address only on the Site Login's sites or on **Also Allow These Sites**, never on a start site that came only from the agent's request or the step document. |
 | Site that is not allowed | `policy_violation`: `Blocked: the page tried to open cdn.other.com, which is not allowed. This run only visits example.com. Add it under Options → Also Allow These Sites if this is expected.` |
 | A secret on a host not listed | `policy_violation`: `<step>: A value from the RPA Secret Variables credential may not be typed on erp.example.com: the credential's May Be Typed Into does not list it. List it there only if the value is meant for it.` No guidance follows it. |
 | A desktop app not listed for the secrets | `policy_violation`: `The RPA Secret Variables credential's May Be Typed Into does not list ErpDemo.exe, so this run may not start it. Add ErpDemo.exe there, or remove the credential from this node.` No guidance follows it. |
@@ -86,7 +97,7 @@ The messages you meet most, word for word:
 | A repair that went in circles | `incomplete`: `the repair went in circles: it did the same action on the same page 4 times without finding anything new. It used 16 chat model calls and 66,827 tokens.` See [A repair that stops](#a-repair-that-stops). |
 | A repair that used its limit | `incomplete`: `the agent ran out of budget: the token budget of 200000 ran out. It used 37 chat model calls and 200,492 tokens. The next runs do not try AI Repair again for these steps until the Goal, the steps or AI Repair Reset Key change.` |
 | A repair that already failed | `drift_detected`: the step's own failure, then `(a repair already failed for steps version 3, so AI Repair did not run: change the Goal, approve a new version of the steps, or change AI Repair Reset Key in Options, to let it try again)`. No chat model call. See [A failed repair does not try again](#a-failed-repair-does-not-try-again). |
-| Breaker open | `locked_out`: `A previous login of this account on example.com failed, so no login was tried.` The breaker is kept per account: the item's `account` (and the run log's) says which one. |
+| Breaker open | `locked_out`: `A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.` The breaker is kept per account: the item's `account` (and the run log's) says which one. |
 | Breaker open after a refused code | `locked_out`: `A previous login of this account on example.com failed on a one-time code the site refused, so no login was tried.` Check the One-Time Code Workflow, then type a new **Login Breaker Reset Key**: correcting the login does not clear it. |
 | Breaker open since 0.1.0 | `locked_out`: `A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.` 0.1.0 kept the breaker under the Site Login alone, without a fingerprint of the login: correcting the login does not clear it. Type a new **Login Breaker Reset Key**. |
 | Runner's address gets no answer | `runner_unavailable`: `Could not connect to the desktop runner at wss://...:8765/rpa/v1 (no answer within 10 s). Check, in this order: 1. The address in the Connection Line is one n8n can reach. ...` Nothing answered the connection itself within 10 seconds. When the line's address is a private one (10.x, 172.16.x to 172.31.x, 192.168.x, fc00::/7, fe80::/10), the message says so and gives the whole command that prints the line again with the right address: `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens -Address`, followed by the name or address n8n can reach, in an administrator PowerShell. |
@@ -141,7 +152,9 @@ login the site rejected (the [login breaker](#codes) holds that) and a configura
 
 A repair tries again when:
 - a **new version of the steps** is approved (the record is kept per steps name, version and content);
-- the **Goal** changes;
+- the **Goal** changes. A Goal that is an expression counts by the expression as written, not by the text it gives
+  each run: a Goal built from the date or the item's data does not let each run try again. Change the expression, or
+  the reset key below;
 - **Options → AI Repair Reset Key** changes: type a new value (any text, such as today's date). Type it, not an
   expression.
 

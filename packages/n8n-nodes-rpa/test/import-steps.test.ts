@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CODE_WORKFLOW_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { CODE_WORKFLOW_GUIDANCE, GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { NO_MODEL } from '../nodes/Playwright/operations/common.js';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData, type INodeProperties, type INodePropertyOptions } from 'n8n-workflow';
@@ -25,7 +25,7 @@ import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import type { WorkflowJson } from '../nodes/Playwright/import/workflow.js';
 import { DISPATCH, Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine } from './fake-engine.js';
-import { credentialsV2, nodeContext, signStepsParams, siteLoginData } from './feed-fixtures.js';
+import { credentialsV2, nodeContext, SITE_LOGIN_ID, signStepsParams, siteLoginData } from './feed-fixtures.js';
 import { SECRETS } from './fixtures.js';
 import type { Harness } from './harness.js';
 
@@ -234,7 +234,7 @@ describe('Import Steps: the description', () => {
       'File Type', 'File Name Pattern (Regex)', 'Minimum Size (Bytes)', 'Required Columns', 'Minimum Rows',
     ]);
     expect(optionsFor('importSteps').map((o) => o.name)).toEqual([
-      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'version', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
+      'timeout', 'maxSeconds', 'viewport', 'allowedHosts', 'allowPrivateNetwork', 'variables', 'codeWorkflowId', 'codeTimeout', 'version', 'tryOnly', 'signInsPerHour', 'approvedBeforeHandOver', 'importFormName', 'importFormAddress', 'handOverAccounts', 'breakerResetKey', 'saveTrace', 'maxItems',
     ]);
     // Credentials: the browser, the Site Login and its Redis guard store; then the signing key and the desktop runner,
     // which the import only passes on to the workflow file (Sign Steps signs, and the import never reads them).
@@ -329,13 +329,14 @@ describe('Import Steps: execution', () => {
     expect(JSON.stringify(input.draft)).not.toContain(SECRETS.password);
 
     // Repaired Steps: exactly the item Run Steps emits for the same proposal, with what the import left out, plus its steps
-    // as the review page lists them (shown only).
+    // as the review page lists them (shown only) and the Site Login they were imported with (by id and name).
     expect(repaired).toHaveLength(1);
     const proposal = (await proved(input)) as Extract<AdoptResult, { ok: true }>;
     const leftOut = (data[0].json.report as { items: { kind: string; at: string; what: string; reason: string }[] }).items
       .filter((i) => i.kind === 'untranslated' || (i.kind === 'dropped' && !(i as { notNeeded?: true }).notNeeded)).map((i) => `${i.at}, ${i.what}: ${i.reason}`);
     expect(repaired[0].json).toEqual({
       ...repairedStepsJson(engine, { ...proposal.proposal, leftOut }, 'after'), reviewSteps: reviewSteps(proposal.proposal.steps.steps, { desktop: false, shownUrl: real.shownUrl }),
+      siteLogin: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' },
     });
     expect(repaired[0].json).toMatchObject({ name: 'sap-export', baseVersion: null, version: 1 });
     expect(repaired[0].binary?.after).toMatchObject({ mimeType: 'image/png', fileName: 'after-v1.png' });
@@ -504,7 +505,8 @@ describe('Import Steps: execution', () => {
     const [data, repaired] = await run(engine);
     expect(repaired).toEqual([]);
     expect(data[0].json.error).toBe('drift_detected: No element found for Visible Text "Line Item Report"');
-    expect(details(data[0])).toMatchObject({ code: 'drift_detected', configError: false, name: 'sap-export' });
+    // The guidance and who acts on it (the agent entry's answer): the error catalogue's.
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', configError: false, name: 'sap-export', guidance: GUIDANCE.drift_detected, decidedBy: 'agent' });
     expect(details(data[0]).report).toMatchObject({ source: 'chrome' });
     expect((details(data[0]).drafts as IDataObject[])[0]).toMatchObject({ name: 'sap-export', adopted: false, code: 'drift_detected' });
     await expect(run(importEngine(drift), { continueOnFail: false })).rejects.toThrow(NodeOperationError);
@@ -607,7 +609,7 @@ describe('Import Steps: execution', () => {
   });
 
   it('a rejected login trips the Site Login breaker: later drafts are not tried (locked_out)', async () => {
-    const engine = importEngine(() => adoptFailure('login_failed', 'The site rejected the username or password.'), uipathResult(2));
+    const engine = importEngine(() => adoptFailure('login_failed', 'The site rejected the username or password.', { credentialsSubmitted: true }), uipathResult(2));
     const [data] = await run(engine, { params: params({ source: 'uipath', stepsName: 'sap-report' }) });
     expect(engine.adoptions).toHaveLength(1);
     expect((details(data[0]).drafts as IDataObject[]).map((x) => x.code)).toEqual(['login_failed', 'locked_out']);
@@ -838,10 +840,53 @@ describe('Import Steps: execution', () => {
     expect(fromDraft.adoptions[0].policy).toMatchObject({ startUrl: `${SITE.url}/acme/login`, navHosts: [SITE.host], login: [], allowedSubmits: [] });
     expect(fromDraft.adoptions[0]).not.toHaveProperty('secrets');
 
+    // Its Repaired Steps item names no Site Login: Sign Steps signs it only where it has none either.
+    const [, repaired] = await run(importEngine((input) => proved(input)), { credentials: browserOnly });
+    expect(repaired).toHaveLength(1);
+    expect(repaired[0].json).not.toHaveProperty('siteLogin');
+
     const typed = importEngine((input) => proved(input));
     await run(typed, { credentials: browserOnly, params: params({ startUrl: 'https://other.example.com/start' }) });
     expect(typed.imports[0][2]).toMatchObject({ startUrl: 'https://other.example.com/start' });
     expect(typed.adoptions[0].policy).toMatchObject({ startUrl: 'https://other.example.com/start', navHosts: ['other.example.com'] });
+  });
+
+  it('in a workflow the MCP can run (the agent entry\'s approve), Allow Private Network admits a private address only on a site the person named', async () => {
+    const browserOnly = { playwrightBrowserApi: BROWSER };
+    const mcp = { workflowSettings: { availableInMCP: true } };
+    const policyOf = async (o: RunOptions & { workflowSettings?: { availableInMCP?: boolean } }) => {
+      const engine = importEngine((input) => proved(input));
+      await run(engine, {}, nodeContext({
+        params: o.params ?? params(), items: [fileItem(CHROME)], credentials: (o.credentials ?? CREDS) as never, continueOnFail: true,
+        ...(o.workflowSettings ? { workflowSettings: o.workflowSettings } : {}),
+      }) as Harness);
+      expect(engine.adoptions).toHaveLength(1);
+      return engine.adoptions[0].policy;
+    };
+    // No Site Login, a start site only from the request (Start URL) or from the steps: no private address.
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({}, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [] });
+    // The same site in Also Allow These Sites, as typed on the node.
+    expect(await policyOf({ ...mcp, credentials: browserOnly, params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true, allowedHosts: SITE.host }) }))
+      .toMatchObject({ allowPrivateNetwork: true, privateHosts: [SITE.host] });
+    // With a Site Login, its sites.
+    expect(await policyOf({ ...mcp, params: params({}, { allowPrivateNetwork: true }) }))
+      .toMatchObject({ allowPrivateNetwork: true, navHosts: [SITE.host], privateHosts: [SITE.host] });
+    // An n8n that cannot say whether the MCP sees the workflow (no getWorkflowSettings): as if it did.
+    {
+      const engine = importEngine((input) => proved(input));
+      const ctx = nodeContext({ params: params({ startUrl: `${SITE.url}/x` }, { allowPrivateNetwork: true }), items: [fileItem(CHROME)], credentials: browserOnly as never, continueOnFail: true });
+      delete (ctx as { getWorkflowSettings?: unknown }).getWorkflowSettings;
+      await run(engine, {}, ctx as Harness);
+      expect(engine.adoptions[0].policy).toMatchObject({ allowPrivateNetwork: true, privateHosts: [] });
+    }
+    // A workflow the MCP cannot see (the import form): the file a person uploads decides, as before.
+    for (const settings of [undefined, { availableInMCP: false }]) {
+      expect(await policyOf({ credentials: browserOnly, params: params({}, { allowPrivateNetwork: true }), ...(settings ? { workflowSettings: settings } : {}) }))
+        .not.toHaveProperty('privateHosts');
+    }
   });
 
   it('no Site Login secret, transcript or page snapshot reaches any output item', async () => {
@@ -1136,6 +1181,9 @@ describe('Import Steps: a step document', () => {
     expect(String(item.safetyLine)).toContain('candidate write: step 4 (Click Save) may save, post or submit');
     expect(String(item.safetyLine)).not.toContain('step 3');
     expect((item.steps as { steps: object[] }).steps.some((s) => Object.hasOwn(s, 'write'))).toBe(false);
+    // The review page's boxes hold the document's own write marks too (the stored row's, when a bot is signed again after
+    // a new key), marked as such: the page lists them unticked, so the approver ticks them again (security.md).
+    expect(item.writeCandidates).toEqual([{ step: 3, intent: 'Run the batch', marked: true }, { step: 4, intent: 'Click Save' }]);
 
     // The approver declares the writes; Sign Steps signs the item with the evidence line it carries.
     const record = await sign(engine, item, '3');
@@ -1330,6 +1378,7 @@ describe('Import Steps: a step document', () => {
       expect(item.binary).toBeUndefined();
       expect(item.json).toMatchObject({
         name: 'sap-export', baseVersion: null, version: 1, evidence: { count: 0, total: null, diff: { missing: [], extra: [] } }, evidenceLine: NOT_REPLAYED, attachmentNames: '',
+        siteLogin: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' },
       });
       expect((item.json.changes as IDataObject[]).map((c) => c.was)).toEqual([null, null, null]);
       // Approved, Sign Steps signs it.

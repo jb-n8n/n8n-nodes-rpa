@@ -131,7 +131,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     if (refused !== undefined) return configError(refused, id.name);
   }
   // A repair that failed for these steps and Goal is not tried again until a person acts (repair-stop.ts).
-  const stopKey = repair ? repairStopKey(ctx.getWorkflow?.().id ?? '', id, p.goal) : undefined;
+  const stopKey = repair ? repairStopKey(ctx.getWorkflow?.().id ?? '', id, p.goalKey) : undefined;
   let held: string | undefined;
   if (repair && stopKey && !repair.alreadyRan) {
     const found = await heldRepair(ctx, i, deps, stopKey, p.repairResetKey);

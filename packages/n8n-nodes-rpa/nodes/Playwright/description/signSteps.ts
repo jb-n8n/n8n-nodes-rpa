@@ -4,6 +4,10 @@ const signSteps = { show: { operation: ['signSteps'] } };
 
 export const SIGN_INPUT_NOTICE = 'Signs the incoming item, which must be a Repaired steps item from Run Steps or Import Steps. Nothing else can be signed.';
 
+/** What n8n's workflow builders read instead of the notice for people: only a person's approval path signs (AGENTS.md). */
+export const SIGN_STEPS_BUILDER_HINT =
+  `${SIGN_INPUT_NOTICE} A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: 7 Agent entry as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.`;
+
 export const signStepsProperties: INodeProperties[] = [
   { displayName: SIGN_INPUT_NOTICE, name: 'signInputNotice', type: 'notice', default: '', displayOptions: signSteps },
   {
@@ -13,6 +17,8 @@ export const signStepsProperties: INodeProperties[] = [
     default: false,
     hint: 'Off records a rejection',
     description: 'Whether the approver accepted the repaired steps. Map it from the approval answer, for example {{ $json.data.approved }}.',
+    // The notice above reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
+    builderHint: { propertyHint: SIGN_STEPS_BUILDER_HINT },
     displayOptions: signSteps,
   },
   {

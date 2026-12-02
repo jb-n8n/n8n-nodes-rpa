@@ -55,7 +55,7 @@
     },
     {
       "parameters": {
-        "content": "### Why signed steps (grey)\nThe steps come from a Data Table, and anyone who can edit the table could change them. **Require Signed Steps** stays on: Run steps runs a row only when its signature matches its name, version, start site, Site Login and approver, and its version equals Expected Version (the newest active row). An edited row fails `script_untrusted` and nothing runs. Anyone who can edit the playwright_steps table can switch the feed back to an earlier approved version. While Repaired steps wait for a decision (an unexpired pending row), AI Repair is off and a changed site is reported, not repaired again.",
+        "content": "### Why signed steps (grey)\nThe steps come from a Data Table, and anyone who can edit the table could change them. **Require Signed Steps** stays on: Run steps runs a row only when its signature matches its name, version, start site, Site Login and approver, and its version equals Expected Version (the newest active row). An edited row fails `script_untrusted` and nothing runs. Anyone who can edit the playwright_steps table can switch the feed back to an earlier approved version. While Repaired steps wait for a decision (an unexpired pending row), AI Repair is off and a changed site is reported, not repaired again. So it is while a failed row (approved, but not signed) is newer than the version in use: delete that row once the cause is fixed.",
         "height": 320,
         "width": 460,
         "color": 7
@@ -126,7 +126,10 @@
         "filters": {
           "conditions": [
             { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
-            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
+            { "keyName": "status", "condition": "neq", "keyValue": "active" },
+            { "keyName": "status", "condition": "neq", "keyValue": "superseded" },
+            { "keyName": "status", "condition": "neq", "keyValue": "rejected" },
+            { "keyName": "status", "condition": "neq", "keyValue": "expired" }
           ]
         },
         "returnAll": true
@@ -137,7 +140,7 @@
       "typeVersion": 1.1,
       "position": [440, 0],
       "alwaysOutputData": true,
-      "notes": "Repaired steps waiting for a decision. An unexpired one turns AI Repair off on Run steps."
+      "notes": "The rows of this name that may hold AI Repair: pending (waiting for approval) and failed (approved, but Sign steps in RPA: 3 Approve steps could not sign them). None: one empty item."
     },
     {
       "parameters": {
@@ -174,7 +177,7 @@
         "requireSignedSteps": true,
         "signature": "={{ $('Get active steps').item.json.signature }}",
         "approvedBy": "={{ $('Get active steps').item.json.approvedBy }}",
-        "aiRepair": "={{ $('Get pending').all().filter(i => i.json.hash && DateTime.fromISO(i.json.expiresAt) > $now).length === 0 }}",
+        "aiRepair": "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}",
         "goal": "Read every current stop-sale and safety campaign bulletin for this location (IDs look like N26-0417). The section may be renamed or moved in the menu; skip archived bulletins.",
         "options": {
           "name": "={{ $('Settings').item.json.name }}",
@@ -273,7 +276,7 @@
         "toEmail": "ops@example.com",
         "subject": "=RPA {{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }}",
         "emailFormat": "text",
-        "text": "={{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)\n\n{{ $json.message ?? $json.error }}{{ ((w) => (w ? '\\n' + w : ''))(((rows) => (rows.length ? 'Steps version ' + Math.max(...rows.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.' : ''))($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash && DateTime.fromISO(r.expiresAt) > $now) : [])) }}\nWhat to do: {{ $json.details?.guidance || 'see docs/reference/errors.md in the n8n-nodes-rpa repository.' }}\nExecution: {{ $execution.id }}\n\nThe error codes are explained in docs/reference/errors.md in the n8n-nodes-rpa repository.",
+        "text": "={{ $json.details?.code || 'config_error' }} on {{ $('Settings').item.json.name }} (steps v{{ $json.details?.version ?? 'none' }}, {{ $json.details?.lane ?? 'n/a' }} lane)\n\n{{ $json.message ?? $json.error }}{{ ((w) => (w ? '\\n' + w : ''))(((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' were approved but could not be signed (RPA: 3 Approve steps mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status !== 'failed' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash) : [], Number(($('Get active steps').isExecuted ? $('Get active steps').first().json.version : 0) ?? 0))) }}\nWhat to do: {{ $json.details?.guidance || 'see docs/reference/errors.md in the n8n-nodes-rpa repository.' }}\nExecution: {{ $execution.id }}\n\nThe error codes are explained in docs/reference/errors.md in the n8n-nodes-rpa repository.",
         "options": { "fileAttachments": "={{ [$binary.trace ? 'trace' : '', $binary.screenshot ? 'screenshot' : ''].filter(Boolean).join(',') }}" }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000215",
@@ -328,7 +331,7 @@
       "notes": "If the row cannot be written, the run still stops as failed."
     },
     {
-      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))(((j, w) => ({ code: j.details?.code || 'config_error', name: $('Settings').first().json.name, message: ((m) => (w === '' ? m : m === '' ? w : m + (/[.!?…]$/.test(m) ? '' : '.') + ' ' + w))(String(j.message ?? '')), guidance: j.details?.guidance ?? '' }))($('Run steps').first(2).json, ((rows) => (rows.length ? 'Steps version ' + Math.max(...rows.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.' : ''))($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash && DateTime.fromISO(r.expiresAt) > $now) : []))) }}" },
+      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ ((r) => 'The run failed: ' + (r.code || 'config_error') + ' on ' + (r.name || 'the steps') + '.' + (r.message ? ' ' + String(r.message).charAt(0).toUpperCase() + String(r.message).slice(1) + (/[.!?…]$/.test(String(r.message)) ? '' : '.') : '') + (r.guidance ? ' What to do: ' + r.guidance : '') + (r.message || r.guidance ? '' : ' Run steps in this execution has the message.'))(((j, w) => ({ code: j.details?.code || 'config_error', name: $('Settings').first().json.name, message: ((m) => (w === '' ? m : m === '' ? w : m + (/[.!?…]$/.test(m) ? '' : '.') + ' ' + w))(String(j.message ?? '')), guidance: j.details?.guidance ?? '' }))($('Run steps').first(2).json, ((rows, inUse) => ((waiting, failed) => [waiting.length ? 'Steps version ' + Math.max(...waiting.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' are waiting for approval, so AI Repair is off until they are approved, rejected or expire.' + ' To approve them, open the approval email that RPA: 3 Approve steps sent and click Approve; the next run uses them.' : '', failed.length ? 'Steps version ' + Math.max(...failed.map((r) => Number(r.version) || 0)) + ' for ' + $('Settings').first().json.name + ' were approved but could not be signed (RPA: 3 Approve steps mailed the approver why), so AI Repair is off: a new repair would fail the same way.' + ' Once the cause is fixed, delete that row (status failed) in playwright_steps, and the next run repairs again.' : ''].filter((x) => x).join(' '))(rows.filter((r) => r.status !== 'failed' && DateTime.fromISO(r.expiresAt) > $now), rows.filter((r) => r.status === 'failed' && !(Number(r.version) <= inUse))))($('Get pending').isExecuted ? $('Get pending').all().map((i) => i.json).filter((r) => r.hash) : [], Number(($('Get active steps').isExecuted ? $('Get active steps').first().json.version : 0) ?? 0)))) }}" },
       "id": "3d6f1a20-7b4c-4e8a-9c11-00000000021a",
       "name": "Stop and Error",
       "type": "n8n-nodes-base.stopAndError",
@@ -356,6 +359,6 @@
     "Log failed run": { "main": [[{ "node": "Write failed run row", "type": "main", "index": 0 }]] },
     "Write failed run row": { "main": [[{ "node": "Stop and Error", "type": "main", "index": 0 }]] }
   },
-  "settings": { "executionOrder": "v1" },
+  "settings": { "executionOrder": "v1", "availableInMCP": false },
   "pinData": {}
 }

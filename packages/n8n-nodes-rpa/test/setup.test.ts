@@ -11,14 +11,25 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { runnerNoTcpAnswer } from '../../engine/src/messages.js';
 import { TEMPLATE_010 } from '../setup/template-010.mjs';
-import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
+import { updatedNodes } from '../setup/template.mjs';
+import { open, TEMPLATE, PLAIN_KEY, API_KEY, EXPIRING_KEY, FINGERPRINT, RUNNER_TOKEN, LINE, NEW_TOKEN, NEW_LINE, BROWSER_TOKEN, BROWSER_CONNECTED, BROWSER_REFUSED, RUNNER_CONNECTED, RUNNER_UNREACHABLE, Cred, Wf, HOME, fakeN8n, n8n, run, runAtTerminal } from './fixtures/fake-n8n-api.js';
 
 const ENV = { N8N_API_KEY: API_KEY };
 const setup = (url: string, ...more: string[]) => ['setup', '--verbose', '--url', url, '--approver', 'ops@example.com', ...more];
 /** The same with the form's Basic Auth login (--form-login basic): today's way, for approvers without an n8n account. */
 const basicSetup = (url: string, ...more: string[]) => setup(url, '--form-login', 'basic', ...more);
 type Fake = Awaited<ReturnType<typeof fakeN8n>>;
-const credOf = (fake: Fake, type: string) => fake.state.credentials.find((c) => c.type === type)!;
+/**
+ * The workflows and credentials of the fake n8n, the agent entry "RPA: 7 Agent entry" and its header credential aside:
+ * every run makes or keeps them beside the form (their own tests are in "the agent entry").
+ */
+const ENTRY_NAME = 'RPA: 7 Agent entry';
+const formsOf = (fake: { state: Pick<Fake['state'], 'workflows'> }) => fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+const credsOf = (fake: { state: Pick<Fake['state'], 'credentials'> }) => fake.state.credentials.filter((c) => c.type !== 'httpHeaderAuth');
+/** The same through n8n's command line (cliN8n's state). */
+const cliForms = (f: { state: () => { workflows: any[] } }) => f.state().workflows.filter((w) => w.name !== ENTRY_NAME);
+const cliCreds = (f: { state: () => { credentials: any[] } }) => f.state().credentials.filter((c) => c.type !== 'httpHeaderAuth');
+const credOf = (fake: Fake, type: string) => credsOf(fake).find((c) => c.type === type)!;
 const signingKeyOf = (fake: Fake) => credOf(fake, 'playwrightScriptSigningApi').data.secretKey as string;
 const count = (text: string, part: string) => text.split(part).length - 1;
 /** No secret, in any form the redactor knows, in the output. */
@@ -34,9 +45,9 @@ describe('npx n8n-nodes-rpa setup', () => {
     const fake = await n8n();
     const { code, out, stdout } = await run(setup(fake.url), ENV);
     expect(code, out).toBe(0);
-    expect(fake.state.credentials.map((c) => [c.name, c.type])).toEqual([['RPA Step Signing', 'playwrightScriptSigningApi']]);
-    const [signing] = fake.state.credentials;
-    const [wf] = fake.state.workflows;
+    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA Step Signing', 'playwrightScriptSigningApi']]);
+    const [signing] = credsOf(fake);
+    const [wf] = formsOf(fake);
     expect(wf.active).toBe(true);
     const node = (name: string) => wf.nodes.find((n) => n.name === name);
     // The template's form as it ships: n8n's sign-in, for people who may run the workflow; no credential.
@@ -68,7 +79,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const own = await run(['setup', '--verbose', '--url', fake.url], { N8N_API_KEY: EXPIRING_KEY });
     expect(own.code, own.out).toBe(0);
     expect(own.stdout).toContain("approver owner@example.com: the API key's owner (another with --approver)");
-    expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Sign steps').parameters.approverAllowlist).toBe('owner@example.com');
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Sign steps').parameters.approverAllowlist).toBe('owner@example.com');
     expect(own.stdout).toContain('The API key you gave can do everything its owner can in n8n, within its scopes, until 2026-12-01 00:00 UTC. Revoke it when the setup is done: in n8n, Settings → n8n API, the key\'s ⋯ menu → Revoke.');
     // A key whose owner n8n does not tell (no user id in it, or no right to read users): asked, or --approver.
     for (const [fakeOptions, key] of [[{}, PLAIN_KEY], [{ users: false }, API_KEY]] as const) {
@@ -102,12 +113,12 @@ describe('npx n8n-nodes-rpa setup', () => {
   it("a workflow whose form signs in another way is not used: a fresh one is made, and the old one named", async () => {
     const fake = await n8n();
     expect((await run(basicSetup(fake.url), ENV)).code).toBe(0);
-    const [old] = fake.state.workflows;
+    const [old] = formsOf(fake);
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
     expect(r.stdout).toContain(`not used workflow "RPA: 5 Import a bot" (id ${old.id}): its form uses Basic Auth, and this run sets up n8n's sign-in. This run makes a fresh one: unpublish the old one in n8n when you no longer use it.`);
-    expect(fake.state.workflows).toHaveLength(2);
-    const fresh = fake.state.workflows[1];
+    expect(formsOf(fake)).toHaveLength(2);
+    const fresh = formsOf(fake)[1];
     expect(fresh.name).toMatch(/^RPA: 5 Import a bot \(\d{4}-\d{2}-\d{2}\)$/);
     expect(fresh.nodes.find((n) => n.name === 'Import a bot')).not.toHaveProperty('credentials');
     expect(old.nodes.find((n) => n.name === 'Import a bot').credentials.httpBasicAuth.id, 'the old one is left as it is').toBe(credOf(fake, 'httpBasicAuth').id);
@@ -122,13 +133,13 @@ describe('npx n8n-nodes-rpa setup', () => {
     const { code, out, stdout } = await run(basicSetup(fake.url), ENV);
     expect(code, out).toBe(0);
 
-    const [form, signing] = fake.state.credentials;
-    expect(fake.state.credentials.map((c) => [c.name, c.type])).toEqual([['RPA import form', 'httpBasicAuth'], ['RPA Step Signing', 'playwrightScriptSigningApi']]);
+    const [form, signing] = credsOf(fake);
+    expect(credsOf(fake).map((c) => [c.name, c.type])).toEqual([['RPA import form', 'httpBasicAuth'], ['RPA Step Signing', 'playwrightScriptSigningApi']]);
     expect(form.data.user).toBe('rpa');
     expect(form.data.password).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(signing.data.secretKey).toMatch(/^[0-9a-f]{64}$/);
 
-    const [wf] = fake.state.workflows;
+    const [wf] = formsOf(fake);
     expect(wf.name).toBe('RPA: 5 Import a bot');
     expect(wf.active).toBe(true);
     expect(Object.keys(JSON.parse(fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows')!.body)).sort())
@@ -161,14 +172,14 @@ describe('npx n8n-nodes-rpa setup', () => {
     const fake = await n8n();
     expect((await run(basicSetup(fake.url), ENV)).code).toBe(0);
     const before = fake.posts().length;
-    const [form, signing] = fake.state.credentials;
+    const [form, signing] = credsOf(fake);
     const oldPassword = form.data.password as string;
 
     const again = await run(['setup', '--verbose', '--url', fake.url, '--form-login', 'basic'], ENV); // no --approver: the workflow exists
     expect(again.code, again.out).toBe(0);
     expect(fake.posts().length, 'nothing created or changed').toBe(before);
-    expect(fake.state.credentials).toHaveLength(2);
-    expect(fake.state.workflows).toHaveLength(1);
+    expect(credsOf(fake)).toHaveLength(2);
+    expect(formsOf(fake)).toHaveLength(1);
     for (const name of ['RPA import form', 'RPA Step Signing', 'RPA: 5 Import a bot']) expect(again.stdout).toMatch(new RegExp(`reused .*${name}`));
     expect(again.stdout).toContain('/form/');
     expect(again.stdout).toMatch(/made earlier.*--new-form-password/);
@@ -176,13 +187,13 @@ describe('npx n8n-nodes-rpa setup', () => {
 
     const fresh = await run(['setup', '--verbose', '--url', fake.url, '--form-login', 'basic', '--new-form-password'], ENV);
     expect(fresh.code, fresh.out).toBe(0);
-    const patched = fake.state.credentials[0].data;
+    const patched = credsOf(fake)[0].data;
     expect(patched.user).toBe('rpa');
     expect(patched.password).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(patched.password).not.toBe(oldPassword);
     expect(count(fresh.out, patched.password)).toBe(1);
     expect(signingKeyOf(fake), 'the signing key stays').toBe(signing.data.secretKey);
-    expect(fake.state.workflows).toHaveLength(1);
+    expect(formsOf(fake)).toHaveLength(1);
   });
 
   it('prints the signing key only with --show-signing-key, on the run that makes it', async () => {
@@ -200,14 +211,14 @@ describe('npx n8n-nodes-rpa setup', () => {
     for (const extra of [[], ['--show-signing-key']]) {
       const r = await run(setup(fake.url, ...extra), ENV);
       expect(r.code, r.out).toBe(0);
-      expect(fake.state.credentials.find((c) => c.id === 'c7')!.data.secretKey).toBe(KEY);
+      expect(credsOf(fake).find((c) => c.id === 'c7')!.data.secretKey).toBe(KEY);
       expect(fake.state.requests.some((q) => q.method === 'PATCH')).toBe(false);
       expect(r.stdout).toMatch(/reused .*RPA Step Signing.*its key stays as it is/);
       // Bots may be approved with it by now: no advice to replace it, only what a new key does.
       expect(r.stdout).toContain('  Signing key: in "RPA Step Signing" (id c7), made earlier and kept in n8n, which does not show it again. A new key (--replace-signing-key) stops every bot signed with this one until it is approved again.');
       expect(r.stdout).not.toMatch(/To keep a copy|before you approve a bot/);
     }
-    expect(fake.state.workflows).toHaveLength(1);
+    expect(formsOf(fake)).toHaveLength(1);
   });
 
   it('--replace-signing-key: refused without a terminal, stops without the typed word, replaces and shows the key once with it', async () => {
@@ -322,7 +333,7 @@ describe('npx n8n-nodes-rpa setup', () => {
   });
 
   it("the form's address: n8n's own from its environment where the command runs with n8n, else as reached, with one line more", async () => {
-    const formOf = (fake: Fake) => fake.state.workflows.at(-1)!.nodes.find((n) => n.name === 'Import a bot').parameters.options.path as string;
+    const formOf = (fake: Fake) => formsOf(fake).at(-1)!.nodes.find((n) => n.name === 'Import a bot').parameters.options.path as string;
     const probes = (fake: Fake) => fake.state.requests.filter((r) => r.path.startsWith('/form/')).length;
     // Inside n8n's container: WEBHOOK_URL is n8n's address for its forms. The form is still checked where n8n was reached.
     const inside = await n8n();
@@ -377,41 +388,41 @@ describe('npx n8n-nodes-rpa setup', () => {
     const taken = await n8n({ workflows: [other] });
     const t = await run(setup(taken.url), ENV);
     expect(t.code, t.out).toBe(0);
-    const made = taken.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+    const made = formsOf(taken).find((w) => w.name === 'RPA: 5 Import a bot')!;
     expect(pathOf(made)).toBeUndefined();
     expect(t.stdout).toContain('The form keeps an address with an id, not /form/rpa-import: the workflow "Contact form" (id w-other) has a form at /form/rpa-import.\n');
     expect(t.stdout).toContain(`  Address:    ${taken.url}/form/${idOf(made)}\n`);
     // A run that makes a second form (--new-workflow) leaves the first one its address.
     const twice = await n8n();
     expect((await run(setup(twice.url), ENV)).code).toBe(0);
-    twice.state.workflows[0].nodes.find((n) => n.name === 'Sign steps').type = 'n8n-nodes-base.noOp';
+    formsOf(twice)[0].nodes.find((n) => n.name === 'Sign steps').type = 'n8n-nodes-base.noOp';
     const second = await run(setup(twice.url, '--new-workflow'), ENV);
     expect(second.code, second.out).toBe(0);
-    expect(twice.state.workflows.map(pathOf)).toEqual(['rpa-import', undefined]);
-    expect(second.stdout).toContain(`  Address:    ${twice.url}/form/${idOf(twice.state.workflows[1])}\n`);
+    expect(formsOf(twice).map(pathOf)).toEqual(['rpa-import', undefined]);
+    expect(second.stdout).toContain(`  Address:    ${twice.url}/form/${idOf(formsOf(twice)[1])}\n`);
     // Held by a workflow this API key cannot see: n8n refuses to publish; the form keeps its id, is published, and says why.
     const hidden = await n8n({ hiddenForms: [{ ...other, id: 'w-hidden', active: true, nodes: [{ ...other.nodes[0], parameters: { options: { path: 'rpa-import' } } }] }] });
     const h = await run(setup(hidden.url), ENV);
     expect(h.code, h.out).toBe(0);
-    const [w] = hidden.state.workflows;
+    const [w] = formsOf(hidden);
     expect(w.active).toBe(true);
     expect(pathOf(w)).toBeUndefined();
     expect(h.stdout).toContain('The form keeps an address with an id, not /form/rpa-import: n8n says that address is taken (HTTP 409: There is a conflict with one of the webhooks.).\n');
     expect(h.stdout).toContain(`  Address:    ${hidden.url}/form/${idOf(w)}\n`);
     // One refusal, one more try.
-    expect(hidden.state.requests.filter((r) => r.path.endsWith('/activate'))).toHaveLength(2);
+    expect(hidden.state.requests.filter((r) => r.path === `/api/v1/workflows/${w.id}/activate`)).toHaveLength(2);
   });
 
   it('a Connection Line that parses: the RPA Desktop Runner credential holds it, and the output never shows it', async () => {
     const fake = await n8n();
     const { code, out } = await run(setup(fake.url), { ...ENV, RPA_CONNECTION_LINE: LINE });
     expect(code, out).toBe(0);
-    const runner = fake.state.credentials.find((c) => c.type === 'rpaDesktopRunnerApi');
+    const runner = credsOf(fake).find((c) => c.type === 'rpaDesktopRunnerApi');
     expect(runner).toMatchObject({ name: 'RPA Desktop Runner', data: { connectionLine: LINE } });
     expect(out).toMatch(/created .*RPA Desktop Runner/);
     // Import steps passes the runner and the signing key on to the workflow file, by id and name: nothing to pick there.
-    const signing = fake.state.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
-    expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
+    const signing = credsOf(fake).find((c) => c.type === 'playwrightScriptSigningApi')!;
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
       playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' }, rpaDesktopRunnerApi: { id: runner!.id, name: 'RPA Desktop Runner' },
     });
     // n8n tests it with the node's own test, once, after the form is published; the line shows the node's message.
@@ -424,7 +435,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const again = await run(['setup', '--verbose', '--url', fake.url], { ...ENV, RPA_CONNECTION_LINE: LINE });
     expect(again.code).toBe(0);
     expect(again.out).toContain('The line for win-1.example.internal:8765 was not used: your project has the RPA Desktop Runner "RPA Desktop Runner"');
-    expect(fake.state.credentials.filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(1);
+    expect(credsOf(fake).filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(1);
   });
 
   describe('a Connection Line for an RPA Desktop Runner the project has: asked before it is replaced', () => {
@@ -432,7 +443,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const MADE: Cred = { id: 'c-made', name: 'RPA Desktop Runner', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
     const ELSEWHERE: Cred = { id: 'c-else', name: 'RPA Desktop Runner account', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE }, projectId: 'P-other' };
     const QUESTION = /Replace the Connection Line of "RPA Desktop Runner account" with the line for rpa\.example\.com:8765\? \(y\/N\)/;
-    const lineOf = (fake: Fake, id: string) => fake.state.credentials.find((c) => c.id === id)!.data.connectionLine;
+    const lineOf = (fake: Fake, id: string) => credsOf(fake).find((c) => c.id === id)!.data.connectionLine;
     const tests = (fake: Fake, id: string) => fake.state.requests.filter((r) => r.path === `/api/v1/credentials/${id}/test`).length;
 
     it('--desktop-runner and a line, at a terminal: yes replaces the line, names only its address and port, and n8n tests it', async () => {
@@ -441,12 +452,12 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(r.code, r.out).toBe(0);
       expect(lineOf(fake, 'c-hand')).toBe(NEW_LINE);
       expect(lineOf(fake, 'c-else'), 'another project\'s is never touched').toBe(LINE);
-      expect(fake.state.credentials.filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(2);
+      expect(credsOf(fake).filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(2);
       expect(r.out).toContain('Replaced the Connection Line of credential "RPA Desktop Runner account" (id c-hand): it now names rpa.example.com:8765');
       expect(r.out).toContain(`tested   credential "RPA Desktop Runner account" (id c-hand): ${RUNNER_CONNECTED}`);
       expect(r.out.indexOf('Replaced the Connection Line')).toBeLessThan(r.out.indexOf('testing  credential'));
       expect(tests(fake, 'c-hand')).toBe(1);
-      expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
+      expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
       expect(fake.state.requests.filter((x) => x.path.startsWith('/api/v1/credentials/c-else'))).toEqual([]);
       expectNoSecrets(r.out, [NEW_LINE, NEW_TOKEN, 'CD'.repeat(32)]);
     });
@@ -482,7 +493,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const r = await runAtTerminal(setup(fake.url), { ...ENV, RPA_CONNECTION_LINE: NEW_LINE }, [[/Is the line for rpa\.example\.com:8765 another Windows machine \(a\), or a new line for "RPA Desktop Runner" \(s\)\?/, 's']]);
       expect(r.code, r.out).toBe(0);
       expect(lineOf(fake, 'c-made')).toBe(NEW_LINE);
-      expect(fake.state.credentials.filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(1);
+      expect(credsOf(fake).filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(1);
       expectNoSecrets(r.out, [NEW_LINE, NEW_TOKEN]);
     });
 
@@ -502,7 +513,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const SECOND: Cred = { id: 'c-second', name: 'Night shift', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
     const ELSEWHERE: Cred = { id: 'c-else', name: 'RPA Desktop Runner', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE }, projectId: 'P-other' };
     const NAMED = ['--desktop-runner', 'RPA Desktop Runner account'];
-    const onImport = (fake: Fake) => fake.state.workflows.find((w) => w.projectId === HOME)!.nodes.find((n) => n.name === 'Import steps').credentials;
+    const onImport = (fake: Fake) => formsOf(fake).find((w) => w.projectId === HOME)!.nodes.find((n) => n.name === 'Import steps').credentials;
     /** Only listed: never read one by one, never changed. */
     const neverRead = (fake: Fake) => {
       expect(fake.state.requests.filter((r) => /^\/api\/v1\/credentials\/c-/.test(r.path) && !r.path.endsWith('/test'))).toEqual([]);
@@ -526,7 +537,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(named.stdout).toContain(`The Windows machine is connected. The test said: ${RUNNER_CONNECTED}.`);
       // W6-2: the form hands over another runner than the one tested: both are named, and the closing line names the
       // one tested, not the one the workflow uses.
-      const hand = fake.state.credentials.find((c) => c.id === 'c-hand')!;
+      const hand = credsOf(fake).find((c) => c.id === 'c-hand')!;
       fake.state.credentials.push({ ...hand, id: 'c-night', name: 'Night shift' });
       const other = await run(setup(fake.url, '--desktop-runner', 'Night shift'), ENV);
       expect(other.code, other.out).toBe(0);
@@ -535,7 +546,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(other.out).not.toContain('already uses');
       expect(other.stdout).toContain(`The Windows machine of "Night shift" (id c-night) is connected. The test said: ${RUNNER_CONNECTED}.`);
       expect(out).not.toContain('c-else');
-      expect(fake.state.credentials.filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(3);
+      expect(credsOf(fake).filter((c) => c.type === 'rpaDesktopRunnerApi')).toHaveLength(3);
       neverRead(fake);
       expectNoSecrets(out);
     });
@@ -576,8 +587,8 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(w.code).toBe(2);
       expect(w.out).toContain('No RPA Desktop Runner named "RPA Desktop Runner" in your project. Your project\'s RPA Desktop Runners: "Night shift" (id c-second), "RPA Desktop Runner account" (id c-hand).');
       // The workflow made to learn the project is removed again; no credential is made.
-      expect(wrong.state.workflows).toEqual([]);
-      expect(wrong.state.credentials.map((c) => c.id)).toEqual(['c-hand', 'c-second', 'c-else']);
+      expect(formsOf(wrong)).toEqual([]);
+      expect(credsOf(wrong).map((c) => c.id)).toEqual(['c-hand', 'c-second', 'c-else']);
     });
 
     it('--desktop-runner: a name that is not one is refused before anything is sent', async () => {
@@ -588,7 +599,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const t = await runAtTerminal(setup(fake.url, '--desktop-runner', 'RPA Desktop Runner account'), ENV, []);
       expect(t.code, t.out).toBe(0);
       expect(t.out).not.toMatch(/Connect a Windows machine now/);
-      expect((await run(['--help'])).out).toContain('--desktop-runner <name>');
+      expect((await run(['setup', '--help'])).out).toContain('--desktop-runner <name>');
     });
 
     it('the test: a failed one is said with the node\'s message, without the token, and the run still ends well; a key that may not test says how', async () => {
@@ -640,7 +651,7 @@ describe('npx n8n-nodes-rpa setup', () => {
 
     it('no answer, at a terminal: it offers once to paste a corrected line, replaces it, says only its address and port, and n8n tests it again', async () => {
       const ASK = /Corrected Connection Line for "RPA Desktop Runner account" \(not shown\), or Enter to finish: /;
-      const lineOf = (fake: Fake) => fake.state.credentials.find((c) => c.id === 'c-hand')!.data.connectionLine;
+      const lineOf = (fake: Fake) => credsOf(fake).find((c) => c.id === 'c-hand')!.data.connectionLine;
       const tests = (fake: Fake) => fake.state.requests.filter((r) => r.path === '/api/v1/credentials/c-hand/test').length;
       const fake = await n8n({ credentials: [HAND], test: 'error', testOkWhen: 'rpa.example.com' });
       const r = await runAtTerminal(setup(fake.url, ...NAMED), ENV, [[ASK, NEW_LINE]]);
@@ -694,7 +705,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     it('in a shared project: picked only with the set, after the question or --reuse-project-credentials', async () => {
       const TEAM_RUNNER: Cred = { ...HAND, id: 'c-team-runner', projectId: 'P-team' };
       const OTHER_WORK: Wf = { id: 'w-team-other', name: 'Team work', active: false, versionId: 'v', nodes: [], connections: {}, settings: {}, projectId: 'P-team' };
-      const teamImport = (fake: Fake) => fake.state.workflows.find((w) => w.projectId === 'P-team' && w.id !== 'w-team-other')!.nodes.find((n) => n.name === 'Import steps').credentials;
+      const teamImport = (fake: Fake) => formsOf(fake).find((w) => w.projectId === 'P-team' && w.id !== 'w-team-other')!.nodes.find((n) => n.name === 'Import steps').credentials;
       const no = await n8n({ credentials: [TEAM_RUNNER], workflows: [OTHER_WORK] });
       const n = await run(setup(no.url, '--project-id', 'P-team'), ENV);
       expect(n.code, n.out).toBe(0);
@@ -712,10 +723,10 @@ describe('npx n8n-nodes-rpa setup', () => {
     const fake = await n8n();
     const { code, out } = await run(setup(fake.url, '--browser-url', 'ws://browser:3000/'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
     expect(code, out).toBe(0);
-    const browser = fake.state.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
+    const browser = credsOf(fake).find((c) => c.type === 'playwrightBrowserApi')!;
     expect(browser).toMatchObject({ name: 'RPA Browser', data: { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, privateNetwork: true } });
-    const signing = fake.state.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
-    expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
+    const signing = credsOf(fake).find((c) => c.type === 'playwrightScriptSigningApi')!;
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
       playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' },
     });
     expectNoSecrets(out);
@@ -739,7 +750,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       for (const v of [SITE_PASSWORD, 'summit-ops', 'JBSWY3DPEHPK3PXP']) expect(out).not.toContain(v);
       expect(fake.state.requests.filter((r) => r.path.includes('c-site'))).toEqual([]);
       for (const r of fake.state.requests) expect(r.body).not.toContain(SITE_PASSWORD);
-      expect(fake.state.credentials.find((c) => c.id === 'c-site')).toEqual({ ...MINE });
+      expect(credsOf(fake).find((c) => c.id === 'c-site')).toEqual({ ...MINE });
     };
 
     it('picks the existing Site Login by name on Import steps and Sign steps, and turns Allow Private Network on, typed', async () => {
@@ -747,7 +758,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const fake = await n8n({ credentials: [MINE, other] });
       const { code, out, stdout } = await run(setup(fake.url, '--browser-url', 'ws://browser:3000/', ...siteArgs), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
       expect(code, out).toBe(0);
-      const wf = fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+      const wf = formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
       const ref = { id: 'c-site', name: 'RPA Site Login account' };
       expect(node(wf, 'Import steps').credentials.playwrightSiteLoginApi).toEqual(ref);
       expect(node(wf, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual(ref);
@@ -757,7 +768,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, allowPrivateNetwork: true });
       // Never one of another user or project, never made.
       expect(stdout).toContain('left alone credential "RPA Site Login account" (playwrightSiteLoginApi, id c-other): it belongs to another project or user, so it is not used');
-      expect(fake.state.credentials.filter((c) => c.type === 'playwrightSiteLoginApi')).toHaveLength(2);
+      expect(credsOf(fake).filter((c) => c.type === 'playwrightSiteLoginApi')).toHaveLength(2);
       expect(stdout).toContain('with the Site Login "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps"');
       expect(stdout).toContain('  Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.');
       expectSiteUntouched(fake, out);
@@ -767,7 +778,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const plain = await n8n({ credentials: [MINE] });
       const p = await run(setup(plain.url), ENV);
       expect(p.code, p.out).toBe(0);
-      const pwf = plain.state.workflows[0];
+      const pwf = formsOf(plain)[0];
       expect(node(pwf, 'Import steps').credentials).not.toHaveProperty('playwrightSiteLoginApi');
       expect(node(pwf, 'Sign steps').credentials).not.toHaveProperty('playwrightSiteLoginApi');
       expect(node(pwf, 'Import steps').parameters.options).not.toHaveProperty('allowPrivateNetwork');
@@ -787,8 +798,8 @@ describe('npx n8n-nodes-rpa setup', () => {
       // Learned from the workflow it makes: that one is removed again.
       const late = await n8n();
       expect((await run(setup(late.url, ...siteArgs), ENV)).code).toBe(2);
-      expect(late.state.workflows).toEqual([]);
-      expect(late.state.credentials).toEqual([]);
+      expect(formsOf(late)).toEqual([]);
+      expect(credsOf(late)).toEqual([]);
 
       const two = await n8n({ credentials: [MINE, site('c-site2', 'RPA Site Login account')], workflows: [OWN_WORK] });
       const t = await run(setup(two.url, ...siteArgs), ENV);
@@ -812,36 +823,34 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(r.code, r.out).toBe(0);
       expect(r.out).toMatch(/Found in the shared project "Ops" \(id P-team\):\n {2}credential "RPA Site Login account" \(id c-tsite\)\n/);
       expect(r.out).toContain('not used credential "RPA Site Login account": this run does not use what it found in the shared project, so no Site Login is set. Pick one on "Import steps" and "Sign steps" in n8n.');
-      const made = no.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+      const made = formsOf(no).find((w) => w.name === 'RPA: 5 Import a bot')!;
       expect(node(made, 'Import steps').credentials).not.toHaveProperty('playwrightSiteLoginApi');
       const yes = await n8n({ credentials: [TEAM_SITE], workflows: [TEAM_WORK] });
       const y = await run(setup(yes.url, '--project-id', 'P-team', '--reuse-project-credentials', ...siteArgs), ENV);
       expect(y.code, y.out).toBe(0);
-      const wf = yes.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+      const wf = formsOf(yes).find((w) => w.name === 'RPA: 5 Import a bot')!;
       expect(node(wf, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual({ id: 'c-tsite', name: 'RPA Site Login account' });
     });
 
-    it('a workflow that is there already is left as it is: it says what it would have set', async () => {
+    it('a workflow that is there already gets them where its slots are empty, says so, and a run again has nothing to say', async () => {
       const fake = await n8n({ credentials: [MINE] });
       expect((await run(setup(fake.url), ENV)).code).toBe(0);
-      const before = JSON.stringify(fake.state.workflows);
-      const puts = () => fake.state.requests.filter((x) => x.method === 'PUT').length;
-      const putsBefore = puts();
       const r = await run(setup(fake.url, ...siteArgs), ENV);
       expect(r.code, r.out).toBe(0);
       expect(r.stdout).toMatch(/reused +workflow "RPA: 5 Import a bot"/);
-      expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, pick "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and turn on Options → Allow Private Network on "Import steps", then publish it again.');
-      expect(r.stdout).not.toContain('Private network: on');
-      expect(JSON.stringify(fake.state.workflows)).toBe(before);
-      expect(puts()).toBe(putsBefore);
-      // Once set by hand in n8n, a run with the same flags has nothing to say about them.
-      const wf = fake.state.workflows[0];
-      for (const n of ['Import steps', 'Sign steps']) node(wf, n).credentials.playwrightSiteLoginApi = { id: 'c-site', name: 'RPA Site Login account' };
-      node(wf, 'Import steps').parameters.options = { allowPrivateNetwork: true };
+      const wf = formsOf(fake)[0];
+      expect(r.stdout).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);
+      expect(r.stdout).not.toContain('without what you asked for');
+      expect(r.stdout).toContain('Private network: on.');
+      for (const n of ['Import steps', 'Sign steps']) expect(node(wf, n).credentials.playwrightSiteLoginApi).toEqual({ id: 'c-site', name: 'RPA Site Login account' });
+      expect(node(wf, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+      // Once set, a run with the same flags has nothing to say about them and changes nothing.
+      const before = JSON.stringify(formsOf(fake));
       const again = await run(setup(fake.url, ...siteArgs), ENV);
       expect(again.code, again.out).toBe(0);
-      expect(again.stdout).not.toContain('without what you asked for');
+      expect(again.stdout).not.toMatch(/without what you asked for|where it was empty/);
       expect(again.stdout).toContain('Private network: on.');
+      expect(JSON.stringify(formsOf(fake))).toBe(before);
       expectSiteUntouched(fake, r.out + again.out);
     });
     describe('--code-workflow: the One-Time Code Workflow on Import steps, picked by name as a literal', () => {
@@ -856,7 +865,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         const fake = await n8n({ workflows: [CODE_WF] });
         const r = await run(setup(fake.url, ...codeArgs), ENV);
         expect(r.code, r.out).toBe(0);
-        const wf = fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const wf = formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
         const templateOptions = JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
         expect(node(wf, 'Import steps').parameters.options).toEqual({ ...templateOptions, codeWorkflowId: picked });
         expect(r.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code), for imports and in the workflow the form hands over.');
@@ -866,7 +875,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         // Without the flag nothing of this is set or said.
         const plain = await n8n({ workflows: [CODE_WF] });
         const p = await run(setup(plain.url), ENV);
-        expect(node(plain.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options).not.toHaveProperty('codeWorkflowId');
+        expect(node(formsOf(plain).find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options).not.toHaveProperty('codeWorkflowId');
         expect(p.stdout).not.toContain('One-time codes');
       });
 
@@ -875,7 +884,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         const r = await run(setup(fake.url, ...codeArgs), ENV);
         expect(r.code, r.out).toBe(0);
         expect(r.out).toContain('Note: the One-Time Code Workflow "RPA: 6 One-time code" (id w-code) is not published: publish it in n8n, or a sign-in that asks for a code stops.');
-        expect(node(fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
+        expect(node(formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
       });
 
       it('none of that name in the project, two, another project\'s, or one without an Execute Workflow Trigger: stops before anything is made', async () => {
@@ -904,13 +913,13 @@ describe('npx n8n-nodes-rpa setup', () => {
           expect(r.code, `${why}: ${r.out}`).toBe(2);
           expect(r.out, why).toContain('--code-workflow: n8n does not say that "RPA: 6 One-time code" (id w-code) is in your own project, so it is not used.');
           expect(fake.posts(), why).toEqual([]);
-          expect(fake.state.workflows.map((w) => w.id), why).toEqual(['w-code']);
+          expect(formsOf(fake).map((w) => w.id), why).toEqual(['w-code']);
         }
         // In the owner's own project, found with no other workflow there: picked.
         const alone = await n8n({ workflows: [CODE_WF] });
         const a = await run(setup(alone.url, ...codeArgs), ENV);
         expect(a.code, a.out).toBe(0);
-        expect(node(alone.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
+        expect(node(formsOf(alone).find((w) => w.name === 'RPA: 5 Import a bot')!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
         // An archived one is not counted.
         const archived = await n8n({ workflows: [OWN_WORK, { ...CODE_WF, isArchived: true } as Wf] });
         expect((await run(setup(archived.url, ...codeArgs), ENV)).code).toBe(2);
@@ -922,19 +931,57 @@ describe('npx n8n-nodes-rpa setup', () => {
         }
       });
 
-      it('a form that is there already is left as it is: it says what it would have set; set by hand, it is named', async () => {
+      it('a form that is there already gets it on Import steps, and the entry on Try steps and Import for approval: filled or replaced, said, nothing else changed', async () => {
         const fake = await n8n({ workflows: [CODE_WF] });
         expect((await run(setup(fake.url), ENV)).code).toBe(0);
-        const wf = fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot')!;
-        const before = JSON.stringify(wf);
+        const formNow = () => formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const entryNow = () => fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        const wf = formNow();
+        const before = structuredClone(wf);
+        const entryBefore = structuredClone(entryNow());
         const r = await run(setup(fake.url, ...codeArgs), ENV);
         expect(r.code, r.out).toBe(0);
-        expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, choose "RPA: 6 One-time code" in Options → One-Time Code Workflow on "Import steps", then publish it again.');
-        expect(r.stdout).not.toContain('One-time codes:');
-        expect(JSON.stringify(fake.state.workflows.find((w) => w.name === 'RPA: 5 Import a bot'))).toBe(before);
-        node(wf, 'Import steps').parameters.options = { ...node(wf, 'Import steps').parameters.options, codeWorkflowId: { __rl: true, mode: 'id', value: 'w-code' } };
+        expect(r.stdout).not.toContain('without what you asked for');
+        expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA: 6 One-time code" (id w-code) in Options → One-Time Code Workflow on "Import steps".`);
+        expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the One-Time Code Workflow "RPA: 6 One-time code").');
+        expect(r.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code), for imports and in the workflow the form hands over.');
+        // Only that option changed, on the form and on the entry; the form is published again.
+        const after = formNow();
+        expect(node(after, 'Import steps').parameters.options).toEqual({ ...node(before, 'Import steps').parameters.options, codeWorkflowId: picked });
+        const strip = (w: Wf, names: string[]) => JSON.stringify(w.nodes.map((n) => (names.includes(n.name) ? { ...n, parameters: { ...n.parameters, options: { ...n.parameters.options, codeWorkflowId: undefined } } } : n)));
+        expect(strip(after, ['Import steps'])).toBe(strip(before, ['Import steps']));
+        expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
+        for (const name of ['Try steps', 'Import for approval']) expect(node(entryNow(), name).parameters.options.codeWorkflowId, name).toEqual(picked);
+        expect(strip(entryNow(), ['Try steps', 'Import for approval'])).toBe(strip(entryBefore, ['Try steps', 'Import for approval']));
+        // Run again: it holds it already, nothing is written or said.
+        const writes = fake.posts().length;
         const again = await run(setup(fake.url, ...codeArgs), ENV);
-        expect(again.stdout).not.toContain('without what you asked for');
+        expect(again.code, again.out).toBe(0);
+        expect(fake.posts().length).toBe(writes);
+        expect(again.stdout).not.toMatch(/without what you asked for|where it was empty|One-Time Code Workflow on/);
+        expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
+      });
+
+      it('another code workflow picked on the form or the entry is replaced by the one the flag names, and said; one picked by id is kept', async () => {
+        const OTHER_CODE: Wf = { ...CODE_WF, id: 'w-old', name: 'Old codes' };
+        const fake = await n8n({ workflows: [CODE_WF, OTHER_CODE] });
+        expect((await run(setup(fake.url, '--code-workflow', 'Old codes'), ENV)).code).toBe(0);
+        const wf = formsOf(fake).find((w) => w.name === 'RPA: 5 Import a bot')!;
+        const entry = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        expect(node(entry, 'Try steps').parameters.options.codeWorkflowId).toMatchObject({ value: 'w-old' });
+        const r = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(r.code, r.out).toBe(0);
+        expect(lines(r.stdout)).toContain(`Replaced on the form "RPA: 5 Import a bot" (id ${wf.id}): Options → One-Time Code Workflow on "Import steps" is now "RPA: 6 One-time code" (id w-code), instead of the workflow with id w-old.`);
+        expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (its One-Time Code Workflow); the agent entry "RPA: 7 Agent entry" (the One-Time Code Workflow "RPA: 6 One-time code").');
+        expect(node(formsOf(fake).find((w) => w.id === wf.id)!, 'Import steps').parameters.options.codeWorkflowId).toEqual(picked);
+        const after = fake.state.workflows.find((w) => w.name === ENTRY_NAME)!;
+        for (const name of ['Try steps', 'Import for approval']) expect(node(after, name).parameters.options.codeWorkflowId, name).toEqual(picked);
+        // Picked by hand by id: the same workflow, kept as it is.
+        const form = formsOf(fake).find((w) => w.id === wf.id)!;
+        node(form, 'Import steps').parameters.options = { ...node(form, 'Import steps').parameters.options, codeWorkflowId: { __rl: true, mode: 'id', value: 'w-code' } };
+        const again = await run(setup(fake.url, ...codeArgs), ENV);
+        expect(again.stdout).not.toMatch(/without what you asked for|Replaced on the form/);
+        expect(node(formsOf(fake).find((w) => w.id === wf.id)!, 'Import steps').parameters.options.codeWorkflowId).toEqual({ __rl: true, mode: 'id', value: 'w-code' });
         expect(again.stdout).toContain('  One-time codes: from the workflow "RPA: 6 One-time code" (id w-code)');
       });
     });
@@ -949,7 +996,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         const fake = await n8n({ credentials: [MINE, ACME] });
         const first = await run(setup(fake.url, '--site-login', 'RPA Site Login account'), ENV);
         expect(first.code, first.out).toBe(0);
-        const [main] = fake.state.workflows;
+        const [main] = formsOf(fake);
         const before = JSON.stringify(main);
         const signing = credOf(fake, 'playwrightScriptSigningApi');
         const key = signingKeyOf(fake);
@@ -957,8 +1004,8 @@ describe('npx n8n-nodes-rpa setup', () => {
 
         const r = await run(setup(fake.url, ...acmeArgs), ENV);
         expect(r.code, r.out).toBe(0);
-        expect(fake.state.workflows).toHaveLength(2);
-        const second = fake.state.workflows[1];
+        expect(formsOf(fake)).toHaveLength(2);
+        const second = formsOf(fake)[1];
         expect(second).toMatchObject({ name: SITE_FORM, active: true });
         expect(formOf(second).parameters.formTitle).toBe('Import a bot for Ünïted Acme Portal');
         expect(formOf(second).parameters.options.path).toBe('rpa-import-united-acme-portal');
@@ -966,7 +1013,7 @@ describe('npx n8n-nodes-rpa setup', () => {
         expect(node(second, 'Import steps').credentials.playwrightSiteLoginApi).toEqual(acme);
         expect(node(second, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual(acme);
         // One signing credential, unchanged, on both forms: never a new key.
-        expect(fake.state.credentials.filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
+        expect(credsOf(fake).filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
         expect(signingKeyOf(fake)).toBe(key);
         for (const wf of [main, second]) expect(node(wf, 'Sign steps').credentials.playwrightScriptSigningApi).toEqual({ id: signing.id, name: 'RPA Step Signing' });
         expect(r.stdout).toMatch(/reused +credential "RPA Step Signing" \(id c\d+\): its key stays as it is/);
@@ -986,32 +1033,32 @@ describe('npx n8n-nodes-rpa setup', () => {
         // Again: that form is reused as it is, nothing new.
         const again = await run(setup(fake.url, ...acmeArgs), ENV);
         expect(again.code, again.out).toBe(0);
-        expect(fake.state.workflows).toHaveLength(2);
+        expect(formsOf(fake)).toHaveLength(2);
         expect(again.stdout).toMatch(/reused +workflow "RPA: 5 Import a bot \(Ünïted Acme Portal\)"/);
         // The first form's run reuses the first form, not the Site Login's.
         const main2 = await run(setup(fake.url, '--site-login', 'RPA Site Login account'), ENV);
         expect(main2.stdout).toMatch(/reused +workflow "RPA: 5 Import a bot" \(id /);
-        expect(fake.state.workflows).toHaveLength(2);
+        expect(formsOf(fake)).toHaveLength(2);
       });
 
       it('a first run with both flags makes the key once, which the main form then reuses; a taken address keeps the id', async () => {
         const fake = await n8n({ credentials: [MINE, ACME] });
         expect((await run(setup(fake.url, ...acmeArgs), ENV)).code).toBe(0);
         expect((await run(setup(fake.url), ENV)).code).toBe(0);
-        expect(fake.state.credentials.filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
-        expect(fake.state.workflows.map((w) => [w.name, formOf(w).parameters.options.path])).toEqual([[SITE_FORM, 'rpa-import-united-acme-portal'], ['RPA: 5 Import a bot', 'rpa-import']]);
+        expect(credsOf(fake).filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
+        expect(formsOf(fake).map((w) => [w.name, formOf(w).parameters.options.path])).toEqual([[SITE_FORM, 'rpa-import-united-acme-portal'], ['RPA: 5 Import a bot', 'rpa-import']]);
         // Another Site Login whose name gives the same address: the address with an id, and why.
         const twin = await n8n({ credentials: [MINE, ACME, site('c-twin', 'united acme portal')] });
         expect((await run(setup(twin.url, ...acmeArgs), ENV)).code).toBe(0);
         const t = await run(setup(twin.url, '--new-workflow', '--site-login', 'united acme portal'), ENV);
         expect(t.code, t.out).toBe(0);
-        expect(formOf(twin.state.workflows[1]).parameters.options.path).toBeUndefined();
-        expect(t.stdout).toContain(`The form keeps an address with an id, not /form/rpa-import-united-acme-portal: the workflow "${SITE_FORM}" (id ${twin.state.workflows[0].id}) has a form at /form/rpa-import-united-acme-portal.`);
+        expect(formOf(formsOf(twin)[1]).parameters.options.path).toBeUndefined();
+        expect(t.stdout).toContain(`The form keeps an address with an id, not /form/rpa-import-united-acme-portal: the workflow "${SITE_FORM}" (id ${formsOf(twin)[0].id}) has a form at /form/rpa-import-united-acme-portal.`);
         // A name without a letter or a digit: the address with an id.
         const odd = await n8n({ credentials: [site('c-odd', '★ ★')] });
         const o = await run(setup(odd.url, '--new-workflow', '--site-login', '★ ★'), ENV);
         expect(o.code, o.out).toBe(0);
-        expect(formOf(odd.state.workflows[0]).parameters.options.path).toBeUndefined();
+        expect(formOf(formsOf(odd)[0]).parameters.options.path).toBeUndefined();
         expect(o.stdout).toContain("The form keeps an address with an id: the Site Login's name has no letters or digits for an address.");
       });
 
@@ -1022,12 +1069,12 @@ describe('npx n8n-nodes-rpa setup', () => {
         const r = await run(setup(fake.url, '--project-id', 'P-team', ...acmeArgs), ENV);
         expect(r.code, r.out).toBe(1);
         expect(r.out).toContain('A form for a Site Login signs with the RPA Step Signing key your other forms use, and this run does not use that credential (id c-tkey).');
-        expect(fake.state.credentials.map((c) => c.id)).toEqual(['c-tkey', 'c-tsite']);
-        expect(fake.state.workflows.map((w) => w.id)).toEqual(['w-team-other']);
+        expect(credsOf(fake).map((c) => c.id)).toEqual(['c-tkey', 'c-tsite']);
+        expect(formsOf(fake).map((w) => w.id)).toEqual(['w-team-other']);
         const yes = await run(setup(fake.url, '--project-id', 'P-team', '--reuse-project-credentials', ...acmeArgs), ENV);
         expect(yes.code, yes.out).toBe(0);
-        expect(node(fake.state.workflows[1], 'Sign steps').credentials.playwrightScriptSigningApi).toEqual({ id: 'c-tkey', name: 'RPA Step Signing' });
-        expect(fake.state.credentials.filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
+        expect(node(formsOf(fake)[1], 'Sign steps').credentials.playwrightScriptSigningApi).toEqual({ id: 'c-tkey', name: 'RPA Step Signing' });
+        expect(credsOf(fake).filter((c) => c.type === 'playwrightScriptSigningApi')).toHaveLength(1);
       });
     });
   });
@@ -1040,7 +1087,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const sent = echo.state.requests.filter((r) => r.method === 'POST' && r.path === '/api/v1/credentials').map((r) => JSON.parse(r.body).data.password as string);
     expect(sent).toHaveLength(1);
     expectNoSecrets(failed.out, sent);
-    expect(echo.state.workflows, 'the workflow it started without credentials is removed again').toEqual([]);
+    expect(formsOf(echo), 'the workflow it started without credentials is removed again').toEqual([]);
     // n8n's sign-in: the signing key is the first credential sent, and it is redacted the same way.
     const echoKey = await n8n({ echo: 'credentials' });
     const keyFailed = await run(setup(echoKey.url), ENV);
@@ -1052,7 +1099,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const notPublished = await run(setup(unpublished.url), ENV);
     expect(notPublished.code, 'exit 0 only when the form is published').toBe(1);
     expect(notPublished.out).toMatch(/not published/);
-    const secrets = unpublished.state.credentials.map((c) => (c.data.password ?? c.data.secretKey) as string);
+    const secrets = credsOf(unpublished).map((c) => (c.data.password ?? c.data.secretKey) as string);
     expectNoSecrets(notPublished.out, secrets);
   });
 
@@ -1070,7 +1117,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     const conflict = await run(setup(taken.url), ENV);
     expect(conflict.code).toBe(1);
     expect(conflict.out).toMatch(/"RPA Step Signing" \(id c9\) has the type httpHeaderAuth.*Rename it/);
-    expect(taken.state.workflows).toEqual([]);
+    expect(formsOf(taken)).toEqual([]);
   });
 
   describe('ownership: only what this run\'s project owns is reused', () => {
@@ -1091,12 +1138,12 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(fake.posts()).toEqual([]);
       const ok = await run(basicSetup(fake.url, '--new-form-password'), ENV);
       expect(ok.code, ok.out).toBe(0);
-      expect(fake.state.credentials.find((c) => c.id === 'c-planted')!.data.secretKey, 'never changed').toBe('k'.repeat(64));
-      expect(fake.state.credentials.find((c) => c.id === 'c-form-other')!.data.password, 'never changed').toBe('p'.repeat(32));
+      expect(credsOf(fake).find((c) => c.id === 'c-planted')!.data.secretKey, 'never changed').toBe('k'.repeat(64));
+      expect(credsOf(fake).find((c) => c.id === 'c-form-other')!.data.password, 'never changed').toBe('p'.repeat(32));
       expect(fake.state.requests.some((r) => r.method === 'PATCH')).toBe(false);
-      const mine = fake.state.credentials.filter((c) => c.projectId === HOME);
+      const mine = credsOf(fake).filter((c) => c.projectId === HOME);
       expect(mine.map((c) => c.name).sort()).toEqual(['RPA Step Signing', 'RPA import form']);
-      const [wf] = fake.state.workflows;
+      const [wf] = formsOf(fake);
       expect(wf.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).not.toBe('c-planted');
       expect(ok.stdout).toMatch(/left alone credential "RPA Step Signing" \(playwrightScriptSigningApi, id c-planted\): it belongs to another project or user/);
       expect(ok.stdout).toMatch(/more than one credential named "RPA Step Signing": this run's is id c\d+\. Do not pick ids c-planted/);
@@ -1107,10 +1154,10 @@ describe('npx n8n-nodes-rpa setup', () => {
       const fake = await n8n({ workflows: [planted('P-other')] });
       const { code, out } = await run(setup(fake.url), ENV);
       expect(code, out).toBe(0);
-      const theirs = fake.state.workflows.find((w) => w.id === 'w-P-other')!;
+      const theirs = formsOf(fake).find((w) => w.id === 'w-P-other')!;
       expect(theirs.active).toBe(false);
       expect(fake.state.requests.some((r) => r.path.startsWith('/api/v1/workflows/w-P-other') && r.method !== 'GET')).toBe(false);
-      const mine = fake.state.workflows.find((w) => w.projectId === HOME)!;
+      const mine = formsOf(fake).find((w) => w.projectId === HOME)!;
       expect(mine.name).toMatch(/^RPA: 5 Import a bot \(\d{4}-\d{2}-\d{2}\)$/);
       expect(mine.active).toBe(true);
       expect(out).toMatch(/left alone workflow "RPA: 5 Import a bot" \(id w-P-other\): it belongs to another project or user/);
@@ -1132,15 +1179,15 @@ describe('npx n8n-nodes-rpa setup', () => {
 
       const fresh = await run(setup(fake.url, '--new-workflow'), ENV);
       expect(fresh.code, fresh.out).toBe(0);
-      expect(fake.state.workflows.find((w) => w.id === 'w-P-owner')!.active).toBe(false);
-      expect(fake.state.workflows.find((w) => w.id !== 'w-P-owner')!.name).toMatch(/\(\d{4}-\d{2}-\d{2}\)$/);
+      expect(formsOf(fake).find((w) => w.id === 'w-P-owner')!.active).toBe(false);
+      expect(formsOf(fake).find((w) => w.id !== 'w-P-owner')!.name).toMatch(/\(\d{4}-\d{2}-\d{2}\)$/);
 
       // A node with a credential of another project also differs.
       const other = await n8n({ credentials: [SIGNING_ELSEWHERE], workflows: [planted(HOME, (nodes) => { nodes.find((x) => x.name === 'Sign steps').credentials = { playwrightScriptSigningApi: { id: 'c-planted', name: 'RPA Step Signing' } }; })] });
       const r = await run(setup(other.url), ENV);
       expect(r.code).toBe(1);
       expect(r.out).toMatch(/a credential on "Sign steps" \(id c-planted\) belongs to another project or user/);
-      expect(other.state.workflows[0].active).toBe(false);
+      expect(formsOf(other)[0].active).toBe(false);
     });
 
     it('--project-id: works in that project, and leaves the same names in the personal project alone', async () => {
@@ -1148,7 +1195,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const { code, out } = await run(setup(fake.url, '--project-id', 'P-team'), ENV);
       expect(code, out).toBe(0);
       for (const r of fake.state.requests.filter((x) => x.method === 'POST' && /\/(credentials|workflows)$/.test(x.path))) expect(JSON.parse(r.body).projectId).toBe('P-team');
-      expect(fake.state.workflows[0].projectId).toBe('P-team');
+      expect(formsOf(fake)[0].projectId).toBe('P-team');
       expect(out).toMatch(/left alone credential "RPA Step Signing" \(playwrightScriptSigningApi, id c-personal\)/);
       const again = await run(['setup', '--verbose', '--url', fake.url, '--project-id', 'P-team', '--reuse-project-credentials'], ENV);
       expect(again.code, again.out).toBe(0);
@@ -1160,7 +1207,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       const TEAM_KEY: Cred = { id: 'c-team', name: 'RPA Step Signing', type: 'playwrightScriptSigningApi', data: { secretKey: 't'.repeat(64) }, projectId: 'P-team' };
       // A workflow of another name tells the fake's project type (team), as n8n tells it on GET /workflows/{id}.
       const OTHER_WORK: Wf = { id: 'w-team-other', name: 'Team work', active: false, versionId: 'v', nodes: [], connections: {}, settings: {}, projectId: 'P-team' };
-      const signingOf = (fake: { state: { workflows: Wf[] } }) => fake.state.workflows.find((w) => WF.test(w.name))!.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
+      const signingOf = (fake: { state: { workflows: Wf[] } }) => formsOf(fake).find((w) => WF.test(w.name))!.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
       const WF = /^RPA: 5 Import a bot/;
 
       it('no terminal and no flag: not reused, a new one is made, both ids named, and the shared project is said', async () => {
@@ -1173,13 +1220,13 @@ describe('npx n8n-nodes-rpa setup', () => {
         const b = await run(basicSetup(basic.url, '--project-id', 'P-team'), ENV);
         expect(b.code, b.out).toBe(0);
         expect(b.out).toMatch(/The project "Ops" \(id P-team\) is shared: everyone in it can use the form's login and the signing key this command sets up there\. A personal project keeps them to one person\./);
-        const made = fake.state.credentials.find((c) => c.name === 'RPA Step Signing' && c.id !== 'c-team')!;
+        const made = credsOf(fake).find((c) => c.name === 'RPA Step Signing' && c.id !== 'c-team')!;
         expect(made.projectId).toBe('P-team');
         expect(signingOf(fake)).toBe(made.id);
         expect(out).toMatch(/Found in the shared project "Ops" \(id P-team\):\n {2}credential "RPA Step Signing" \(id c-team\)\n/);
         expect(out).toMatch(/Not used: without a terminal they are used only with --reuse-project-credentials\./);
         expect(out).toMatch(/left alone in the shared project: credential id c-team\. This run makes its own set\./);
-        expect(fake.state.credentials.find((c) => c.id === 'c-team')!.data.secretKey).toBe('t'.repeat(64));
+        expect(credsOf(fake).find((c) => c.id === 'c-team')!.data.secretKey).toBe('t'.repeat(64));
       });
 
       it('--reuse-project-credentials: reused', async () => {
@@ -1222,8 +1269,8 @@ describe('npx n8n-nodes-rpa setup', () => {
         expect(r.out).toMatch(/credential "RPA import form" \(id c-tform\)\n {2}credential "RPA Step Signing" \(id c-team\)\n {2}workflow "RPA: 5 Import a bot" \(id w-team\)\n/);
         expect(r.out.match(/Use these\?/g)).toHaveLength(1);
         expect(r.out).toMatch(/left alone in the shared project: credential id c-tform, credential id c-team, workflow id w-team\./);
-        const mine = fake.state.workflows.find((w) => w.id !== 'w-team')!;
-        const key = fake.state.credentials.find((c) => c.name === 'RPA Step Signing' && c.id !== 'c-team')!;
+        const mine = formsOf(fake).find((w) => w.id !== 'w-team')!;
+        const key = credsOf(fake).find((c) => c.name === 'RPA Step Signing' && c.id !== 'c-team')!;
         expect(mine.nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(key.id);
         expect(mine.nodes.find((x) => x.name === 'Import a bot').credentials.httpBasicAuth.id).not.toBe('c-tform');
         expect(r.out).not.toContain('team-form');
@@ -1244,8 +1291,8 @@ describe('npx n8n-nodes-rpa setup', () => {
         const { code, out } = await run(setup(fake.url, '--project-id', 'P-team', '--reuse-project-credentials', '--show-signing-key', '--signing-key', 'RPA Step Signing'), ENV);
         expect(code, out).toBe(0);
         expect(out).toMatch(/not used workflow "RPA: 5 Import a bot" \(id w-team\): its node "(Import a bot|Sign steps)" does not use the (httpBasicAuth|playwrightScriptSigningApi) credential this run uses\. This run makes a fresh one\./);
-        expect(fake.state.workflows.find((w) => w.id === 'w-team')!.active).toBe(false);
-        expect(signingOf({ state: { workflows: fake.state.workflows.filter((w) => w.id !== 'w-team') } })).toBe('c-team');
+        expect(formsOf(fake).find((w) => w.id === 'w-team')!.active).toBe(false);
+        expect(signingOf({ state: { workflows: formsOf(fake).filter((w) => w.id !== 'w-team') } })).toBe('c-team');
         // The key was not made by this run: it is never shown.
         expect(out).not.toContain('t'.repeat(64));
         expect(out).not.toContain('u'.repeat(64));
@@ -1262,11 +1309,11 @@ describe('npx n8n-nodes-rpa setup', () => {
         expect(code, out).toBe(0);
         expect(out).toMatch(/reused +credential "RPA Step Signing account" \(id c-010\): its key stays as it is/);
         expect(out).toMatch(/not used workflow .*\(id w-mine\): its node "(Import a bot|Sign steps)" does not use/);
-        expect(fake.state.credentials.map((c) => c.id), 'no key made').toEqual(['c-other-key', 'c-010']);
-        expect(signingOf({ state: { workflows: fake.state.workflows.filter((w) => w.id !== 'w-mine') } })).toBe('c-010');
+        expect(credsOf(fake).map((c) => c.id), 'no key made').toEqual(['c-other-key', 'c-010']);
+        expect(signingOf({ state: { workflows: formsOf(fake).filter((w) => w.id !== 'w-mine') } })).toBe('c-010');
         expect(out).not.toContain('u'.repeat(64));
         expect(out).not.toContain('v'.repeat(64));
-        expect(fake.state.workflows.find((w) => w.id === 'w-mine')!.active).toBe(false);
+        expect(formsOf(fake).find((w) => w.id === 'w-mine')!.active).toBe(false);
       });
 
       it('a project name with a newline, an escape sequence and a fake prompt cannot change what the question looks like', async () => {
@@ -1297,10 +1344,10 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(code, out).toBe(0);
       expect(out).toMatch(/does not say which project owns the new workflow, so no credential of the same name is reused/);
       expect(out).toMatch(/left alone credential "RPA Step Signing" \(playwrightScriptSigningApi, id c-planted\): this run could not tell which project is yours/);
-      const signing = fake.state.credentials.filter((c) => c.name === 'RPA Step Signing');
+      const signing = credsOf(fake).filter((c) => c.name === 'RPA Step Signing');
       expect(signing).toHaveLength(2);
       const made = signing.find((c) => c.id !== 'c-planted')!;
-      expect(fake.state.workflows[0].nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(made.id);
+      expect(formsOf(fake)[0].nodes.find((x) => x.name === 'Sign steps').credentials.playwrightScriptSigningApi.id).toBe(made.id);
       expect(count(out, made.data.secretKey)).toBe(1);
       expect(out).not.toContain('k'.repeat(64));
     });
@@ -1308,31 +1355,32 @@ describe('npx n8n-nodes-rpa setup', () => {
     it('a key that does not say whose it is: its own earlier workflow is not taken on trust, the credentials of its project are', async () => {
       const fake = await n8n();
       expect((await run(setup(fake.url), ENV)).code).toBe(0);
-      const creds = fake.state.credentials.map((c) => c.id);
+      const creds = credsOf(fake).map((c) => c.id);
       const r = await run(setup(fake.url), { N8N_API_KEY: PLAIN_KEY });
       expect(r.code, r.out).toBe(0);
       expect(r.out).toMatch(/left alone workflow "RPA: 5 Import a bot" \(id w\d+\): the API key does not say whose it is/);
       // The new workflow tells the project, so the credentials made there before are reused, and nothing else.
-      expect(fake.state.credentials.map((c) => c.id)).toEqual(creds);
-      expect(fake.state.workflows).toHaveLength(2);
+      expect(credsOf(fake).map((c) => c.id)).toEqual(creds);
+      expect(formsOf(fake)).toHaveLength(2);
     });
   });
 
   it('prints its usage, and names the command', async () => {
-    const help = await run(['--help']);
+    const help = await run(['setup', '--help']);
     expect(help.code).toBe(0);
     for (const flag of ['--api-key', '--no-api-key', '--url', '--approver', '--form-login', '--allow-http', '--show-signing-key', '--replace-signing-key', '--new-form-password', '--browser-url', '--site-login', '--allow-private-network', '--code-workflow', 'N8N_API_KEY', 'RPA_CONNECTION_LINE']) expect(help.out).toContain(flag);
     // The API key: all scopes and the shortest expiry by default, revoked after; the stricter scope list on one line.
     expect(help.out).toContain('with Scopes All and the shortest expiry, and revoke it when the setup is done.');
     expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read\n');
-    expect((await run([])).code).toBe(2);
+    // No command at all is a usage error of the command line (cli.test.ts): exit 1, with the list of commands.
+    expect((await run([])).code).toBe(1);
   });
 });
 
 const DESKTOP_HAND: Cred = { id: 'c-hand', name: 'RPA Desktop Runner account', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
 const REPLACE_QUESTION = /Replace the Connection Line of "RPA Desktop Runner account" with the line for rpa\.example\.com:8765\? \(y\/N\)/;
-const lineIn = (fake: Fake, id: string) => fake.state.credentials.find((c) => c.id === id)!.data.connectionLine;
-const trials = (fake: Fake) => fake.state.credentials.filter((c) => c.name === 'RPA Desktop Runner (testing a new line)');
+const lineIn = (fake: Fake, id: string) => credsOf(fake).find((c) => c.id === id)!.data.connectionLine;
+const trials = (fake: Fake) => credsOf(fake).filter((c) => c.name === 'RPA Desktop Runner (testing a new line)');
 
 describe('a new Connection Line is tested before it replaces one that works (IW-14)', () => {
   const NAMED = ['--desktop-runner', 'RPA Desktop Runner account'];
@@ -1401,7 +1449,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
   async function madeThenChanged(extra: string[] = []) {
     const fake = await n8n();
     expect((await run(setup(fake.url, ...extra), ENV)).code).toBe(0);
-    const [wf] = fake.state.workflows;
+    const [wf] = formsOf(fake);
     wf.nodes.push({ id: 'note-1', name: 'Sticky Note', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [0, 0], parameters: { content: 'Approvers: ask Sam.' } });
     wf.nodes.find((n) => n.name === 'Import a bot').parameters.formDescription = 'An older text.';
     wf.nodes = wf.nodes.filter((n) => n.name !== 'Choice fits the box?');
@@ -1417,7 +1465,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
     expect(fake.posts().length).toBe(writes);
-    expect(JSON.stringify(fake.state.workflows[0])).toBe(before);
+    expect(JSON.stringify(formsOf(fake)[0])).toBe(before);
     expect(r.out).toContain(`The form "RPA: 5 Import a bot" (id ${wf.id}) was made by this command, and differs from this version's template:`);
     expect(r.out).toContain('  Added in the template:     "Choice fits the box?"');
     expect(r.out).toContain('  Not in the template:       "Sticky Note"');
@@ -1437,13 +1485,13 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     const QUESTION = /Update this form to this version\? \(y\/N\) /;
     const no = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'n']]);
     expect(no.code, no.out).toBe(0);
-    expect(fake.state.workflows[0].nodes.some((n) => n.name === 'Sticky Note')).toBe(true);
+    expect(formsOf(fake)[0].nodes.some((n) => n.name === 'Sticky Note')).toBe(true);
     const webhooks = Object.fromEntries(wf.nodes.filter((n) => n.webhookId).map((n) => [n.name, n.webhookId]));
     const signing = wf.nodes.find((n) => n.name === 'Sign steps').credentials;
     const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    const [after] = fake.state.workflows;
-    expect(fake.state.workflows).toHaveLength(1);
+    const [after] = formsOf(fake);
+    expect(formsOf(fake)).toHaveLength(1);
     expect(after.id).toBe(wf.id);
     expect(after.name).toBe('RPA: 5 Import a bot');
     expect(after.nodes.map((n) => n.name).sort()).toEqual(template().nodes.map((n: any) => n.name).sort());
@@ -1471,7 +1519,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     const REDIS: Cred = { id: 'c-redis', name: 'RPA Redis account', type: 'playwrightRedisApi', data: { host: 'redis.internal' } };
     const fake = await n8n({ credentials: [REDIS] });
     expect((await run(setup(fake.url), ENV)).code).toBe(0);
-    const [wf] = fake.state.workflows;
+    const [wf] = formsOf(fake);
     // As an earlier version made it: its RPA nodes at version 1, Import steps without Runs On, RPA Redis picked by hand.
     for (const node of wf.nodes.filter((x) => x.type === 'n8n-nodes-rpa.playwright')) node.typeVersion = 1;
     const imp = wf.nodes.find((x) => x.name === 'Import steps');
@@ -1485,7 +1533,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     expect(no.out).not.toContain('Set differently');
     const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    const [after] = fake.state.workflows;
+    const [after] = formsOf(fake);
     const n = (name: string) => after.nodes.find((x) => x.name === name);
     for (const name of ['Import steps', 'Sign steps']) expect(n(name).typeVersion, name).toBe(2);
     expect(n('Import steps').credentials).toEqual(credentials);
@@ -1497,7 +1545,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
   it('a form whose own nodes are gone is not one this command made: it stops, says that form is still published, and how to keep its address', async () => {
     const fake = await n8n();
     expect((await run(setup(fake.url), ENV)).code).toBe(0);
-    fake.state.workflows[0].nodes.find((n) => n.name === 'Sign steps').type = 'n8n-nodes-base.noOp';
+    formsOf(fake)[0].nodes.find((n) => n.name === 'Sign steps').type = 'n8n-nodes-base.noOp';
     const r = await run(setup(fake.url), ENV);
     expect(r.code).toBe(1);
     expect(r.out).toContain('This run changed nothing: that form is still published at its address. To keep its address, undo that change in n8n, or delete that workflow, and run this again.');
@@ -1511,10 +1559,10 @@ describe("a Site Login's own form is found by the Site Login's id (IB-11)", () =
     const fake = await n8n({ credentials: [SITE] });
     const first = await run(setup(fake.url, '--new-workflow', '--site-login', 'Sample accounts'), ENV);
     expect(first.code, first.out).toBe(0);
-    fake.state.credentials.find((c) => c.id === 'c-acme')!.name = 'Dealer accounts';
+    credsOf(fake).find((c) => c.id === 'c-acme')!.name = 'Dealer accounts';
     const r = await run(setup(fake.url, '--new-workflow', '--site-login', 'Dealer accounts'), ENV);
     expect(r.code, r.out).toBe(0);
-    expect(fake.state.workflows).toHaveLength(1);
+    expect(formsOf(fake)).toHaveLength(1);
     expect(r.out).toMatch(/reused +workflow "RPA: 5 Import a bot \(Sample accounts\)"/);
     expect(r.out).toContain(`  Address:    ${fake.url}/form/rpa-import-sample-accounts`);
   });
@@ -1671,17 +1719,29 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out, [signing.data.secretKey, 'made-up-site-pw']);
   });
 
+  it('a form changed on a second run says its changes reach the running n8n within about half a minute; a run with no change does not', async () => {
+    const f = await cliN8n({ credentials: [SITE] });
+    expect((await run(guide(f), f.env)).code).toBe(0);
+    const changed = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
+    expect(changed.code, changed.out).toBe(0);
+    expect(changed.stdout).toContain('where it was empty');
+    expect(changed.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.\n');
+    const same = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
+    expect(same.code, same.out).toBe(0);
+    expect(same.stdout).toContain('The import form is ready.\n');
+  });
+
   it("again: nothing imported or replaced, no question: its project is n8n's owner's, named by n8n's own tables", async () => {
     const f = await cliN8n({ credentials: [SITE] });
     const first = await run(guide(f, '--site-login', 'RPA Site Login account'), f.env);
     expect(first.code, first.out).toBe(0);
     expect(first.stdout.split('\n')[2]).toBe('  Your project: n8n\'s owner\'s personal project "Own Er <owner@example.com>" (id P-owner), where n8n\'s command line puts what it imports.');
-    const key = f.state().credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
+    const key = cliCreds(f).find((c) => c.type === 'playwrightScriptSigningApi')!;
     const before = imports(f).length;
     const again = await run(['setup', '--verbose', '--url', f.url, '--site-login', 'RPA Site Login account'], f.env);
     expect(again.code, again.out).toBe(0);
     expect(imports(f).length, 'nothing imported, nothing published').toBe(before);
-    const after = f.state().credentials.find((c) => c.id === key.id)!;
+    const after = cliCreds(f).find((c) => c.id === key.id)!;
     expect(after.data.secretKey).toBe(key.data.secretKey);
     expect(after.updatedAt).toBe(key.updatedAt);
     expect(again.out).toMatch(/reused +credential "RPA Step Signing" .*its key stays as it is/);
@@ -1785,7 +1845,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/Could not create the credential "RPA Step Signing" \(n8n's command line did not import the credential "RPA Step Signing" \(.*made-up failure\)\)/);
     expect(f.state().calls.some((c) => c.command === 'publish:workflow')).toBe(false);
-    expect(f.state().workflows).toEqual([]);
+    expect(cliForms(f)).toEqual([]);
     expectFilesGone(f);
   });
 
@@ -1793,7 +1853,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     const f = await cliN8n();
     const r = await run(guide(f), { ...f.env, RPA_CONNECTION_LINE: LINE });
     expect(r.code, r.out).toBe(0);
-    const runner = f.state().credentials.find((c) => c.type === 'rpaDesktopRunnerApi')!;
+    const runner = cliCreds(f).find((c) => c.type === 'rpaDesktopRunnerApi')!;
     expect(runner.data.connectionLine).toBe(LINE);
     expect(r.out).toContain(`testing  credential "RPA Desktop Runner" (id ${runner.id}): this computer connects to the Windows machine with the RPA node's own test (up to a minute)`);
     expect(r.out).toContain(`The Windows machine is connected. The test said: ${RUNNER_CONNECTED}.`);
@@ -1801,10 +1861,10 @@ describe("setup through n8n's own command line, with no API key", () => {
     const QUESTION = /Is the line for rpa\.example\.com:8765 another Windows machine \(a\), or a new line for "RPA Desktop Runner" \(s\)\? Enter changes nothing: /;
     const no = await runAtTerminal(guide(f), { ...f.env, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, '']]);
     expect(no.code, no.out).toBe(0);
-    expect(f.state().credentials.find((c) => c.id === runner.id)!.data.connectionLine).toBe(LINE);
+    expect(cliCreds(f).find((c) => c.id === runner.id)!.data.connectionLine).toBe(LINE);
     const yes = await runAtTerminal(guide(f), { ...f.env, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, 's']]);
     expect(yes.code, yes.out).toBe(0);
-    expect(f.state().credentials.find((c) => c.id === runner.id)!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(f).find((c) => c.id === runner.id)!.data.connectionLine).toBe(NEW_LINE);
     expect(f.probes()).toEqual(['win-1.example.internal:8765', 'rpa.example.com:8765', 'rpa.example.com:8765']);
     expectFilesGone(f);
     expectNoSecrets(r.out + no.out + yes.out, [NEW_LINE, NEW_TOKEN]);
@@ -1821,15 +1881,15 @@ describe("setup through n8n's own command line, with no API key", () => {
     const no = await runAtTerminal(guide(f), f.env, [[QUESTION, 'n']]);
     expect(no.code, no.out).toBe(0);
     expect(no.out).toContain('It is published, and answers at');
-    expect(f.state().workflows[0].nodes.some((n: any) => n.name === 'Sticky Note')).toBe(true);
+    expect(cliForms(f)[0].nodes.some((n: any) => n.name === 'Sticky Note')).toBe(true);
     const yes = await runAtTerminal(guide(f), f.env, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    const [after] = f.state().workflows;
+    const [after] = cliForms(f);
     expect(after.id).toBe(wf.id);
     expect(after.nodes.some((n: any) => n.name === 'Sticky Note')).toBe(false);
     expect(after.activeVersionId).toBe(after.versionId);
-    expect(yes.out).toContain('The import form is ready.');
-    expect(f.state().workflows).toHaveLength(1);
+    expect(yes.out).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
+    expect(cliForms(f)).toHaveLength(1);
   });
 });
 
@@ -1849,10 +1909,10 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const fake = await n8n({ credentials: [KEY_010, BROWSER_010] });
     const r = await run(withBrowser(fake.url), BROWSER_ENV);
     expect(r.code, r.out).toBe(0);
-    expect(fake.state.credentials.map((c) => c.id), 'no credential made').toEqual(['c-010', 'c-b010']);
+    expect(credsOf(fake).map((c) => c.id), 'no credential made').toEqual(['c-010', 'c-b010']);
     expect(r.stdout).toContain('reused   credential "RPA Step Signing account" (id c-010): its key stays as it is');
-    expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010): its endpoint and token stay as they are');
-    const [wf] = fake.state.workflows;
+    expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010): its address and token change only when you say so at a terminal');
+    const [wf] = formsOf(fake);
     expect(signOn(wf)).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
     expect(wf.nodes.find((n) => n.name === 'Import steps').credentials).toEqual({
       playwrightBrowserApi: { id: 'c-b010', name: 'RPA Browser account' }, playwrightScriptSigningApi: { id: 'c-010', name: 'RPA Step Signing account' },
@@ -1866,9 +1926,9 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const fake = await n8n({ credentials: [{ ...KEY_010, projectId: 'P-other' }] });
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
-    const made = fake.state.credentials.find((c) => c.id !== 'c-010')!;
+    const made = credsOf(fake).find((c) => c.id !== 'c-010')!;
     expect(made).toMatchObject({ name: 'RPA Step Signing', projectId: HOME });
-    expect(signOn(fake.state.workflows[0]).id).toBe(made.id);
+    expect(signOn(formsOf(fake)[0]).id).toBe(made.id);
   });
 
   it('one only shared into the project is never used, whatever its name: it is said, and the project gets its own', async () => {
@@ -1876,8 +1936,8 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const r = await run(setup(fake.url, '--reuse-project-credentials'), ENV);
     expect(r.code, r.out).toBe(0);
     expect(r.stdout).toContain('left alone credential "RPA Step Signing account" (playwrightScriptSigningApi, id c-010): it belongs to another project or user, so it is not used');
-    expect(signOn(fake.state.workflows[0]).id).not.toBe('c-010');
-    expect(fake.state.credentials.find((c) => c.id === 'c-010')!.data.secretKey).toBe(KEY_010.data.secretKey);
+    expect(signOn(formsOf(fake)[0]).id).not.toBe('c-010');
+    expect(credsOf(fake).find((c) => c.id === 'c-010')!.data.secretKey).toBe(KEY_010.data.secretKey);
   });
 
   it('two keys: never a guess. Without a terminal it stops and names --signing-key; at a terminal it asks; --signing-key picks by name', async () => {
@@ -1887,8 +1947,8 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(piped.out).toContain('Your project has several RPA Step Signing credentials, "RPA Step Signing account" (id c-010), "Second key" (id c-two), and this command does not pick one by guess: bots signed with one key do not run with another. Name the one your bots were approved with: --signing-key "<its name>". Nothing was changed.');
     // No workflow told the project, so the run learned it from a workflow it made first: removed again.
     const nothingLeft = () => {
-      expect(fake.state.workflows).toEqual([]);
-      expect(fake.state.credentials.map((c) => c.id)).toEqual(['c-010', 'c-two']);
+      expect(formsOf(fake)).toEqual([]);
+      expect(credsOf(fake).map((c) => c.id)).toEqual(['c-010', 'c-two']);
     };
     nothingLeft();
     // Enter, or an answer that is not one of the numbers: it stops, and nothing is made.
@@ -1901,12 +1961,12 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const asked = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, '2']]);
     expect(asked.code, asked.out).toBe(0);
     expect(asked.out).toContain('Your project has 2 RPA Step Signing credentials:\n  1. "RPA Step Signing account" (id c-010)\n  2. "Second key" (id c-two)\nBots signed with one key do not run with another: pick the one your bots were approved with.');
-    expect(signOn(fake.state.workflows[0]).id).toBe('c-two');
+    expect(signOn(formsOf(fake)[0]).id).toBe('c-two');
     const other = await n8n({ credentials: [KEY_010, KEY_2] });
     const named = await run(setup(other.url, '--signing-key', 'RPA Step Signing account'), ENV);
     expect(named.code, named.out).toBe(0);
-    expect(signOn(other.state.workflows[0])).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
-    expect(other.state.credentials).toHaveLength(2);
+    expect(signOn(formsOf(other)[0])).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
+    expect(credsOf(other)).toHaveLength(2);
     // A name the project has no key of: it stops, listing the project's keys. A name this command gives to another credential is refused.
     const wrong = await run(setup(other.url, '--signing-key', 'RPA Step Signing (old)'), ENV);
     expect(wrong.code).toBe(2);
@@ -1924,8 +1984,8 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(no.out).toContain('--replace-signing-key needs you at a terminal, to type REPLACE.');
     const yes = await runAtTerminal(setup(fake.url, '--replace-signing-key'), ENV, [[/Type REPLACE/, 'REPLACE']]);
     expect(yes.code, yes.out).toBe(0);
-    expect(fake.state.credentials).toHaveLength(1);
-    const [key] = fake.state.credentials;
+    expect(credsOf(fake)).toHaveLength(1);
+    const [key] = credsOf(fake);
     expect(key).toMatchObject({ id: 'c-010', name: 'RPA Step Signing account' });
     expect(key.data.secretKey).not.toBe(KEY_010.data.secretKey);
     expect(JSON.parse(fake.state.requests.find((q) => q.method === 'PATCH')!.body).name).toBe('RPA Step Signing account');
@@ -1938,32 +1998,33 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     const stop = await run(withBrowser(fake.url), BROWSER_ENV);
     expect(stop.code, stop.out).toBe(2);
     expect(stop.out).toContain('Your project has several RPA Browser credentials, "Lab browser" (id c-b2), "RPA Browser account" (id c-b010), and this command does not pick one by guess. Run this at a terminal to pick one, or delete the ones you do not use in n8n. Nothing was changed.');
-    expect(fake.state.workflows).toEqual([]);
-    expect(fake.state.credentials).toHaveLength(3);
+    expect(formsOf(fake)).toEqual([]);
+    expect(credsOf(fake)).toHaveLength(3);
     const none = await run(setup(fake.url), ENV);
     expect(none.code, none.out).toBe(0);
     expect(none.stdout).toContain('not picked: your project has several RPA Browser credentials, "Lab browser" (id c-b2), "RPA Browser account" (id c-b010), and without a terminal this run picks none. Pick one on "Import steps" in n8n.');
-    expect(browserOn(fake.state.workflows[0])).toBeUndefined();
+    expect(browserOn(formsOf(fake)[0])).toBeUndefined();
     const asked = await n8n({ credentials: [KEY_010, BROWSER_010, BROWSER_2] });
     // Sorted by name: "Lab browser" is 1 on both ways in.
-    const t = await runAtTerminal(withBrowser(asked.url), BROWSER_ENV, [[QUESTION, '1']]);
+    // Then the picked one's address and token: Enter keeps them (launch review I2).
+    const t = await runAtTerminal(withBrowser(asked.url), BROWSER_ENV, [[QUESTION, '1'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(t.code, t.out).toBe(0);
-    expect(browserOn(asked.state.workflows[0])).toEqual({ id: 'c-b2', name: 'Lab browser' });
+    expect(browserOn(formsOf(asked)[0])).toEqual({ id: 'c-b2', name: 'Lab browser' });
     // Run again without a terminal: the form uses "Lab browser", which this run keeps; nothing asked, nothing made.
     const again = await run(withBrowser(asked.url), BROWSER_ENV);
     expect(again.code, again.out).toBe(0);
     expect(again.stdout).toMatch(/reused +workflow "RPA: 5 Import a bot"/);
-    expect(asked.state.credentials).toHaveLength(3);
+    expect(credsOf(asked)).toHaveLength(3);
   });
 
   it("through n8n's command line: the same keys found by type; two stop without a terminal; --signing-key picks", async () => {
     const f = await cliN8n({ credentials: [KEY_010, BROWSER_010] });
     const r = await run(['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com', '--browser-url', 'ws://browser:3000/'], { ...f.env, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
     expect(r.code, r.out).toBe(0);
-    expect(f.state().credentials.map((c) => c.id), 'nothing imported').toEqual(['c-010', 'c-b010']);
+    expect(cliCreds(f).map((c) => c.id), 'nothing imported').toEqual(['c-010', 'c-b010']);
     expect(r.stdout).toContain('reused   credential "RPA Step Signing account" (id c-010): its key stays as it is');
     expect(r.stdout).toContain('reused   credential "RPA Browser account" (id c-b010)');
-    const [wf] = f.state().workflows;
+    const [wf] = cliForms(f);
     expect(signOn(wf)).toEqual({ id: 'c-010', name: 'RPA Step Signing account' });
     expect(r.stdout).toContain('  Signing key: in "RPA Step Signing account" (id c-010), made earlier');
     const g = await cliN8n({ credentials: [KEY_010, KEY_2] });
@@ -1973,13 +2034,13 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(imports(g)).toEqual([]);
     const picked = await run(['setup', '--verbose', '--url', g.url, '--approver', 'ops@example.com', '--signing-key', 'Second key'], g.env);
     expect(picked.code, picked.out).toBe(0);
-    expect(signOn(g.state().workflows[0]).id).toBe('c-two');
+    expect(signOn(cliForms(g)[0]).id).toBe('c-two');
     // Shared into the owner's project by another user, named as 0.1.0 named it: left alone, the project gets its own.
     const h = await cliN8n({ credentials: [{ ...KEY_010, projectId: 'P-other', sharedWith: ['P-owner'] }] });
     const shared = await run(['setup', '--verbose', '--url', h.url, '--approver', 'ops@example.com'], h.env);
     expect(shared.code, shared.out).toBe(0);
     expect(shared.out).toContain('left alone credential "RPA Step Signing account" (playwrightScriptSigningApi, id c-010): it belongs to another project or user, so it is not used');
-    expect(signOn(h.state().workflows[0]).id).not.toBe('c-010');
+    expect(signOn(cliForms(h)[0]).id).not.toBe('c-010');
     expectFilesGone(f);
   });
 });
@@ -2031,7 +2092,7 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
 
   it('without a terminal: says it was made by RPA 0.1.0, that nothing was changed by hand, never "undo that change"; nothing written', async () => {
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    const before = JSON.stringify(fake.state.workflows);
+    const before = JSON.stringify(formsOf(fake));
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('The form "RPA: 5 Import a bot" (id w-010) was made by RPA 0.1.0, from its template "RPA: 5 Import a bot", and differs from this version\'s template:');
@@ -2041,19 +2102,20 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     expect(r.out).toContain('imports are then approved and signed on this form, with your project\'s RPA Step Signing key, "RPA Step Signing account" (id c-010). It keeps');
     expect(r.out).toContain('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
     expect(r.out).not.toMatch(/undo that change|differs from the template:/);
-    expect(JSON.stringify(fake.state.workflows)).toBe(before);
+    expect(JSON.stringify(formsOf(fake))).toBe(before);
     expect(fake.posts()).toEqual([]);
-    expect(fake.state.credentials).toHaveLength(CREDS.length);
+    expect(credsOf(fake)).toHaveLength(CREDS.length);
   });
 
   it('y at a terminal, with --form-login basic: updated in place with its Basic Auth login, address and credentials; Sign steps signs with the 0.1.0 key for its Site Login; nothing new made', async () => {
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y']]);
+    // Then the 0.1.0 RPA Browser's address and token are kept: Enter (launch review I2).
+    const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(yes.out).toContain('  It keeps its sign-in, Basic Auth, with its login.');
     expect(yes.code, yes.out).toBe(0);
-    expect(fake.state.credentials.map((c) => c.id), 'no credential made: no second key, no second browser, no form login').toEqual(CREDS.map((c) => c.id));
-    expect(fake.state.workflows).toHaveLength(1);
-    const [after] = fake.state.workflows;
+    expect(credsOf(fake).map((c) => c.id), 'no credential made: no second key, no second browser, no form login').toEqual(CREDS.map((c) => c.id));
+    expect(formsOf(fake)).toHaveLength(1);
+    const [after] = formsOf(fake);
     expect(after).toMatchObject({ id: 'w-010', name: 'RPA: 5 Import a bot', active: true });
     expect(after.nodes.map((x) => x.name).sort()).toEqual(template().nodes.map((x: any) => x.name).sort());
     expect(after.connections).toEqual(template().connections);
@@ -2080,11 +2142,11 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     const again = await run(basicSetup(fake.url), ENV);
     expect(again.code, again.out).toBe(0);
     expect(again.out).toMatch(/reused +workflow "RPA: 5 Import a bot" \(id w-010\): it matches the template/);
-    expect(fake.state.credentials).toHaveLength(CREDS.length);
+    expect(credsOf(fake)).toHaveLength(CREDS.length);
     const password = await run(basicSetup(fake.url, '--new-form-password'), ENV);
     expect(password.code).toBe(2);
     expect(password.out).toContain('--new-form-password sets a new password only on the form login this command made, "RPA import form". The form uses "Import form login" (id c-l010): change its password in n8n. Nothing was changed.');
-    expect(fake.state.credentials.find((c) => c.id === 'c-l010')!.data).toEqual(LOGIN_010.data);
+    expect(credsOf(fake).find((c) => c.id === 'c-l010')!.data).toEqual(LOGIN_010.data);
   });
 
   it("y at a terminal, the guide's command (n8n's sign-in): the question says its sign-in becomes n8n's, and the form then opens with n8n's sign-in", async () => {
@@ -2092,20 +2154,20 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
     expect(yes.out).toContain("  Its sign-in becomes n8n's sign-in, as this run sets up: people open the form with their n8n login, and its Basic Auth login is no longer used. To keep Basic Auth, answer n and run this again with --form-login basic.");
-    const [after] = fake.state.workflows;
+    const [after] = formsOf(fake);
     expect(after.id).toBe('w-010');
     expect(n(after, 'Import a bot').parameters).toMatchObject({ authentication: 'n8nUserAuth', requireExecuteAccess: true });
     expect(n(after, 'Import a bot')).not.toHaveProperty('credentials');
     expect(n(after, 'Import a bot').webhookId).toBe(n(form010(), 'Import a bot').webhookId);
     expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
-    expect(fake.state.credentials.map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
-    expect(fake.state.credentials.find((c) => c.id === 'c-l010')!.data, 'the old login is left as it is').toEqual(LOGIN_010.data);
+    expect(credsOf(fake).map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
+    expect(credsOf(fake).find((c) => c.id === 'c-l010')!.data, 'the old login is left as it is').toEqual(LOGIN_010.data);
     expect(yes.out).toContain('  Sign-in:    your n8n login.');
     expect(yes.out).toContain('The import form is ready.');
     const again = await run(setup(fake.url), ENV);
     expect(again.code, again.out).toBe(0);
     expect(again.out).toMatch(/reused +workflow "RPA: 5 Import a bot" \(id w-010\): it matches the template/);
-    expect(fake.state.workflows).toHaveLength(1);
+    expect(formsOf(fake)).toHaveLength(1);
   });
 
   it('what a person changed in it is said as their change, by 0.1.0\'s own template, and lost only after y', async () => {
@@ -2146,8 +2208,8 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     const o = await run(setup(open010.url), ENV);
     expect(o.code, o.out).toBe(0);
     expect(o.out).toContain('not used workflow "RPA: 5 Import a bot" (id w-010): its form uses no sign-in, and this run sets up n8n\'s sign-in. This run makes a fresh one: unpublish the old one in n8n when you no longer use it.');
-    expect(open010.state.workflows).toHaveLength(2);
-    expect(n(open010.state.workflows[1], 'Sign steps').credentials.playwrightScriptSigningApi).toEqual(ref(KEY_010));
+    expect(formsOf(open010)).toHaveLength(2);
+    expect(n(formsOf(open010)[1], 'Sign steps').credentials.playwrightScriptSigningApi).toEqual(ref(KEY_010));
   });
 
   it('an archived form is not counted: n8n lists it, and a fresh form takes the template\'s name and /form/rpa-import', async () => {
@@ -2160,10 +2222,10 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     const r = await run(setup(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
     expect(r.out).not.toMatch(/0\.1\.0|differs|left alone workflow/);
-    const fresh = fake.state.workflows.find((w) => w.id !== 'w-010')!;
+    const fresh = formsOf(fake).find((w) => w.id !== 'w-010')!;
     expect(fresh.name).toBe('RPA: 5 Import a bot');
     expect(r.stdout).toContain(`  Address:    ${fake.url}/form/rpa-import\n`);
-    expect(fake.state.workflows.find((w) => w.id === 'w-010')).toEqual({ ...archived, projectId: HOME });
+    expect(formsOf(fake).find((w) => w.id === 'w-010')).toEqual({ ...archived, projectId: HOME });
   });
 
   it("through n8n's command line: the same offer, the update in place by its id, and an archived one not counted", async () => {
@@ -2175,17 +2237,17 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
     expect(imports(f)).toEqual([]);
     const yes = await runAtTerminal(guide(f), f.env, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    const [after] = f.state().workflows;
+    const [after] = cliForms(f);
     expect(after.id).toBe('w-010');
     expect(after.activeVersionId).toBe(after.versionId);
     expect(n(after, 'Sign steps').credentials).toEqual({ playwrightScriptSigningApi: ref(KEY_010), playwrightSiteLoginApi: ref(SITE_010) });
-    expect(f.state().credentials.map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
+    expect(cliCreds(f).map((c) => c.id)).toEqual(CREDS.map((c) => c.id));
     expectFilesGone(f);
     const g = await cliN8n({ credentials: CREDS, workflows: [{ ...form010(), isArchived: true }] });
     const fresh = await run(guide(g), g.env);
     expect(fresh.code, fresh.out).toBe(0);
     expect(fresh.out).not.toContain('0.1.0');
-    expect(g.state().workflows.find((w) => w.id !== 'w-010').name).toBe('RPA: 5 Import a bot');
+    expect(cliForms(g).find((w) => w.id !== 'w-010').name).toBe('RPA: 5 Import a bot');
   });
 });
 
@@ -2250,7 +2312,7 @@ describe('the setup command says less, with the address last (entry 2)', () => {
     const t = await runAtTerminal(plain(w.url, '--windows'), ENV, [[/Paste the Connection Line, which starts with rpa-runner:\/\/ \(not shown\), or press Enter to skip: /, LINE]]);
     expect(t.code, t.out).toBe(0);
     expect(t.out).toContain('The installer offers the Connection Line at its end.');
-    const runner = w.state.credentials.find((c) => c.type === 'rpaDesktopRunnerApi')!;
+    const runner = credsOf(w).find((c) => c.type === 'rpaDesktopRunnerApi')!;
     expect(runner.data.connectionLine).toBe(LINE);
     expect(t.out).toContain(`The Windows machine is connected. The test said: ${RUNNER_CONNECTED}.`);
     expect(lines(t.out).at(-1)).toBe(`  Address:    ${w.url}/form/rpa-import`);
@@ -2295,7 +2357,7 @@ describe('--sample-site: the sample site\'s Site Login (entry 1)', () => {
     // Again: the one it made is reused as it is, never a second.
     const again = await run(args, { ...f.env, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
     expect(again.code, again.out).toBe(0);
-    expect(f.state().credentials.filter((c) => c.type === 'playwrightSiteLoginApi')).toHaveLength(1);
+    expect(cliCreds(f).filter((c) => c.type === 'playwrightSiteLoginApi')).toHaveLength(1);
     expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
   });
 
@@ -2309,11 +2371,11 @@ describe('--sample-site: the sample site\'s Site Login (entry 1)', () => {
     const api = await n8n({ credentials: [OTHERS] });
     const r = await run(plain(api.url, '--sample-site'), ENV);
     expect(r.code, r.out).toBe(0);
-    const mine = api.state.credentials.find((c) => c.type === 'playwrightSiteLoginApi' && c.id !== 'c-o')!;
+    const mine = credsOf(api).find((c) => c.type === 'playwrightSiteLoginApi' && c.id !== 'c-o')!;
     expect(mine.data.username).toBe('summit-ops');
-    expect(api.state.credentials.find((c) => c.id === 'c-o')!.data.username).toBe('someone');
+    expect(credsOf(api).find((c) => c.id === 'c-o')!.data.username).toBe('someone');
     expect(r.out).toContain('n8n now has more than one credential named "RPA Site Login (sample site)"');
-    expect(api.state.workflows[0].nodes.find((n) => n.name === 'Sign steps').credentials.playwrightSiteLoginApi.id).toBe(mine.id);
+    expect(formsOf(api)[0].nodes.find((n) => n.name === 'Sign steps').credentials.playwrightSiteLoginApi.id).toBe(mine.id);
   });
 });
 
@@ -2334,7 +2396,7 @@ describe("the setup command tests the Windows machine itself on n8n's command li
     expect(bad.code, bad.out).toBe(0);
     expect(bad.out).toContain('The Windows machine is not connected: Could not connect to the desktop runner at wss://win-1.example.internal:8765/rpa/v1 (no answer within 60 s).');
     expect(g.probes()).toEqual(['win-1.example.internal:8765', 'rpa.example.com:8765']);
-    expect(g.state().credentials.find((c) => c.type === 'rpaDesktopRunnerApi')!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(g).find((c) => c.type === 'rpaDesktopRunnerApi')!.data.connectionLine).toBe(NEW_LINE);
     expect(bad.out).toContain(`The Windows machine is connected. The test said: ${RUNNER_CONNECTED}.`);
     expectNoSecrets(bad.out, [NEW_LINE, NEW_TOKEN]);
 
@@ -2352,14 +2414,14 @@ describe("the setup command tests the Windows machine itself on n8n's command li
     const f = await cliN8n({ credentials: [HAND] });
     const yes = await runAtTerminal(args(f), { ...f.env, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    expect(f.state().credentials.find((c) => c.id === 'c-hand')!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(f).find((c) => c.id === 'c-hand')!.data.connectionLine).toBe(NEW_LINE);
     expect(yes.out).toContain('Replaced the Connection Line of credential "RPA Desktop Runner account" (id c-hand): it now names rpa.example.com:8765, after the new line passed the test.');
     expect(f.probes()).toEqual(['rpa.example.com:8765', 'rpa.example.com:8765']);
-    expect(f.state().credentials.filter((c) => c.type === 'rpaDesktopRunnerApi'), 'no credential to test in').toHaveLength(1);
+    expect(cliCreds(f).filter((c) => c.type === 'rpaDesktopRunnerApi'), 'no credential to test in').toHaveLength(1);
     const g = await cliN8n({ credentials: [HAND] });
     const no = await runAtTerminal(args(g), { ...g.env, RPA_CONNECTION_LINE: NEW_LINE, FAKE_RUNNER_FAIL: 'rpa.example' }, [[QUESTION, 'y']]);
     expect(no.code, no.out).toBe(0);
-    expect(g.state().credentials.find((c) => c.id === 'c-hand')!.data.connectionLine).toBe(LINE);
+    expect(cliCreds(g).find((c) => c.id === 'c-hand')!.data.connectionLine).toBe(LINE);
     expect(no.out).toContain('Not replaced: the line for rpa.example.com:8765 did not pass the test: Could not connect');
     // The credential kept its old line, which this run never reads back: not tested, and said why.
     expect(no.out).toContain("Whether the Windows machine is connected is not known: it was not tested.\n  Reason:     this run was not given its Connection Line, and n8n's command line cannot test a credential.");
@@ -2375,13 +2437,13 @@ describe('a second Windows machine (entry 11)', () => {
   const MADE: Cred = { id: 'c-made', name: 'RPA Desktop Runner', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
   const NIGHT: Cred = { id: 'c-night', name: 'Night shift', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
   const QUESTION = /Is the line for rpa\.example\.com:8765 another Windows machine \(a\), or a new line for "RPA Desktop Runner" \(s\)\? Enter changes nothing: /;
-  const lineOf = (fake: Fake, id: string) => fake.state.credentials.find((c) => c.id === id)!.data.connectionLine;
-  const runnersOf = (fake: Fake) => fake.state.credentials.filter((c) => c.type === 'rpaDesktopRunnerApi');
+  const lineOf = (fake: Fake, id: string) => credsOf(fake).find((c) => c.id === id)!.data.connectionLine;
+  const runnersOf = (fake: Fake) => credsOf(fake).filter((c) => c.type === 'rpaDesktopRunnerApi');
 
   it('a: a credential of its own, named for the machine and tested; the first one and the form are untouched', async () => {
     const fake = await n8n({ credentials: [MADE] });
     expect((await run(plain(fake.url), ENV)).code).toBe(0);
-    const onImport = () => fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi;
+    const onImport = () => formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi;
     expect(onImport()).toEqual({ id: 'c-made', name: 'RPA Desktop Runner' });
     const r = await runAtTerminal(plain(fake.url, '--windows'), { ...ENV, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, 'a']]);
     expect(r.code, r.out).toBe(0);
@@ -2431,14 +2493,14 @@ describe('a second Windows machine (entry 11)', () => {
     for (const answer of ['', 'n', 'N', 'no', 'y', 'yes']) {
       const fake = await n8n({ credentials: [MADE] });
       expect((await run(plain(fake.url), ENV)).code).toBe(0);
-      const before = JSON.stringify(fake.state.credentials);
-      const wf = JSON.stringify(fake.state.workflows.map((w) => w.nodes));
+      const before = JSON.stringify(credsOf(fake));
+      const wf = JSON.stringify(formsOf(fake).map((w) => w.nodes));
       const r = await runAtTerminal(plain(fake.url, '--windows'), ENV, [[PASTE, NEW_LINE], [QUESTION, answer]]);
       expect(r.code, r.out).toBe(0);
-      expect(JSON.stringify(fake.state.credentials), `answer "${answer}"`).toBe(before);
-      expect(JSON.stringify(fake.state.workflows.map((w) => w.nodes))).toBe(wf);
+      expect(JSON.stringify(credsOf(fake)), `answer "${answer}"`).toBe(before);
+      expect(JSON.stringify(formsOf(fake).map((w) => w.nodes))).toBe(wf);
       expect(fake.state.requests.filter((q) => q.method === 'PATCH' || q.method === 'DELETE')).toEqual([]);
-      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/credentials')).toHaveLength(1);
+      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && !/httpHeaderAuth/.test(q.body))).toHaveLength(1);
       expect(r.out).toContain('The line was not used: nothing was changed.');
       expectNoSecrets(r.out, [NEW_LINE, NEW_TOKEN]);
     }
@@ -2469,13 +2531,13 @@ describe('a second Windows machine (entry 11)', () => {
     const f = await cliN8n({ credentials: [MADE] });
     const a = await runAtTerminal(['setup', '--url', f.url, '--approver', 'ops@example.com'], { ...f.env, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, 'a']]);
     expect(a.code, a.out).toBe(0);
-    expect(f.state().credentials.find((c) => c.name === 'RPA Desktop Runner (rpa.example.com)')!.data.connectionLine).toBe(NEW_LINE);
-    expect(f.state().credentials.find((c) => c.id === 'c-made')!.data.connectionLine).toBe(LINE);
+    expect(cliCreds(f).find((c) => c.name === 'RPA Desktop Runner (rpa.example.com)')!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(f).find((c) => c.id === 'c-made')!.data.connectionLine).toBe(LINE);
     expect(a.out).toContain(`The Windows machine is connected. The test said: ${RUNNER_CONNECTED}.`);
     const g = await cliN8n({ credentials: [MADE] });
     const s = await runAtTerminal(['setup', '--url', g.url, '--approver', 'ops@example.com'], { ...g.env, RPA_CONNECTION_LINE: NEW_LINE }, [[QUESTION, 's']]);
     expect(s.code, s.out).toBe(0);
-    expect(g.state().credentials.find((c) => c.id === 'c-made')!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(g).find((c) => c.id === 'c-made')!.data.connectionLine).toBe(NEW_LINE);
     expect(g.probes()[0]).toBe('rpa.example.com:8765');
     expectNoSecrets(a.out + s.out, [NEW_LINE, NEW_TOKEN]);
   });
@@ -2486,13 +2548,13 @@ describe('an existing form: an empty RPA Desktop Runner slot on Import steps is 
   it('the API key way: filled with the project\'s only runner, and published again', async () => {
     const fake = await n8n();
     expect((await run(plain(fake.url), ENV)).code).toBe(0);
-    const [wf] = fake.state.workflows;
+    const [wf] = formsOf(fake);
     const version = wf.versionId;
     fake.state.credentials.push({ ...HAND, projectId: HOME });
     const r = await run(plain(fake.url), ENV);
     expect(r.code, r.out).toBe(0);
-    expect(fake.state.workflows).toHaveLength(1);
-    const after = fake.state.workflows[0];
+    expect(formsOf(fake)).toHaveLength(1);
+    const after = formsOf(fake)[0];
     expect(after.id).toBe(wf.id);
     expect(after.nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
     expect(after.versionId).not.toBe(version);
@@ -2501,13 +2563,13 @@ describe('an existing form: an empty RPA Desktop Runner slot on Import steps is 
     expect(lines(r.stdout)).toContain(`Changed the form "RPA: 5 Import a bot" (it now hands over "RPA Desktop Runner account").`);
     expect(r.out).not.toContain('pick it on');
     // A set one is never replaced: another project runner later changes nothing.
-    fake.state.credentials.find((c) => c.id === 'c-hand')!.name = 'Renamed';
+    credsOf(fake).find((c) => c.id === 'c-hand')!.name = 'Renamed';
     fake.state.credentials.push({ ...HAND, id: 'c-two', name: 'Two', projectId: HOME });
     const before = fake.posts().length;
     const again = await run(plain(fake.url), ENV);
     expect(again.code, again.out).toBe(0);
     expect(fake.posts().length).toBe(before);
-    expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi.id).toBe('c-hand');
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi.id).toBe('c-hand');
   });
 
   it("through n8n's command line: filled, imported over its id, and published again", async () => {
@@ -2518,11 +2580,11 @@ describe('an existing form: an empty RPA Desktop Runner slot on Import steps is 
     writeFileSync(f.stateFile, JSON.stringify(s));
     const r = await run(['setup', '--url', f.url], f.env);
     expect(r.code, r.out).toBe(0);
-    const [wf] = f.state().workflows;
-    expect(f.state().workflows).toHaveLength(1);
+    const [wf] = cliForms(f);
+    expect(cliForms(f)).toHaveLength(1);
     expect(wf.nodes.find((n: any) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toEqual({ id: 'c-hand', name: 'RPA Desktop Runner account' });
     expect(wf.activeVersionId).toBe(wf.versionId);
-    expect(r.stdout).toContain('The import form is ready.');
+    expect(r.stdout).toContain('The import form is ready; the changes to it reach the running n8n within about half a minute, so wait that long before you use it.');
   });
 });
 
@@ -2537,8 +2599,8 @@ describe('a numbered list picks the same credential on both ways in (sorted by n
     { id: 'c-ta', name: 'Key', type: 'playwrightScriptSigningApi', data: { secretKey: 'd4'.repeat(32) } },
   ];
   const ASK = /Which one should this run use\? Type its number \(1 to 2\), or press Enter to stop: /;
-  const signOnApi = (fake: Fake) => fake.state.workflows[0].nodes.find((n) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
-  const signOnCli = (f: CliFake) => f.state().workflows[0].nodes.find((n: any) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
+  const signOnApi = (fake: Fake) => formsOf(fake)[0].nodes.find((n) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
+  const signOnCli = (f: CliFake) => cliForms(f)[0].nodes.find((n: any) => n.name === 'Sign steps').credentials.playwrightScriptSigningApi.id;
 
   it('signing keys: n8n lists them in one order to the API key way and another to the command line; "1" is the same key', async () => {
     for (const [set, first, second] of [[KEYS, 'c-k1', 'c-k2'], [TWINS, 'c-ta', 'c-tb']] as const) {
@@ -2569,10 +2631,10 @@ describe('a numbered list picks the same credential on both ways in (sorted by n
     const cli = await cliN8n({ credentials: [NIGHT, MADE] });
     const c = await runAtTerminal(['setup', '--url', cli.url, '--approver', 'ops@example.com'], { ...cli.env, RPA_CONNECTION_LINE: NEW_LINE }, [[Q, '1']]);
     expect(c.code, c.out).toBe(0);
-    expect(api.state.credentials.find((x) => x.id === 'c-night')!.data.connectionLine).toBe(NEW_LINE);
-    expect(cli.state().credentials.find((x) => x.id === 'c-night')!.data.connectionLine).toBe(NEW_LINE);
-    expect(api.state.credentials.find((x) => x.id === 'c-made')!.data.connectionLine).toBe(LINE);
-    expect(cli.state().credentials.find((x) => x.id === 'c-made')!.data.connectionLine).toBe(LINE);
+    expect(credsOf(api).find((x) => x.id === 'c-night')!.data.connectionLine).toBe(NEW_LINE);
+    expect(cliCreds(cli).find((x) => x.id === 'c-night')!.data.connectionLine).toBe(NEW_LINE);
+    expect(credsOf(api).find((x) => x.id === 'c-made')!.data.connectionLine).toBe(LINE);
+    expect(cliCreds(cli).find((x) => x.id === 'c-made')!.data.connectionLine).toBe(LINE);
     expectNoSecrets(a.out + c.out, [NEW_LINE, NEW_TOKEN]);
   });
 
@@ -2586,9 +2648,621 @@ describe('a numbered list picks the same credential on both ways in (sorted by n
     const r = await runAtTerminal(plain(fake.url), ENV, []);
     expect(r.code, r.out).toBe(0);
     expect(fake.posts().length, 'nothing written').toBe(before);
-    expect(fake.state.workflows[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toBeUndefined();
+    expect(formsOf(fake)[0].nodes.find((n) => n.name === 'Import steps').credentials.rpaDesktopRunnerApi).toBeUndefined();
     expect(lines(r.out)).toContain('Your project has 2 RPA Desktop Runners, so none is set on "Import steps": run this again with --desktop-runner "<its name>" to set one.');
     expect(r.out).not.toMatch(/\? .*: $|Which one|another Windows machine/m);
     expect(lines(r.out).at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
+  });
+});
+
+describe('the import form is hidden from the n8n MCP, and its mail to the approvers survives an update (agent toolkit, task 3)', () => {
+  const HIDDEN = { executionOrder: 'v1', availableInMCP: false };
+  const QUESTION = /Update this form to this version\? \(y\/N\) /;
+  /** A form the first run made, then shown to the MCP by hand, its mail to the approvers turned on, and one node removed so it differs. */
+  const shownAndChanged = (wf: any) => {
+    wf.settings = { executionOrder: 'v1', availableInMCP: true, timezone: 'Europe/Berlin' };
+    const notify = wf.nodes.find((n: any) => n.name === 'Notify approvers');
+    delete notify.disabled;
+    notify.parameters.fromEmail = 'rpa@example.com';
+    notify.credentials = { smtp: { id: 'c-smtp', name: 'Mail' } };
+    // Approval by email set up by hand: Approve steps turned on, with RPA: 3 Approve steps picked.
+    const approve = wf.nodes.find((n: any) => n.name === 'Approve steps');
+    delete approve.disabled;
+    approve.parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' };
+    wf.nodes = wf.nodes.filter((n: any) => n.name !== 'Choice fits the box?');
+  };
+  const expectUpdated = (after: any) => {
+    expect(after.settings).toEqual({ ...HIDDEN, timezone: 'Europe/Berlin' });
+    const notify = after.nodes.find((n: any) => n.name === 'Notify approvers');
+    expect(notify.disabled ?? false).toBe(false);
+    expect(notify.parameters.fromEmail).toBe('rpa@example.com');
+    expect(notify.credentials).toEqual({ smtp: { id: 'c-smtp', name: 'Mail' } });
+    expect(notify.parameters.toEmail).toBe(template().nodes.find((n: any) => n.name === 'Notify approvers').parameters.toEmail);
+    // The person's choice of approval by email stays: an update does not turn Approve steps off again.
+    const approve = after.nodes.find((n: any) => n.name === 'Approve steps');
+    expect(approve.disabled ?? false).toBe(false);
+    expect(approve.parameters.workflowId.value).toBe('w-3');
+  };
+
+  it('the API key way: made with availableInMCP false, its mail to the approvers off; an update writes false again and keeps the mail as set', async () => {
+    const fake = await n8n({ credentials: [{ id: 'c-smtp', name: 'Mail', type: 'smtp', data: {} }] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const post = fake.state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/workflows')!;
+    expect(JSON.parse(post.body).settings).toEqual(HIDDEN);
+    const [wf] = formsOf(fake);
+    expect(wf.settings).toEqual(HIDDEN);
+    expect(wf.nodes.find((n) => n.name === 'Notify approvers')).toMatchObject({ disabled: true });
+    expect(wf.nodes.find((n) => n.name === 'Notify approvers')).not.toHaveProperty('credentials');
+    shownAndChanged(wf);
+    const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);
+    expect(yes.code, yes.out).toBe(0);
+    expectUpdated(formsOf(fake)[0]);
+  });
+
+  it("n8n's command line way: the same, on the import and on the update in place", async () => {
+    const f = await cliN8n({ credentials: [{ id: 'c-smtp', name: 'Mail', type: 'smtp', data: {} }] });
+    const guide = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'];
+    expect((await run(guide, f.env)).code).toBe(0);
+    const s = f.state();
+    expect(s.workflows[0].settings).toEqual(HIDDEN);
+    shownAndChanged(s.workflows[0]);
+    writeFileSync(f.stateFile, JSON.stringify(s));
+    const yes = await runAtTerminal(guide, f.env, [[QUESTION, 'y']]);
+    expect(yes.code, yes.out).toBe(0);
+    expectUpdated(cliForms(f)[0]);
+  });
+
+  it('Approve steps stays as the person set it: on with a workflow picked stays on; off, or on with no workflow, is off after an update', () => {
+    const approveAfter = (disabled: boolean | undefined, value: string) => {
+      const wf = structuredClone(template());
+      const approve = wf.nodes.find((x: any) => x.name === 'Approve steps');
+      if (disabled === undefined) delete approve.disabled;
+      else approve.disabled = disabled;
+      approve.parameters.workflowId = { ...approve.parameters.workflowId, value };
+      return updatedNodes(wf).find((x: any) => x.name === 'Approve steps');
+    };
+    expect(approveAfter(undefined, 'w-3')?.disabled ?? false).toBe(false);
+    expect(approveAfter(true, 'w-3')).toMatchObject({ disabled: true });
+    expect(approveAfter(undefined, '')).toMatchObject({ disabled: true });
+  });
+
+  it('a form it reuses as it is, which the MCP may see: left as it is, and the run says what to turn off', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    const writes = fake.posts().length;
+    expect((await run(setup(fake.url), ENV)).out).not.toContain('Available in MCP');
+    wf.settings = { executionOrder: 'v1' };
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(fake.posts().length).toBe(writes);
+    expect(r.stdout).toContain(`The n8n MCP may see the form ${'"RPA: 5 Import a bot"'} (id ${wf.id}): in n8n, open its Settings and turn off Available in MCP, so that an agent connected through the MCP cannot change or run it.`);
+  });
+});
+
+describe('the agent entry, "RPA: 7 Agent entry": made and brought up to date on both ways in (agent toolkit, task 4)', () => {
+  const entryOf = (workflows: any[]) => workflows.find((w) => w.name === ENTRY_NAME);
+  const nodeIn = (w: any, name: string) => w.nodes.find((n: any) => n.name === name);
+  const headerOf = (credentials: any[]) => credentials.filter((c) => c.type === 'httpHeaderAuth');
+  const BROWSER_ENV = { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
+  const SITE: Cred = { id: 'c-site', name: 'Orders', type: 'playwrightSiteLoginApi', data: { password: 'p'.repeat(12) } };
+  /** RPA: 3 Approve steps as a person set it up: its approver, a mail account on each email node, published. */
+  const approvalWorkflow = (over: Partial<Wf> = {}): Wf => {
+    const t3 = JSON.parse(readFileSync(new URL('../templates/3-approve-steps.json', import.meta.url), 'utf8'));
+    const nodes = t3.nodes.map((n: any) => (/\.emailSend$/.test(n.type) ? { ...n, credentials: { smtp: { id: 'c-smtp', name: 'Mail' } } } : n));
+    const settings = nodes.find((n: any) => n.name === 'Settings');
+    settings.parameters.assignments.assignments.find((a: any) => a.name === 'approver').value = 'boss@example.com';
+    return { id: 'w-3', name: 'RPA: 3 Approve steps', active: true, versionId: 'v-3', nodes, connections: t3.connections, settings: t3.settings, ...over };
+  };
+
+  it('the API key way: made with Available in MCP on, published, its trigger behind a header with a random value nobody is shown', async () => {
+    const fake = await n8n();
+    const r = await run(setup(fake.url, '--browser-url', 'ws://browser:3000/'), BROWSER_ENV);
+    expect(r.code, r.out).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    expect(entry).toMatchObject({ active: true, settings: { executionOrder: 'v1', availableInMCP: true } });
+    const [header] = headerOf(fake.state.credentials);
+    expect(header).toMatchObject({ name: 'RPA agent entry header', type: 'httpHeaderAuth', data: { name: 'Authorization' } });
+    expect(header.data.value).toMatch(/^Bearer [A-Za-z0-9_-]{43}$/);
+    expect(r.out).not.toContain(header.data.value.slice(7));
+    const trigger = nodeIn(entry, 'Agent request');
+    expect(trigger.parameters).toMatchObject({ authentication: 'headerAuth', httpMethod: 'POST' });
+    expect(trigger.credentials).toEqual({ httpHeaderAuth: { id: header.id, name: 'RPA agent entry header' } });
+    // An address nobody guesses, as its webhook id.
+    expect(trigger.parameters.path).toMatch(/^[0-9a-f-]{36}$/);
+    expect(trigger.webhookId).toMatch(/^[0-9a-f-]{36}$/);
+    // The form's credentials: the browser on both import nodes, the signing key only on Check Only.
+    const signing = fake.state.credentials.find((c) => c.type === 'playwrightScriptSigningApi')!;
+    const browser = fake.state.credentials.find((c) => c.type === 'playwrightBrowserApi')!;
+    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entry, name).credentials).toEqual({ playwrightBrowserApi: { id: browser.id, name: browser.name } });
+    expect(nodeIn(entry, 'Check the active version').credentials).toEqual({ playwrightScriptSigningApi: { id: signing.id, name: 'RPA Step Signing' } });
+    expect(nodeIn(entry, 'Check the active version').parameters.checkOnly).toBe(true);
+    // No RPA: 3 Approve steps in the project: Send for approval stays off, approve answers needsForm.
+    expect(nodeIn(entry, 'Send for approval').disabled).toBe(true);
+    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
+      ['emailApproval', false], ['approver', ''], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+      ['importSiteLoginId', ''], ['importSiteLogin', ''],
+    ]);
+    expect(r.stdout).toContain(`  Agent entry: "RPA: 7 Agent entry" (id ${entry.id}), for a coding agent through the n8n MCP (the only RPA workflow it sees).\n`);
+    // The form is still the last line, and every other RPA workflow stays hidden from the MCP.
+    expect(r.stdout.trimEnd().split('\n').at(-1)).toBe(`  Address:    ${fake.url}/form/rpa-import`);
+    expect(formsOf(fake).every((w) => (w.settings as any).availableInMCP === false)).toBe(true);
+    // A second fake n8n gets another value.
+    const other = await n8n();
+    expect((await run(setup(other.url), ENV)).code).toBe(0);
+    expect(headerOf(other.state.credentials)[0].data.value).not.toBe(header.data.value);
+  });
+
+  it('a second run changes nothing; an entry that differs is brought up to date in place, keeping what a person set on it', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    const writes = fake.posts().length;
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(fake.posts().length, 'nothing written').toBe(writes);
+    // A person picked a Site Login and raised the budget; a node was removed.
+    nodeIn(entry, 'Try steps').credentials = { playwrightSiteLoginApi: { id: 'c-hand', name: 'By hand' } };
+    nodeIn(entry, 'Try steps').parameters.options.signInsPerHour = 20;
+    entry.nodes = entry.nodes.filter((n: any) => n.name !== 'Unknown action');
+    const path = nodeIn(entry, 'Agent request').parameters.path;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const after = entryOf(fake.state.workflows);
+    expect(after.id).toBe(entry.id);
+    expect(fake.state.workflows.filter((w) => w.name === ENTRY_NAME)).toHaveLength(1);
+    expect(nodeIn(after, 'Unknown action')).toBeDefined();
+    expect(nodeIn(after, 'Try steps').credentials).toEqual({ playwrightSiteLoginApi: { id: 'c-hand', name: 'By hand' } });
+    expect(nodeIn(after, 'Try steps').parameters.options.signInsPerHour).toBe(20);
+    expect(nodeIn(after, 'Agent request').parameters.path).toBe(path);
+    expect(headerOf(fake.state.credentials)).toHaveLength(1);
+    expect(after.active).toBe(true);
+    expect(r.stdout).toMatch(/updated +workflow "RPA: 7 Agent entry"/);
+  });
+
+  it("an entry brought up to date keeps every setting a person set on Try steps and Import for approval; only the template's wiring is refreshed", async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    const personal = {
+      allowPrivateNetwork: true, saveTrace: 'onFailure', maxSeconds: 300, timeout: 60, viewport: { size: { width: 1600, height: 900 } },
+      allowedHosts: 'intranet.example', breakerResetKey: 'k1', signInsPerHour: 3,
+    };
+    for (const name of ['Try steps', 'Import for approval']) {
+      const node = nodeIn(entry, name);
+      node.parameters.aiRepair = true;
+      node.parameters.idPattern = 'ORD-\\d+';
+      node.parameters.options = { ...node.parameters.options, ...personal };
+      // The template's wiring, changed by hand: put back.
+      node.parameters.sourceText = 'changed';
+      node.parameters.operation = 'runSteps';
+    }
+    nodeIn(entry, 'Try steps').parameters.options.tryOnly = false;
+    nodeIn(entry, 'Import for approval').parameters.options.version = 7;
+    // An option the template brings that the person never had is filled in.
+    delete nodeIn(entry, 'Try steps').parameters.options.signInsPerHour;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const after = entryOf(fake.state.workflows);
+    const template = JSON.parse(readFileSync(new URL('../templates/7-agent-entry.json', import.meta.url), 'utf8'));
+    for (const name of ['Try steps', 'Import for approval']) {
+      const node = nodeIn(after, name);
+      const t = template.nodes.find((n: any) => n.name === name);
+      expect(node.parameters, name).toMatchObject({ aiRepair: true, idPattern: 'ORD-\\d+', sourceText: t.parameters.sourceText, operation: 'importSteps' });
+      const { signInsPerHour: _s, ...rest } = personal;
+      expect(node.parameters.options, name).toMatchObject(rest);
+    }
+    expect(nodeIn(after, 'Try steps').parameters.options).toMatchObject({ tryOnly: true, signInsPerHour: 10 });
+    expect(nodeIn(after, 'Import for approval').parameters.options).toMatchObject({ version: nodeIn({ nodes: template.nodes }, 'Import for approval').parameters.options.version, signInsPerHour: 3 });
+  });
+
+  it('--allow-private-network turns Allow Private Network on on the entry\'s Try steps and Import for approval, made or kept', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url, '--allow-private-network'), ENV)).code).toBe(0);
+    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(fake.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
+    // Without the flag, an entry made with it on keeps it; a new one is made with it off.
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(fake.state.workflows), 'Try steps').parameters.options.allowPrivateNetwork).toBe(true);
+    const plain = await n8n();
+    expect((await run(setup(plain.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(plain.state.workflows), 'Try steps').parameters.options).not.toHaveProperty('allowPrivateNetwork');
+    // An entry that had it off gets it on with the flag.
+    expect((await run(setup(plain.url, '--allow-private-network'), ENV)).code).toBe(0);
+    for (const name of ['Try steps', 'Import for approval']) expect(nodeIn(entryOf(plain.state.workflows), name).parameters.options.allowPrivateNetwork, name).toBe(true);
+  });
+
+  it("rebuilding the entry keeps the person's options, and names each one that is looser than the template's, one line each", async () => {
+    const fake = await n8n();
+    const first = await run(setup(fake.url), ENV);
+    expect(first.code, first.out).toBe(0);
+    expect(first.stdout).not.toContain('Kept on the agent entry');
+    const entry = entryOf(fake.state.workflows);
+    const tryNode = nodeIn(entry, 'Try steps');
+    const importNode = nodeIn(entry, 'Import for approval');
+    tryNode.parameters.aiRepair = true;
+    Object.assign(tryNode.parameters.options, { signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    Object.assign(importNode.parameters.options, { signInsPerHour: 0, saveTrace: 'onFailure' });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const kept = lines(r.stdout).filter((l) => l.includes('Kept on the agent entry'));
+    expect(kept).toEqual([
+      '  Kept on the agent entry (Try steps, Import for approval), as set there: Sign-Ins Per Hour 0, no limit (the template has 10).',
+      '  Kept on the agent entry (Try steps), as set there: Debug Trace Always (the template has Never).',
+      '  Kept on the agent entry (Try steps), as set there: Allow Private Network on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: AI Repair on (the template has it off).',
+      '  Kept on the agent entry (Try steps), as set there: Also Allow These Sites cdn.example.com (the template has none).',
+      '  Kept on the agent entry (Import for approval), as set there: Debug Trace On Failure (the template has Never).',
+    ]);
+    // Kept as they were.
+    const now = entryOf(fake.state.workflows);
+    expect(nodeIn(now, 'Try steps').parameters.options).toMatchObject({ signInsPerHour: 0, saveTrace: 'always', allowPrivateNetwork: true, allowedHosts: 'cdn.example.com' });
+    expect(nodeIn(now, 'Try steps').parameters.aiRepair).toBe(true);
+    // A higher limit is looser too; a lower one is not named.
+    nodeIn(now, 'Try steps').parameters.options.signInsPerHour = 50;
+    nodeIn(now, 'Import for approval').parameters.options.signInsPerHour = 3;
+    const again = await run(setup(fake.url), ENV);
+    expect(lines(again.stdout).filter((l) => l.includes('Sign-Ins Per Hour'))).toEqual(['  Kept on the agent entry (Try steps), as set there: Sign-Ins Per Hour 50 (the template has 10).']);
+  });
+
+  it('approval by email: RPA: 3 Approve steps of the project on Send for approval, and what doctor reads in Set by setup', async () => {
+    const fake = await n8n({ workflows: [approvalWorkflow()] });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    expect(nodeIn(entry, 'Send for approval').disabled).toBeUndefined();
+    expect(nodeIn(entry, 'Send for approval').parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' });
+    expect(nodeIn(entry, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value])).toEqual([
+      ['emailApproval', true], ['approver', 'boss@example.com'], ['notifyApprovers', false], ['approvalSiteLoginId', ''], ['approvalSiteLogin', ''],
+      ['importSiteLoginId', ''], ['importSiteLogin', ''],
+    ]);
+    // The Site Login its Sign steps signs for, by id and name: approve sends only steps imported with that one.
+    const signsFor = approvalWorkflow();
+    signsFor.nodes.find((n: any) => n.name === 'Sign steps').credentials = { playwrightSiteLoginApi: { id: 'c-site', name: 'Orders' } };
+    const withSite = await n8n({ workflows: [signsFor] });
+    expect((await run(setup(withSite.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(withSite.state.workflows), 'Set by setup').parameters.assignments.assignments.slice(3, 5).map((a: any) => [a.name, a.value]))
+      .toEqual([['approvalSiteLoginId', 'c-site'], ['approvalSiteLogin', 'Orders']]);
+    // Unpublished, or with an email node without a mail account: not set up.
+    for (const w of [approvalWorkflow({ active: false }), { ...approvalWorkflow(), nodes: approvalWorkflow().nodes.map((n: any) => (n.name === 'Ask for approval' ? { ...n, credentials: undefined } : n)) }]) {
+      const other = await n8n({ workflows: [w] });
+      expect((await run(setup(other.url), ENV)).code).toBe(0);
+      expect(nodeIn(entryOf(other.state.workflows), 'Set by setup').parameters.assignments.assignments[0].value).toBe(false);
+    }
+  });
+
+  describe('two approval workflows, one per site: which one the entry sends to', () => {
+    /** An approval workflow whose Sign steps signs for `site` (none when undefined). */
+    const approvalFor = (id: string, name: string, site?: { id: string; name: string }): Wf => {
+      const w = approvalWorkflow({ id, name, versionId: `v-${id}`, projectId: HOME });
+      if (site) w.nodes.find((n: any) => n.name === 'Sign steps').credentials = { playwrightSiteLoginApi: site };
+      return w;
+    };
+    const SITE_B = { id: 'c-b', name: 'Site B' };
+    const sendsTo = (w: any) => nodeIn(w, 'Send for approval');
+    const facts = (w: any) => Object.fromEntries(nodeIn(w, 'Set by setup').parameters.assignments.assignments.map((a: any) => [a.name, a.value]));
+    const TURNED_OFF = /approval by email off|signs for no Site Login|approve sends nothing/;
+
+    it('a second one made for another site: the rerun keeps the entry\'s approval and turns nothing off', async () => {
+      const fake = await n8n({ workflows: [approvalWorkflow()] });
+      expect((await run(setup(fake.url), ENV)).code).toBe(0);
+      expect(sendsTo(entryOf(fake.state.workflows)).parameters.workflowId.value).toBe('w-3');
+      fake.state.workflows.push(approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)', SITE_B));
+      const writes = fake.posts().length;
+      const r = await run(setup(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(r.out).not.toMatch(TURNED_OFF);
+      expect(fake.posts().length, 'the entry is as it was').toBe(writes);
+      const entry = entryOf(fake.state.workflows);
+      expect(sendsTo(entry).disabled).toBeUndefined();
+      expect(sendsTo(entry).parameters.workflowId).toEqual({ __rl: true, mode: 'list', value: 'w-3', cachedResultName: 'RPA: 3 Approve steps' });
+      expect(facts(entry)).toMatchObject({ emailApproval: true, approver: 'boss@example.com', approvalSiteLoginId: '' });
+      // The person picks the other one in Send for approval: the next run keeps their choice.
+      sendsTo(entry).parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3b', cachedResultName: 'RPA: 3 Approve steps (Site B)' };
+      const again = await run(setup(fake.url), ENV);
+      expect(again.code, again.out).toBe(0);
+      const after = entryOf(fake.state.workflows);
+      expect(sendsTo(after).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(after)).toMatchObject({ emailApproval: true, approvalSiteLoginId: 'c-b', approvalSiteLogin: 'Site B' });
+      expect(again.out).not.toMatch(/approval by email off/);
+      // One that is archived since is not kept: the one left fits.
+      (fake.state.workflows.find((w) => w.id === 'w-3b') as any).isArchived = true;
+      const archived = await run(setup(fake.url), ENV);
+      expect(archived.code, archived.out).toBe(0);
+      expect(sendsTo(entryOf(fake.state.workflows)).parameters.workflowId.value).toBe('w-3');
+    });
+
+    it("none picked yet: the one whose Sign steps signs for the entry's own Site Login", async () => {
+      const workflows = () => [approvalFor('w-3', 'RPA: 3 Approve steps'), approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)', SITE_B)];
+      const withB = await n8n({ credentials: [{ ...SITE_B, type: 'playwrightSiteLoginApi', data: { password: 'p'.repeat(12) } }], workflows: workflows() });
+      const r = await run(setup(withB.url, '--site-login', 'Site B'), ENV);
+      expect(r.code, r.out).toBe(0);
+      const entry = entryOf(withB.state.workflows);
+      expect(sendsTo(entry).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(entry)).toMatchObject({ emailApproval: true, approvalSiteLoginId: 'c-b', importSiteLoginId: 'c-b' });
+      // An entry with no Site Login: the one that signs for none.
+      const plain = await n8n({ workflows: workflows() });
+      expect((await run(setup(plain.url), ENV)).code).toBe(0);
+      expect(sendsTo(entryOf(plain.state.workflows)).parameters.workflowId.value).toBe('w-3');
+    });
+
+    it('several still fit: approval stays as it was, and the run names them and says to pick one in Send for approval', async () => {
+      const fake = await n8n({ workflows: [approvalFor('w-3', 'RPA: 3 Approve steps'), approvalFor('w-3b', 'RPA: 3 Approve steps (Site B)')] });
+      const r = await run(setup(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      const entry = entryOf(fake.state.workflows);
+      expect(sendsTo(entry).disabled).toBe(true);
+      expect(sendsTo(entry).parameters.workflowId.value).toBe('');
+      expect(facts(entry)).toMatchObject({ emailApproval: false, approvalSiteLoginId: '' });
+      expect(lines(r.stdout)).toContain('  Approval by email: 2 workflows fit the agent entry, "RPA: 3 Approve steps" (id w-3) and "RPA: 3 Approve steps (Site B)" (id w-3b), so this run picked none. Pick one in the agent entry\'s "Send for approval" in n8n, then run this again.');
+      expect(r.out).not.toMatch(/this project has no RPA: 3 Approve steps/);
+      // A rerun: nothing changed, nothing turned off, and the same words.
+      const writes = fake.posts().length;
+      const again = await run(setup(fake.url), ENV);
+      expect(again.code, again.out).toBe(0);
+      expect(fake.posts().length).toBe(writes);
+      expect(again.out).not.toMatch(TURNED_OFF);
+      expect(again.stdout).toContain('2 workflows fit the agent entry');
+      // The person picks one: the next run turns approval by email on with it.
+      sendsTo(entry).parameters.workflowId = { __rl: true, mode: 'list', value: 'w-3b', cachedResultName: 'RPA: 3 Approve steps (Site B)' };
+      const picked = await run(setup(fake.url), ENV);
+      expect(picked.code, picked.out).toBe(0);
+      const after = entryOf(fake.state.workflows);
+      expect(sendsTo(after).disabled).toBeUndefined();
+      expect(sendsTo(after).parameters.workflowId.value).toBe('w-3b');
+      expect(facts(after).emailApproval).toBe(true);
+      expect(picked.stdout).not.toContain('workflows fit the agent entry');
+    });
+  });
+
+  it('the closing line names what a run changed on the entry, and "Nothing new was made" only when nothing was', async () => {
+    const fake = await n8n({ credentials: [SITE] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    // The person set approval by email up: the next run rewires the entry, and says so (the rehearsal said "Nothing new").
+    fake.state.workflows.push({ projectId: HOME, ...approvalWorkflow() });
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(r.stdout).not.toContain('Nothing new was made');
+    expect(lines(r.stdout)).toContain('Changed the agent entry "RPA: 7 Agent entry" (approval by email on, approver boss@example.com, approve sends to "RPA: 3 Approve steps").');
+    // --site-login: the form's change and the entry's, both.
+    const site = await run(setup(fake.url, '--site-login', 'Orders'), ENV);
+    expect(site.code, site.out).toBe(0);
+    expect(lines(site.stdout)).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the Site Login "Orders").');
+    // Nothing to change: said so.
+    const again = await run(setup(fake.url), ENV);
+    expect(lines(again.stdout)).toContain('Nothing new was made: your project has the form and its credentials.');
+    // Only the entry was missing: it is named as made.
+    fake.state.workflows = fake.state.workflows.filter((w) => w.name !== ENTRY_NAME);
+    const remade = await run(setup(fake.url), ENV);
+    expect(lines(remade.stdout)).toContain('Made the agent entry "RPA: 7 Agent entry".');
+  });
+
+  it('--site-login: the entry tries, imports and checks with that Site Login, and Set by setup names the one it imports with', async () => {
+    const fake = await n8n({ credentials: [SITE] });
+    const r = await run(setup(fake.url, '--site-login', 'Orders'), ENV);
+    expect(r.code, r.out).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    for (const name of ['Try steps', 'Import for approval', 'Check the active version']) {
+      expect(nodeIn(entry, name).credentials.playwrightSiteLoginApi, name).toEqual({ id: 'c-site', name: 'Orders' });
+    }
+    // approve compares it with the one RPA: 3 Approve steps signs for before Import for approval signs in.
+    const named = (w: any) => nodeIn(w, 'Set by setup').parameters.assignments.assignments.filter((a: any) => a.name.startsWith('import')).map((a: any) => [a.name, a.value]);
+    expect(named(entry)).toEqual([['importSiteLoginId', 'c-site'], ['importSiteLogin', 'Orders']]);
+    // One a person set on Import for approval by hand is kept, and named.
+    nodeIn(entry, 'Import for approval').credentials.playwrightSiteLoginApi = { id: 'c-hand', name: 'By hand' };
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    expect(named(entryOf(fake.state.workflows))).toEqual([['importSiteLoginId', 'c-hand'], ['importSiteLogin', 'By hand']]);
+  });
+
+  it("n8n's command line way: the same entry, imported with Available in MCP on and published", async () => {
+    const f = await cliN8n();
+    const r = await run(['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com'], f.env);
+    expect(r.code, r.out).toBe(0);
+    const s = f.state();
+    const entry = entryOf(s.workflows);
+    expect(entry.settings).toEqual({ executionOrder: 'v1', availableInMCP: true });
+    expect(entry.activeVersionId).toBe(entry.versionId);
+    const [header] = s.credentials.filter((c: any) => c.type === 'httpHeaderAuth');
+    expect(nodeIn(entry, 'Agent request').credentials).toEqual({ httpHeaderAuth: { id: header.id, name: 'RPA agent entry header' } });
+    expect(r.out).toContain(`Agent entry: "RPA: 7 Agent entry" (id ${entry.id})`);
+    expectNoSecrets(r.out);
+  });
+
+  it('queue mode: the RPA Redis the form shares its breaker through goes on Try steps and Import for approval, switch on', async () => {
+    const fake = await n8n();
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const form = formsOf(fake)[0];
+    const imp = nodeIn(form, 'Import steps');
+    fake.state.credentials.push({ id: 'c-redis', name: 'Queue Redis', type: 'playwrightRedisApi', data: { host: 'redis' }, projectId: HOME });
+    imp.credentials = { ...imp.credentials, playwrightRedisApi: { id: 'c-redis', name: 'Queue Redis' } };
+    imp.parameters.shareAcrossWorkers = true;
+    const r = await run(setup(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const entry = entryOf(fake.state.workflows);
+    for (const name of ['Try steps', 'Import for approval']) {
+      expect(nodeIn(entry, name).credentials.playwrightRedisApi, name).toEqual({ id: 'c-redis', name: 'Queue Redis' });
+      expect(nodeIn(entry, name).parameters.shareAcrossWorkers, name).toBe(true);
+    }
+    // A form without the switch on keeps no Redis on the entry either.
+    const plainFake = await n8n();
+    expect((await run(setup(plainFake.url), ENV)).code).toBe(0);
+    expect(nodeIn(entryOf(plainFake.state.workflows), 'Try steps').parameters).not.toHaveProperty('shareAcrossWorkers');
+  });
+
+  it("a Site Login's own form (--new-workflow --site-login) leaves the entry alone", async () => {
+    const fake = await n8n({ credentials: [SITE] });
+    expect((await run(setup(fake.url), ENV)).code).toBe(0);
+    const before = JSON.stringify(entryOf(fake.state.workflows));
+    const r = await run(setup(fake.url, '--new-workflow', '--site-login', 'Orders'), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.stringify(entryOf(fake.state.workflows))).toBe(before);
+    expect(r.stdout).not.toContain('Agent entry:');
+  });
+});
+
+describe('--browser-url on a project that has an RPA Browser: said, and only its address and token replaced, when asked and tested (launch review I2)', () => {
+  const NEW_BROWSER_TOKEN = 'new-browser-token-0123456789-abcdefghijklmnop';
+  // The person's own settings beside the address and token: none of them is ever taken away.
+  const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, fingerprint: 'ab'.repeat(32), privateNetwork: true, slowMo: 250 };
+  const HAND: Cred = { id: 'c-hb', name: 'RPA Browser account', type: 'playwrightBrowserApi', projectId: HOME, data: OLD };
+  const NEW_URL = 'wss://browser.example:3000/';
+  const NEW_ENV = { ...ENV, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN };
+  const QUESTION = /Replace its address and token with wss:\/\/browser\.example:3000\/ and the token in RPA_BROWSER_TOKEN\? \(y\/N\) /;
+  const ONLY = 'Only its Endpoint URL and Token would change: its Mode, Connection Line, Certificate Fingerprint, Private Network Endpoint and its other settings stay as they are. In Local Browser mode, or with a Connection Line filled in, it does not use the Endpoint URL and Token: change it in n8n instead.';
+  const KEPT = 'The RPA Browser "RPA Browser account" (id c-hb) was kept as it is: its address and token were not changed.';
+  const browsers = (fake: Fake) => credsOf(fake).filter((c) => c.type === 'playwrightBrowserApi');
+  /** The requests that changed the person's RPA Browser: only its address and token, merged into what it has. */
+  const patches = (fake: Fake) => fake.state.requests.filter((q) => q.method === 'PATCH' && q.path === '/api/v1/credentials/c-hb').map((q) => JSON.parse(q.body));
+
+  it('without a terminal: kept as it is, and the normal output says so and how to change it', async () => {
+    const fake = await n8n({ credentials: [HAND] });
+    const r = await run(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(lines(r.stdout)).toContain(`${KEPT} To use ${NEW_URL} and the token in RPA_BROWSER_TOKEN, run this again at a terminal and answer y, or change them in that credential in n8n.`);
+    expect(fake.state.requests.some((q) => q.path.endsWith('/test'))).toBe(false);
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('at a terminal, y: tested first in a credential of their own that is removed, then only the address and token are replaced; every other setting stays', async () => {
+    const fake = await n8n({ credentials: [HAND] });
+    const r = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Your project has the RPA Browser "RPA Browser account" (id c-hb).');
+    expect(r.out).toContain(ONLY);
+    expect(browsers(fake)).toHaveLength(1);
+    expect(browsers(fake)[0].data).toEqual({ ...OLD, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(patches(fake)).toEqual([{ name: 'RPA Browser account', type: 'playwrightBrowserApi', data: { wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN }, isPartialData: true }]);
+    const trial = fake.state.requests.find((q) => q.method === 'POST' && q.path === '/api/v1/credentials' && JSON.parse(q.body).name === 'RPA Browser (testing a new address)');
+    expect(trial).toBeDefined();
+    expect(fake.state.requests.some((q) => q.method === 'DELETE' && q.path.startsWith('/api/v1/credentials/'))).toBe(true);
+    expect(r.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, after they passed the test (${BROWSER_CONNECTED}). Its other settings stayed as they were.`);
+    expect(r.out).toContain('Changed the address and token of "RPA Browser account".');
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('a credential in another mode keeps its mode: the question says it does not use the address and token there, and y changes only those two', async () => {
+    const LOCAL: Cred = { ...HAND, data: { mode: 'local', headless: false, slowMo: 500 } };
+    const fake = await n8n({ credentials: [LOCAL] });
+    const r = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain(ONLY);
+    expect(browsers(fake)[0].data).toEqual({ mode: 'local', headless: false, slowMo: 500, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(patches(fake).map((p) => Object.keys(p.data).sort())).toEqual([['token', 'wsUrl']]);
+  });
+
+  it('a failed test keeps the old ones; Enter keeps them; no question without --browser-url', async () => {
+    const fake = await n8n({ credentials: [HAND], browserTest: 'error' });
+    const failed = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y']]);
+    expect(failed.code, failed.out).toBe(0);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(failed.out).toContain(`Not replaced: the new address and token did not pass the test: ${BROWSER_REFUSED}`);
+    expect(failed.out).toContain(KEPT);
+    const enter = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, '']]);
+    expect(enter.code, enter.out).toBe(0);
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(enter.out).toContain(KEPT);
+    const none = await runAtTerminal(plain(fake.url), ENV, []);
+    expect(none.code, none.out).toBe(0);
+    expect(none.out).not.toMatch(/Replace its address and token|was kept as it is/);
+    expect(patches(fake)).toEqual([]);
+    expectNoSecrets(failed.out + enter.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it('where n8n cannot test them, it asks again, default no: Enter keeps the old ones, y replaces only the address and token untested; the test credential is removed', async () => {
+    const fake = await n8n({ credentials: [HAND], test: 'forbidden' });
+    const AGAIN = /Replace them untested\? The old address and token will be gone\. \(y\/N\) /;
+    const kept = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, '']]);
+    expect(kept.code, kept.out).toBe(0);
+    expect(kept.out).toContain('The new address and token could not be tested first (');
+    expect(kept.out).toContain('the scope credential:read');
+    expect(browsers(fake)).toEqual([HAND]);
+    expect(kept.out).toContain(KEPT);
+    const replaced = await runAtTerminal(plain(fake.url, '--browser-url', NEW_URL), NEW_ENV, [[QUESTION, 'y'], [AGAIN, 'y']]);
+    expect(replaced.code, replaced.out).toBe(0);
+    expect(browsers(fake)).toHaveLength(1);
+    expect(browsers(fake)[0].data).toEqual({ ...OLD, wsUrl: NEW_URL, token: NEW_BROWSER_TOKEN });
+    expect(replaced.out).toContain(`Replaced the address and token of the RPA Browser "RPA Browser account" (id c-hb): it now points at ${NEW_URL}, untested. Its other settings stayed as they were.`);
+    expect(credsOf(fake).some((c) => c.name === 'RPA Browser (testing a new address)')).toBe(false);
+    expectNoSecrets(kept.out + replaced.out, [NEW_BROWSER_TOKEN]);
+  });
+
+  it("through n8n's command line, which can only replace all of a credential's settings: kept, nothing asked, and said how to change it", async () => {
+    const f = await cliN8n({ credentials: [HAND] });
+    const args = ['setup', '--url', f.url, '--approver', 'ops@example.com', '--browser-url', NEW_URL];
+    const r = await runAtTerminal(args, { ...f.env, RPA_BROWSER_TOKEN: NEW_BROWSER_TOKEN }, []);
+    expect(r.code, r.out).toBe(0);
+    expect(cliCreds(f).find((c) => c.id === 'c-hb')!.data).toEqual(OLD);
+    expect(r.out).not.toMatch(/Replace its address and token/);
+    expect(r.out).toContain(`${KEPT} n8n's command line can only replace all of a credential's settings at once, which would take the others away: change its Endpoint URL and Token in that credential in n8n, or run this with --api-key at a terminal.`);
+    expectNoSecrets(r.out, [NEW_BROWSER_TOKEN]);
+  });
+});
+
+describe('an existing form: empty Browser and Site Login slots, and Allow Private Network, are filled; a set one is never replaced (launch review I6)', () => {
+  const BROWSER_ENV = { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
+  const node = (wf: { nodes: any[] }, name: string) => wf.nodes.find((n) => n.name === name);
+  const templateOptions = () => JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;
+
+  it("the browser guide's command after a Windows setup: the form gets the browser, the sample Site Login and Allow Private Network, says so, and is published again", async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    const r = await run(plain(fake.url, '--browser-url', 'ws://browser:3000/', '--sample-site'), BROWSER_ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(formsOf(fake)).toHaveLength(1);
+    const after = formsOf(fake)[0];
+    expect(after.id).toBe(wf.id);
+    const browser = credOf(fake, 'playwrightBrowserApi');
+    const site = credOf(fake, 'playwrightSiteLoginApi');
+    expect(node(after, 'Import steps').credentials).toMatchObject({ playwrightBrowserApi: { id: browser.id, name: 'RPA Browser' }, playwrightSiteLoginApi: { id: site.id, name: 'RPA Site Login (sample site)' } });
+    expect(node(after, 'Sign steps').credentials.playwrightSiteLoginApi).toEqual({ id: site.id, name: 'RPA Site Login (sample site)' });
+    expect(node(after, 'Import steps').parameters.options).toEqual({ ...templateOptions(), allowPrivateNetwork: true });
+    expect(after.active).toBe(true);
+    expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === `/api/v1/workflows/${wf.id}/activate`).length).toBeGreaterThan(1);
+    expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Browser" (id ${browser.id}) on "Import steps", "RPA Site Login (sample site)" (id ${site.id}) on "Import steps" and "Sign steps", and Options → Allow Private Network on "Import steps".`);
+    expect(r.stdout).toContain('Changed the form "RPA: 5 Import a bot" (set where it was empty); the agent entry "RPA: 7 Agent entry" (the Site Login "RPA Site Login (sample site)", the RPA Browser "RPA Browser", Allow Private Network on).');
+    expect(r.stdout).toContain('  Private network: on.');
+    expect(r.out).not.toMatch(/without what you asked for|Its credentials were left as they are/);
+  });
+
+  it('a slot the person set is never replaced: another Site Login on Import steps, Allow Private Network turned off; what is left to do is said', async () => {
+    const site = (id: string, name: string): Cred => ({ id, name, type: 'playwrightSiteLoginApi', projectId: HOME, data: { username: 'u', password: 'made-up-site-pw' } });
+    const fake = await n8n({ credentials: [site('c-site', 'RPA Site Login account'), site('c-mine', 'Picked by hand')] });
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    const [wf] = formsOf(fake);
+    node(wf, 'Import steps').credentials.playwrightSiteLoginApi = { id: 'c-mine', name: 'Picked by hand' };
+    node(wf, 'Import steps').parameters.options = { ...node(wf, 'Import steps').parameters.options, allowPrivateNetwork: false };
+    const before = JSON.stringify(formsOf(fake));
+    const r = await run(plain(fake.url, '--site-login', 'RPA Site Login account', '--allow-private-network'), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.stringify(formsOf(fake))).toBe(before);
+    expect(r.stdout).toContain('The form was left as it is, without what you asked for: in n8n, pick "RPA Site Login account" (id c-site) on "Import steps" and "Sign steps", and turn on Options → Allow Private Network on "Import steps", then publish it again.');
+    expect(r.stdout).not.toContain('where it was empty');
+  });
+
+  it('an RPA Browser made after the form (the Windows browser): a run again puts it on Import steps', async () => {
+    const fake = await n8n();
+    expect((await run(plain(fake.url), ENV)).code).toBe(0);
+    fake.state.credentials.push({ id: 'c-win', name: 'RPA Browser account', type: 'playwrightBrowserApi', projectId: HOME, data: { mode: 'playwright', wsUrl: 'wss://win-1:3000/', token: BROWSER_TOKEN } });
+    const r = await run(plain(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    const [wf] = formsOf(fake);
+    expect(node(wf, 'Import steps').credentials.playwrightBrowserApi).toEqual({ id: 'c-win', name: 'RPA Browser account' });
+    expect(lines(r.stdout)).toContain(`Set on the form "RPA: 5 Import a bot" (id ${wf.id}), where it was empty: "RPA Browser account" (id c-win) on "Import steps".`);
+  });
+
+  it("through n8n's command line: filled the same way", async () => {
+    const f = await cliN8n();
+    expect((await run(['setup', '--url', f.url, '--approver', 'ops@example.com'], f.env)).code).toBe(0);
+    const r = await run(['setup', '--url', f.url, '--browser-url', 'ws://browser:3000/', '--sample-site'], { ...f.env, RPA_BROWSER_TOKEN: BROWSER_TOKEN });
+    expect(r.code, r.out).toBe(0);
+    const s = f.state();
+    const [wf] = s.workflows.filter((w: any) => w.name === 'RPA: 5 Import a bot');
+    const site = s.credentials.find((c: any) => c.type === 'playwrightSiteLoginApi')!;
+    const browser = s.credentials.find((c: any) => c.type === 'playwrightBrowserApi')!;
+    expect(node(wf, 'Import steps').credentials).toMatchObject({ playwrightBrowserApi: { id: browser.id }, playwrightSiteLoginApi: { id: site.id } });
+    expect(node(wf, 'Sign steps').credentials.playwrightSiteLoginApi.id).toBe(site.id);
+    expect(node(wf, 'Import steps').parameters.options.allowPrivateNetwork).toBe(true);
+    expect(wf.activeVersionId).toBe(wf.versionId);
+    expect(r.stdout).toContain('where it was empty');
   });
 });

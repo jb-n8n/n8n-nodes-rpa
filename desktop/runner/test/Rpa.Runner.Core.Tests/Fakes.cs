@@ -40,6 +40,7 @@ public sealed class FakeNode : IUiNode
     private bool _offscreen;
     public bool IsOffscreen { get => Gone ? throw new ElementGoneException("gone") : _offscreen; set => _offscreen = value; }
     public bool IsPassword { get; set; }
+    public bool Expandable { get; set; }
     public int ProcessId { get; set; }
     public string? Value { get; set; }
 

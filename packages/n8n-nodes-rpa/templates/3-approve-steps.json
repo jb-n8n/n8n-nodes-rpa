@@ -3,7 +3,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "### Approve repaired steps (grey: leave as is)\nCalled by **RPA: 2 Data feed**, or by **RPA: 5 Import a bot** when its Settings say `approval` `by email`, with a Repaired steps item. It creates the Data Tables when they are missing. **Mark pending** writes a `pending` row that expires after `approvalTimeoutHours`; while it is unexpired the feed reports a changed site instead of repairing again. Browser steps: a review email with every step, the evidence, what changed, red safety flags and the screenshots, then an Approve / Reject email. For a repair, **The approved version** and **Check the approved version** find the approved row it started from and check its signature: the emails say what changed from it only when the signature fits, and otherwise that the steps could not be compared. Desktop steps (imported from UiPath or a recording, or from a step document; not replayed): one email with the numbered steps and a **Review and decide** button, to a form with **Decision** and the steps that save, send or submit as tick boxes, none ticked to start with; **Sign steps** signs exactly the ticked steps as writes. A desktop AI repair comes the same way: the email adds the proof as the run reported it, what changed from the version it started from (only when that version is the active one and its signature fits) and on each step whether it is as approved, retargeted or added and whether the proof ran it; the steps it did not change start ticked as that version marked them. A desktop AI repair that is not a higher version than the active one is not sent: **Record refusal** marks it `rejected` and **Not a higher version** stops with why. The runner refuses a write only on the controls and keys its policy lists, so an unticked step can still save through any other control. Approve: **Sign steps** signs exactly the steps that were reviewed, **Save signed steps** sets the row `active`, **Supersede older versions** sets every other `active` row of the same name with this version or a lower one to `superseded` (An approved import becomes the version that runs under its name, also when a higher version was active. An import gets the next version of its name.), and **Email signed steps** confirms what was signed. Reject or a refused signature: `rejected`; a configuration fault (a missing credential, a short signing key) also ends there, so check the error on **Sign steps** before the feed runs again. No answer in time: `expired`, and the next run repairs again. Approve one Repaired steps item per version.",
+        "content": "### Approve repaired steps (grey: leave as is)\nCalled by **RPA: 2 Data feed**, or by **RPA: 5 Import a bot** when its Settings say `approval` `by email`, with a Repaired steps item. It creates the Data Tables when they are missing. **Mark pending** writes a `pending` row that expires after `approvalTimeoutHours`; while it is unexpired the feed reports a changed site instead of repairing again. Browser steps: a review email with every step, the evidence, what changed, red safety flags and the screenshots, then an Approve / Reject email. For a repair, **The approved version** and **Check the approved version** find the approved row it started from and check its signature: the emails say what changed from it only when the signature fits, and otherwise that the steps could not be compared. Desktop steps (imported from UiPath or a recording, or from a step document; not replayed): one email with the numbered steps and a **Review and decide** button, to a form with **Decision** and the steps that save, send or submit as tick boxes, none ticked to start with; **Sign steps** signs exactly the ticked steps as writes. A desktop AI repair comes the same way: the email adds the proof as the run reported it, what changed from the version it started from (only when that version is the active one and its signature fits) and on each step whether it is as approved, retargeted or added and whether the proof ran it; the steps it did not change start ticked as that version marked them. A desktop AI repair that is not a higher version than the active one, and browser steps that need a request allowed (the import's test run stopped at one, or blocked one), are not sent: **Record refusal** marks the row `rejected`, **Email refusal** tells the approver why and **Not a higher version** stops with it. The same steps already active at their version are not sent again: **Version taken** says so and nothing changes. The runner refuses a write only on the controls and keys its policy lists, so an unticked step can still save through any other control. Approve: **Sign steps** signs exactly the steps that were reviewed, **Save signed steps** sets the row `active`, **Supersede older versions** sets every other `active` row of the same name with this version or a lower one to `superseded` (An approved import becomes the version that runs under its name, also when a higher version was active. An import gets the next version of its name.), and **Email signed steps** confirms what was signed. Reject: `rejected`. Approve, but **Sign steps** refuses (the approver is not on its Approver Allowlist, the steps changed after review, a missing credential, a short signing key), or a higher version was approved meanwhile (**Still higher than the version in use?**): **Record failure** marks the row `failed` and **Email not signed** tells the approver why. While that row is newer than the version in use, the data feed does not repair the name again: delete the row once the cause is fixed. No answer in time: `expired`, and the next run repairs again. Approve one Repaired steps item per version.",
         "height": 560,
         "width": 520,
         "color": 7
@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)** and **Email signed steps**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
+        "content": "### Set once (green)\n1. Pick the SMTP credential on **Email repaired steps**, **Ask for approval**, **Ask for approval (desktop steps)**, **Email signed steps**, **Email not signed** and **Email refusal**.\n2. Pick **RPA Step Signing** and **RPA Site Login** on **Sign steps** and **Check the approved version** (the ones Run steps uses).\n3. Type the approver's address in **Settings → approver**.\n4. Type the same address in **Sign steps → Approver Allowlist**.\n5. Publish this workflow.",
         "height": 260,
         "width": 460,
         "color": 4
@@ -44,7 +44,7 @@
         "toEmail": "={{ $('Settings').item.json.approver }}",
         "subject": "=1 of 2, review: steps version {{ $json.version }} for {{ $json.name }}",
         "emailFormat": "html",
-        "html": "=<!-- Every value below comes from the run (page text, model output): each is shown as text, with look-alikes for <, > and & and a zero-width space in each address, so it cannot restyle or hide parts of this email and mail programs do not make a link of it. -->\n<h2>Steps version {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.version) }} for {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.name) }} are ready for review</h2>\n<p style=\"color:#b00020\"><b>Safety flags (what these steps do besides reading pages):</b> {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.safetyLine) }}</p>\n{{ String($json.leftOutList ?? '') ? '<p style=\"color:#b00020\"><b>Left out by the import (the source does these, the steps do not):</b><br>' + ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.leftOutList, true).split('\\n').join('<br>') + '</p>' : '' }}\n{{ ((r, n, e) => (Array.isArray(r) && r.length > 0 && r.length === n ? '<p><b>The steps</b> (what each one does, built from the step; a description that names another action or site is in red):</p><ol>' + r.map((x) => '<li>' + e(x.text) + (typeof x.describedAs === 'string' ? (x.quiet === true ? ' <i style=\"color:#7e8186\">(' + (x.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(x.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(x.describedAs) + ')</b>') : '') + (Array.isArray(x.marks) && x.marks.length ? ' <i>· ' + e(x.marks.map((m) => String(m).replace(/, starts as [\\s\\S]*$/, '')).join('; ')) + '</i>' : '') + (Array.isArray(x.each) && x.each.length ? '<ul>' + x.each.map((y) => '<li>On each page: ' + e(y.text) + (typeof y.describedAs === 'string' ? (y.quiet === true ? ' <i style=\"color:#7e8186\">(' + (y.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(y.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(y.describedAs) + ')</b>') : '') + (Array.isArray(y.marks) && y.marks.length ? ' <i>· ' + e(y.marks.join('; ')) + '</i>' : '') + '</li>').join('') + '</ul>' : '') + '</li>').join('') + '</ol>' : ''))($json.reviewSteps, Array.isArray($json.steps?.steps) ? $json.steps.steps.length : -1, ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))) }}\n<p><b>Evidence{{ String($json.evidenceLine ?? '').startsWith('Not replayed:') ? '' : ' (as reported by the run)' }}:</b> {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.evidenceLine) }}</p>\n{{ ((j, e, fits, c) => (fits && Array.isArray(j.changes) && j.changes.length > 0 && j.changes.every((c) => c && c.was === null) ? '' : fits && c !== '' ? '<p><b>What changed:</b> ' + e(c) + '</p>' : (fits && typeof j.baseVersion === 'number' ? '<p><b>Not compared:</b> no approved version ' + e(j.baseVersion) + ' of ' + e(j.name) + ' was found whose signature fits, so these steps could not be compared with an approved version. Read every step.</p>' + '<p><b>What the repair reports it changed:</b><br>' : '<p><b>What changed' + (String(j.evidenceLine ?? '').startsWith('Not replayed:') ? ' (as written; these steps were never run)' : ' (as reported by the run)') + ':</b><br>') + (Array.isArray(j.reviewChanges) && Array.isArray(j.changes) && j.reviewChanges.length === j.changes.length ? j.reviewChanges.map((x) => e(x.change) + ': ' + (x.change === 'Removed' ? e(x.was) : (x.step ? 'step ' + e(x.step) + (x.onEachPage ? ', on each page' : '') + ', ' : '') + e(x.text) + (typeof x.describedAs === 'string' ? (x.quiet === true ? ' <i style=\"color:#7e8186\">(' + (((j, x) => ((r) => (r !== null && typeof r === 'object' && (x.onEachPage ? (Array.isArray(r.each) ? r.each : []).some((y) => y.byAi === true && y.text === x.text) : r.byAi === true)))(Array.isArray(j.reviewSteps) && typeof x.step === 'number' ? j.reviewSteps[x.step - 1] ?? null : null))(j, x) ? 'the AI describes it as: ' : 'the author calls it: ') + e(x.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(x.describedAs) + ')</b>') : '') + (typeof x.was === 'string' ? ' <i style=\"color:#7e8186\">(was: ' + e(x.was) + ')</i>' : ''))).join('<br>') : e(j.changeList, true).split('\\n').join('<br>')) + '</p>'))($json, ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b'))), Array.isArray($json.reviewSteps) && $json.reviewSteps.length > 0 && Array.isArray($json.steps?.steps) && $json.reviewSteps.length === $json.steps.steps.length, ((repaired) => ((approvedRow) => (approvedRow ? ((bot, typed) => { const n = String(bot.version); const who = String(bot.name ?? '') + ': '; if (typed.trim() === '') return { steps: String(bot.steps ?? ''), changed: false, unchanged: true, compared: who + 'unchanged from the approved version ' + n + '.' }; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const asDoc = (v) => (Array.isArray(v) ? { steps: v } : v); const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const was = asDoc(parse(bot.steps)); const now = asDoc(parse(typed)); const out = (compared, unchanged) => ({ steps: typed, changed: true, unchanged, compared }); const usable = (d) => d !== null && typeof d === 'object' && Array.isArray(d.steps); if (bot.found !== true || !usable(was) || !usable(now)) return out(who + 'could not be compared with the approved version' + (bot.found === true ? ' ' + n : '') + ': read every step.', false); const a = was.steps.map(canon); const b = now.steps.map(canon); const steps = []; for (let i = 0; i < Math.max(a.length, b.length); i++) if (i >= a.length || i >= b.length || a[i] !== b[i]) steps.push(i + 1); const labels = [['startUrl', 'the start site'], ['app', 'the app'], ['interrupts', 'the pop-up handlers'], ['surface', 'browser or desktop']]; const others = [...new Set(Object.keys(was).concat(Object.keys(now)))].filter((k) => !['name', 'version', 'steps', 'signature', 'approvedBy'].includes(k) && canon(was[k]) !== canon(now[k])).sort().map((k) => (labels.find((p) => p[0] === k) || [k, 'the field ' + k])[1]); if (steps.length === 0 && others.length === 0) return out(who + 'unchanged from the approved version ' + n + '.', true); const leaves = (v, path, acc) => { if (Array.isArray(v) && v.length) v.forEach((x, i) => leaves(x, path.concat([i]), acc)); else if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) Object.keys(v).forEach((k) => leaves(v[k], path.concat([k]), acc)); else acc[JSON.stringify(path)] = v; return acc; }; const cut = (s) => ((c) => (c.length > 60 ? c.slice(0, 59).join('') + '…' : s))(Array.from(s)); const show = (v) => (v === undefined ? '(none)' : typeof v === 'string' ? '\"' + cut(v.replace(/[\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ')) + '\"' : cut(JSON.stringify(v))); const word = (path) => ((keys) => ((k, p) => (k === 'intent' ? 'description' : k === 'goto' ? 'address' : k === 'value' && p === 'fill' ? 'typed value' : (k === 'value' || k === 'option') && p === 'select' ? 'chosen option' : k === 'name' ? 'control name' : k === 'label' ? 'field label' : k === 'text' ? 'visible text' : k === 'css' ? 'selector' : k ?? 'value'))(keys[keys.length - 1], keys[keys.length - 2]))(path.filter((x) => typeof x === 'string')); const fields = (x, y) => ((p, q) => ((keys) => (keys.length > 3 ? 'several fields' : keys.length === 0 ? 'changed' : keys.map((k) => word(JSON.parse(k)) + ' ' + show(p[k]) + ' → ' + show(q[k])).join(', ')))([...new Set(Object.keys(p).concat(Object.keys(q)))].filter((k) => !(k in p) || !(k in q) || canon(p[k]) !== canon(q[k]))))(leaves(x, [], { }), leaves(y, [], { })); const numbers = (list) => (list.length === 1 ? 'step ' : 'steps ') + list.join(', '); const counts = b.length === a.length ? '' : ' ' + b.length + ' steps now, ' + a.length + ' in the approved version.'; const tail = (parts) => out(who + 'changed from the approved version ' + n + ': ' + parts.concat(others.length ? [others.join(', ')] : []).join('; ') + '.' + counts, false); let head = 0; while (head < a.length && head < b.length && a[head] === b[head]) head++; let end = 0; while (end < a.length - head && end < b.length - head && a[a.length - 1 - end] === b[b.length - 1 - end]) end++; const ra = a.length - head - end; const rb = b.length - head - end; if (ra * rb > 250000 || ra > 2000 || rb > 2000) return tail((steps.length ? [steps.slice(0, 3).map((s) => 'step ' + s + ': ' + (s > a.length ? 'added' : s > b.length ? 'removed' : fields(was.steps[s - 1], now.steps[s - 1]))).join('; ') + (steps.length > 3 ? '; and more: ' + numbers(steps.slice(3)) : '')] : []).concat(['compared step by step in place, because there are too many steps to line up: after a step added or taken out, every later step reads as changed'])); const L = []; for (let i = ra; i >= 0; i--) { L[i] = []; for (let j = rb; j >= 0; j--) L[i][j] = i === ra || j === rb ? 0 : a[head + i] === b[head + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const gaps = []; const common = []; let gapWas = []; let gapNow = []; const flush = () => { if (gapWas.length || gapNow.length) gaps.push([gapWas, gapNow]); gapWas = []; gapNow = []; }; let i = 0; let j = 0; while (i < ra || j < rb) { if (i < ra && j < rb && a[head + i] === b[head + j]) { flush(); common.push([head + i, head + j]); i++; j++; } else if (j >= rb || (i < ra && L[i + 1][j] >= L[i][j + 1])) { gapWas.push(head + i); i++; } else { gapNow.push(head + j); j++; } } flush(); const intentOf = (s) => (s !== null && typeof s === 'object' && typeof s.intent === 'string' ? s.intent.trim() : ''); const gapOfWas = []; const gapOfNow = []; gaps.forEach((g, x) => { g[0].forEach((r) => { gapOfWas[r] = x; }); g[1].forEach((s) => { gapOfNow[s] = x; }); }); const pairs = []; const usedWas = new Set(); const usedNow = new Set(); const pair = (r, s) => { pairs.push([r, s]); usedWas.add(r); usedNow.add(s); }; const byCanon = new Map(); gaps.forEach((g) => g[1].forEach((s) => { if (!byCanon.has(b[s])) byCanon.set(b[s], { list: [], at: 0 }); byCanon.get(b[s]).list.push(s); })); gaps.forEach((g) => g[0].forEach((r) => { const hit = byCanon.get(a[r]); if (hit && hit.at < hit.list.length) pair(r, hit.list[hit.at++]); })); const restWas = gaps.flatMap((g) => g[0]).filter((r) => !usedWas.has(r)); const restNow = gaps.flatMap((g) => g[1]).filter((s) => !usedNow.has(s)); const tally = (list, steps) => list.reduce((m, q) => ((t) => (t === '' ? m : m.set(t, (m.get(t) || 0) + 1)))(intentOf(steps[q])), new Map()); const countWas = tally(restWas, was.steps); const countNow = tally(restNow, now.steps); const nowOf = new Map(); restNow.forEach((s) => { if (countNow.get(intentOf(now.steps[s])) === 1) nowOf.set(intentOf(now.steps[s]), s); }); restWas.forEach((r) => { const s = countWas.get(intentOf(was.steps[r])) === 1 ? nowOf.get(intentOf(was.steps[r])) : undefined; if (s !== undefined && gapOfNow[s] !== gapOfWas[r]) pair(r, s); }); const changed = []; const gone = []; const added = []; gaps.forEach((g) => { const w = g[0].filter((r) => !usedWas.has(r)); const v = g[1].filter((s) => !usedNow.has(s)); const k = Math.min(w.length, v.length); for (let x = 0; x < k; x++) changed.push([w[x], v[x]]); w.slice(k).forEach((r) => gone.push(r)); v.slice(k).forEach((s) => added.push(s)); }); const moved = []; const movedAt = new Set(); const move = (p) => { if (!movedAt.has(p[0])) { moved.push(p); movedAt.add(p[0]); } }; pairs.forEach((p) => { if (a[p[0]] !== b[p[1]]) changed.push(p); else if (p[0] !== p[1]) move(p); if (p[0] === p[1]) common.filter((c) => (c[0] < p[0] && c[1] > p[1]) || (c[0] > p[0] && c[1] < p[1])).forEach(move); }); moved.sort((m, q) => m[0] - q[0]); changed.sort((m, q) => m[0] - q[0]); added.sort((m, q) => m - q); gone.sort((m, q) => m - q); const words = (s) => (s !== null && typeof s === 'object' && typeof s.intent === 'string' && s.intent.trim() !== '' ? ' (' + show(s.intent) + ')' : ''); return tail([].concat(gone.length ? ['removed: ' + gone.slice(0, 3).map((r) => 'step ' + (r + 1) + words(was.steps[r])).join(', ') + (gone.length > 3 ? ', and ' + numbers(gone.slice(3).map((r) => r + 1)) : '')] : [], added.length ? ['added: ' + numbers(added.map((s) => s + 1))] : [], moved.length ? ['moved: ' + moved.slice(0, 3).map((m) => 'step ' + (m[0] + 1) + words(was.steps[m[0]]) + ' is now step ' + (m[1] + 1)).join(', ') + (moved.length > 3 ? ', and ' + (moved.length - 3) + ' more' : '')] : [], changed.length ? [changed.slice(0, 3).map((p) => 'step ' + (p[0] + 1) + (p[0] === p[1] ? '' : ' (now step ' + (p[1] + 1) + ')') + ': ' + fields(was.steps[p[0]], now.steps[p[1]])).join('; ') + (changed.length > 3 ? '; and more changed: ' + (changed.length === 4 ? 'step ' : 'steps ') + changed.slice(3).map((p) => (p[0] + 1) + (p[0] === p[1] ? '' : ' (now ' + (p[1] + 1) + ')')).join(', ') : '')] : [])); })({ found: true, name: repaired.name, version: approvedRow.version, steps: approvedRow.steps }, JSON.stringify(repaired.steps)).compared : ''))(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && ['active', 'superseded'].includes(stored.status) && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at])).sort((first, second) => (first.status === 'active' ? 0 : 1) - (second.status === 'active' ? 0 : 1))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($json)) }}\n<p>Steps hash: <code>{{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.hash) }}</code>. {{ ({ 'before,after': 'Screenshots before and after the change are attached.', 'after': 'A screenshot after the change is attached (a first run has no before).', 'before': 'A screenshot before the change is attached.' })[String($json.attachmentNames ?? '')] ?? 'No screenshots are attached.' }} The next email has the Approve and Reject buttons.</p>",
+        "html": "=<!-- Every value below comes from the run (page text, model output): each is shown as text, with look-alikes for <, > and & and a zero-width space in each address, so it cannot restyle or hide parts of this email and mail programs do not make a link of it. -->\n<h2>Steps version {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.version) }} for {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.name) }} are ready for review</h2>\n{{ ((checked, e) => (checked ? '<p>' + (checked.siteLogin ? 'Signs for the Site Login named \"<b>' + e(checked.siteLogin) + '</b>\". The workflow that runs the bot must use this Site Login.' : 'Signs for no RPA Site Login. The workflow that runs the bot must have none.') + '</p>' : ''))($('Check the approved version').isExecuted ? ((list) => (list.length ? list[0].json : null))($('Check the approved version').all()) : null, ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))) }}\n<p style=\"color:#b00020\"><b>Safety flags (what these steps do besides reading pages):</b> {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.safetyLine) }}</p>\n{{ String($json.leftOutList ?? '') ? '<p style=\"color:#b00020\"><b>Left out by the import (the source does these, the steps do not):</b><br>' + ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.leftOutList, true).split('\\n').join('<br>') + '</p>' : '' }}\n{{ ((r, n, e) => (Array.isArray(r) && r.length > 0 && r.length === n ? '<p><b>The steps</b> (what each one does, built from the step; a description that names another action or site is in red):</p><ol>' + r.map((x) => '<li>' + e(x.text) + (typeof x.describedAs === 'string' ? (x.quiet === true ? ' <i style=\"color:#7e8186\">(' + (x.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(x.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(x.describedAs) + ')</b>') : '') + (Array.isArray(x.marks) && x.marks.length ? ' <i>· ' + e(x.marks.map((m) => String(m).replace(/, starts as [\\s\\S]*$/, '')).join('; ')) + '</i>' : '') + (Array.isArray(x.each) && x.each.length ? '<ul>' + x.each.map((y) => '<li>On each page: ' + e(y.text) + (typeof y.describedAs === 'string' ? (y.quiet === true ? ' <i style=\"color:#7e8186\">(' + (y.byAi === true ? 'the AI describes it as: ' : 'the author calls it: ') + e(y.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(y.describedAs) + ')</b>') : '') + (Array.isArray(y.marks) && y.marks.length ? ' <i>· ' + e(y.marks.join('; ')) + '</i>' : '') + '</li>').join('') + '</ul>' : '') + '</li>').join('') + '</ol>' : ''))($json.reviewSteps, Array.isArray($json.steps?.steps) ? $json.steps.steps.length : -1, ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))) }}\n<p><b>Evidence{{ String($json.evidenceLine ?? '').startsWith('Not replayed:') ? '' : ' (as reported by the run)' }}:</b> {{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.evidenceLine) }}</p>\n{{ ((j, e, fits, c) => (fits && Array.isArray(j.changes) && j.changes.length > 0 && j.changes.every((c) => c && c.was === null) ? '' : fits && c !== '' ? '<p><b>What changed:</b> ' + e(c) + '</p>' : (fits && typeof j.baseVersion === 'number' ? '<p><b>Not compared:</b> no approved version ' + e(j.baseVersion) + ' of ' + e(j.name) + ' was found whose signature fits, so these steps could not be compared with an approved version. Read every step.</p>' + '<p><b>What the repair reports it changed:</b><br>' : '<p><b>What changed' + (String(j.evidenceLine ?? '').startsWith('Not replayed:') ? ' (as written; these steps were never run)' : ' (as reported by the run)') + ':</b><br>') + (Array.isArray(j.reviewChanges) && Array.isArray(j.changes) && j.reviewChanges.length === j.changes.length ? j.reviewChanges.map((x) => e(x.change) + ': ' + (x.change === 'Removed' ? e(x.was) : (x.step ? 'step ' + e(x.step) + (x.onEachPage ? ', on each page' : '') + ', ' : '') + e(x.text) + (typeof x.describedAs === 'string' ? (x.quiet === true ? ' <i style=\"color:#7e8186\">(' + (((j, x) => ((r) => (r !== null && typeof r === 'object' && (x.onEachPage ? (Array.isArray(r.each) ? r.each : []).some((y) => y.byAi === true && y.text === x.text) : r.byAi === true)))(Array.isArray(j.reviewSteps) && typeof x.step === 'number' ? j.reviewSteps[x.step - 1] ?? null : null))(j, x) ? 'the AI describes it as: ' : 'the author calls it: ') + e(x.describedAs) + ')</i>' : ' <b style=\"color:#b00020\">(described differently as: ' + e(x.describedAs) + ')</b>') : '') + (typeof x.was === 'string' ? ' <i style=\"color:#7e8186\">(was: ' + e(x.was) + ')</i>' : ''))).join('<br>') : e(j.changeList, true).split('\\n').join('<br>')) + '</p>'))($json, ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b'))), Array.isArray($json.reviewSteps) && $json.reviewSteps.length > 0 && Array.isArray($json.steps?.steps) && $json.reviewSteps.length === $json.steps.steps.length, ((repaired) => ((approvedRow) => (approvedRow ? ((bot, typed) => { const n = String(bot.version); const who = String(bot.name ?? '') + ': '; if (typed.trim() === '') return { steps: String(bot.steps ?? ''), changed: false, unchanged: true, compared: who + 'unchanged from the approved version ' + n + '.' }; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const asDoc = (v) => (Array.isArray(v) ? { steps: v } : v); const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const was = asDoc(parse(bot.steps)); const now = asDoc(parse(typed)); const out = (compared, unchanged) => ({ steps: typed, changed: true, unchanged, compared }); const usable = (d) => d !== null && typeof d === 'object' && Array.isArray(d.steps); if (bot.found !== true || !usable(was) || !usable(now)) return out(who + 'could not be compared with the approved version' + (bot.found === true ? ' ' + n : '') + ': read every step.', false); const a = was.steps.map(canon); const b = now.steps.map(canon); const steps = []; for (let i = 0; i < Math.max(a.length, b.length); i++) if (i >= a.length || i >= b.length || a[i] !== b[i]) steps.push(i + 1); const labels = [['startUrl', 'the start site'], ['app', 'the app'], ['interrupts', 'the pop-up handlers'], ['surface', 'browser or desktop']]; const others = [...new Set(Object.keys(was).concat(Object.keys(now)))].filter((k) => !['name', 'version', 'steps', 'signature', 'approvedBy'].includes(k) && canon(was[k]) !== canon(now[k])).sort().map((k) => (labels.find((p) => p[0] === k) || [k, 'the field ' + k])[1]); if (steps.length === 0 && others.length === 0) return out(who + 'unchanged from the approved version ' + n + '.', true); const leaves = (v, path, acc) => { if (Array.isArray(v) && v.length) v.forEach((x, i) => leaves(x, path.concat([i]), acc)); else if (v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) Object.keys(v).forEach((k) => leaves(v[k], path.concat([k]), acc)); else acc[JSON.stringify(path)] = v; return acc; }; const cut = (s) => ((c) => (c.length > 60 ? c.slice(0, 59).join('') + '…' : s))(Array.from(s)); const show = (v) => (v === undefined ? '(none)' : typeof v === 'string' ? '\"' + cut(v.replace(/[\\s\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ')) + '\"' : cut(JSON.stringify(v))); const word = (path) => ((keys) => ((k, p) => (k === 'intent' ? 'description' : k === 'goto' ? 'address' : k === 'value' && p === 'fill' ? 'typed value' : (k === 'value' || k === 'option') && p === 'select' ? 'chosen option' : k === 'name' ? 'control name' : k === 'label' ? 'field label' : k === 'text' ? 'visible text' : k === 'css' ? 'selector' : k ?? 'value'))(keys[keys.length - 1], keys[keys.length - 2]))(path.filter((x) => typeof x === 'string')); const fields = (x, y) => ((p, q) => ((keys) => (keys.length > 3 ? 'several fields' : keys.length === 0 ? 'changed' : keys.map((k) => word(JSON.parse(k)) + ' ' + show(p[k]) + ' → ' + show(q[k])).join(', ')))([...new Set(Object.keys(p).concat(Object.keys(q)))].filter((k) => !(k in p) || !(k in q) || canon(p[k]) !== canon(q[k]))))(leaves(x, [], { }), leaves(y, [], { })); const numbers = (list) => (list.length === 1 ? 'step ' : 'steps ') + list.join(', '); const counts = b.length === a.length ? '' : ' ' + b.length + ' steps now, ' + a.length + ' in the approved version.'; const tail = (parts) => out(who + 'changed from the approved version ' + n + ': ' + parts.concat(others.length ? [others.join(', ')] : []).join('; ') + '.' + counts, false); let head = 0; while (head < a.length && head < b.length && a[head] === b[head]) head++; let end = 0; while (end < a.length - head && end < b.length - head && a[a.length - 1 - end] === b[b.length - 1 - end]) end++; const ra = a.length - head - end; const rb = b.length - head - end; if (ra * rb > 250000 || ra > 2000 || rb > 2000) return tail((steps.length ? [steps.slice(0, 3).map((s) => 'step ' + s + ': ' + (s > a.length ? 'added' : s > b.length ? 'removed' : fields(was.steps[s - 1], now.steps[s - 1]))).join('; ') + (steps.length > 3 ? '; and more: ' + numbers(steps.slice(3)) : '')] : []).concat(['compared step by step in place, because there are too many steps to line up: after a step added or taken out, every later step reads as changed'])); const L = []; for (let i = ra; i >= 0; i--) { L[i] = []; for (let j = rb; j >= 0; j--) L[i][j] = i === ra || j === rb ? 0 : a[head + i] === b[head + j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const gaps = []; const common = []; let gapWas = []; let gapNow = []; const flush = () => { if (gapWas.length || gapNow.length) gaps.push([gapWas, gapNow]); gapWas = []; gapNow = []; }; let i = 0; let j = 0; while (i < ra || j < rb) { if (i < ra && j < rb && a[head + i] === b[head + j]) { flush(); common.push([head + i, head + j]); i++; j++; } else if (j >= rb || (i < ra && L[i + 1][j] >= L[i][j + 1])) { gapWas.push(head + i); i++; } else { gapNow.push(head + j); j++; } } flush(); const intentOf = (s) => (s !== null && typeof s === 'object' && typeof s.intent === 'string' ? s.intent.trim() : ''); const gapOfWas = []; const gapOfNow = []; gaps.forEach((g, x) => { g[0].forEach((r) => { gapOfWas[r] = x; }); g[1].forEach((s) => { gapOfNow[s] = x; }); }); const pairs = []; const usedWas = new Set(); const usedNow = new Set(); const pair = (r, s) => { pairs.push([r, s]); usedWas.add(r); usedNow.add(s); }; const byCanon = new Map(); gaps.forEach((g) => g[1].forEach((s) => { if (!byCanon.has(b[s])) byCanon.set(b[s], { list: [], at: 0 }); byCanon.get(b[s]).list.push(s); })); gaps.forEach((g) => g[0].forEach((r) => { const hit = byCanon.get(a[r]); if (hit && hit.at < hit.list.length) pair(r, hit.list[hit.at++]); })); const restWas = gaps.flatMap((g) => g[0]).filter((r) => !usedWas.has(r)); const restNow = gaps.flatMap((g) => g[1]).filter((s) => !usedNow.has(s)); const tally = (list, steps) => list.reduce((m, q) => ((t) => (t === '' ? m : m.set(t, (m.get(t) || 0) + 1)))(intentOf(steps[q])), new Map()); const countWas = tally(restWas, was.steps); const countNow = tally(restNow, now.steps); const nowOf = new Map(); restNow.forEach((s) => { if (countNow.get(intentOf(now.steps[s])) === 1) nowOf.set(intentOf(now.steps[s]), s); }); restWas.forEach((r) => { const s = countWas.get(intentOf(was.steps[r])) === 1 ? nowOf.get(intentOf(was.steps[r])) : undefined; if (s !== undefined && gapOfNow[s] !== gapOfWas[r]) pair(r, s); }); const changed = []; const gone = []; const added = []; gaps.forEach((g) => { const w = g[0].filter((r) => !usedWas.has(r)); const v = g[1].filter((s) => !usedNow.has(s)); const k = Math.min(w.length, v.length); for (let x = 0; x < k; x++) changed.push([w[x], v[x]]); w.slice(k).forEach((r) => gone.push(r)); v.slice(k).forEach((s) => added.push(s)); }); const moved = []; const movedAt = new Set(); const move = (p) => { if (!movedAt.has(p[0])) { moved.push(p); movedAt.add(p[0]); } }; pairs.forEach((p) => { if (a[p[0]] !== b[p[1]]) changed.push(p); else if (p[0] !== p[1]) move(p); if (p[0] === p[1]) common.filter((c) => (c[0] < p[0] && c[1] > p[1]) || (c[0] > p[0] && c[1] < p[1])).forEach(move); }); moved.sort((m, q) => m[0] - q[0]); changed.sort((m, q) => m[0] - q[0]); added.sort((m, q) => m - q); gone.sort((m, q) => m - q); const words = (s) => (s !== null && typeof s === 'object' && typeof s.intent === 'string' && s.intent.trim() !== '' ? ' (' + show(s.intent) + ')' : ''); return tail([].concat(gone.length ? ['removed: ' + gone.slice(0, 3).map((r) => 'step ' + (r + 1) + words(was.steps[r])).join(', ') + (gone.length > 3 ? ', and ' + numbers(gone.slice(3).map((r) => r + 1)) : '')] : [], added.length ? ['added: ' + numbers(added.map((s) => s + 1))] : [], moved.length ? ['moved: ' + moved.slice(0, 3).map((m) => 'step ' + (m[0] + 1) + words(was.steps[m[0]]) + ' is now step ' + (m[1] + 1)).join(', ') + (moved.length > 3 ? ', and ' + (moved.length - 3) + ' more' : '')] : [], changed.length ? [changed.slice(0, 3).map((p) => 'step ' + (p[0] + 1) + (p[0] === p[1] ? '' : ' (now step ' + (p[1] + 1) + ')') + ': ' + fields(was.steps[p[0]], now.steps[p[1]])).join('; ') + (changed.length > 3 ? '; and more changed: ' + (changed.length === 4 ? 'step ' : 'steps ') + changed.slice(3).map((p) => (p[0] + 1) + (p[0] === p[1] ? '' : ' (now ' + (p[1] + 1) + ')')).join(', ') : '')] : [])); })({ found: true, name: repaired.name, version: approvedRow.version, steps: approvedRow.steps }, JSON.stringify(repaired.steps)).compared : ''))(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && ['active', 'superseded'].includes(stored.status) && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at])).sort((first, second) => (first.status === 'active' ? 0 : 1) - (second.status === 'active' ? 0 : 1))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($json)) }}\n<p>Steps hash: <code>{{ ((s, lines) => String(s ?? '').replace(lines ? /[&<>]|\\\\(?=n)/g : /[&<>\\r\\n\\u2028\\u2029]|\\\\(?=n)/g, (c) => ({ '&': '\\uff06', '<': '\\u2039', '>': '\\u203a', '\\\\': '\\uff3c' })[c] ?? ' ').replace(/\\b[a-z][a-z0-9+.-]*:\\/\\/[^\\s\\u2039\\u203a]*|\\b(?:[a-z0-9-]+\\.)+(?!(?:csv|tsv|xlsx?|pdf|txt|json|xml|zip|docx?|pptx?|png|jpe?g|gif|html?|js|ts|exe|dll|msi)\\b)[a-z]{2,}\\b[^\\s\\u2039\\u203a]*/gi, (u) => u.split('://').join(':\\u200b//').split('.').join('.\\u200b')))($json.hash) }}</code>. {{ ({ 'before,after': 'Screenshots before and after the change are attached.', 'after': 'A screenshot after the change is attached (a first run has no before).', 'before': 'A screenshot before the change is attached.' })[String($json.attachmentNames ?? '')] ?? 'No screenshots are attached.' }} The next email has the Approve and Reject buttons.</p>",
         "options": { "fileAttachments": "={{ $json.attachmentNames }}" }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000304",
@@ -133,13 +133,68 @@
     {
       "parameters": {
         "resource": "row",
+        "operation": "get",
+        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000335",
+      "name": "Rows of this version",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1000, -460],
+      "alwaysOutputData": true,
+      "notes": "The rows of playwright_steps with this name and version. Create steps table made the table first."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b8",
+              "leftValue": "={{ $('Rows of this version').all().some((r) => typeof r.json.hash === 'string' && r.json.hash !== '' && (r.json.hash === $('Repaired steps received').item.json.hash ? r.json.status === 'active' || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json) : ['active', 'superseded'].includes(r.json.status) || ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json))) }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000336",
+      "name": "Version taken?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1220, -460],
+      "executeOnce": true,
+      "notes": "Other steps already hold this name and version (active, superseded, or pending and not past its expiresAt), or these same steps are already its active row: nothing is sent, and Mark pending does not move an active row back to pending. No two rows share a name and version. The same steps sent again reuse their row, and a rejected, expired, failed or lapsed pending version may be proposed again."
+    },
+    {
+      "parameters": { "errorType": "errorMessage", "errorMessage": "={{ $('Rows of this version').all().some((r) => r.json.hash === $('Repaired steps received').item.json.hash && r.json.status === 'active') ? 'Not sent for approval: these steps of ' + $('Settings').item.json.name + ' are already approved as version ' + $('Repaired steps received').item.json.version + ', and they are the ones in use. Nothing changed.' : $('Rows of this version').all().some((r) => r.json.hash === $('Repaired steps received').item.json.hash && ((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis()))(r.json)) ? 'Not sent for approval: these steps of ' + $('Settings').item.json.name + ' already wait for the approver as version ' + $('Repaired steps received').item.json.version + '. Wait for that answer. Nothing was signed.' : 'Not sent for approval: version ' + $('Repaired steps received').item.json.version + ' of ' + $('Settings').item.json.name + ' already has other steps in playwright_steps. Send the steps as the next version (one more than the highest version of the name). Nothing was signed.' }}" },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000337",
+      "name": "Version taken",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [1440, -460]
+    },
+    {
+      "parameters": {
+        "resource": "row",
         "operation": "upsert",
         "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
         "matchType": "allConditions",
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" }
           ]
         },
         "columns": {
@@ -167,7 +222,7 @@
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "position": [1100, -280],
-      "notes": "Update-in-place by hash: the same repaired steps proposed again reuse their row."
+      "notes": "Update-in-place by hash, name and version: the same repaired steps proposed again as the same version reuse their row. The same steps as another version (signed again by email) get a row of their own: the row in use stays as it is."
     },
     {
       "parameters": {
@@ -217,7 +272,7 @@
           "conditions": [
             {
               "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b7",
-              "leftValue": "={{ $('Repaired steps received').item.json.evidence?.stoppedAt !== undefined }}",
+              "leftValue": "={{ $('Repaired steps received').item.json.evidence?.stoppedAt !== undefined || [].concat($('Repaired steps received').item.json.evidence?.blocked ?? []).length > 0 || Number($('Repaired steps received').item.json.evidence?.blockedMore ?? 0) > 0 }}",
               "rightValue": "",
               "operator": { "type": "boolean", "operation": "true", "singleValue": true }
             }
@@ -231,7 +286,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [770, 200],
-      "notes": "Browser steps the import's test run stopped in after it blocked a request they send are never approved by email: they would fail at their first run. Approve them on the import form, where the requests they need can be ticked."
+      "notes": "Browser steps that need a request allowed are never approved by email: the import's test run stopped in them at a request they send (partly replayed), or blocked a request they send. Approved by email, they would stop at that request on every run. Approve them on the import form, where the requests they need can be ticked."
     },
     {
       "parameters": {
@@ -289,14 +344,14 @@
         "options": {
           "messageButtonLabel": "Review and decide",
           "responseFormTitle": "Approve desktop steps",
-          "responseFormDescription": "=Steps version {{ String($('Repaired steps received').item.json.version ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]) }} for {{ String($('Repaired steps received').item.json.name ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]) }}. Tick the steps that save, send or submit, from the numbered list in the email; {{ ((repaired) => (repaired.evidence !== null && typeof repaired.evidence === 'object' && repaired.evidence.proof !== null && typeof repaired.evidence.proof === 'object' && typeof repaired.baseVersion === 'number' ? repaired.evidence.proof : null))($('Repaired steps received').item.json) && ((repaired) => ((approvedRow) => { if (!approvedRow) return null; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const was = parse(approvedRow.steps); const now = repaired.steps; if (was === null || typeof was !== 'object' || !Array.isArray(was.steps)) return null; if (now === null || typeof now !== 'object' || !Array.isArray(now.steps)) return null; const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const bare = (s) => canon(s !== null && typeof s === 'object' ? Object.fromEntries(Object.keys(s).filter((k) => k !== 'write').map((k) => [k, s[k]])) : s); const a = was.steps.map(bare); const b = now.steps.map(bare); const L = []; for (let i = a.length; i >= 0; i--) { L[i] = []; for (let j = b.length; j >= 0; j--) L[i][j] = i === a.length || j === b.length ? 0 : a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const at = b.map(() => -1); let i = 0; let j = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { at[j] = i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; } return { version: approvedRow.version, at, write: at.map((k) => k >= 0 && was.steps[k] !== null && typeof was.steps[k] === 'object' && was.steps[k].write === true), bare: (doc) => JSON.stringify(Object.assign({}, doc, { steps: doc.steps.map((s) => JSON.parse(bare(s))) })), was }; })(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && stored.status === 'active' && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at]))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($('Repaired steps received').item.json) ? 'the ones your approved version marked start ticked on the steps the repair did not change: check them.' : 'none is ticked for you.' }} Ticked steps are allowed to save or send. Allow this app… in the recorder protects the ticked buttons it recorded that have an id of their own, not the standard buttons of Windows dialogs (such as Save in a Save As dialog, OK or Yes), so leave such a step ticked: an unticked step is stopped when it presses a protected button, or a key other than Tab, arrows, Home, End, PageUp, PageDown or Escape in a window that holds one. While the policy of the app protects no button, nothing is stopped.",
+          "responseFormDescription": "=Steps version {{ String($('Repaired steps received').item.json.version ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]) }} for {{ String($('Repaired steps received').item.json.name ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c]) }}. Tick the steps that save, send or submit, from the numbered list in the email; {{ ((repaired) => (repaired.evidence !== null && typeof repaired.evidence === 'object' && repaired.evidence.proof !== null && typeof repaired.evidence.proof === 'object' && typeof repaired.baseVersion === 'number' ? repaired.evidence.proof : null))($('Repaired steps received').item.json) && ((repaired) => ((approvedRow) => { if (!approvedRow) return null; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const was = parse(approvedRow.steps); const now = repaired.steps; if (was === null || typeof was !== 'object' || !Array.isArray(was.steps)) return null; if (now === null || typeof now !== 'object' || !Array.isArray(now.steps)) return null; const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const bare = (s) => canon(s !== null && typeof s === 'object' ? Object.fromEntries(Object.keys(s).filter((k) => k !== 'write').map((k) => [k, s[k]])) : s); const a = was.steps.map(bare); const b = now.steps.map(bare); const L = []; for (let i = a.length; i >= 0; i--) { L[i] = []; for (let j = b.length; j >= 0; j--) L[i][j] = i === a.length || j === b.length ? 0 : a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const at = b.map(() => -1); let i = 0; let j = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { at[j] = i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; } return { version: approvedRow.version, at, write: at.map((k) => k >= 0 && was.steps[k] !== null && typeof was.steps[k] === 'object' && was.steps[k].write === true), bare: (doc) => JSON.stringify(Object.assign({}, doc, { steps: doc.steps.map((s) => JSON.parse(bare(s))) })), was }; })(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && stored.status === 'active' && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at]))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($('Repaired steps received').item.json) ? 'the ones your approved version marked start ticked on the steps the repair did not change: check them.' : 'none is ticked for you.' }}{{ ((m) => (m.length === 0 ? '' : ' ' + (m.length === 1 ? 'Step ' + m[0] + ' is' : 'Steps ' + m.slice(0, -1).join(', ') + ' and ' + m[m.length - 1] + ' are') + ' marked as a write in the steps given, which this form cannot check: tick ' + (m.length === 1 ? 'it' : 'them') + ' again if ' + (m.length === 1 ? 'it saves, sends or submits.' : 'they save, send or submit.')))([].concat($('Repaired steps received').item.json.writeCandidates ?? []).filter((w) => w && w.marked === true && Number.isInteger(w.step) && !($('Repaired steps received').item.json.safetyFlags ?? []).some((f) => String(f).startsWith('candidate write: step ' + w.step + ' ('))).map((w) => w.step)) }} Ticked steps are allowed to save or send. Allow this app… in the recorder protects the ticked buttons it recorded that have an id of their own, not the standard buttons of Windows dialogs (such as Save in a Save As dialog, OK or Yes), so leave such a step ticked: an unticked step is stopped when it presses a protected button, or a key other than Tab, arrows, Home, End, PageUp, PageDown or Escape in a window that holds one. While the policy of the app protects no button, nothing is stopped.",
           "limitWaitTime": {
             "values": { "limitType": "afterTimeInterval", "resumeAmount": "={{ $('Settings').item.json.approvalTimeoutHours }}", "resumeUnit": "hours" }
           }
         },
         "responseType": "customForm",
         "defineForm": "json",
-        "jsonOutput": "={{ ((base) => JSON.stringify([{ fieldLabel: 'Decision', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true }].concat(((c) => c.length ? [Object.assign({ fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: c.map((o) => ({ option: o })) } }, ((ticked) => (ticked.length ? { defaultValue: ticked.join(',') } : { }))(base ? c.filter((o) => base.write[Number((/^Step (\\d+):/.exec(o) ?? [])[1]) - 1] === true) : []))] : [])(($('Repaired steps received').item.json.safetyFlags ?? []).map((f) => /^candidate write: step (\\d+) \\((.*)\\) may save, post or submit/.exec(String(f))).filter((m) => m).map((m) => 'Step ' + m[1] + ': ' + m[2].split(',').join(';').split('<').join('\\u2039').split('>').join('\\u203a'))), [Object.assign({ fieldLabel: 'Any other step that saves, sends or submits (its number)', fieldType: 'text', placeholder: '7, 9' }, ((more) => (more.length ? { defaultValue: more.join(', ') } : { }))(base ? base.write.map((w, i) => (w ? i + 1 : 0)).filter((k) => k && !($('Repaired steps received').item.json.safetyFlags ?? []).some((f) => String(f).startsWith('candidate write: step ' + k + ' ('))) : []))])).split('$').join('\\\\u0024'))(((repaired) => (repaired.evidence !== null && typeof repaired.evidence === 'object' && repaired.evidence.proof !== null && typeof repaired.evidence.proof === 'object' && typeof repaired.baseVersion === 'number' ? repaired.evidence.proof : null))($('Repaired steps received').item.json) ? ((repaired) => ((approvedRow) => { if (!approvedRow) return null; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const was = parse(approvedRow.steps); const now = repaired.steps; if (was === null || typeof was !== 'object' || !Array.isArray(was.steps)) return null; if (now === null || typeof now !== 'object' || !Array.isArray(now.steps)) return null; const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const bare = (s) => canon(s !== null && typeof s === 'object' ? Object.fromEntries(Object.keys(s).filter((k) => k !== 'write').map((k) => [k, s[k]])) : s); const a = was.steps.map(bare); const b = now.steps.map(bare); const L = []; for (let i = a.length; i >= 0; i--) { L[i] = []; for (let j = b.length; j >= 0; j--) L[i][j] = i === a.length || j === b.length ? 0 : a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const at = b.map(() => -1); let i = 0; let j = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { at[j] = i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; } return { version: approvedRow.version, at, write: at.map((k) => k >= 0 && was.steps[k] !== null && typeof was.steps[k] === 'object' && was.steps[k].write === true), bare: (doc) => JSON.stringify(Object.assign({}, doc, { steps: doc.steps.map((s) => JSON.parse(bare(s))) })), was }; })(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && stored.status === 'active' && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at]))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($('Repaired steps received').item.json) : null) }}"
+        "jsonOutput": "={{ ((base, c) => JSON.stringify([{ fieldLabel: 'Decision', fieldType: 'dropdown', fieldOptions: { values: [{ option: 'Approve and sign' }, { option: 'Reject' }] }, requiredField: true }].concat(((c) => c.length ? [Object.assign({ fieldLabel: 'Steps that save, send or submit', fieldType: 'checkbox', fieldOptions: { values: c.map((o) => ({ option: o })) } }, ((ticked) => (ticked.length ? { defaultValue: ticked.join(',') } : { }))(base ? c.filter((o) => base.write[Number((/^Step (\\d+):/.exec(o) ?? [])[1]) - 1] === true) : []))] : [])(c), [Object.assign({ fieldLabel: 'Any other step that saves, sends or submits (its number)', fieldType: 'text', placeholder: '7, 9' }, ((more) => (more.length ? { defaultValue: more.join(', ') } : { }))(base ? base.write.map((w, i) => (w ? i + 1 : 0)).filter((k) => k && !c.some((o) => o.startsWith('Step ' + k + ': '))) : []))])).split('$').join('\\\\u0024'))(((repaired) => (repaired.evidence !== null && typeof repaired.evidence === 'object' && repaired.evidence.proof !== null && typeof repaired.evidence.proof === 'object' && typeof repaired.baseVersion === 'number' ? repaired.evidence.proof : null))($('Repaired steps received').item.json) ? ((repaired) => ((approvedRow) => { if (!approvedRow) return null; const parse = (s) => { try { return JSON.parse(String(s)); } catch (e) { return undefined; } }; const was = parse(approvedRow.steps); const now = repaired.steps; if (was === null || typeof was !== 'object' || !Array.isArray(was.steps)) return null; if (now === null || typeof now !== 'object' || !Array.isArray(now.steps)) return null; const canon = (v) => (Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v !== null && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v)); const bare = (s) => canon(s !== null && typeof s === 'object' ? Object.fromEntries(Object.keys(s).filter((k) => k !== 'write').map((k) => [k, s[k]])) : s); const a = was.steps.map(bare); const b = now.steps.map(bare); const L = []; for (let i = a.length; i >= 0; i--) { L[i] = []; for (let j = b.length; j >= 0; j--) L[i][j] = i === a.length || j === b.length ? 0 : a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]); } const at = b.map(() => -1); let i = 0; let j = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { at[j] = i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; } return { version: approvedRow.version, at, write: at.map((k) => k >= 0 && was.steps[k] !== null && typeof was.steps[k] === 'object' && was.steps[k].write === true), bare: (doc) => JSON.stringify(Object.assign({}, doc, { steps: doc.steps.map((s) => JSON.parse(bare(s))) })), was }; })(typeof repaired.baseVersion !== 'number' || !$('The approved version').isExecuted || !$('Check the approved version').isExecuted ? undefined : ((storedRows, signatureChecks) => storedRows.filter((stored, at) => stored.name === repaired.name && stored.version === repaired.baseVersion && stored.status === 'active' && typeof stored.steps === 'string' && stored.steps !== '' && typeof stored.signature === 'string' && stored.signature !== '' && typeof stored.approvedBy === 'string' && stored.approvedBy !== '' && signatureChecks.length === storedRows.length && ((check) => Boolean(check && check.approvedVersion && check.approvedVersion.signatureFits === true))(signatureChecks[at]))[0])($('The approved version').all().map((found) => found.json), $('Check the approved version').all().map((checked) => checked.json))))($('Repaired steps received').item.json) : null, ((flagged) => flagged.concat([].concat($('Repaired steps received').item.json.writeCandidates ?? []).filter((w) => w && w.marked === true && Number.isInteger(w.step) && !flagged.some((o) => o.startsWith('Step ' + w.step + ': '))).map((w) => [String(w.step), String(w.intent ?? '')])).map((m) => (typeof m === 'string' ? m : 'Step ' + m[0] + ': ' + m[1].split(',').join(';').split('<').join('\\u2039').split('>').join('\\u203a'))))(($('Repaired steps received').item.json.safetyFlags ?? []).map((f) => /^candidate write: step (\\d+) \\((.*)\\) may save, post or submit/.exec(String(f))).filter((m) => m).map((m) => 'Step ' + m[1] + ': ' + m[2].split(',').join(';').split('<').join('\\u2039').split('>').join('\\u203a')))) }}"
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000317",
       "name": "Ask for approval (desktop steps)",
@@ -349,7 +404,9 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -374,7 +431,7 @@
       "name": "Repaired steps to sign",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1760, 80],
+      "position": [2200, 80],
       "notes": "Sign steps signs the incoming item, so the Repaired steps item comes back here unchanged after the approval email."
     },
     {
@@ -389,9 +446,9 @@
       "name": "Sign steps",
       "type": "n8n-nodes-rpa.playwright",
       "typeVersion": 2,
-      "position": [1980, 80],
+      "position": [2420, 80],
       "onError": "continueErrorOutput",
-      "notes": "Outputs: the active or rejected record (0), error (1)."
+      "notes": "Outputs: the active or rejected record (0), error (1): a refusal or a configuration fault."
     },
     {
       "parameters": {
@@ -413,7 +470,7 @@
       "name": "Signed?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [2200, 0]
+      "position": [2640, 0]
     },
     {
       "parameters": {
@@ -424,7 +481,9 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -453,7 +512,7 @@
       "name": "Save signed steps",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
-      "position": [2420, -80],
+      "position": [2860, -80],
       "notes": "Updates the pending row of the reviewed hash. The signed hash differs only for desktop steps with Write steps (the declared write flags are part of the signed steps)."
     },
     {
@@ -484,7 +543,7 @@
       "name": "Supersede older versions",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
-      "position": [2640, -80],
+      "position": [3080, -80],
       "notes": "Every other active row of the same name with this version or a lower one becomes superseded (its id is not the row Save signed steps just wrote), so only the steps just approved are active. An approved first version (an import) replaces every other active row of its name, whatever its version, so a hand fix imported under the name of a running bot is what runs next. For a repair (it has a base version), a higher version approved meanwhile stays active."
     },
     {
@@ -493,17 +552,17 @@
         "operation": "send",
         "fromEmail": "n8n-rpa@localhost",
         "toEmail": "={{ $('Settings').item.json.approver }}",
-        "subject": "=Signed: steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are active",
+        "subject": "=Signed: steps version {{ $('Sign steps').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} are active",
         "emailFormat": "text",
-        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ $('Sign steps').item.json.name }} are signed and active, approved by {{ $('Sign steps').item.json.approvedBy }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
+        "text": "=Steps version {{ $('Sign steps').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.name) }} are signed and active, approved by email by {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Sign steps').item.json.approvedBy) }} at {{ $('Sign steps').item.json.approvedAt }}.\n{{ ((s, r) => (s.writeLine ? s.writeLine + '.' + ((n) => (s.hash !== r.hash && n.length ? ' The hash changed because ' + (n.length === 1 ? 'step ' + n[0] + ' was marked as a write.' : 'steps ' + n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] + ' were marked as writes.') : ''))((s.writeSteps ?? []).map((x) => x.step)) + '\\n' : ''))($('Sign steps').item.json, $('Repaired steps received').item.json) }}\nReference: hash {{ $('Sign steps').item.json.hash }}, review digest {{ $('Repaired steps received').item.json.digest }}.",
         "options": {}
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000319",
       "name": "Email signed steps",
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
-      "position": [2640, -260],
-      "notes": "Confirms what was signed. For desktop steps it names the steps signed as writes with their intents (Sign steps' writeLine), so the approver sees the Write steps choice took."
+      "position": [3080, -260],
+      "notes": "Confirms what was signed, to the approver, for every version this workflow signs: the bot's name, the version, who approved it and that it was by email, so an approval nobody expected is seen at once. For desktop steps it names the steps signed as writes with their intents (Sign steps' writeLine), so the approver sees the Write steps choice took."
     },
     {
       "parameters": {
@@ -514,7 +573,9 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -533,8 +594,8 @@
       "name": "Record rejection",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
-      "position": [2420, 160],
-      "notes": "Rejected, or Sign steps refused (not on the allowlist, steps changed after review, unsafe, or a configuration fault such as a missing credential; check its error first). The row stops blocking repairs."
+      "position": [2860, 160],
+      "notes": "Rejected by the approver, or Sign steps could not record the rejection. The row stops blocking repairs."
     },
     {
       "parameters": {
@@ -590,7 +651,9 @@
         "filters": {
           "conditions": [
             { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
-            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" }
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
           ]
         },
         "columns": {
@@ -612,28 +675,185 @@
     {
       "parameters": {
         "errorType": "errorMessage",
-        "errorMessage": "=Not sent for approval: {{ $('Repaired steps received').item.json.evidence?.stoppedAt !== undefined ? 'steps version ' + $('Repaired steps received').item.json.version + ' for ' + $('Settings').item.json.name + ' stopped in the import\\'s test run at a request they send. Approve it on the import form, where the requests it needs can be ticked' : 'repaired desktop steps version ' + $('Repaired steps received').item.json.version + ' for ' + $('Settings').item.json.name + ' are not higher than the version in use' }}. Nothing was signed."
+        "errorMessage": "=Not sent for approval: {{ ((j, n) => ((blocked) => (j.evidence?.stoppedAt !== undefined ? 'steps version ' + j.version + ' for ' + n + ' stopped in the import\\'s test run at a request they send. Approve it on the import form, where the requests it needs can be ticked' : blocked > 0 ? 'the import\\'s test run of steps version ' + j.version + ' for ' + n + ' blocked ' + (blocked === 1 ? 'a request they send' : blocked + ' requests they send') + ', and approval by email cannot allow ' + (blocked === 1 ? 'one: approved by email, the steps would stop at it' : 'them: approved by email, the steps would stop at the first') + ' on every run. Approve it on the import form, where the requests it needs can be ticked' : 'repaired desktop steps version ' + j.version + ' for ' + n + ' are not higher than the version in use'))([].concat(j.evidence?.blocked ?? []).length + Number(j.evidence?.blockedMore ?? 0)))($('Repaired steps received').item.json, $('Settings').item.json.name) }}. Nothing was signed."
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000334",
       "name": "Not a higher version",
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
-      "position": [1320, 400]
+      "position": [1540, 400]
+    },
+    {
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "n8n-rpa@localhost",
+        "toEmail": "={{ $('Settings').item.json.approver }}",
+        "subject": "=Not sent for approval: steps version {{ $('Repaired steps received').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name) }}",
+        "emailFormat": "text",
+        "text": "=Not sent for approval: {{ ((j, n) => ((blocked) => (j.evidence?.stoppedAt !== undefined ? 'steps version ' + j.version + ' for ' + n + ' stopped in the import\\'s test run at a request they send. Approve it on the import form, where the requests it needs can be ticked' : blocked > 0 ? 'the import\\'s test run of steps version ' + j.version + ' for ' + n + ' blocked ' + (blocked === 1 ? 'a request they send' : blocked + ' requests they send') + ', and approval by email cannot allow ' + (blocked === 1 ? 'one: approved by email, the steps would stop at it' : 'them: approved by email, the steps would stop at the first') + ' on every run. Approve it on the import form, where the requests it needs can be ticked' : 'repaired desktop steps version ' + j.version + ' for ' + n + ' are not higher than the version in use'))([].concat(j.evidence?.blocked ?? []).length + Number(j.evidence?.blockedMore ?? 0)))($('Repaired steps received').item.json, ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name)) }}. Nothing was signed.",
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000340",
+      "name": "Email refusal",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1320, 400],
+      "onError": "continueRegularOutput",
+      "notes": "Tells the approver why the steps were not sent, in the words the run stops with. A mail that fails does not hide the stop."
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "active" }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000341",
+      "name": "Versions in use now",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1760, 80],
+      "alwaysOutputData": true,
+      "notes": "The active rows of this name, read again once the approver answered: a higher version may have been approved meanwhile. None: one empty item."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003b9",
+              "leftValue": "={{ $('Timed out?').item.json.data.approved !== true || typeof $('Repaired steps received').item.json.baseVersion !== 'number' || !$('Versions in use now').all().some((r) => Number(r.json.version) >= Number($('Repaired steps received').item.json.version)) }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000342",
+      "name": "Still higher than the version in use?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1980, 80],
+      "executeOnce": true,
+      "notes": "An approved repair is signed only while it is higher than every active version of its name. Otherwise a higher version was approved meanwhile and this one would never run: the row is marked failed and the approver is told. A rejection and an import go on as before."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003ba",
+              "leftValue": "={{ $('Timed out?').item.json.data.approved === true }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000343",
+      "name": "Approved, not signed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2640, 260],
+      "notes": "Sign steps refused, or a configuration fault (a missing credential, a short signing key, the approver not on its Approver Allowlist): after Approve that is not a rejection, so the row is marked failed and the approver is told why. After Reject the rejection is recorded."
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": { "__rl": true, "mode": "name", "value": "playwright_steps" },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            { "keyName": "hash", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.hash }}" },
+            { "keyName": "name", "condition": "eq", "keyValue": "={{ $('Settings').item.json.name }}" },
+            { "keyName": "version", "condition": "eq", "keyValue": "={{ $('Repaired steps received').item.json.version }}" },
+            { "keyName": "status", "condition": "eq", "keyValue": "pending" }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "failed",
+            "approvedBy": "={{ $('Settings').item.json.approver }}",
+            "approvedAt": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "status", "displayName": "status", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "approvedBy", "displayName": "approvedBy", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true },
+            { "id": "approvedAt", "displayName": "approvedAt", "required": false, "defaultMatch": false, "display": true, "type": "string", "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000344",
+      "name": "Record failure",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [2860, 340],
+      "alwaysOutputData": true,
+      "notes": "Approved, not signed: the row becomes failed. While a failed row is newer than the version in use, RPA: 2 Data feed does not repair that name again (a new repair would fail the same way). Delete the row once the cause is fixed, or send the steps again."
+    },
+    {
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "n8n-rpa@localhost",
+        "toEmail": "={{ $('Settings').item.json.approver }}",
+        "subject": "=Not signed: steps version {{ $('Repaired steps received').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name) }}",
+        "emailFormat": "text",
+        "text": "=Steps version {{ $('Repaired steps received').item.json.version }} for {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name) }} were approved by email but could not be signed: {{ ((refused, inUse) => (refused !== null ? ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))(String(refused.message ?? refused.error ?? '')).replace(/[.​]+$/, '') + '.' + (/not on the Approver Allowlist/.test(String(refused.message ?? refused.error ?? '')) ? ' In RPA: 3 Approve steps, Settings → approver is ' + ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.approver) + ': type that same address in Sign steps → Approver Allowlist, and publish the workflow.' : '') : 'version ' + inUse + ' of ' + ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name) + ' was approved meanwhile and is the one in use, so version ' + $('Repaired steps received').item.json.version + ' would never run.'))($('Sign steps').isExecuted ? ($('Sign steps').all(1)[0] ?? { json: null }).json : null, Math.max(0, ...$('Versions in use now').all().map((r) => Number(r.json.version)).filter((v) => Number.isInteger(v)))) }}\nNothing was signed, and the version in use keeps running. The row of version {{ $('Repaired steps received').item.json.version }} in playwright_steps is now failed: while it is newer than the version in use, RPA: 2 Data feed does not repair {{ ((s) => String(s ?? '').replace(/[\\r\\n\\u2028\\u2029]+/g, ' ').replace(/[.:]/g, (c) => c + '\\u200b'))($('Settings').item.json.name) }} again. When the cause is fixed, delete that row, or send the steps again.",
+        "options": {}
+      },
+      "id": "3d6f1a20-7b4c-4e8a-9c11-000000000345",
+      "name": "Email not signed",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [3080, 340],
+      "executeOnce": true,
+      "notes": "Tells the approver that the approval was not signed, and why: Sign steps' refusal as it words it (with what to change when the approver is not on the Approver Allowlist), or a higher version approved meanwhile."
     }
   ],
   "connections": {
     "Repaired steps received": { "main": [[{ "node": "Settings", "type": "main", "index": 0 }]] },
     "Settings": { "main": [[{ "node": "Create steps table", "type": "main", "index": 0 }, { "node": "Desktop steps?", "type": "main", "index": 0 }]] },
     "Create steps table": { "main": [[{ "node": "Create run log table", "type": "main", "index": 0 }]] },
-    "Create run log table": { "main": [[{ "node": "Mark pending", "type": "main", "index": 0 }]] },
+    "Create run log table": { "main": [[{ "node": "Rows of this version", "type": "main", "index": 0 }]] },
+    "Rows of this version": { "main": [[{ "node": "Version taken?", "type": "main", "index": 0 }]] },
+    "Version taken?": { "main": [[{ "node": "Version taken", "type": "main", "index": 0 }], [{ "node": "Mark pending", "type": "main", "index": 0 }]] },
     "Mark pending": { "main": [[{ "node": "The approved version", "type": "main", "index": 0 }]] },
     "The approved version": { "main": [[{ "node": "Check the approved version", "type": "main", "index": 0 }]] },
     "Check the approved version": { "main": [[{ "node": "The active version", "type": "main", "index": 0 }]] },
     "Email repaired steps": { "main": [[{ "node": "Ask for approval", "type": "main", "index": 0 }]] },
     "Ask for approval": { "main": [[{ "node": "Timed out?", "type": "main", "index": 0 }]] },
-    "Timed out?": { "main": [[{ "node": "Record expiry", "type": "main", "index": 0 }], [{ "node": "Repaired steps to sign", "type": "main", "index": 0 }]] },
+    "Timed out?": {
+      "main": [
+        [{ "node": "Record expiry", "type": "main", "index": 0 }],
+        [{ "node": "Versions in use now", "type": "main", "index": 0 }]
+      ]
+    },
     "Repaired steps to sign": { "main": [[{ "node": "Sign steps", "type": "main", "index": 0 }]] },
-    "Sign steps": { "main": [[{ "node": "Signed?", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
+    "Sign steps": {
+      "main": [
+        [{ "node": "Signed?", "type": "main", "index": 0 }],
+        [{ "node": "Approved, not signed?", "type": "main", "index": 0 }]
+      ]
+    },
     "Save signed steps": { "main": [[{ "node": "Supersede older versions", "type": "main", "index": 0 }, { "node": "Email signed steps", "type": "main", "index": 0 }]] },
     "Signed?": { "main": [[{ "node": "Save signed steps", "type": "main", "index": 0 }], [{ "node": "Record rejection", "type": "main", "index": 0 }]] },
     "Desktop steps?": {
@@ -645,10 +865,27 @@
     "Higher than the version in use?": {
       "main": [[{ "node": "Ask for approval (desktop steps)", "type": "main", "index": 0 }], [{ "node": "Record refusal", "type": "main", "index": 0 }]]
     },
-    "Record refusal": { "main": [[{ "node": "Not a higher version", "type": "main", "index": 0 }]] },
+    "Record refusal": { "main": [[{ "node": "Email refusal", "type": "main", "index": 0 }]] },
     "Ask for approval (desktop steps)": { "main": [[{ "node": "Desktop answer", "type": "main", "index": 0 }]] },
-    "Desktop answer": { "main": [[{ "node": "Timed out?", "type": "main", "index": 0 }]] }
+    "Desktop answer": { "main": [[{ "node": "Timed out?", "type": "main", "index": 0 }]] },
+    "Versions in use now": {
+      "main": [[{ "node": "Still higher than the version in use?", "type": "main", "index": 0 }]]
+    },
+    "Still higher than the version in use?": {
+      "main": [
+        [{ "node": "Repaired steps to sign", "type": "main", "index": 0 }],
+        [{ "node": "Record failure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Approved, not signed?": {
+      "main": [
+        [{ "node": "Record failure", "type": "main", "index": 0 }],
+        [{ "node": "Record rejection", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record failure": { "main": [[{ "node": "Email not signed", "type": "main", "index": 0 }]] },
+    "Email refusal": { "main": [[{ "node": "Not a higher version", "type": "main", "index": 0 }]] }
   },
-  "settings": { "executionOrder": "v1" },
+  "settings": { "executionOrder": "v1", "availableInMCP": false },
   "pinData": {}
 }

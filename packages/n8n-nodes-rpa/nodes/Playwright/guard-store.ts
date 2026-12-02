@@ -39,6 +39,10 @@ export interface GuardStore {
   getRepairStop(key: string): Promise<RepairStop | undefined>;
   setRepairStop(key: string, record: RepairStop): Promise<void>;
   deleteRepairStop(key: string): Promise<void>;
+  /** The times (ISO) of an account's sign-ins in the last hour, for Options → Sign-Ins Per Hour; [] when none. */
+  getSignIns(key: string): Promise<string[]>;
+  /** Replaces them, kept for `ttlMs` (an hour). Called only under the account's run lock (sign-in-budget.ts). */
+  setSignIns(key: string, times: string[], ttlMs: number): Promise<void>;
   /** Null when another holder has an unexpired lock. */
   acquireLock(key: string, ttlMs: number): Promise<Lock | null>;
   /** Releases only if `lock.token` still holds it. */
@@ -51,6 +55,7 @@ export interface GuardStore {
 const breakers = new Map<string, BreakerRecord>();
 const locks = new Map<string, Lock>();
 const repairStops = new Map<string, RepairStop>();
+const signIns = new Map<string, { times: string[]; expiresAt: number }>();
 
 const memoryStore: GuardStore = {
   shared: false,
@@ -71,6 +76,15 @@ const memoryStore: GuardStore = {
   },
   async deleteRepairStop(key) {
     repairStops.delete(key);
+  },
+  async getSignIns(key) {
+    const entry = signIns.get(key);
+    if (entry && entry.expiresAt <= performance.now()) signIns.delete(key);
+    return [...(signIns.get(key)?.times ?? [])];
+  },
+  async setSignIns(key, times, ttlMs) {
+    if (times.length) signIns.set(key, { times: [...times], expiresAt: performance.now() + ttlMs });
+    else signIns.delete(key);
   },
   async acquireLock(key, ttlMs) {
     const now = performance.now();
@@ -95,6 +109,7 @@ export function resetMemoryGuardStoreForTests(): void {
   breakers.clear();
   locks.clear();
   repairStops.clear();
+  signIns.clear();
 }
 
 export const QUEUE_NEEDS_REDIS =

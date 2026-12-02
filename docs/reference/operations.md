@@ -174,7 +174,7 @@ No browser opens. Template **RPA: 5 Import a bot** and template **RPA: 3 Approve
   Steps marks exactly those steps `"write": true` and says so in `writeLine`: `Signed as writes: step 16 (Click Save)`,
   or `Signed as writes: none`.
 - **Optional Groups** (browser steps only): one group per line, as `first-last variable` (`9-14 exportSales`). Those
-  steps are signed with `"runIf"` and run only when the run variable is `true`; the record says so in `groupLine`
+  steps are signed with `"runIf"` and run only when the run variable is `true` (false or no value skips them); the record says so in `groupLine`
   ([Optional groups](steps.md#optional-groups)).
 - **Allowed Requests** (browser steps only): one request per line, as `step METHOD host/path`
   (`7 POST portal.example.com/export.asp`, or a ticked label `Step 7 sends POST portal.example.com/export.asp`). Each

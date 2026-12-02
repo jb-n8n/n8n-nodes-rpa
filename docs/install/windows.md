@@ -24,10 +24,6 @@ The package was tested on Windows Server 2022, and CI installs it on Windows Ser
 Windows Server 2019 meet its requirements but were not tested. It is open source under the [MIT licence](../../LICENSE),
 provided as is: try it on a machine you can rebuild first.
 
-> **Not released yet.** No release of the Windows package has been published, so the download below has nothing to
-> fetch yet. Until the first release, build the package as [`desktop/README.md`](../../desktop/README.md#building-and-testing)
-> says. The build writes a `Get-Rpa.ps1` beside the zip: run that one with `-Zip <path to the zip>`.
-
 ## 1. Before you start
 
 - **Windows**: 64-bit Windows Server 2019 or later (Windows 10 1809 or later and Windows 11 work with `-AutoSignIn` or
@@ -35,7 +31,8 @@ provided as is: try it on a machine you can rebuild first.
 - **Disk**: about 3.5 GB free on drive C.
 - **An administrator account**, for the install and for every change to the policy.
 - **The network path**: n8n must reach TCP port **8765** (the runner) on this machine, and **3000** with the browser.
-  Note n8n's address as this machine sees it, and open the port in any firewall between them (a cloud security group).
+  Note n8n's IP address as this machine sees it (for `-AllowFrom`), and open the port in any firewall between them
+  (a cloud security group).
 - **n8n** self-hosted, with the RPA node 0.2.0 or later.
 - **Licences**: read [the licensing note](licensing.md) and settle with your licensing contact what Windows needs.
 
@@ -45,19 +42,31 @@ administrator session. Not PowerShell 7 (`pwsh`) and not "Windows PowerShell (x8
 ## 2. Install
 
 ```powershell
+Set-Location $env:USERPROFILE\Downloads
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v<version>/Get-Rpa.ps1 -OutFile Get-Rpa.ps1
-Set-ExecutionPolicy -Scope Process Bypass -Force
-.\Get-Rpa.ps1 -AllowFrom <n8n address>
+gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
 ```
 
-`Get-Rpa.ps1` prints its own SHA-256 first, to compare with the file you checked. It then downloads
-`rpa-windows-x64.zip` and its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one
-the script names, and checks the build attestation with the GitHub CLI when `gh` is installed and signed in (without
-it, one line says so and gives the command to check it elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`,
-checks that only administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A
-failed check stops it before anything is unpacked. `-RequireAttestation` makes the attestation check mandatory, and
-`-Zip <path>` takes a zip you downloaded already (with its `.sha256` beside it).
+Run the script only when `gh` says the verification succeeded: it runs as administrator, and it holds the hash of each
+zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+```
+
+The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
+the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
+`desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes from the script itself, so it says
+nothing about a copy you did not check first with `gh attestation verify`. It then downloads `rpa-windows-x64.zip` and
+its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one the script names, and checks
+the build attestation with the GitHub CLI when `gh` is installed and signed in (without it, one line says so and gives
+the command to check it elsewhere). It unpacks into `C:\Program Files\RPA package\<version>`, checks that only
+administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed hash or
+attestation check stops it before anything is unpacked; the check of the folder's access rules comes after the unpack,
+before the installer starts. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
+zip you downloaded already (with its `.sha256` beside it).
 
 The install has no browser unless you add `-WithBrowser`. With it, `Get-Rpa.ps1` also downloads
 `rpa-browser-windows-x64.zip` from the same release, checks it the same way, and unpacks it into the package folder
@@ -80,7 +89,7 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 
 | Parameter | What it does |
 |---|---|
-| `-AllowFrom <address>[,<address>...]` | The firewall rules let in only these addresses (or ranges such as `10.0.0.0/24`), normally the n8n host. List every address of n8n's workers in queue mode. |
+| `-AllowFrom <IP address>[,<IP address>...]` | The firewall rules let in only these IP addresses (or ranges such as `10.0.0.0/24`; a host name is refused), normally the n8n host's. List every address of n8n's workers in queue mode. |
 | `-AllowFromAnyAddress` | The rules let in any address, on Domain and Private networks. On a Public network (most cloud machines) add `-IncludePublicNetwork`. |
 | `-NoFirewall` | Leave Windows Firewall alone. A first install needs one of these three. |
 | `-Address <name or address>` | The name or address n8n reaches this machine at, for the Connection Lines. `rpa connection` and upgrades keep it. Without it, behind a NAT (this machine's address towards the one `-AllowFrom` address is private, and that address is not), the installer asks for it once after `YES`, and Enter keeps the private one. Not with `-Force` or `-Unattended`. |
@@ -141,7 +150,7 @@ that both machines join. The product does not run one. Any tunnel or private net
 - **It stays up.** Runs fail `runner_unavailable` while it is down.
 
 On a private network (a WireGuard network, a VPN, two cloud networks joined), install with
-`-AllowFrom <n8n's address on it>`. The line then carries this machine's address on it, which `-Address` can change.
+`-AllowFrom <n8n's IP address on it>`. The line then carries this machine's address on it, which `-Address` can change.
 
 The connection inside stays encrypted (TLS) from n8n to the runner: n8n checks the runner's certificate fingerprint
 before it sends the token. Whoever runs the tunnel or the network sees that the two machines talk, when and how much,
@@ -244,7 +253,7 @@ An app that needs setting up in the bot user's own profile (an account in an aut
 set up once, signed in as the bot user, after it is installed for all users ([section 8](#8-allow-your-own-app)). With
 automatic sign-in, do it on the console, which shows the bot user's desktop. Unattended, install with a password you
 keep in your password manager (whoever knows it can act as the bot user):
-`$pw = Read-Host 'Password' -AsSecureString; .\Get-Rpa.ps1 -AllowFrom <n8n address> -Unattended -UserPassword $pw`. Then:
+`$pw = Read-Host 'Password' -AsSecureString; .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> -Unattended -UserPassword $pw`. Then:
 
 1. Turn off the schedules of the desktop bots, and wait until `rpa status` shows no session of the bot user.
 2. Sign in as `.\rpa-runner` at the console, or over Remote Desktop (it is in **Remote Desktop Users**; the installer
@@ -303,8 +312,9 @@ come from files the bot user can write, so copy them while you trust what ran as
 
 **With the browser** (`-WithBrowser`) it prints a second line,
 `rpa-browser://<address>:3000/#token=<token>&fingerprint=<64 hex digits>`. Paste it into an **RPA Browser** credential
-(**Mode** Browser Server). The browser on this machine serves one session at a time, and opens a window on the bot
-user's desktop. **Save as PDF** needs a browser without a window, so it fails here.
+(**Mode** Browser Server), and pick it on **Import steps** of the import form, or run the setup command again, which
+puts your project's only RPA Browser on a form that has none. The browser on this machine serves one session at a time,
+and opens a window on the bot user's desktop. **Save as PDF** needs a browser without a window, so it fails here.
 
 ## 7. Run the sample
 
@@ -385,7 +395,12 @@ addresses, the sign-in mode, the address given to the installer (it asks nothing
 absence, so the n8n credentials stay as they are. For an install with the browser, `Get-Rpa.ps1` gets the browser zip
 too (with `-Zip`, give `-BrowserZip`). `-WithBrowser` adds the browser to an install without it, also with the
 `Get-Rpa.ps1` of the installed version (see [Install](#2-install)). `-NoBrowser` removes it with its task, firewall
-rule, token, certificate and files.
+rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the package zip it unpacks, in
+`rpa-windows-x64.zip.sha256` in `C:\Program Files\RPA package\<version>`. Run again for the same version, it leaves that
+folder as it is and stops. When the folder holds the same build, it says to run the `Install-Rpa.ps1` in it (only
+`-WithBrowser` adds to that folder: the browser, when it has none yet). When it holds another build of that version (one
+you built before the release, say), or has no record of its zip (you unpacked it by hand, say), it says so, also with
+`-WithBrowser`: remove that folder, then run it again.
 
 **Another bot user.** Uninstall with `-RemoveData`, then install for the new user. That is a first install: a new
 policy, new tokens and certificates, and new Connection Lines in n8n.
@@ -451,6 +466,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `Port 3000 is in use by <process>. Choose another with -RunnerPort or -BrowserPort.` | Another program holds the port. | Stop it, or install with another port. |
 | `The browser files are not in ...` or `This install has the browser, and its files are not in ...` | The browser zip was not unpacked into the package folder. | Run `Get-Rpa.ps1 -WithBrowser`, or unpack `rpa-browser-windows-x64.zip` there with the `Expand-Archive` command the message gives, and run `Install-Rpa.ps1` again. To remove the browser instead, add `-NoBrowser`. |
 | `... exists already. To install from it, run ...\Install-Rpa.ps1 with the same parameters` | `Get-Rpa.ps1` found the package folder of its version, for example after an uninstall. | Run that `Install-Rpa.ps1` with the same parameters. |
+| `... holds another build of version ...` or `... holds a package of version ... with no record of the zip it was unpacked from ...` | The package folder of that version was unpacked from another zip, or by hand. `Get-Rpa.ps1` changed nothing. | Remove that folder, then run `Get-Rpa.ps1` again. |
 | `rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it ...` | An install with no sign-in mode, for the bot user an unattended install had, after `Uninstall-Rpa.ps1` without `-RemoveData`. Nobody knows the password the installer made. | Set a new password and add `-Unattended -UserPassword <it>`, then change the runner's certificate (section 10). Or uninstall with `-RemoveData`, remove the user and install again (new tokens and Connection Lines). Or add `-Unattended:$false` to have a person sign the user in. |
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
 | The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process Bypass -Force` in that window first. |
@@ -467,12 +483,13 @@ To check the package yourself before anything runs, download it on another machi
 ```powershell
 $version = '<version>'
 gh release download "desktop-v$version" --repo jb-n8n/n8n-nodes-rpa --pattern 'rpa-windows-x64.zip*' --pattern 'Get-Rpa.ps1'
-gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa `
-  --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref "refs/tags/desktop-v$version"
+foreach ($f in 'Get-Rpa.ps1', 'rpa-windows-x64.zip') { gh attestation verify $f --repo jb-n8n/n8n-nodes-rpa `
+  --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref "refs/tags/desktop-v$version" }
 ```
 
-The attestation shows which workflow, tag and commit built the zip. It does not show that the commit was reviewed.
-Copy `rpa-windows-x64.zip`, `rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run
-`.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n address>`: it checks the hash again and installs. For the
+`Get-Rpa.ps1` names the zip's SHA-256 and prints its own when it starts: compare that with `Get-FileHash Get-Rpa.ps1`
+here. The attestation shows which workflow, tag and commit built each file. It does not show that the commit was
+reviewed. Copy `rpa-windows-x64.zip`, `rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run
+`.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For the
 browser, download `rpa-browser-windows-x64.zip*` too, check it with the same `gh attestation verify` command, copy it
 and its `.sha256` as well, and add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip`.

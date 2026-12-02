@@ -36,25 +36,42 @@ function signed(steps: Step[], vars: Record<string, string> = {}): ScriptLaneInp
 describe('optional groups at run time', () => {
   const steps = (): Step[] => [open('/public/files'), csv, { ...open('/public/files'), runIf: 'exportData' }, { ...json, runIf: 'exportData' }];
 
-  it('false skips the group: its file is absent, the other is there, and the log says why', async () => {
+  it('false skips the group: its file is absent, the other is there, and the log and the output say why', async () => {
     const r = await runScriptLane(signed(steps(), { exportData: 'false' }));
     if (!r.ok) throw new Error(r.message);
     expect(r.files.map((f) => f.fileName)).toEqual(['report.csv']);
     expect(r.log.filter((e) => e.status === 'skipped').map((e) => [e.index, e.note])).toEqual([[2, 'exportData is false'], [3, 'exportData is false']]);
+    expect(r.skippedGroups).toEqual([{ name: 'exportData', from: 3, to: 4, why: 'exportData is false' }]);
   });
 
-  it('true runs it', async () => {
-    const r = await runScriptLane(signed(steps(), { exportData: 'true' }));
-    if (!r.ok) throw new Error(r.message);
-    expect(r.files.map((f) => f.fileName)).toEqual(['report.csv', 'data.json']);
-  });
-
-  it('unset or any other value stops the run before the browser opens', async () => {
-    for (const vars of [{}, { exportData: 'yes' }, { exportData: 'False' }] as Record<string, string>[]) {
+  it('unset or blank skips the group too (simple by default), and says it was not set', async () => {
+    for (const vars of [{}, { exportData: '' }, { exportData: '  ' }] as Record<string, string>[]) {
       const r = await runScriptLane(signed(steps(), vars));
-      expect(r).toMatchObject({
-        ok: false, code: 'policy_violation', log: [],
-        message: 'steps 3 to 4 run only when exportData is true: set the variable exportData to true or false in Options → Variables',
+      if (!r.ok) throw new Error(r.message);
+      expect(r.files.map((f) => f.fileName), JSON.stringify(vars)).toEqual(['report.csv']);
+      expect(r.log.filter((e) => e.status === 'skipped').map((e) => e.note)).toEqual(['exportData is not set', 'exportData is not set']);
+      expect(r.skippedGroups).toEqual([{ name: 'exportData', from: 3, to: 4, why: 'exportData is not set' }]);
+    }
+  });
+
+  it('true runs it, in any case and with spaces around it; False skips it', async () => {
+    for (const value of ['true', ' TRUE ', 'True']) {
+      const r = await runScriptLane(signed(steps(), { exportData: value }));
+      if (!r.ok) throw new Error(r.message);
+      expect(r.files.map((f) => f.fileName), value).toEqual(['report.csv', 'data.json']);
+      expect(r.skippedGroups, value).toBeUndefined();
+    }
+    const off = await runScriptLane(signed(steps(), { exportData: ' False' }));
+    if (!off.ok) throw new Error(off.message);
+    expect(off.files.map((f) => f.fileName)).toEqual(['report.csv']);
+  });
+
+  it('any other value stops the run before the browser opens, as a configuration error that names Options → Variables', async () => {
+    for (const value of ['yes', '1', 'no']) {
+      const r = await runScriptLane(signed(steps(), { exportData: value }));
+      expect(r, value).toMatchObject({
+        ok: false, code: 'policy_violation', configError: true, log: [],
+        message: 'steps 3 to 4 run only when exportData is true, and its value is neither true nor false: set exportData to true or false in Run Steps → Options → Variables, or leave it empty to skip them',
       });
     }
   });

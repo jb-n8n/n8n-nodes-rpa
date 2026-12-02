@@ -31,7 +31,8 @@
 #   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
 #   run's commit and has no release (a draft included), attests the zip and Get-Rpa.ps1 and creates the release
 #   desktop-v<version>, neither a draft nor a prerelease, and not marked latest (the repository's latest release stays
-#   the npm package's). Both zips and Get-Rpa.ps1 are attested.
+#   the npm package's). Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
+#   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
 # Dry run: a manual run (Run workflow, on main) never publishes. Its check uses the version of
 # desktop/Directory.Build.props in place of a tag; the environment check, the build and verify run as for a tag, and
 # release is skipped, so nothing is attested or published.
@@ -328,7 +329,7 @@ jobs:
           test "$tagged" = "$GITHUB_SHA" || { echo "::error::tag ${TAG} now names ${tagged}, not ${GITHUB_SHA}, the commit this run built; start a new run for the tag"; exit 1; }
           existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | "\(.html_url) (draft: \(.draft))"')" || { echo "::error::could not list the releases"; exit 1; }
           if [ -n "$existing" ]; then
-            echo "::error::a release for ${TAG} exists already and is not replaced (delete it by hand to release again): ${existing//$'\n'/, }"
+            echo "::error::a release for ${TAG} exists already and is not replaced (a draft a failed run left: delete it by hand and run again; a published one: release a new version): ${existing//$'\n'/, }"
             exit 1
           fi
       # Storage records need an organization-owned repository and artifact-metadata: write; this posture grants neither.
@@ -376,7 +377,7 @@ jobs:
             echo
             echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick}. The attestation shows which workflow of this repository attested a zip, from which tag and commit. It does not show that the commit was reviewed, or that the zip is what the source code would build elsewhere."
             echo
-            echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. It names the SHA-256 of each zip and is attested too, so the command above run on ${tick}Get-Rpa.ps1${tick} covers the zips."
+            echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n's IP address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. Check ${tick}Get-Rpa.ps1${tick} itself before you run it, with the command above run on ${tick}Get-Rpa.ps1${tick}: it runs as administrator, and it names the SHA-256 of each zip, so that check covers the zips too."
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"

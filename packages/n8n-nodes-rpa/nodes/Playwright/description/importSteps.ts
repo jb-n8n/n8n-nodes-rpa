@@ -39,6 +39,8 @@ export const importStepsProperties: INodeProperties[] = [
       },
     ],
     description: 'What the file holds',
+    // The notice above reaches people only: n8n's workflow builders (the MCP's get_node_types) read this instead.
+    builderHint: { propertyHint: IMPORT_NOTICE },
     displayOptions: importSteps,
   },
   {

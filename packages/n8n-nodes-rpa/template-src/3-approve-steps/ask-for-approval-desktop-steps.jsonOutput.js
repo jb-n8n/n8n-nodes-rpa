@@ -2,14 +2,15 @@
 // Node: Ask for approval (desktop steps)
 // Parameter: jsonOutput
 //
-// The desktop approval form's fields, as JSON: Decision, the candidate writes from the safety flags as tick boxes, and a
-// field for the numbers of other steps that save, send or submit. None is ticked, except for a desktop AI repair whose
-// approved version's signature fits (DESKTOP_REPAIR_BASE): a step it did not change starts as that version marked it,
-// a candidate as a tick, any other write as its number. Never from the item itself.
+// The desktop approval form's fields, as JSON: Decision, the candidate writes from the safety flags as tick boxes, then
+// the steps the steps given marked as writes that the rule does not flag (writeCandidates marked: a stored row's marks
+// when a bot is signed again), and a field for the numbers of other steps that save, send or submit. None is ticked,
+// except for a desktop AI repair whose approved version's signature fits (DESKTOP_REPAIR_BASE): a step it did not change
+// starts as that version marked it, a tick box as a tick, any other write as its number. Never from the item itself.
 
 ={{
   (
-    (base) => JSON.stringify(
+    (base, c) => JSON.stringify(
     [{
       fieldLabel: 'Decision',
       fieldType: 'dropdown',
@@ -35,16 +36,7 @@
             )
           ]
           : []
-      )(
-        ($('Repaired steps received').item.json.safetyFlags ?? []).map(
-          (f) => /^candidate write: step (\d+) \((.*)\) may save, post or submit/.exec(String(f))
-        ).filter((m) => m).map(
-          (m) => 'Step '
-            + m[1]
-            + ': '
-            + m[2].split(',').join(';').split('<').join('\u2039').split('>').join('\u203a')
-        )
-      ),
+      )(c),
       [
         Object.assign(
           {
@@ -57,9 +49,7 @@
           )(
             base
               ? base.write.map((w, i) => (w ? i + 1 : 0)).filter(
-                (k) => k && !($('Repaired steps received').item.json.safetyFlags ?? []).some(
-                  (f) => String(f).startsWith('candidate write: step ' + k + ' (')
-                )
+                (k) => k && !c.some((o) => o.startsWith('Step ' + k + ': '))
               )
               : []
           )
@@ -71,6 +61,29 @@
   )(
     (DESKTOP_PROOF)($('Repaired steps received').item.json)
       ? (DESKTOP_REPAIR_BASE)($('Repaired steps received').item.json)
-      : null
+      : null,
+    (
+      (flagged) => flagged.concat(
+        [].concat($('Repaired steps received').item.json.writeCandidates ?? []).filter(
+          (w) => w && w.marked === true && Number.isInteger(w.step)
+            && !flagged.some((o) => o.startsWith('Step ' + w.step + ': '))
+        ).map((w) => [String(w.step), String(w.intent ?? '')])
+      ).map(
+        (m) => (
+          typeof m === 'string'
+            ? m
+            : 'Step ' + m[0] + ': ' + m[1].split(',').join(';').split('<').join('\u2039').split('>').join('\u203a')
+        )
+      )
+    )(
+      ($('Repaired steps received').item.json.safetyFlags ?? []).map(
+        (f) => /^candidate write: step (\d+) \((.*)\) may save, post or submit/.exec(String(f))
+      ).filter((m) => m).map(
+        (m) => 'Step '
+          + m[1]
+          + ': '
+          + m[2].split(',').join(';').split('<').join('\u2039').split('>').join('\u203a')
+      )
+    )
   )
 }}

@@ -1,7 +1,7 @@
 // A small typed stand-in for n8n's execute context: only what the operations use (NodeContext).
 import {
   NodeConnectionTypes, type ContextType, type ExecuteWorkflowData, type IExecuteWorkflowInfo, type IBinaryData, type ICredentialDataDecryptedObject, type IContextObject, type IDataObject, type INode,
-  type INodeCredentials, type INodeExecutionData, type INodeParameters, type NodeTypeAndVersion,
+  type INodeCredentials, type INodeExecutionData, type INodeParameters, type IWorkflowSettings, type NodeTypeAndVersion, type WorkflowExecuteMode,
 } from 'n8n-workflow';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 
@@ -34,6 +34,10 @@ export interface HarnessOptions {
   modelDisabled?: boolean;
   signal?: AbortSignal;
   continueOnFail?: boolean;
+  /** The execution's mode (getMode). Default 'webhook': a production form. 'manual' is a test run in the editor or the MCP. */
+  mode?: WorkflowExecuteMode;
+  /** The workflow's settings (getWorkflowSettings). Default {}: Available in MCP not set. */
+  workflowSettings?: IWorkflowSettings;
   nodeName?: string;
   /** The node's version (getNode().typeVersion). Default 1. */
   typeVersion?: number;
@@ -151,6 +155,8 @@ export function harness(o: HarnessOptions): Harness {
     },
     getExecutionCancelSignal: () => o.signal,
     continueOnFail: () => o.continueOnFail ?? false,
+    getMode: () => o.mode ?? 'webhook',
+    getWorkflowSettings: () => o.workflowSettings ?? {},
     getExecutionId: () => 'exec-1',
     getWorkflow: () => ({ id: o.workflowId ?? 'wf-1' }),
     evaluateExpression(expression: string, itemIndex: number): unknown {

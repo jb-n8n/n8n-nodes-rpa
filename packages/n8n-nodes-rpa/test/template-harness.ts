@@ -14,7 +14,7 @@ import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.j
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { fakeEngine } from './fake-engine.js';
-import { nodeContext, siteLoginData } from './feed-fixtures.js';
+import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
 import { nodeTypes } from './n8n-harness.js';
 import { expect } from 'vitest';
@@ -24,7 +24,7 @@ export const line = (r: { text: string; describedAs?: string }) => (r.describedA
 
 export interface TemplateNode {
   id: string; name: string; type: string; typeVersion: number; position: [number, number]; parameters: Record<string, unknown>;
-  onError?: string; alwaysOutputData?: boolean; executeOnce?: boolean; notes?: string;
+  onError?: string; alwaysOutputData?: boolean; executeOnce?: boolean; notes?: string; disabled?: boolean;
 }
 export type Connection = { node: string; type: string; index: number };
 export interface Template { name: string; nodes: TemplateNode[]; connections: Record<string, Record<string, Connection[][]>>; settings?: Record<string, unknown> }
@@ -41,6 +41,7 @@ export const FILES = {
   '3-approve-steps.json': 'RPA: 3 Approve steps',
   '5-import-a-bot.json': 'RPA: 5 Import a bot',
   '6-one-time-code.json': 'RPA: 6 One-time code',
+  '7-agent-entry.json': 'RPA: 7 Agent entry',
   'hello-world.json': 'RPA: Hello world',
 } as const;
 /** Template 6's own Data Table: the codes a person types on its Type a code form, until a code request uses one. */
@@ -243,6 +244,8 @@ export async function signAfterReview(ran: Record<string, INodeExecutionData[][]
   const params = (i: number) => Object.fromEntries(Object.entries(sign).map(([k, v]) => [k, typeof v === 'string' && v.startsWith('=') ? evaluate(v, { $, $itemIndex: i }) : v]));
   const ctx = harness({
     params, rawParameters: sign, items: lists.map((json) => ({ json })), credentials: { playwrightScriptSigningApi: { secretKey: key }, ...(withSiteLogin ? { playwrightSiteLoginApi: siteLoginData(SITE) } : {}) }, continueOnFail: true,
+    // The same Site Login as Import steps (runImport: nodeContext's), by id, as the setup command picks it on both.
+    ...(withSiteLogin ? { credentialIds: { playwrightSiteLoginApi: SITE_LOGIN_ID } } : {}),
     evaluateExpression: (expression, i) => evaluate(expression, { $, $itemIndex: i }),
   });
   const out = await executeSignSteps(ctx, importEngine(() => NOT_ADOPTABLE), () => new Date('2026-11-11T10:00:01.000Z'));

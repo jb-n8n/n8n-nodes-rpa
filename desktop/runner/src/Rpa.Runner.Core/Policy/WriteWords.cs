@@ -7,8 +7,9 @@ namespace Rpa.Runner.Core.Policy;
 /// <summary>
 /// The engine's write words (WRITE_WORDS in packages/engine/src/proposal/desktop.ts, the recorder's WriteRules.Words):
 /// a name or automation id that reads like save, post, submit and the like. Repair and probe acts are refused on such a
-/// control, and a probe click is refused in a window whose title or static text has one. A hint, not a proof: a write
-/// control named otherwise is caught only by the policy's writeControls.
+/// control, and a probe click is refused in a window whose title or static text has one. A hint, not a proof, and an
+/// English one: a write control named otherwise is caught by the policy's writeControls, and in probe mode by the
+/// structure (RunnerService.CheckProbe: no command in a dialog, none at all before the policy lists the app's writes).
 /// </summary>
 public static partial class WriteWords
 {

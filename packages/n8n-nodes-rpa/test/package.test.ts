@@ -75,6 +75,11 @@ describe('the packed tarball (scripts/pack.mjs, what publish.yml publishes)', ()
       expect(files).toContain('package/dist/engine/index.js');
       expect(files).toContain('package/dist/schema/steps.schema.json');
       expect(files).toContain('package/dist/setup.mjs');
+      expect(files).toContain('package/dist/error-catalogue.json');
+      // The guide for coding agents and the builder skill, as the repository has them (scripts/copy-assets.mjs).
+      for (const doc of ['AGENTS.md', 'skills/rpa-bot-builder/SKILL.md']) {
+        expect(execFileSync('tar', ['-xOzf', tgz, `package/${doc}`], { encoding: 'utf8' }), doc).toBe(readFileSync(new URL(`../../../${doc}`, import.meta.url), 'utf8'));
+      }
       // The setup bundle's third-party code is named with its licence (scripts/build-setup.mjs checks the text).
       expect(files).toContain('package/THIRD-PARTY-NOTICES.md');
       expect(execFileSync('tar', ['-xOzf', tgz, 'package/THIRD-PARTY-NOTICES.md'], { encoding: 'utf8' })).toContain(`\n## fflate ${deps.fflate}\n`);

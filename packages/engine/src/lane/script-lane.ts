@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core';
 import { openSession, violationMessage, type Session, type StorageState } from '../browser/session.js';
 import { PolicyError } from '../steps/errors.js';
 import { classifyFailure, DETECTED_PREFIX, shownFailure, stripShownPrefix, toErrorCode } from '../classify/classify.js';
-import { BLOCKED_STOP, CODE_WORKFLOW_NOT_SET, groupVarInvalid, inputTooLong } from '../messages.js';
+import { BLOCKED_STOP, CODE_WORKFLOW_NOT_SET, groupSkipped, groupVarInvalid, inputTooLong } from '../messages.js';
 import { effectivePolicy } from '../policy/derive.js';
 import { loginDetectIndex } from '../policy/login-block.js';
 import { loginBlockEnd, validateScript } from '../policy/validate.js';
@@ -14,10 +14,11 @@ import { scriptHash } from '../sign.js';
 import { MAX_SCREENSHOT_HEIGHT } from '../steps/handlers/capture.js';
 import { runBinaryProblem } from '../steps/limits.js';
 import { screenshotMasks } from '../steps/masks.js';
+import { totpSecretProblem } from '../secrets/totp.js';
 import { shownMessage } from '../steps/urls.js';
 import { installInterrupts } from '../steps/interrupts.js';
 import { lookAtPage, withPageLook } from '../steps/page-offers.js';
-import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, optionalGroups, parseScript } from '../steps/parse.js';
+import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, groupValue, optionalGroups, parseScript } from '../steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import { stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
 import type {
@@ -72,6 +73,8 @@ export interface ScriptLaneInput {
    * replay sets it (lane/draft.ts). Off by default: only the failed step's control is reported.
    */
   reportEveryMissing?: boolean;
+  /** With a missing control, also give each name the page offers with its role (MissingControl.candidates): the agent entry's try sets it. */
+  offerRoles?: boolean;
 }
 
 export type LaneSuccess = {
@@ -93,13 +96,19 @@ export type LaneSuccess = {
   submitted: boolean;
   /** True when signIn.changePassword set a new password in this run (the site took it); absent otherwise. */
   passwordChanged?: true;
+  /** The optional groups the run skipped, with why (`exportSales is false`, `exportSales is not set`); absent when none. */
+  skippedGroups?: SkippedGroup[];
   durationMs: number; trace?: Buffer;
   /** The import's test run only (policy.learnWrites): the writes it blocked from the steps' own page (masked), at most 50. */
   found?: FoundRequest[];
   /** How many more it blocked beyond those 50. */
   foundMore?: number;
 };
+/** An optional group a run skipped: its variable, its steps (from 1) and why. */
+export type SkippedGroup = { name: string; from: number; to: number; why: string };
 export type LaneFailure = {
+  /** A setting of the run is wrong (an optional group's variable), not the site or the steps: refused before the browser opened. */
+  configError?: true;
   ok: false; code: ErrorCode; message: string; failure?: StepFailure; violations: Violation[]; log: StepLogEntry[];
   /** Writes that were blocked and logged before the run failed (writeMode 'block'); empty when none were. */
   blockedRequests: RequestRecord[];
@@ -134,17 +143,36 @@ export type LaneResult = LaneSuccess | LaneFailure;
 
 export { screenshotMasks } from '../steps/masks.js';
 
+/** The steps of a raw step document: the document itself when it is an array, else its `steps`. */
+const rawStepsOf = (raw: unknown): unknown => (Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined);
+/** A raw step's signIn.totp, when it is an object. */
+function totpOf(step: unknown): { source?: unknown } | undefined {
+  const totp = (step as { signIn?: { totp?: { source?: unknown } } } | null)?.signIn?.totp;
+  return !!totp && typeof totp === 'object' ? totp : undefined;
+}
+
 /**
  * Whether a raw step document has a signIn whose code comes from the workflow (totp.source 'workflow'). signIn is only
  * allowed at the top level. Never throws.
  */
 export function takesCodeFromWorkflow(raw: unknown): boolean {
-  const steps = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? (raw as { steps?: unknown }).steps : undefined;
-  if (!Array.isArray(steps)) return false;
-  return steps.some((s) => {
-    const totp = (s as { signIn?: { totp?: { source?: unknown } } } | null)?.signIn?.totp;
-    return !!totp && typeof totp === 'object' && totp.source === 'workflow';
-  });
+  const steps = rawStepsOf(raw);
+  return Array.isArray(steps) && steps.some((s) => totpOf(s)?.source === 'workflow');
+}
+
+/**
+ * Whether the steps make a code from the Site Login's TOTP Secret: a signIn with a `totp` step whose code is not from
+ * the One-Time Code Workflow, at any depth (a paginate body included).
+ */
+export function typesCodeFromSecret(raw: unknown): boolean {
+  const walk = (v: unknown): boolean => {
+    if (Array.isArray(v)) return v.some(walk);
+    if (typeof v !== 'object' || v === null) return false;
+    const totp = totpOf(v);
+    if (totp && totp.source !== 'workflow') return true;
+    return Object.values(v).some(walk);
+  };
+  return walk(rawStepsOf(raw));
 }
 
 /** The run's code provider settings for a step context: only the ones that are set. */
@@ -155,11 +183,15 @@ export function codeSettings(input: { codeProvider?: CodeProvider; codeTimeoutMs
   };
 }
 
-/** The run masker: every Site Login secret (when attached), the endpoint token, the signing key and the secret variables' values. */
+/**
+ * The run masker: the Site Login's password and TOTP Secret (when attached), the endpoint token, the signing key and the
+ * secret variables' values; the Site Login's user name only as a whole word in its own case, and in data (rows, read
+ * values) only when longer than 3 characters (Masker.mask).
+ */
 export function laneMasker(input: {
   secrets?: PortalSecrets; endpoint: BrowserEndpoint; signingKey?: string; vars?: Record<string, string>; secretVars?: readonly string[];
 }): Masker {
-  const masker = createMasker([input.secrets?.username, input.secrets?.password, input.secrets?.totpSecret, input.endpoint.token, input.signingKey]);
+  const masker = createMasker([input.secrets?.password, input.secrets?.totpSecret, input.endpoint.token, input.signingKey], { username: input.secrets?.username });
   registerSecretVars(input.secretVars, input.vars ?? {}, masker);
   return masker;
 }
@@ -179,14 +211,21 @@ function foundOf(session: Session, masker: Masker): { found?: FoundRequest[]; fo
 
 /**
  * For a signed run stopped by a write its steps may not send: how to allow it, as a line the review page takes
- * (`10 POST host/path`). Nothing for a request that cannot be allowed (another method, a path with a masked part).
+ * (`10 POST host/path`), when the host is a site the run may open (Sign Steps refuses any other). A POST to another site
+ * (one it may only load files from) is pointed at the Site Login's Requests That Only Read instead. Nothing for a request
+ * that cannot be allowed (another method, a path with a masked part).
  */
-function allowHint(v: Violation, index: number): string {
+export function allowHint(v: Violation, index: number, policy: Pick<PortalPolicy, 'navHosts'>): string {
   // A URL the violation masked ([secret], a session segment) or cut at its length cap names no request to allow.
   if (v.kind !== 'write' || !v.method || v.url.length >= 300 || v.url.includes('[secret]') || v.url.includes('(…)') || !URL.canParse(v.url)) return '';
   const u = new URL(v.url);
   const method = v.method.toUpperCase();
   if (!ALLOW_METHODS.includes(method) || !ALLOW_HOST.test(u.host) || !ALLOW_PATH.test(u.pathname)) return '';
+  if (!policy.navHosts.includes(u.host.toLowerCase())) {
+    return method === 'POST'
+      ? `. ${u.host} is not a site the run may open, so a step cannot be allowed to send it. If it only reads, list "POST ${u.host}${u.pathname}" under Requests That Only Read on the RPA Site Login`
+      : '';
+  }
   return `. To allow it, sign these steps again on the import form and add "${index + 1} ${method} ${u.host}${u.pathname}" under Other requests to allow`;
 }
 
@@ -368,7 +407,7 @@ async function executeScript(
       // any step when the run ended on a private address: the step's own error is only a consequence of it.
       const firstFatal = session.violations.find((v) => v.fatal);
       const detail = res.failure.message === BLOCKED_STOP || firstFatal?.kind === 'private' ? o.message : res.failure.message;
-      const how = signed && firstFatal ? allowHint(firstFatal, res.failure.index) : '';
+      const how = signed && firstFatal ? allowHint(firstFatal, res.failure.index, input.policy) : '';
       return { result: fail(o.code, o.code === 'policy_violation' ? masker.mask(`${res.failure.intent}: ${detail}${how}`) : o.message, { ...base, ...kept }), ...keep };
     }
     const pageText = await maskedPageText(ctx.page, masker);
@@ -381,7 +420,7 @@ async function executeScript(
     const look = code === 'drift_detected' && res.missing
       ? await lookAtPage({
         page: ctx.page, policy: input.policy, masker, vars: ctx.vars, steps: script.steps, failed: res.failure.index, missing: res.missing,
-        every: input.reportEveryMissing === true,
+        every: input.reportEveryMissing === true, roles: input.offerRoles === true,
       })
       : undefined;
     const message = masker.mask(look ? withPageLook(shown, look) : shown);
@@ -488,13 +527,20 @@ export async function startScriptLane(
     const message = policyResult.violations.map(stripShownPrefix).join('; ');
     return { run: { result: laneFailure(t0, masker, onlyLimits ? 'incomplete' : 'policy_violation', masker.mask(message), { version, hash }) } };
   }
-  // An optional group's variable is true or false, checked before the browser opens: anything else says how to set it.
-  for (const g of optionalGroups(script.steps)) {
-    const value = input.vars?.[g.name];
-    if (value !== 'true' && value !== 'false') {
-      return { run: { result: laneFailure(t0, masker, 'policy_violation', masker.mask(groupVarInvalid(g.name, g.from, g.to)), { version, hash }) } };
+  // An optional group's variable is true or false (any case, spaces trimmed), or has no value, which skips the group.
+  // Anything else is a configuration error, before the browser opens, that says where to set it.
+  const groups = optionalGroups(script.steps).map((g) => ({ ...g, value: groupValue(input.vars?.[g.name]) }));
+  for (const g of groups) {
+    if (g.value === 'invalid') {
+      return { run: { result: { ...laneFailure(t0, masker, 'policy_violation', masker.mask(groupVarInvalid(g.name, g.from, g.to)), { version, hash }), configError: true } } };
     }
   }
+  // A TOTP Secret that cannot make codes stops a run whose steps make a code from it, before the password is typed: the
+  // code would be wrong, and a wrong code after the right password counts against the account. A run that types no code
+  // from it is not stopped by it.
+  const totpProblem = input.secrets?.totpSecret && typesCodeFromSecret(script.steps) ? totpSecretProblem(input.secrets.totpSecret) : undefined;
+  if (totpProblem) return { run: { result: { ...laneFailure(t0, masker, 'policy_violation', totpProblem, { version, hash }), configError: true } } };
+  const skippedGroups = groups.flatMap((g) => (g.value === 'true' ? [] : [{ name: g.name, from: g.from, to: g.to, why: groupSkipped(g.name, g.value === 'unset' ? 'unset' : 'false') }]));
   for (const [name, value] of Object.entries(input.vars ?? {})) {
     if (typeof value === 'string' && value.length > MAX_RENDERED) {
       return { run: { result: laneFailure(t0, masker, 'incomplete', masker.mask(stripShownPrefix(inputTooLong(name.slice(0, 100), MAX_RENDERED))), { version, hash }) } };
@@ -529,6 +575,7 @@ export async function startScriptLane(
     };
     run = { result: o ? laneFailure(t0, masker, o.code, o.code === 'policy_violation' ? message : o.message, extra) : laneFailure(t0, masker, 'incomplete', message, extra) };
   }
+  if (run.result.ok && skippedGroups.length) run = { ...run, result: { ...run.result, skippedGroups } };
   const r = run.result;
   if (opts.keepSessionOnDrift && !r.ok && r.code === 'drift_detected' && run.ctx && !runtime.session.closed) return { run, runtime };
   try {

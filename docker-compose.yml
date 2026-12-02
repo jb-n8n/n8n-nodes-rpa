@@ -32,7 +32,10 @@ services:
       # n8n's address for its webhooks and forms. n8n 2.45 warns that WEBHOOK_URL is deprecated; every n8n the guides
       # support (2.41 and later) reads N8N_WEBHOOK_URL. Its port and the published port below are one setting,
       # RPA_N8N_PORT in .env (default 5678): forms and approval links always name the port this stack publishes.
-      N8N_WEBHOOK_URL: http://localhost:${RPA_N8N_PORT:-5678}/
+      # RPA_N8N_PUBLIC_URL in .env (default: none) replaces that address with the one other machines reach n8n at, and
+      # makes it n8n's editor address too, where its sign-in sends the browser (docs/guides/desktop-bot.md, step 3).
+      N8N_WEBHOOK_URL: ${RPA_N8N_PUBLIC_URL:-http://localhost:${RPA_N8N_PORT:-5678}/}
+      N8N_EDITOR_BASE_URL: ${RPA_N8N_PUBLIC_URL:-}
       N8N_SECURE_COOKIE: "false"
       GENERIC_TIMEZONE: UTC
       # The key that encrypts credentials comes from .env, not from n8n's own first start. n8n 2.41 still writes it
@@ -49,7 +52,9 @@ services:
       # The only folder n8n's Read/Write Files from Disk may use (n8n 2's default, said here): the exports folder below.
       N8N_RESTRICT_FILE_ACCESS_TO: /home/node/.n8n-files
     ports:
-      - "127.0.0.1:${RPA_N8N_PORT:-5678}:5678" # n8n editor (RPA_N8N_PORT, the same as in N8N_WEBHOOK_URL above)
+      # n8n editor (RPA_N8N_PORT, the same as in N8N_WEBHOOK_URL above), on this computer only. RPA_N8N_BIND_ADDRESS in
+      # .env publishes it on another address of this computer, for other machines: read .env.example first.
+      - "${RPA_N8N_BIND_ADDRESS:-127.0.0.1}:${RPA_N8N_PORT:-5678}:5678"
     volumes:
       - n8n_data:/home/node/.n8n
       # The exports folder: files a workflow writes with Write File to Disk under /home/node/.n8n-files land in this

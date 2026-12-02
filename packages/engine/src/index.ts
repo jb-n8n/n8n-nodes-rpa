@@ -1,9 +1,9 @@
 export * from './types.js';
 // The texts the node and its tests name; the rest of messages.ts is internal.
 export {
-  AGENT_OUT_OF_BUDGET, BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
+  AGENT_OUT_OF_BUDGET, blockedActionAddress, BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
   CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE, codeWorkflowFailed, costSentence, DOWNLOAD_NEEDS_BROWSER_SERVER, IMPORT_EMPTY, IMPORT_NEEDS_SITE_LOGIN, IMPORT_NOT_ADOPTABLE, IMPORT_PROOF_FAILED, IMPORT_ROWS_NEED_ID, importCannotProve,
-  IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET, networkSentence, notHttp, runnerConnected, STEPS_HASH_MISMATCH, USE_CASE_WORDS, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES,
+  IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET, GROUP_VAR_INVALID_WORDS, groupVarInvalid, networkSentence, notHttp, TOTP_CODE_REFUSED, TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT, runnerConnected, STEPS_HASH_MISMATCH, USE_CASE_WORDS, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES,
 } from './messages.js';
 export * from './sign.js';
 export * from './secrets/totp.js';
@@ -46,12 +46,15 @@ export * from './agent/loop.js';
 export * from './compile/compile.js';
 export * from './proposal/proposal.js';
 export * from './lane/task.js';
-// Imports: importSource and adoptDraft are the entry points; the parsers, stripSecrets and buildDraft are
-// internal, and so is draft mode (lane/draft.ts: runDraft is reachable only through adoptDraft, never from runTask).
+// Imports: importSource, adoptDraft and tryDraft are the entry points; the parsers, stripSecrets and buildDraft are
+// internal, and so is draft mode (lane/draft.ts: reachable only through adoptDraft and tryDraft, never from runTask).
 export type * from './import/types.js';
 export { importSource } from './import/index.js';
 export { detectImportSource } from './import/detect.js';
 export { adoptDraft, filesEvidenceProblem, statedIdPattern, type AdoptInput, type AdoptResult } from './import/adopt.js';
+// The agent entry's try: the steps up to the first one a try may not run, once, nothing delivered (import/try.ts).
+export { tryDraft, type Candidate, type SiteLoginNeeds, type TriedStep, type TryInput, type TryOutcome, type TryResult } from './import/try.js';
+export type { TriedFile } from './lane/draft.js';
 // Desktop step sets: the desktop lane, the runner client and the protocol's typed errors.
 export {
   checkDesktopTrust, DEFAULT_LEASE_MS, DESKTOP_REPAIR_AFTER_WRITE, DESKTOP_REPAIR_FILE_CHECK, DESKTOP_REPAIR_NEEDS_SIGNED, DESKTOP_REPAIR_NOT_RESPONDING,
@@ -68,6 +71,9 @@ export * from './desktop/protocol.js';
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
 export * from './proposal/choices.js';
 export { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, MAX_ALLOW_PER_STEP, optionalGroups } from './steps/parse.js';
+// `steps check` (the setup command bundles these from their files) and how far a try runs the steps.
+export { checkDocument, type DocumentCheck, type Problem } from './steps/check.js';
+export { tryableUpTo, type NotTried, type Tryable } from './steps/tryable.js';
 // Desktop drafts (UiPath desktop imports): their review, the owner's write declarations at approval, and signing.
 export {
   declareWrites, describeDesktopStep, DESKTOP_CHANGES_MISMATCH, DESKTOP_EVIDENCE_INVALID, DESKTOP_FLAGS_INCOMPLETE, DESKTOP_NEEDS_FIRST_VERSION, DESKTOP_PROOF_INVALID, DESKTOP_REPAIR_VERSION, DESKTOP_WRITES_PRESET, desktopProofProblem, desktopProposal, desktopSafetyFlags,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
+import { CODE_REFUSED_GUIDANCE, CODE_WORKFLOW_GUIDANCE, CONFIG_GUIDANCE, GROUP_VAR_GUIDANCE, GUIDANCE, TOTP_REFUSED_GUIDANCE, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE } from '../nodes/Playwright/errors.js';
 import { APPROVER } from './fixtures.js';
 import { NodeHelpers, NodeOperationError, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
 import { describeStep, isEmptySteps, MAX_BUDGET_MS, proposalDigest, scriptHash, type Proposal, type Script } from 'n8n-rpa-engine';
@@ -466,13 +466,13 @@ describe('breaker and lock: only with a Site Login, keyed by its credential id a
     expect(engine.calls).toHaveLength(1);
     expect(data.map(errorOf)).toEqual([
       'login_failed: the site rejected the sign-in',
-      'locked_out: A previous login of this account on example.com failed, so no login was tried.',
-      'locked_out: A previous login of this account on example.com failed, so no login was tried.',
+      'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.',
+      'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.',
     ]);
     expect(data.map((d) => d.pairedItem)).toEqual([[{ item: 0 }], [{ item: 1 }], [{ item: 2 }]]);
     expect(Object.keys(h.staticData[BREAKER_KEY] as IDataObject)).toEqual([siteLoginKey('site-a', USER)]);
     const [other] = await executeRunSteps(ctx({ nodeName: 'Another node', staticData: {}, continueOnFail: true }), engine);
-    expect(errorOf(other[0])).toBe('locked_out: A previous login of this account on example.com failed, so no login was tried.');
+    expect(errorOf(other[0])).toBe('locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.');
     expect(engine.calls).toHaveLength(1);
   });
 });
@@ -509,6 +509,28 @@ describe('a one-time code the site refused opens the login breaker for that logi
     });
   }
 
+  it('a code made from the TOTP Secret that the site refused opens the breaker like a wrong password: a corrected key gets one try', async () => {
+    const TOTP_REFUSED = "Sign in: detected:mfa_totp: the site refused the code made from the Site Login's TOTP Secret: check that it is this account's key, and that the n8n host's clock is right";
+    const withKey = (totpSecret: string) => ({ ...ALL, playwrightSiteLoginApi: { ...SITE_LOGIN, totpSecret } });
+    const engine = fakeEngine(() => taskFail('auth_blocked', TOTP_REFUSED));
+    const h = ctx({ items: many(2), continueOnFail: true, credentials: withKey('KRSXG5CTMVRXEZLU') });
+    const [data] = await executeRunSteps(h, engine);
+    expect(engine.calls).toHaveLength(1);
+    expect(data.map(errorOf)).toEqual([`auth_blocked: ${TOTP_REFUSED.replace('detected:mfa_totp: ', '')}`, 'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.']);
+    expect(details(data[0]).guidance).toBe(TOTP_REFUSED_GUIDANCE);
+    expect(TOTP_REFUSED_GUIDANCE).toContain('TOTP Secret');
+    const record = (h.staticData[BREAKER_KEY] as IDataObject)[siteLoginKey('site-a', USER)] as IDataObject;
+    expect(record).toMatchObject({ code: 'login_failed' });
+    expect(record.login).toBeDefined();
+    // The same key stays out; the corrected key gets its one try, without a reset key.
+    const next = fakeEngine(() => scriptOk());
+    const [still] = await executeRunSteps(ctx({ staticData: h.staticData, continueOnFail: true, credentials: withKey('KRSXG5CTMVRXEZLU') }), next);
+    expect(next.calls).toHaveLength(0);
+    expect(still.map((d) => details(d).code)).toEqual(['locked_out']);
+    const [fixed] = await executeRunSteps(ctx({ staticData: h.staticData, continueOnFail: true, credentials: withKey('JBSWY3DPEHPK3PXP') }), next);
+    expect(fixed.map(errorOf)).toEqual([undefined]);
+    expect(next.calls).toHaveLength(1);
+  });
   it('no code at all (a timeout, several mails, no TOTP Secret) opens nothing: the next item tries again', async () => {
     for (const message of NO_CODE) {
       resetGuardsForTests();
@@ -529,7 +551,7 @@ describe('one Site Login, many accounts: a username and password set by expressi
   const perAccount = (wrong?: number) => (type: string, i: number) =>
     type === 'playwrightSiteLoginApi' ? { ...SITE_LOGIN, username: ACCOUNTS[i % 3], password: i === wrong ? WRONG : `pass-${ACCOUNTS[i % 3]}` } : undefined;
   const rejectWrong = () => fakeEngine((input) => (input.secrets?.password === WRONG ? taskFail('login_failed', 'the site rejected the sign-in') : scriptOk()));
-  const LOCKED = 'locked_out: A previous login of this account on example.com failed, so no login was tried.';
+  const LOCKED = 'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.';
   const users = (engine: ReturnType<typeof fakeEngine>) => engine.calls.map((c) => c.secrets?.username);
 
   it("each item signs in as its own account, and item 2's rejected login stops neither item 1 nor item 3, now or later", async () => {
@@ -612,7 +634,7 @@ describe('one Site Login, many accounts: a username and password set by expressi
 });
 
 describe('Login Breaker Reset Key is literal-only and cannot reset the breaker item by item', () => {
-  const LOCKED = 'locked_out: A previous login of this account on example.com failed, so no login was tried.';
+  const LOCKED = 'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.';
   const EXPRESSION = 'Login Breaker Reset Key must be set directly, not with an expression.';
   // Each item resolves its own key, as {{ $json.id }} would: before the fix every new key reset the breaker.
   const perItem = (i: number) => params({}, { breakerResetKey: `id-${i}` });
@@ -874,6 +896,49 @@ describe('AI repair', () => {
   });
 });
 
+describe('AI repair on steps it cannot repair (several downloads)', () => {
+  const dl = (name: string) => ({ intent: `Download ${name}`, download: { trigger: { role: 'link', name }, check: { name } } });
+  const TWO: Script = { name: 'items', version: 3, startUrl: 'https://example.com/list', steps: [{ intent: 'Open the list', goto: 'https://example.com/list' }, dl('A'), dl('B')] };
+  const OFF = 'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step';
+  it('the steps run with AI Repair left on, and the Data item says why it did not run', async () => {
+    const engine = fakeEngine(() => scriptOk({ repairOff: OFF }));
+    const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, params: repairParams({ steps: TWO }) }), engine);
+    expect(engine.calls).toHaveLength(1);
+    expect(engine.calls[0].repair).toBeDefined();
+    expect(data[0].json.repairOff).toBe(OFF);
+    const [plain] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk()));
+    expect(plain[0].json).not.toHaveProperty('repairOff');
+  });
+  it('a failed run says it in its details too', async () => {
+    const engine = fakeEngine(() => taskFail('drift_detected', `step 2 failed (${OFF})`, { repairOff: OFF }));
+    const [data] = await executeRunSteps(ctx({ model: STUB_MODEL, continueOnFail: true, params: repairParams({ steps: TWO }) }), engine);
+    expect(details(data[0])).toMatchObject({ code: 'drift_detected', repairOff: OFF });
+  });
+});
+
+describe('optional groups: a skipped group in the output, and a wrong value as a configuration error', () => {
+  it('the Data item says which groups were skipped and why', async () => {
+    const skippedGroups = [{ name: 'exportSales', from: 9, to: 14, why: 'exportSales is not set' }];
+    const [data] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk({ skippedGroups })));
+    expect(data[0].json.skippedGroups).toEqual(skippedGroups);
+    const [none] = await executeRunSteps(ctx(), fakeEngine(() => scriptOk()));
+    expect(none[0].json).not.toHaveProperty('skippedGroups');
+  });
+  it('a value other than true or false is a configuration error whose guidance points at Options → Variables, not the Site Login', async () => {
+    const wrong = 'steps 9 to 14 run only when exportSales is true, and its value is neither true nor false: set exportSales to true or false in Run Steps → Options → Variables, or leave it empty to skip them';
+    const engine = fakeEngine(() => taskFail('policy_violation', wrong, { configError: true }));
+    const [data] = await executeRunSteps(ctx({ continueOnFail: true }), engine);
+    expect(data[0].json).toMatchObject({ error: wrong, details: { configError: true, code: null, guidance: GROUP_VAR_GUIDANCE } });
+    expect(GROUP_VAR_GUIDANCE).toBe('An optional group\'s run variable is neither true nor false. Set it to true or false in Run Steps → Options → Variables (an expression may read the item), or leave it empty to skip the group\'s steps.');
+    expect(GROUP_VAR_GUIDANCE).not.toContain('Site Login');
+    const err = await executeRunSteps(ctx(), engine).catch((e: unknown) => e);
+    expect((err as NodeOperationError).description).toBe(GROUP_VAR_GUIDANCE);
+    // Other configuration errors keep the general guidance.
+    const [other] = await executeRunSteps(ctx({ continueOnFail: true }), fakeEngine(() => taskFail('policy_violation', 'Steps is empty', { configError: true })));
+    expect(details(other[0]).guidance).toBe(CONFIG_GUIDANCE);
+  });
+});
+
 describe('a repair that failed does not try again until a person acts', () => {
   const NOT_AGAIN = 'The next runs do not try AI Repair again for these steps until the Goal, the steps or AI Repair Reset Key change.';
   const HELD_V3 = 'a repair already failed for steps version 3, so AI Repair did not run: change the Goal, approve a new version of the steps, or change AI Repair Reset Key in Options, to let it try again';
@@ -921,6 +986,29 @@ describe('a repair that failed does not try again until a person acts', () => {
     await run(engine, { params: repairParams({ goal: `${GOAL} They are under Reports now.` }) });
     await run(engine, { workflowId: 'wf-2' });
     expect(held(engine)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('a Goal that is an expression holds by its text as saved, not by the value it gives each run or item (launch review M8)', async () => {
+    // The Goal built from the time, an account or item data gives another text each run: keyed on that, every run would
+    // pay for a repair that already failed. The record is keyed on the expression as written; changing it tries again.
+    const staticData: IDataObject = {};
+    const engine = failing();
+    const saved = '={{ "Read the items of " + $json.account + " on " + $now.toISODate() }}';
+    const asRun = (goal: string, raw = saved) => {
+      const resolved = repairParams({ goal });
+      return run(engine, { staticData, params: resolved, rawParameters: { ...resolved, goal: raw } });
+    };
+    await asRun('Read the items of north on 2026-11-30');
+    await asRun('Read the items of south on 2026-12-01');
+    expect(held(engine)).toEqual([undefined, HELD_V3]);
+    await asRun('Read the items of south on 2026-12-01 under Reports', '={{ "Read the items of " + $json.account + " under Reports" }}');
+    expect(held(engine)[2]).toBeUndefined();
+    // A typed Goal keeps its own text as the key, as before: the same as giving it as the value.
+    const typed: IDataObject = {};
+    const typedEngine = failing();
+    await run(typedEngine, { staticData: typed });
+    await run(typedEngine, { staticData: typed, params: repairParams(), rawParameters: repairParams() });
+    expect(held(typedEngine)).toEqual([undefined, HELD_V3]);
   });
 
   it('a new AI Repair Reset Key lets it try again and clears the record; a repair that fails again is held under the new key', async () => {
@@ -1314,7 +1402,7 @@ describe('no message carries a token, a query string or a username', () => {
       'policy_violation: URL must start with http:// or https:// (got "file:").',
       expect.stringMatching(/^policy_violation: /),
     ]);
-    expect(siteOut.map(errorOf)).toEqual(['login_failed: the site rejected the sign-in', 'locked_out: A previous login of this account on example.com failed, so no login was tried.']);
+    expect(siteOut.map(errorOf)).toEqual(['login_failed: the site rejected the sign-in', 'locked_out: A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.']);
   });
 });
 

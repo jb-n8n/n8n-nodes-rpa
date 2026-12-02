@@ -16,32 +16,73 @@ type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
 /** Network quiet that ends the write window: nothing in flight for this long. */
 const QUIET_MS = 500;
+/** The longest wait for quiet after a step, whatever its timeout: a page that polls never goes quiet. */
+export const QUIET_CAP_MS = 2000;
+/** A request open this long is long-lived (a long poll, a stream): the wait for quiet no longer counts it. */
+const LONG_LIVED_MS = 2000;
+/** Requests that stay open by design: never waited for. */
+const STREAMS = new Set(['eventsource', 'websocket']);
 
 /**
- * Requests of a browser context from now on. `quiet` resolves once nothing started since then is still in flight and
- * nothing changed for QUIET_MS, when the context closes (cancel, budget, disconnect), or after timeoutMs, whichever
- * comes first. A request the click starts reaches the session's route handler while it is in flight, so the window
- * cannot close before the session has decided on it. A navigation stays in flight until its document arrives, so this
- * also covers "waits for the next page load".
+ * Requests of a browser context from now on.
+ *
+ * `quiet` (the wait after a step of the import's test run) resolves once nothing started since then is still in flight
+ * and nothing changed for QUIET_MS, when the context closes (cancel, budget, disconnect), or after timeoutMs capped at
+ * QUIET_CAP_MS, whichever comes first. An event stream, a WebSocket, and a request open longer than LONG_LIVED_MS are
+ * not waited for. A navigation stays in flight until its document arrives, so this also covers "waits for the next page
+ * load" (up to the cap).
+ *
+ * `settled` (the end of a signed step's allowed-request window) is the window's own wait, never shortened by that cap:
+ * every request started since then counts, however long it is open, and it resolves once none is in flight and nothing
+ * changed for QUIET_MS, when the context closes, or after timeoutMs (the step's timeout). So a follow-up post the page
+ * sends after a slow request of the step (seconds after the click) is still inside the window.
+ *
+ * A request the click starts reaches the session's route handler while it is in flight, so neither wait can end before
+ * the session has decided on it.
  */
 export function watchNetwork(context: BrowserContext) {
-  const inFlight = new Set<Request>();
+  /** Every request in flight, with when it started and whether it is a stream. */
+  const inFlight = new Map<Request, { at: number; stream: boolean }>();
+  /** The last start or end of any request (settled), and of a request that is not a stream (quiet). */
   let lastChange = Date.now();
+  let lastCounted = lastChange;
   let closed = false;
-  const started = (r: Request) => { inFlight.add(r); lastChange = Date.now(); };
-  const ended = (r: Request) => { if (inFlight.delete(r)) lastChange = Date.now(); };
+  const changed = (stream: boolean) => {
+    lastChange = Date.now();
+    if (!stream) lastCounted = lastChange;
+  };
+  const started = (r: Request) => {
+    const stream = STREAMS.has(r.resourceType());
+    inFlight.set(r, { at: Date.now(), stream });
+    changed(stream);
+  };
+  const ended = (r: Request) => {
+    const was = inFlight.get(r);
+    if (was && inFlight.delete(r)) changed(was.stream);
+  };
   const gone = () => { closed = true; };
+  /** Requests still in flight that the quiet wait counts: not a stream, not long-lived yet. */
+  const waitingFor = (now: number): number => {
+    let n = 0;
+    for (const { at, stream } of inFlight.values()) if (!stream && now - at < LONG_LIVED_MS) n++;
+    return n;
+  };
   context.on('request', started);
   context.on('requestfinished', ended);
   context.on('requestfailed', ended);
   context.on('close', gone);
+  const waitUntil = async (until: number, done: (now: number) => boolean) => {
+    while (!closed && Date.now() < until) {
+      if (done(Date.now())) return;
+      await sleep(Math.max(1, Math.min(50, until - Date.now())));
+    }
+  };
   return {
     async quiet(timeoutMs: number): Promise<void> {
-      const until = Date.now() + timeoutMs;
-      while (!closed && Date.now() < until) {
-        if (inFlight.size === 0 && Date.now() - lastChange >= QUIET_MS) return;
-        await sleep(Math.max(1, Math.min(50, until - Date.now())));
-      }
+      await waitUntil(Date.now() + Math.min(timeoutMs, QUIET_CAP_MS), (now) => waitingFor(now) === 0 && now - lastCounted >= QUIET_MS);
+    },
+    async settled(timeoutMs: number): Promise<void> {
+      await waitUntil(Date.now() + timeoutMs, (now) => inFlight.size === 0 && now - lastChange >= QUIET_MS);
     },
     stop() {
       context.off('request', started);

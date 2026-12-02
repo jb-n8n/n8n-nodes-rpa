@@ -553,7 +553,7 @@ function Get-RpaMachineFacts {
   $facts
 }
 
-# The full path of a tool that ships with Windows (icacls, reg, powercfg, robocopy). The installer runs as an
+# The full path of a tool that ships with Windows (reg, powercfg, robocopy). The installer runs as an
 # administrator, so it does not look these up along PATH, where a folder other users can write to may come first.
 function Get-RpaSystemTool([string]$Name) {
   Join-Path ([Environment]::SystemDirectory) $Name
@@ -1299,19 +1299,408 @@ function Get-RpaAccessRules([string]$Kind, [string]$Sid) {
   }
 }
 
-# Gives something that is already there its owner (Administrators) and its access rules, replacing the rules whole:
-# an entry someone added for itself is gone afterwards. icacls /restore is the one icacls form that replaces instead
-# of merging. With /L icacls works on a link itself, not on what it points at, should one be swapped in after the
-# checks. The rules file is written to the install directory, which only administrators can write to.
-function Set-RpaAccessRules([string]$Path, [string]$Rules, [string]$WorkDir) {
-  $file = Join-Path $WorkDir ('access-{0}.tmp' -f [guid]::NewGuid().ToString('N'))
-  [IO.File]::WriteAllText($file, ("{0}`r`n{1}`r`n" -f (Split-Path -Leaf $Path), $Rules), [Text.Encoding]::Unicode)
-  try {
-    Invoke-RpaNative icacls.exe @($Path, '/setowner', '*S-1-5-32-544', '/L')
-    Invoke-RpaNative icacls.exe @((Split-Path -Parent $Path), '/restore', $file, '/L')
-  } finally {
-    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+# Gives a folder or file that is already there its owner (Administrators) and its access rules, replacing the rules
+# whole: an entry someone added for itself is gone afterwards. When the owner and the rules are in place already (an
+# upgrade for the same user), nothing is changed and nothing inside is looked at. Otherwise everything goes through
+# handles (RpaRules), never by path: the folder is opened without following a link and held without delete sharing, so
+# nobody can rename it or put a link in its place meanwhile, and its rules are set on that handle, which passes nothing
+# on by itself. Then each entry inside is opened by its name inside the held folder, again without following a link,
+# and given the rules it inherits from there, as Windows would pass them on, folder by folder; what an entry has of its
+# own stays, but in rules not marked as inherited automatically (in a folder given its rules whole, a new file gets
+# plain copies of them) every rule counts as inherited, so an earlier bot user's copies go. A link or junction met on
+# the way is neither entered nor changed, a file with a second name (a hard link) is not changed, and an entry whose
+# rules are protected from inheriting is left as it is with what is in it. A link or a second name is then refused with
+# the plan's text: the bot user can make one at any time, also after the last look. -File: the path is a file.
+# -BeforeOpen, for tests only: runs between the listing of a folder and the opening of each entry.
+function Set-RpaAccessRules([string]$Path, [string]$Rules, [switch]$File, [scriptblock]$BeforeOpen) {
+  Add-RpaRulesType
+  $hook = $null
+  if ($BeforeOpen) { $hook = [Action[string]]$BeforeOpen }
+  $outcome = [RpaRules]::Set($Path, 'O:BA' + $Rules, -not $File, $hook)
+  if ($outcome.Link -and $outcome.HardLink) { throw ('{0} has more than one name (a hard link). Check what it is, remove it, and run the installer again.' -f $outcome.Link) }
+  if ($outcome.Link) { throw ('{0} is a link or junction. Remove it and run the installer again.' -f $outcome.Link) }
+  $kind = 'folder'
+  if ($File) { $kind = 'file' }
+  if ($outcome.WrongKind) { throw ('{0} is not a {1}. Check what it is, remove it, and run the installer again.' -f $outcome.WrongKind, $kind) }
+  if ($outcome.Unheld) { throw ('Could not set the access rules of {0} ({1}). Close what is using it and run the installer again.' -f $outcome.Unheld, $outcome.Reason) }
+  if ($outcome.LeftPath) { throw ('Could not set the access rules of {0} ({1}). Close what is using it and run the installer again.' -f $outcome.LeftPath, $outcome.LeftReason) }
+}
+
+# Sets access rules through handles (Set-RpaAccessRules), compiled on its own: a PowerShell window that loaded the
+# compiled helpers of an earlier installer has the other types already, without this one.
+function Add-RpaRulesType {
+  if ('RpaRules' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+// What RpaRules.Set did. Unchanged: the owner and the rules were in place, nothing was changed or looked at inside.
+// Link: the first link or junction met (HardLink: a file with a second name), which was neither entered nor changed.
+// WrongKind: the path is a file where a folder was asked for, or the other way round; nothing was changed. Unheld and
+// Reason: the path could not be opened, read or set; nothing was changed. LeftPath and LeftReason: the first entry
+// inside whose rules could not be set. Changed: how many entries inside got new rules.
+public sealed class RpaRulesOutcome {
+  public bool Unchanged;
+  public string Link;
+  public bool HardLink;
+  public string WrongKind;
+  public string Unheld;
+  public string Reason;
+  public string LeftPath;
+  public string LeftReason;
+  public int Changed;
+}
+// Sets an owner and access rules through handles. The folder (or file) is opened by its full path without following a
+// link (FILE_FLAG_OPEN_REPARSE_POINT), with read and write sharing only, so nobody can rename, move or delete it while
+// it is held. Its security descriptor is read from the handle and compared with the one wanted; when they differ, the
+// wanted one is set on the handle (SetKernelObjectSecurity, which passes nothing on to what is inside). Then each entry
+// of a held folder is opened once, by its name inside that folder's handle (NtCreateFile with the folder as root,
+// without following a link): a folder with list access, and held through that handle, like the first, while its own
+// entries are walked. An entry gets the rules it inherits from its folder's new rules (CreatePrivateObjectSecurityEx
+// with automatic inheritance: its own rules stay, its inherited ones are made anew, CREATOR OWNER becomes its owner;
+// in a descriptor not marked as inheriting automatically every rule counts as inherited), set on its handle. (A folder
+// opened again from such a handle with list access, by ReOpenFile, is refused with access denied on Windows, so a
+// folder gets list access when it is opened.) A link is neither entered nor changed, nor is
+// a file with a second name; an entry whose rules are protected from inheriting, or that inherits the same rules as
+// before, is left with everything inside it.
+public static class RpaRules {
+  public const int MaxDepth = 128;
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [StructLayout(LayoutKind.Sequential)]
+  struct UnicodeString { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct ObjectAttributes { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct IoStatusBlock { public IntPtr Status; public IntPtr Information; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct FileInformation {
+    public uint Attributes;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Created;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Accessed;
+    public System.Runtime.InteropServices.ComTypes.FILETIME Written;
+    public uint VolumeSerialNumber; public uint SizeHigh; public uint SizeLow; public uint NumberOfLinks; public uint IndexHigh; public uint IndexLow;
   }
+  [StructLayout(LayoutKind.Sequential)]
+  struct GenericMapping { public uint Read; public uint Write; public uint Execute; public uint All; }
+  [DllImport("ntdll.dll")]
+  static extern int NtCreateFile(out IntPtr handle, uint access, ref ObjectAttributes attributes, out IoStatusBlock status, IntPtr allocationSize, uint fileAttributes, uint share, uint disposition, uint options, IntPtr eaBuffer, uint eaLength);
+  [DllImport("ntdll.dll")] static extern int RtlNtStatusToDosError(int status);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+  [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "GetFileInformationByHandleEx")]
+  static extern bool GetDirectoryInfo(SafeFileHandle file, int infoClass, IntPtr buffer, uint size);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint information, byte[] descriptor, uint length, out uint needed);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool SetKernelObjectSecurity(SafeFileHandle handle, uint information, byte[] descriptor);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr descriptor, out uint size);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+  [DllImport("advapi32.dll", SetLastError = true)]
+  static extern bool CreatePrivateObjectSecurityEx(byte[] parent, byte[] creator, out IntPtr created, IntPtr objectType, bool isContainer, uint flags, IntPtr token, ref GenericMapping mapping);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool DestroyPrivateObjectSecurity(ref IntPtr descriptor);
+  [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  const uint ListDirectory = 0x1, ReadAttributes = 0x80, ReadControl = 0x20000, WriteDac = 0x40000, WriteOwner = 0x80000, Synchronize = 0x100000;
+  // Read and write sharing only: a handle held here keeps everyone else from opening the entry with delete access,
+  // which a rename, a move and a delete need.
+  const uint ShareReadWrite = 0x1 | 0x2;
+  const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+  // NtCreateFile: open an existing entry, without following a link, for backup (any kind of entry), synchronous.
+  const uint FileOpen = 1, OpenReparsePointOption = 0x00200000, OpenForBackupIntent = 0x4000, SynchronousIo = 0x20;
+  const uint DirectoryFile = 0x1, NonDirectoryFile = 0x40;
+  const uint CaseInsensitive = 0x40;
+  const uint Directory = 0x10, ReparsePoint = 0x400;
+  const uint OwnerInformation = 0x1, GroupInformation = 0x2, DaclInformation = 0x4, ProtectedDaclInformation = 0x80000000;
+  const int DaclPresent = 0x4, DaclProtected = 0x1000;
+  // SEF_DACL_AUTO_INHERIT, SEF_AVOID_PRIVILEGE_CHECK, SEF_AVOID_OWNER_CHECK
+  const uint DaclAutoInherit = 0x1, AvoidPrivilegeCheck = 0x8, AvoidOwnerCheck = 0x10;
+  const uint TokenQuery = 0x8;
+  const int FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
+  const int NotFound = 2, PathNotFound = 3, NoMoreFiles = 18, InvalidParameter = 87, InsufficientBuffer = 122, NotADirectory = 267;
+
+  // path: the full path of a folder (folder true) or a file; sddl: the owner and access rules wanted (O:BA D:P...).
+  // beforeOpen, for tests only: called with an entry's path between the listing and its opening.
+  public static RpaRulesOutcome Set(string path, string sddl, bool folder, Action<string> beforeOpen) {
+    RpaRulesOutcome outcome = new RpaRulesOutcome();
+    byte[] wanted = FromSddl(sddl);
+    uint access = ReadControl | WriteDac | WriteOwner | ReadAttributes | Synchronize;
+    if (folder) access |= ListDirectory;
+    using (SafeFileHandle handle = CreateFile(@"\\?\" + path, access, ShareReadWrite, IntPtr.Zero, 3, BackupSemantics | OpenReparsePoint, IntPtr.Zero)) {
+      if (handle.IsInvalid) { outcome.Unheld = path; outcome.Reason = Message(Marshal.GetLastWin32Error()); return outcome; }
+      uint attributes, links;
+      int error = Read(handle, out attributes, out links);
+      if (error != 0) { outcome.Unheld = path; outcome.Reason = Message(error); return outcome; }
+      if ((attributes & ReparsePoint) != 0) { outcome.Link = path; return outcome; }
+      if (((attributes & Directory) != 0) != folder) { outcome.WrongKind = path; return outcome; }
+      if (!folder && links > 1) { outcome.Link = path; outcome.HardLink = true; return outcome; }
+      byte[] current;
+      error = GetSecurity(handle, OwnerInformation | DaclInformation, out current);
+      if (error != 0) { outcome.Unheld = path; outcome.Reason = Message(error); return outcome; }
+      if (Same(Owner(current), Owner(wanted)) && SameDacl(current, wanted)) { outcome.Unchanged = true; return outcome; }
+      // The wanted descriptor's control marks its DACL protected (D:P); the flag says so too, where Windows takes it.
+      bool set = SetKernelObjectSecurity(handle, OwnerInformation | DaclInformation | ProtectedDaclInformation, wanted);
+      if (!set && Marshal.GetLastWin32Error() == InvalidParameter) set = SetKernelObjectSecurity(handle, OwnerInformation | DaclInformation, wanted);
+      if (!set) {
+        outcome.Unheld = path;
+        outcome.Reason = Message(Marshal.GetLastWin32Error());
+        return outcome;
+      }
+      if (!folder) return outcome;
+      byte[] applied;
+      error = GetSecurity(handle, OwnerInformation | GroupInformation | DaclInformation, out applied);
+      if (error != 0) { Leave(outcome, path, Message(error)); return outcome; }
+      IntPtr token;
+      if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out token)) { Leave(outcome, path, Message(Marshal.GetLastWin32Error())); return outcome; }
+      try {
+        Walk(handle, path, applied, 0, path, token, outcome, beforeOpen);
+      } finally {
+        CloseHandle(token);
+      }
+    }
+    return outcome;
+  }
+
+  static void Walk(SafeFileHandle folder, string path, byte[] parent, int depth, string root, IntPtr token, RpaRulesOutcome outcome, Action<string> beforeOpen) {
+    List<string> names;
+    int error = List(folder, out names);
+    if (error != 0) { Leave(outcome, path, Message(error)); return; }
+    foreach (string name in names) {
+      string entry = path + "\\" + name;
+      if (beforeOpen != null) beforeOpen(entry);
+      SafeFileHandle handle;
+      error = OpenEntry(folder, name, out handle);
+      // Gone since the listing: nothing to set.
+      if (error == NotFound || error == PathNotFound) continue;
+      if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
+      using (handle) {
+        uint attributes, links;
+        error = Read(handle, out attributes, out links);
+        if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
+        bool isFolder = (attributes & Directory) != 0;
+        if ((attributes & ReparsePoint) != 0) { Found(outcome, entry, false); continue; }
+        if (!isFolder && links > 1) { Found(outcome, entry, true); continue; }
+        byte[] current;
+        error = GetSecurity(handle, OwnerInformation | GroupInformation | DaclInformation, out current);
+        if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
+        if ((Control(current) & DaclProtected) != 0) continue;
+        byte[] inherited;
+        error = Inherit(parent, WithoutInherited(current), isFolder, token, out inherited);
+        if (error != 0) { Leave(outcome, entry, Message(error)); continue; }
+        if (SameDacl(current, inherited)) continue;
+        if (!SetKernelObjectSecurity(handle, DaclInformation, inherited)) { Leave(outcome, entry, Message(Marshal.GetLastWin32Error())); continue; }
+        outcome.Changed++;
+        if (!isFolder) continue;
+        if (depth + 1 > MaxDepth) { Leave(outcome, entry, "it is more than " + MaxDepth + " folders below " + root); continue; }
+        // Held, without delete sharing, while it is walked: the handle it was opened with.
+        Walk(handle, entry, inherited, depth + 1, root, token, outcome, beforeOpen);
+      }
+    }
+  }
+
+  // The security descriptor of an entry with these rules inside a folder with the parent's: what Windows gives a new
+  // entry, made from its current descriptor (owner, group, explicit rules) and the folder's inheritable rules.
+  static int Inherit(byte[] parent, byte[] current, bool isFolder, IntPtr token, out byte[] result) {
+    result = null;
+    GenericMapping mapping = new GenericMapping();
+    mapping.Read = 0x120089;
+    mapping.Write = 0x120116;
+    mapping.Execute = 0x1200A0;
+    mapping.All = 0x1F01FF;
+    IntPtr created;
+    if (!CreatePrivateObjectSecurityEx(parent, current, out created, IntPtr.Zero, isFolder, DaclAutoInherit | AvoidPrivilegeCheck | AvoidOwnerCheck, token, ref mapping)) return Marshal.GetLastWin32Error();
+    try {
+      result = new byte[GetSecurityDescriptorLength(created)];
+      Marshal.Copy(created, result, 0, result.Length);
+      return 0;
+    } finally {
+      DestroyPrivateObjectSecurity(ref created);
+    }
+  }
+
+  // What an entry has of its own, to keep under the folder's new rules: its descriptor without the rules it inherited.
+  // Windows marks an inherited rule only in a descriptor marked as inheriting automatically. A folder given its rules
+  // whole, by CreateDirectory or on a handle here, is not marked so, and what is made in it gets copies of its
+  // inheritable rules with nothing to tell them from rules of their own; CreatePrivateObjectSecurityEx would keep those
+  // copies as its own, the earlier bot user's among them. So in a descriptor not marked so, every rule counts as
+  // inherited. (A file made with rules of its own, such as the policy tool's, is protected and left as it is.)
+  static byte[] WithoutInherited(byte[] descriptor) {
+    System.Security.AccessControl.RawSecurityDescriptor parsed = new System.Security.AccessControl.RawSecurityDescriptor(descriptor, 0);
+    System.Security.AccessControl.RawAcl dacl = parsed.DiscretionaryAcl;
+    bool marked = (parsed.ControlFlags & System.Security.AccessControl.ControlFlags.DiscretionaryAclAutoInherited) != 0;
+    if (dacl != null) {
+      for (int i = dacl.Count - 1; i >= 0; i--) {
+        if (!marked || (dacl[i].AceFlags & System.Security.AccessControl.AceFlags.Inherited) != 0) dacl.RemoveAce(i);
+      }
+    }
+    byte[] result = new byte[parsed.BinaryLength];
+    parsed.GetBinaryForm(result, 0);
+    return result;
+  }
+
+  static byte[] FromSddl(string sddl) {
+    IntPtr descriptor;
+    uint size;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out descriptor, out size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    try {
+      byte[] bytes = new byte[size];
+      Marshal.Copy(descriptor, bytes, 0, (int)size);
+      return bytes;
+    } finally {
+      LocalFree(descriptor);
+    }
+  }
+
+  // An entry's security descriptor (self-relative), read from its handle.
+  static int GetSecurity(SafeFileHandle handle, uint information, out byte[] descriptor) {
+    descriptor = null;
+    uint needed;
+    if (GetKernelObjectSecurity(handle, information, null, 0, out needed)) return InvalidParameter;
+    int error = Marshal.GetLastWin32Error();
+    if (error != InsufficientBuffer) return error;
+    byte[] buffer = new byte[needed];
+    if (!GetKernelObjectSecurity(handle, information, buffer, needed, out needed)) return Marshal.GetLastWin32Error();
+    descriptor = buffer;
+    return 0;
+  }
+
+  // The parts of a self-relative security descriptor (SECURITY_DESCRIPTOR_RELATIVE: control at 2, the offsets of the
+  // owner at 4 and of the DACL at 16).
+  static int Control(byte[] descriptor) { return BitConverter.ToUInt16(descriptor, 2); }
+  static byte[] Owner(byte[] descriptor) {
+    int offset = BitConverter.ToInt32(descriptor, 4);
+    if (offset == 0) return null;
+    return Slice(descriptor, offset, 8 + 4 * descriptor[offset + 1]);
+  }
+  // The DACL's entries with their count (not its allocated size, which may differ), or null without a DACL.
+  static byte[] Aces(byte[] descriptor) {
+    if ((Control(descriptor) & DaclPresent) == 0) return null;
+    int offset = BitConverter.ToInt32(descriptor, 16);
+    if (offset == 0) return null;
+    int count = BitConverter.ToUInt16(descriptor, offset + 4);
+    int end = offset + 8;
+    for (int i = 0; i < count; i++) end += BitConverter.ToUInt16(descriptor, end + 2);
+    return Slice(descriptor, offset + 4, end - offset - 4);
+  }
+  static bool SameDacl(byte[] a, byte[] b) {
+    return ((Control(a) ^ Control(b)) & DaclProtected) == 0 && Same(Aces(a), Aces(b));
+  }
+  static byte[] Slice(byte[] bytes, int offset, int length) {
+    byte[] part = new byte[length];
+    Array.Copy(bytes, offset, part, 0, length);
+    return part;
+  }
+  static bool Same(byte[] a, byte[] b) {
+    if (a == null || b == null) return a == null && b == null;
+    if (a.Length != b.Length) return false;
+    for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+    return true;
+  }
+
+  // Opens the entry name inside the folder held by parent, without following a link, to read and set its rules: a
+  // folder (a junction too) also with list access, to walk it through this handle; a file without access to its
+  // content, so a program that has it open without sharing does not stand in the way. The entry is opened as a folder
+  // first; when it is none, it is opened again as a file, and whatever has the name then is looked at on its handle.
+  static int OpenEntry(SafeFileHandle parent, string name, out SafeFileHandle handle) {
+    uint access = ReadControl | WriteDac | ReadAttributes | Synchronize;
+    int error = OpenInside(parent, name, access | ListDirectory, DirectoryFile, out handle);
+    if (error != NotADirectory) return error;
+    return OpenInside(parent, name, access, NonDirectoryFile, out handle);
+  }
+
+  // Opens the entry name inside the folder held by parent, without following a link; 0 or the Windows error code.
+  // kind: DirectoryFile (only a folder) or NonDirectoryFile (only a file).
+  static int OpenInside(SafeFileHandle parent, string name, uint access, uint kind, out SafeFileHandle handle) {
+    handle = null;
+    UnicodeString text = new UnicodeString();
+    text.Buffer = Marshal.StringToHGlobalUni(name);
+    text.Length = (ushort)(name.Length * 2);
+    text.MaximumLength = (ushort)(name.Length * 2);
+    IntPtr textPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+    bool added = false;
+    try {
+      Marshal.StructureToPtr(text, textPointer, false);
+      parent.DangerousAddRef(ref added);
+      ObjectAttributes attributes = new ObjectAttributes();
+      attributes.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+      attributes.RootDirectory = parent.DangerousGetHandle();
+      attributes.ObjectName = textPointer;
+      attributes.Attributes = CaseInsensitive;
+      IntPtr raw;
+      IoStatusBlock status;
+      int result = NtCreateFile(out raw, access, ref attributes, out status, IntPtr.Zero, 0, ShareReadWrite, FileOpen, kind | OpenReparsePointOption | OpenForBackupIntent | SynchronousIo, IntPtr.Zero, 0);
+      if (result < 0) return RtlNtStatusToDosError(result);
+      handle = new SafeFileHandle(raw, true);
+      return 0;
+    } finally {
+      if (added) parent.DangerousRelease();
+      Marshal.FreeHGlobal(textPointer);
+      Marshal.FreeHGlobal(text.Buffer);
+    }
+  }
+
+  // The attributes of the entry held by handle and how many names it has (more than one: a hard link).
+  static int Read(SafeFileHandle handle, out uint attributes, out uint links) {
+    FileInformation information;
+    attributes = 0;
+    links = 0;
+    if (!GetFileInformationByHandle(handle, out information)) return Marshal.GetLastWin32Error();
+    attributes = information.Attributes;
+    links = information.NumberOfLinks;
+    return 0;
+  }
+
+  // The names in a held folder, read from its handle.
+  static int List(SafeFileHandle folder, out List<string> names) {
+    names = new List<string>();
+    const int size = 65536;
+    IntPtr buffer = Marshal.AllocHGlobal(size);
+    try {
+      int infoClass = FileFullDirectoryRestartInfo;
+      while (true) {
+        if (!GetDirectoryInfo(folder, infoClass, buffer, size)) {
+          int error = Marshal.GetLastWin32Error();
+          return error == NoMoreFiles ? 0 : error;
+        }
+        infoClass = FileFullDirectoryInfo;
+        int offset = 0;
+        while (true) {
+          // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength (bytes) at 60, FileName at 68.
+          int next = Marshal.ReadInt32(buffer, offset);
+          int length = Marshal.ReadInt32(buffer, offset + 60);
+          string name = Marshal.PtrToStringUni(new IntPtr(buffer.ToInt64() + offset + 68), length / 2);
+          if (name != "." && name != "..") names.Add(name);
+          if (next == 0) break;
+          offset += next;
+        }
+      }
+    } finally {
+      Marshal.FreeHGlobal(buffer);
+    }
+  }
+
+  static void Found(RpaRulesOutcome outcome, string path, bool hardLink) {
+    if (outcome.Link != null) return;
+    outcome.Link = path;
+    outcome.HardLink = hardLink;
+  }
+
+  static void Leave(RpaRulesOutcome outcome, string path, string reason) {
+    if (outcome.LeftPath != null) return;
+    outcome.LeftPath = path;
+    outcome.LeftReason = reason;
+  }
+
+  static string Message(int error) {
+    return new Win32Exception(error).Message.TrimEnd('.', ' ', '\r', '\n');
+  }
+}
+'@
 }
 
 # Looks again, just before it is used, at something the plan already judged: the facts can be minutes old.
@@ -1354,7 +1743,7 @@ function Protect-RpaDataDirectory([hashtable]$Layout, [string]$Sid, [bool]$Judge
     # Also after creating it: CreateDirectory does not say when someone else made the folder a moment earlier.
     Assert-RpaPathUsable $folder.Path $folder.CheckOwner
     Assert-RpaDataUnlinked $Layout
-    Set-RpaAccessRules $folder.Path $rules $Layout.InstallDir
+    Set-RpaAccessRules $folder.Path $rules
     if ($Judge -and $folder.Kind -eq 'directory') {
       $refusals = @(Get-RpaDataEntryRefusals $Layout.DataDir (Get-RpaDataEntries $Layout.DataDir) $OwnSid)
       if ($refusals.Count -gt 0) { throw $refusals[0] }
@@ -1368,7 +1757,7 @@ function Protect-RpaDataDirectory([hashtable]$Layout, [string]$Sid, [bool]$Judge
     $path = Join-Path $Layout.DataDir $name
     if (-not (Get-RpaPathState $path).Exists) { continue }
     Assert-RpaPathUsable $path $true
-    Set-RpaAccessRules $path (Get-RpaAccessRules 'file' $Sid) $Layout.InstallDir
+    Set-RpaAccessRules $path (Get-RpaAccessRules 'file' $Sid) -File
   }
 }
 

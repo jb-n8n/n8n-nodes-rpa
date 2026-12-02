@@ -2,46 +2,68 @@
 
 RPA for self-hosted [n8n](https://n8n.io): a community node that drives a browser and Windows desktop apps the way a
 person would. It signs in, clicks, types, reads values and tables, and downloads files. Together with n8n it can do
-the work of a UiPath or Power Automate Desktop bot, and you can move existing bots over yourself. By default a bot runs
-only steps that a person reviewed and approved.
+the work of a UiPath or Power Automate Desktop bot, and you can move existing bots over yourself, or have a coding
+agent build them through the n8n MCP server. By default a bot runs only steps that a person reviewed and approved, and
+a bot whose site or app changed can repair itself with an AI chat model, for a person to approve.
 
 A personal open-source project (MIT), not an official n8n product. Documentation:
 **https://github.com/jb-n8n/n8n-nodes-rpa**
 
 ## Install
 
-In a self-hosted n8n (tried on 2.45.3): **Settings → Community nodes → Install**, package `n8n-nodes-rpa`. n8n must allow
-the install of unverified community packages. n8n Cloud runs only verified community nodes, and a node that drives a
-browser cannot be verified, so this package is for self-hosted n8n only. To install from the GitHub Release tarball,
-or in queue mode, see the
-[Operator guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operator.md#install-the-node). What
-was not tried (other n8n versions, Windows 10 and 11, queue mode with several workers) is in the
-[known limits](https://github.com/jb-n8n/n8n-nodes-rpa#project-status).
+1. **The node.** In a self-hosted n8n (tried on 2.45.3): **Settings → Community nodes → Install**, package
+   `n8n-nodes-rpa`. n8n must allow the install of unverified community packages. n8n Cloud runs only verified
+   community nodes, and a node that drives a browser cannot be verified, so this package is for self-hosted n8n only.
+   To install from the GitHub Release tarball, or in queue mode, see the
+   [Operator guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/operator.md#install-the-node).
+2. **The setup command**, once, at the node's version. Where n8n runs, as n8n's user, it needs no API key (with n8n
+   in Docker: `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`).
+   Elsewhere, with an n8n API key: `npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>`. It makes the **RPA Step
+   Signing** key, the import form **RPA: 5 Import a bot** and **RPA: 7 Agent entry**; `setup --help` lists its options
+   (`--browser-url`, `--windows`, `--site-login` and more).
+3. **A browser**, for browser bots. The node does not ship one: point its **RPA Browser** credential at the
+   `rpa-browser` image (`ghcr.io/jb-n8n/rpa-browser:0.2.0`, from the `browser-v0.2.0` tag), a hosted endpoint such as
+   Browserless, or the browser the Windows package installs.
+4. **The Windows package**, for desktop bots: `Get-Rpa.ps1` from the GitHub Release `desktop-v0.2.0`, checked with
+   `gh attestation verify` and run as administrator on Windows Server 2019 or later
+   ([Windows guide](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/install/windows.md)).
 
-The node does not ship a browser. Point its **RPA Browser** credential at a browser server, such as the `rpa-browser`
-image (`ghcr.io/jb-n8n/rpa-browser`), a hosted endpoint such as Browserless, or the browser the Windows package installs.
+What was not tried (other n8n versions, Windows 10 and 11, queue mode with several workers) is in the
+[known limits](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/README.md#project-status).
 
-## Three ways in
+## Ways in
 
-- **A browser bot**: [Your first browser bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/browser-bot.md)
-- **A Windows desktop bot**: [Your first Windows desktop bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/desktop-bot.md)
+- **A browser bot**: [Your first browser bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/guides/browser-bot.md)
+- **A Windows desktop bot**: [Your first Windows desktop bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/guides/desktop-bot.md)
 - **Move a bot you already have** (UiPath, a recording, Playwright code, Power Automate Desktop):
-  [Move a bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/guides/move-a-bot.md)
+  [Move a bot](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/guides/move-a-bot.md)
+- **With a coding agent** (Claude Code, Codex and others) through the n8n MCP server: the package ships `AGENTS.md`
+  and the builder skill `skills/rpa-bot-builder/SKILL.md`. `npx n8n-nodes-rpa@0.2.0 guide` prints the guide, and
+  `npx n8n-nodes-rpa@0.2.0 help` lists the offline commands (`steps check`, `explain`, `workflow new` and more).
+
+## Approval and self-repair
+
+Before approval, an import, a try or an AI repair runs its steps only with every browser write blocked, and on
+Windows only in the desktop runner's limited repair and probe modes. A person reviews every step on
+the import form (or in an approval email) and approves; **Sign Steps** then signs them with the **RPA Step Signing**
+key, and **Run Steps** runs only steps whose signature matches. With a chat model and **AI Repair** on, Run Steps
+repairs steps that no longer find their control, proves them in a fresh start, and sends them for approval as the next
+version.
 
 ## Operations
 
 Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit Form and Download File take a URL and one or two
-fields. **Run Steps** runs a signed list of browser or desktop steps, and can repair browser steps with an AI chat
-model when a site changes. **Import Steps** turns a recording, code or a UiPath project into steps for approval.
-**Sign Steps** signs them once a person approved them. Reference:
-[Operations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/operations.md),
-[Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/steps.md),
-[Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/errors.md).
+fields. **Run Steps** runs a signed list of browser or desktop steps, and can repair them with an AI chat model when a
+site or an app changes. **Import Steps** turns a recording, code or a UiPath project into steps for approval, and
+tries steps for a coding agent. **Sign Steps** signs them once a person approved them. Reference:
+[Operations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/operations.md),
+[Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/steps.md),
+[Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/errors.md).
 
 ## Templates
 
 The package's `templates/` folder (also in the repository's
-[`packages/n8n-nodes-rpa/templates`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/main/packages/n8n-nodes-rpa/templates)):
+[`packages/n8n-nodes-rpa/templates`](https://github.com/jb-n8n/n8n-nodes-rpa/tree/v0.2.0/packages/n8n-nodes-rpa/templates)):
 
 | Template | What it does |
 |---|---|
@@ -51,12 +73,16 @@ The package's `templates/` folder (also in the repository's
 | RPA: 3 Approve steps | Approval by email: emails the evidence, waits for a person, signs the steps |
 | RPA: 5 Import a bot | A form: upload a bot, review and approve it, download the workflow that runs it |
 | RPA: 6 One-time code | Gives a sign-in its one-time code: from an email, an authenticator app on Windows, or typed by a person |
+| RPA: 7 Agent entry | What a coding agent calls through the n8n MCP: try steps, send them for approval, see what is approved. The setup command makes it |
+
+Templates 2 and 3 work together: after an upgrade from 0.1.0, import both again
+([Upgrading from 0.1.0](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/CHANGELOG.md#upgrading-from-010)).
 
 ## Security and support
 
 What a run may do, how signing and approval work, and the accepted risks:
-[Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/docs/reference/security.md). Support is best effort,
+[Security](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/security.md). Support is best effort,
 through [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report vulnerabilities as
-[SECURITY.md](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/SECURITY.md) describes. Changes:
-[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/CHANGELOG.md). License:
-[MIT](https://github.com/jb-n8n/n8n-nodes-rpa/blob/main/LICENSE).
+[SECURITY.md](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/SECURITY.md) describes. Changes:
+[CHANGELOG](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/CHANGELOG.md). License:
+[MIT](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/LICENSE).

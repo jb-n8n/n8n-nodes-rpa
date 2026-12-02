@@ -1,5 +1,8 @@
 node_modules/
 dist/
+# Copies of the root AGENTS.md and skills/ that the build puts into the package for npm (scripts/copy-assets.mjs).
+packages/n8n-nodes-rpa/AGENTS.md
+packages/n8n-nodes-rpa/skills/
 *.tsbuildinfo
 sandbox/portal/state/
 .superpowers/

@@ -24,19 +24,63 @@ A run can do only what this table says. A POST you list in **Requests That Only 
 | Import Steps | As Run Steps. | Nothing. Imported steps that submit a form or download through a form post are refused before the browser opens, and every write is blocked. A write from the steps' own sites is recorded (step, method, host, path) for the review page; one in the background lets the run go on. Rows and files from these runs are never delivered. | Values typed in the recording are never imported. The Site Login's secrets reach the page only through the imported `signIn` step. |
 
 **What every browser run does.**
-- It blocks a site on your own network (loopback, private, link-local, shared address space) as a literal address, as
-  a name that resolves to one, and on every redirect hop, unless **Allow Private Network** is on. The checks run in
-  n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+- It blocks a site on your own network (loopback, private, link-local, shared address space, and Azure's host address
+  168.63.129.16) as a literal address, as a name that resolves to one, and on every redirect hop, unless **Allow
+  Private Network** is on. The checks run in n8n's process ([Operator guide](operator.md#address-checks-run-in-n8n)).
+  With a remote browser, a name whose answer changes can still lead the browser to such an address: see
+  [Names a remote browser looks up](#names-a-remote-browser-looks-up).
 - It allows only `http` and `https`, and refuses a URL with a user name or password in it.
-- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so every request goes
-  through the checks above.
-- It masks every secret of the run (Site Login secrets, secret variables, the endpoint token, the signing key) in text
-  outputs, errors, logs and traces, in its raw form and in the usual encodings. With a secret on the page, a
-  `screenshot` or `pdf` step fails `policy_violation` (`the page shows a credential`).
-- It saves traces on failure with cookies, authorization headers, storage, binaries and login bodies removed. Values
-  you type into forms stay in the trace: set **Debug Trace** to Never for sensitive forms.
+- Pages cannot start shared workers or open WebRTC, WebSocketStream or WebTransport connections, so the engine sees
+  every HTTP request a page makes. In Browser Server and CDP modes the address check after a response applies only to
+  requests that get one.
+- It masks every secret of the run (the Site Login's password and TOTP Secret, one-time codes, secret variables, the
+  endpoint token, the signing key) in text outputs, errors, logs and traces, in its raw form and in the usual
+  encodings. With one of these on the page, a `screenshot` or `pdf` step fails `policy_violation` (`the page shows a
+  credential`).
+- The Site Login's **user name** is not treated as a secret in the same way. In a run's errors, logs and traces it is masked
+  only as a whole word with its own case (`ops` is masked in `Signed in as ops`, not in `Workshops` or `OPS`). In data
+  a run returns (rows, `read` values, file names) it is masked the same way only when it is longer than 3 characters,
+  so a short user name such as `ops` or `001` does not cut rows apart. A page that shows the user name (a "Signed in as"
+  header) does not stop a `screenshot` or `pdf` step: a screenshot still paints over form fields and the user name's
+  text, and a PDF shows the page as it is.
+  Changed in 0.2.0: before, the user name was masked like the password, in any case and inside other words.
+- It saves traces on failure with these removed: cookies, stored browser state and binaries; the Authorization header
+  and every header or form field whose name holds token, apikey, api-key, api_key, secret, session, csrf, auth,
+  password, passwd, pwd or otp; the bodies of login pages and of every write, sent and received (an OAuth token answer
+  is a write's); values of any type under JSON keys that hold token, secret, session, csrf, apikey, api-key, api_key or
+  password; and the values of URL parameters such as `token`, `code`, `sid` and `;jsessionid=`, also when the URL is
+  escaped in a script. What stays: the values you type into forms, the pages and the answers to reads apart from the
+  values above, and any secret under another name. Set **Debug Trace** to Never for sensitive forms.
 - Limits: 10,000 rows, screenshots 16,384 px tall and 50 MB, downloads 50 MB by default and 200 MB at most, 250 MB of
   files per item, 100 input items, 600 seconds per run. A limit that is hit fails `incomplete` and names the limit.
+
+### Names a remote browser looks up
+
+In Local Browser mode n8n looks up every listed name before the browser starts and hands the browser those addresses;
+any other name does not resolve in the browser. In Browser Server and CDP modes the browser looks names up itself, and
+n8n cannot hand it addresses: a Playwright server takes no browser arguments from its clients, and a CDP browser is
+already running. There the engine checks n8n's own answer before each request and the address the browser reports
+after each response. A name whose answer changes in between (DNS rebinding), or that the browser's DNS answers
+differently, can lead the browser to an address on its own network:
+- **Files and frames.** A request for a file or a frame from a page on a public address to a private address is
+  refused by Chromium itself before it is sent (its Local Network Access checks). This holds in the Chromium that
+  Playwright 1.63 installs, which the rpa-browser image runs. A CDP vendor's browser may run with these checks off.
+- **Navigations.** A main-frame navigation or a pop-up to a listed site whose name now answers with a private address
+  is not covered by those checks. The browser sends the GET to that address, on the listed site's port, and the run
+  ends `policy_violation` when the response shows the address. A page of the same site may be able to read that
+  response before the run ends.
+- **Private pages.** When the page itself comes from a private address (a site **Allow Private Network** admits),
+  Chromium does not check its requests to other private addresses; only the check after the response applies.
+- **No response.** A request that gets no response (a closed port, a timeout) is never seen with an address, and does
+  not end the run.
+
+Pointing a listed site's name at a private address takes control of that site's DNS or of the browser's resolver; a
+name that only the any-site file rule allows reaches the browser's network through files and frames, which the
+browser refuses. To close what remains, limit the browser's network: let it reach only the sites runs visit, and never
+cloud metadata (169.254.169.254, 168.63.129.16), n8n or other internal services. The Helm chart's network policy and
+the ECS module's security groups limit the browser to the address ranges you list, and the chart always cuts the
+metadata ranges out ([Kubernetes](../deploy/kubernetes.md), [Amazon ECS](../deploy/aws-ecs.md)). The compose stack has
+no such limit: add one yourself, as with a vendor's browser.
 
 ### Sites that post to read
 
@@ -68,24 +112,28 @@ Entra's `GetCredentialType` is one): declare that path as a login page too (or i
 
 ## Settings you must type
 
-Ten settings must be set directly on the node. Set with an expression, they are a configuration error, so item data
+Twelve settings must be set directly on the node. Set with an expression, they are a configuration error, so item data
 cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow Unsigned Writes**, **Deliver
-Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key**, **AI Repair Reset Key** and **Show the Model
-Screenshots**, **One-Time Code Workflow**, and Sign Steps' **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
+Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
+Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only** and **Sign-Ins Per Hour**, and Sign Steps'
+**Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
 switches take their defaults: off, except **Show the Model Screenshots**, which is on. To keep screenshots off, set
-Options field by field. Type the RPA Browser credential's Endpoint URL, Token and Certificate Fingerprint directly too.
+Options field by field. The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
+and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
+contacted, so item data cannot choose where the token goes.
 
 ## Signing and approval
 
 **Signing.** A signature is an HMAC with the **RPA Step Signing** key over the steps, their name, version and start
 site, the RPA Site Login's credential ID, and the approver. Run Steps with **Require Signed Steps** on (the default)
-runs a step list only when its signature verifies and its version equals **Expected Version**. An edited row in the
+runs a step list only when its signature verifies and, when **Expected Version** is set, its version equals it. Left
+empty, any signed version runs. An edited row in the
 `playwright_steps` Data Table fails `script_untrusted` and nothing runs. Desktop signatures bind the app, not a Site
 Login.
 
 **One bot, many accounts.** A Site Login whose username and password are expressions signs in with each item's account under one signature, and the passwords then travel through the workflow's items, where whoever can open its executions can read them ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
 
-**Who holds the key.** Anyone who knows the signing key can sign steps. `npx n8n-nodes-rpa setup` therefore uses only
+**Who holds the key.** Anyone who knows the signing key can sign steps. The setup command (`n8n-nodes-rpa setup`) therefore uses only
 an **RPA Step Signing** credential that its own project owns, and never one of the same name made by another user, or
 one another user shared into the project. Run where n8n runs, with no API key, it works through n8n's own command
 line: its project is the n8n owner's personal project, and it reads who owns what from n8n's own tables (an export
@@ -93,7 +141,29 @@ encrypted with a key of its own, removed right after; no credential's data is de
 checks that the command line works on the running n8n's database. A credential's secret reaches n8n's command line in
 a file only its user can read, which is removed right after, never in a command's arguments.
 
-**Approval.** Nothing an import or an AI repair makes runs until a person approves it and Sign Steps signs it.
+**What a second setup run changes.** On a form it finds, the setup command fills only empty slots: the RPA Desktop
+Runner and the RPA Browser on **Import steps**, the Site Login that `--site-login` or `--sample-site` names on
+**Import steps** and **Sign steps** (not beside another Site Login), and **Allow Private Network** on **Import steps**
+when `--allow-private-network` or `--sample-site` asks for it and the form has no value for it. A credential that is
+set, or Allow Private Network turned off by hand, stays as it is, and the command says what was set and what was not.
+With `--browser-url`, the address and token of an RPA Browser the project has change only on the API key way, when the
+person answers `y` at a terminal and the new ones pass the RPA node's own test, run in a credential made for it and
+deleted right after. Where the test cannot run, they change only after a second `y`; a failed test keeps the old ones.
+Only the Endpoint URL and Token change: n8n merges them into the credential, and its mode, Connection Line,
+certificate fingerprint and other settings stay as they are. Through n8n's command line nothing is replaced, because
+its import replaces all of a credential's settings. The token is never printed.
+
+**n8n on the compose stack.** The compose stack publishes n8n on `127.0.0.1` only, and n8n names itself
+`http://localhost:<port>/`. `RPA_N8N_BIND_ADDRESS` and `RPA_N8N_PUBLIC_URL` in `.env` (both unset by default) publish
+it on another address of the computer and make that n8n's address for its forms and sign-in, so that another machine,
+such as the Windows machine's recorder, can open the import form. n8n's sign-in page is then open to everyone who
+reaches that address, and over `http://` the n8n password crosses the network unencrypted
+([desktop bot guide](../guides/desktop-bot.md#open-the-import-form-from-the-windows-machine)).
+
+**Approval.** Nothing an import, a try or an AI repair makes is signed, or runs as an approved version, until a person
+approves it and Sign Steps signs it. Before that its steps run only in an import's test run, a try or a repair's proof,
+with every browser write blocked, and on the desktop only in the runner's repair and probe modes
+([Desktop runs](#desktop-runs)).
 - **On the form (the default).** In **RPA: 5 Import a bot**, the person who imports reviews every step list on the next
   page of the form and chooses **Approve and sign** or **Reject**. Who can approve depends on how the form signs
   people in:
@@ -126,7 +196,10 @@ a file only its user can read, which is removed right after, never in a command'
   approval emails, each `<`, `>` and `&` from the steps or the page is shown as `‹`, `›` and `＆`, so that no text from
   them is read as markup by the email. An address in that text has an invisible space inside `://` and after each dot,
   so most mail programs do not make a link of it. A copied address carries those spaces: read the address on the
-  review page, or in the steps in n8n.
+  review page, or in the steps in n8n. When Sign Steps refuses to sign after the approver clicks Approve (the approver
+  not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the row is marked
+  `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed does not
+  repair that bot again while that row is newer than the version in use.
 - **What each step says.** The review page builds each step's sentence from the step itself: what it does, where, and
   the value it types or chooses. A secret's or a variable's value is never shown. A variable is marked from what the step
   types or chooses, never from its description. A step's description comes from
@@ -154,12 +227,17 @@ a file only its user can read, which is removed right after, never in a command'
     it is also in **Forms It May Submit**, and Sign Steps refuses it otherwise. Turned on by whoever may edit the Site
     Login (the setup command turns it on for the sample site's Site Login it makes), whoever may approve on the import
     form (the Approver Allowlist) decides which exact requests a step may send on the Site Login's sites.
-  - A run variable can only skip an approved group (`true` or `false`, checked before the browser opens). A group
-    never holds the sign-in, and a group that holds a check may not come before a write.
+  - A run variable can only skip an approved group: `true` runs it, `false` or no value skips it, and anything else
+    stops the run before the browser opens. A group never holds the sign-in, and a group that holds a check may not
+    come before a write. No run variable decides whether a step with an allowed request (`allow`) runs: a variable
+    condition (`when`) on such a step is refused.
   - Steps the test run stopped in, at a form post that would load a new page, come to approval partly replayed: the
     steps from that one on were never run. Any other stop fails the import. Only POST, PUT, PATCH and DELETE are
     learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: 3 Approve steps** refuses them, and an
-    approval by email signs no group and no allowed request.
+    approval by email signs no group and no allowed request. Steps whose test run blocked a request they send (a
+    background save, for example) are approved on the import form only too: approved by email they would stop at that
+    request on every run. RPA: 3 Approve steps refuses both kinds and mails its approver why; with approval by email the
+    import form does not send them, and its last page says why and to approve them on the form.
 - **Desktop writes.** The review page asks "Which of these steps save, send or submit?". The ticked steps are signed as
   writes. A write mark only matters where the runner's policy lists the control or key (see [Desktop runs](#desktop-runs)).
 - **A desktop AI repair** comes to approval as a whole new version, as an import does: every step is listed, none is
@@ -200,6 +278,87 @@ a file only its user can read, which is removed right after, never in a command'
   look the same to the current key: neither verifies, and the old key is gone. The row's `hash` column is not keyed,
   so whoever changed the steps could also change it. The form therefore cannot refuse an edited row. It says so on
   the page, and the person approves the steps as the review page shows them, every step in full.
+
+### Agents and the n8n MCP
+
+A coding agent that builds bots ([AGENTS.md](../../AGENTS.md)) reaches n8n through n8n's MCP server, which the person
+connects with the n8n owner's account. The owner can use the RPA Step Signing credential, so whoever holds that
+connection can sign, as with other RPA tools, where whoever runs the robot can also change it. That a person approves
+is a rule the agent is told to keep, not a lock: see [Accepted risks](#accepted-risks). These guards make a
+self-approval, by accident or on purpose, harder and visible:
+- **Signing only where approval happens.** Sign Steps signs, and records a decision, only in the two kinds of
+  execution the approval paths run in: the import form at its production address (n8n's `webhook` mode) and **RPA: 3
+  Approve steps** called as a sub-workflow (`integrated`). In any other execution it signs nothing and stops with
+  `Sign Steps does not sign in a test run (execution mode manual): approve on the import form or by email`, naming the
+  mode. That covers a test run (**Execute workflow** in the editor, a form's test address, the MCP's `test_workflow`,
+  where any node's output can be pinned), a retry or an evaluation that replays earlier data, a schedule, and any mode
+  n8n adds later. **Check Only** still answers everywhere. So the import form's test address cannot sign: approve on
+  its production address.
+- **Never in a workflow the MCP can see.** Sign Steps signs nothing, and records no decision, in a workflow with
+  **Available in MCP** on, whatever the mode: it stops with `Sign Steps does not sign in a workflow the n8n MCP can see
+  (Available in MCP is on in its settings): approve on the import form or by email`. **Check Only** still answers. An
+  agent can change and run such a workflow through the MCP, so neither **RPA: 7 Agent entry** nor a workflow an agent
+  builds and keeps visible to the MCP can sign, even with Check Only turned off. The approval workflows are hidden from
+  the MCP, and a sub-workflow reads its own settings, so they sign as before.
+- **A mail for every signed version.** After each signed row, the approvers get one mail with the bot's name, the
+  version, who approved it as the row records it, and how. **RPA: 3 Approve steps** says it in **Email signed steps**,
+  the confirmation it already sends its approver (**Settings → approver**), with "approved by email". **RPA: 5 Import a
+  bot** sends it from **Notify approvers** to the addresses on **Sign steps → Approver Allowlist**, with "approved on
+  the import form", and no steps, signature, hash or link. That node comes turned off, because n8n publishes a workflow
+  only when each mail node it uses has a mail account: pick an SMTP credential on **Notify approvers** and turn the node
+  on (its note and the form's **Set once** say so). A mail that fails does not undo the signature, as the row is saved
+  first.
+- **Hidden from the MCP.** Templates 2, 3 and 5 come with **Available in MCP** off (`availableInMCP: false` in their
+  settings), and the setup command writes it on each form it makes or updates, through the API and through n8n's
+  command line. An agent connected through the MCP then cannot find, change or run them there. A form the setup
+  command reuses as it is keeps its settings: when the MCP may see it, the command says so. A workflow imported from
+  an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
+- **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
+  one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on and only checks; as the MCP can see
+  the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
+  the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
+  for approval. What it says the Site Login must list (`siteLoginNeeds`) is labelled `seen` when the run's traffic
+  asked for it, or `declared` when only the agent's document names it (a `goto`, a `submit` or a download through a
+  form) and the try never went there: the document alone can name any site. `n8n-nodes-rpa site-login sheet` shows
+  the declared ones apart, with a line telling the person to check them before adding them. A try follows **Options → Allow Private Network** on its **Try steps** node as the person set it (off
+  in the template), and `approve` follows it on **Import for approval**. With it on, a try, and the test run and
+  replay of `approve`'s import, open a private address only on a site named in the workflow or its credentials: with a
+  Site Login, its **Sites the Browser May Open**; without one, **Also Allow These Sites** as typed on that node. A
+  start URL from the agent's request or from the step document is not enough on its own: without a Site Login, a try
+  or an `approve` whose start site is on your own network is refused until that site is in **Also Allow These Sites**,
+  and the message says so. The import does this in every workflow with **Available in MCP** on; in the import form,
+  hidden from the MCP, the file a person uploads still decides the start site. The agent cannot change a Site Login
+  over the MCP; an MCP connection that may edit workflows can change the node's options, including in the agent's own
+  copies of the entry, so with such a connection the Site Login's sites are the limit you set, and the options are
+  what you let the agent decide. `--allow-private-network` turns the option on on **Try steps** and **Import for
+  approval**. A try also follows **Options → Debug Trace** as the person set it (Never in the template): with a trace,
+  the try's item carries it as binary `trace`, and an execution n8n saves keeps it. A try delivers nothing, and its
+  trace follows that: it holds no file the browser downloaded, whatever its type (only its request, name and size),
+  and no response body of a write, whether the try blocked it, learned it or sent it to sign in. Page snapshots and
+  the other responses stay, scrubbed as above, and values typed into forms stay in it: a file that page script fetched
+  and then saved stays as the response to that fetch. Each run
+  of the setup command brings the entry up to this version's template and keeps what the person set on **Try steps**
+  and **Import for approval**: their credentials, options and switches. Only the template's own wiring is put back:
+  the operation, the source and the expressions that read the agent's request, **Try Only** on **Try steps**, and
+  **Version** on **Import for approval**. Its `approve` hands the steps to **RPA: 3 Approve steps** and never returns
+  the approval link. The address of its trigger answers only a header whose random value the setup command made and
+  never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
+  (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
+  beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
+  a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the
+  pending row a moment later. Both then take the same version. RPA: 3 Approve steps usually refuses the second one
+  (**Version taken**), though the agent was already told it was sent. When the two truly overlap, both reach the
+  approver as the same version, and the later approval supersedes the earlier one.
+- **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
+  never to add, edit or run a Sign Steps node or bind RPA Step Signing to one outside **RPA: 7 Agent entry** and its
+  copies, whose Sign Steps node keeps **Check Only** on, and never to read the approver's mail.
+
+**A stricter layout (an option).** For approval that the agent cannot get around, its n8n user must not be able to use
+the RPA Step Signing credential. Connect the MCP as a separate n8n member instead of the owner, and keep RPA Step
+Signing, the import form and **RPA: 3 Approve steps** in the owner's project, not shared with that member. The key
+both signs and checks signatures, so the member's workflows cannot hold a Run Steps node with it either: put Run Steps
+in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
+by**). The agent then builds and tests workflows, and only a person who can use the key approves.
 
 ## Secret variables
 
@@ -252,14 +411,17 @@ To sign the step lists again with the new key:
    `REPLACE` when it asks. In the compose stack that needs no API key:
    `docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --replace-signing-key`
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
-   `npx n8n-nodes-rpa setup --replace-signing-key`. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
+   `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
    create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in template
    5 (and template 3) and on every **Run steps** node.
 2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page
    shows the steps of its `active` row. Choose **Sign the approved steps again, unchanged**, leave the box empty and
    click **Review**: the row's steps go to the import as a **Step document**.
 3. Read every step on the review page. Browser steps are replayed, desktop steps go to approval as written. Steps
-   that were signed as writes come back as candidates: tick them again.
+   that were signed as writes come back as candidates, unticked, with a sentence naming them: tick them again. The
+   form cannot check those marks against the new key, so it does not tick them for you. A browser bot's optional
+   groups and allowed requests are named above their boxes, not filled in: type the ones that still apply again, or
+   the new version runs without them.
 4. Approve. The new row supersedes the old ones under that name, and the bot runs again.
 
 The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved (see
@@ -319,7 +481,11 @@ the gated keys and the export folder. n8n cannot switch it off.
   - repair mode opens menus and selects tabs, list and tree items (never a combo box item), reads text, and presses
     Escape only while a menu is open; it never moves the focus;
   - probe mode clicks a control the repair chose, once: only a button, menu item, link, tab, list or tree item, in a
-    window whose title and text have no write word, at most 12 times a run.
+    window whose title and text have no write word, at most 12 times a run. It reads the controls' structure too,
+    whatever the app's language. A command is a link, a split button, or a button or menu item that does not open a
+    submenu and whose label does not end in an ellipsis (...). Probe mode clicks no command in a dialog (a window with an owner, or a
+    Win32 dialog such as a message box), because a dialog's buttons answer whatever it asks. Until the policy lists
+    at least one write control of the app, it clicks no command anywhere.
   A step that would type, choose, check or press another key on a new control is never run before approval, nor is a
   declared write step, a step the review page flags as a candidate write (a click on a control with a write word, or
   any key that is not plain navigation: Tab, arrows, Home, End, PageUp, PageDown, Escape), or anything after one. The exception is signing in, right after a step that types a
@@ -328,7 +494,11 @@ the gated keys and the export folder. n8n cannot switch it off.
   like a write or a destructive action. Enter with no target, OK and Submit are never exempt. AI repair never
   changes a declared write step and never moves a step that types a secret variable. The proof starts the app again
   and replays the steps up to that point. Its claims are the runner's, as for browser evidence (accepted risks below).
-  Until an app's write controls are in the policy, these word rules are what stands between a repair and a write.
+  The write words are English: in an app in another language, or with buttons named otherwise ("Process",
+  "Finalize"), they catch nothing. Then the structure is what is left. Repair mode only opens menus and selects, and
+  probe mode clicks a command only outside a dialog, in an app whose policy lists write controls. List all of an
+  app's write controls in the runner's policy before you turn on AI repair: a command outside a dialog that the
+  policy does not list and whose name has no English write word is clicked once before approval.
 - In the mode where nobody is signed in, the supervisor signs the bot user in when a connection arrives at the
   runner's port (or the browser's, when it is installed). It does not read the connection or check the sender's
   address first, and the token is checked afterwards by the runner or the browser. So anyone who can reach those ports
@@ -339,15 +509,26 @@ the gated keys and the export folder. n8n cannot switch it off.
 
 - **One shared signing key.** Whoever can verify signed steps holds the key and could sign. Share the Step Signing
   credential only with the owners of the workflows that run and approve steps.
+- **An agent connected as the owner can sign.** An agent connected through n8n's MCP as the owner can use the Step
+  Signing credential, as the owner can: approval by a person is a rule it is told to keep. The guards above make a
+  self-approval harder and visible, nothing more. For a layout where the agent cannot use the key, see
+  [Agents and the n8n MCP](#agents-and-the-n8n-mcp).
+- **The test-run and MCP refusals are tripwires, not walls.** They look at the mode of the execution Sign Steps runs
+  in and at the settings of the workflow that holds it. An agent connected through the MCP as the owner can build a
+  workflow that holds a Sign Steps node and turn **Available in MCP** off on it, then start it from a workflow the MCP
+  can see: as a sub-workflow, which runs in `integrated` mode, as RPA: 3 Approve steps does, or through a Webhook
+  trigger, which runs in `webhook` mode, as the import form does. It signs there. The guard is then the rules the agent
+  is told to keep and the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that
   names a destructive action (`cancel`, `delete`, `pay`, `purge`) ends the run, but an ordinary-looking address is not
   detected.
-- **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. No
-  connection is made to it.
+- **DNS lookups.** A remote browser may look up a host name a page mentions, so the name can reach a DNS server. With
+  a remote browser a name whose answer changes can lead a navigation to an address on the browser's own network
+  ([Names a remote browser looks up](#names-a-remote-browser-looks-up)).
 - **Data Table write access** lets someone switch a bot back to an earlier approved version. They cannot create a new
   one. Limit who can edit Data Tables in the project.
 - **Secrets drawn inside images or canvas** are not detected. Closed shadow roots, canvas and images cannot be checked
-  before a capture. Only text the page shows is checked.
+  before a capture. Only text the page shows is checked, and the Site Login's user name does not count.
 - **Evidence, change lists and step intents are as the run reported them.** Sign Steps recomputes the hosts, forms,
   downloads and pop-up handlers of browser steps, but a Repaired steps item from another workflow can claim evidence
   no proof produced. Approve only items from your own import and data-feed workflows, and read the steps against the

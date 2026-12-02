@@ -2,7 +2,8 @@
 // Node: Email repaired steps
 // Parameter: html
 //
-// The HTML email that says a step list is ready for review: its safety flags, what the import left out, the numbered
+// The HTML email that says a step list is ready for review: the Site Login Sign steps signs for (as Check the approved
+// version, which has the same one, names it), its safety flags, what the import left out, the numbered
 // steps (the whole bot), what changed (for a repair, compared with the approved version it repairs when its signature
 // fits: COMPARED_WITH_BASE; otherwise a sentence that it could not be compared, then what the repair reports), the
 // evidence, the hash and which screenshots are attached. A description the chat model wrote reads "the AI describes it
@@ -10,6 +11,26 @@
 
 =<!-- Every value below comes from the run (page text, model output): each is shown as text, with look-alikes for <, > and & and a zero-width space in each address, so it cannot restyle or hide parts of this email and mail programs do not make a link of it. -->
 <h2>Steps version {{ (LOOKALIKE)($json.version) }} for {{ (LOOKALIKE)($json.name) }} are ready for review</h2>
+{{
+  (
+    (checked, e) => (
+      checked
+        ? '<p>'
+          + (
+            checked.siteLogin
+              ? 'Signs for the Site Login named "<b>' + e(checked.siteLogin) + '</b>". The workflow that runs the bot must use this Site Login.'
+              : 'Signs for no RPA Site Login. The workflow that runs the bot must have none.'
+          )
+          + '</p>'
+        : ''
+    )
+  )(
+    $('Check the approved version').isExecuted
+      ? ((list) => (list.length ? list[0].json : null))($('Check the approved version').all())
+      : null,
+    (LOOKALIKE)
+  )
+}}
 <p style="color:#b00020"><b>Safety flags (what these steps do besides reading pages):</b> {{ (LOOKALIKE)($json.safetyLine) }}</p>
 {{
   String($json.leftOutList ?? '')

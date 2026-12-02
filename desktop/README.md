@@ -107,7 +107,14 @@ AI Repair on and a chat model connected):
   deletes, cancels, rejects or signs out (the engine's denylist, plus discard, matched after the engine's normalization:
   invisible characters, accents and look-alike letters do not hide a word). The control must be
   a button, menu item, link, tab, list item or tree item (not a combo box item), in a window whose title and static
-  text have no write word: a dialog's default button does whatever the dialog says. A run makes at most 12 probe acts.
+  text have no write word: a dialog's default button does whatever the dialog says. The words are English, so probe
+  mode also reads the structure, in any language. A command is a link, a split button, or a button or menu item
+  unless it opens a submenu or a drop-down (UI Automation's ExpandCollapse pattern) or its label ends in an ellipsis
+  (`...` or `…`, Windows' sign for "opens a dialog"). Probe mode clicks no command in a dialog: a `Window` with an owner window
+  (WinForms `ShowDialog` and Win32 dialogs set one) or of class `#32770` (message boxes, file dialogs), the target's
+  own window or one between it and the target. While the policy lists no write control of the app (by its exe name),
+  it clicks no command at all, only tabs, list and tree items and what opens a menu or a dialog: list the app's write
+  controls before you turn on AI repair. A run makes at most 12 probe acts.
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,
@@ -183,7 +190,8 @@ service starts again. Until both hold, no sign-in is tried and the connection wa
 the port after that check.
 
 The machine needs Remote Desktop turned on with Network Level Authentication, and the bot user in the Remote Desktop
-Users group. The service refuses a connection rather than act on a session it did not create: when someone is signed in
+Users group. The installer turns Remote Desktop on (the registry value only) and adds the bot user to that group. It
+does not check Network Level Authentication: check that it is on. The service refuses a connection rather than act on a session it did not create: when someone is signed in
 as the bot user (at the console or over Remote Desktop), connections are closed until that session is signed out. When
 Windows refuses the password, or the account (unknown, disabled, locked, restricted or expired), or the password has
 expired or must change, the service tries no further sign-in until it is restarted, because retrying could lock the
@@ -503,6 +511,11 @@ dotnet test desktop/recorder/test/Rpa.Recorder.Core.Tests
 ```
 
 No .NET SDK? `docker run --rm -v "$PWD/desktop:/src" -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet test runner/test/Rpa.Runner.Core.Tests`.
+
+Each project's `packages.lock.json` pins its NuGet packages, the ones they pull in included, with their content
+hashes. In CI the restore runs in locked mode and fails when a project's packages differ from its lock file. After you
+change a `PackageReference`, run `dotnet restore desktop/Rpa.Desktop.sln --force-evaluate` and commit the lock files
+it changes with the project.
 The UI parts run only on Windows: the `desktop` workflow builds and publishes everything on `windows-latest` (Windows
 Server 2025 in November 2026), starts
 
@@ -537,7 +550,8 @@ from the `Desktop release` workflow
    that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
    creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
-   repository's latest release, which stays the node's.
+   repository's latest release, which stays the node's. `gh release create` makes it a draft, uploads the files and
+   only then publishes it, so it works with immutable releases (below).
 
 A manual run (Actions, `Desktop release`, Run workflow, on `main`) is a dry run: it does steps 1 to 3 with the
 version of `desktop/Directory.Build.props` in place of a tag, and never attests or publishes anything.
@@ -552,6 +566,9 @@ version of `desktop/Directory.Build.props` in place of a tag, and never attests 
   workflow file that names the environment, and whoever can push a tag also chooses the workflow file of the tagged
   commit: one that leaves the environment out, or these checks, runs without asking anyone. The ruleset limits who
   can push such a tag.
+- General, Releases: turn on **Enable release immutability**. A release published after that keeps its files and its
+  tag: nobody, a leaked token included, can replace `Get-Rpa.ps1` or a zip on it, or move its tag. It covers only
+  releases published once it is on, so turn it on before the first tag is pushed.
 
 Then run the dry run once on `main`.
 

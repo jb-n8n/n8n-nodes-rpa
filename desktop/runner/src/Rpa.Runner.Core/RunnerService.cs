@@ -443,24 +443,90 @@ public sealed class RunnerService
     /// <summary>
     /// Probe mode (G5): a click AI repair added or retargeted acts once, before anyone approved its control, only when it
     /// cannot write as far as the runner can tell. Only clicks: a step that types, selects or checks waits for approval. Declared write controls are refused before this (CheckWriteControl).
-    /// The target's name and automation id must have no write word (G4). A click must be on a button, menu item, link,
-    /// tab, list item or tree item, never on a combo box item, and never in a window whose title or static text has a
-    /// write word: a dialog's default button runs whatever the dialog says, so the dialog's words count (DR3).
+    /// A click must be on a button, menu item, link, tab, list item or tree item, never on a combo box item. Then the
+    /// structure, in any language (M4): never a control that runs a command (<see cref="RunsCommand"/>) in a dialog
+    /// (<see cref="InDialog"/>), whose buttons answer whatever it asks, nor anywhere while the policy lists no write
+    /// control of the app. Then the words, which are English: the target's name and automation id must have no write
+    /// word (G4) and nothing destructive, and the window's title and static text no write word: a dialog's default
+    /// button runs whatever the dialog says, so the dialog's words count (DR3).
     /// </summary>
-    private static void CheckProbe(IUiNode element, IUiNode window, ActionKind action)
+    private void CheckProbe(IUiNode element, IUiNode window, ActionKind action)
     {
         if (action is not (ActionKind.Click or ActionKind.DoubleClick)) throw RpcErrors.PolicyRefused(ProbeRefusal);
-        if (ReadsLikeWrite(element))
-            throw RpcErrors.PolicyRefused("the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); probe mode never acts on it");
-        if (ReadsDestructive(element))
-            throw RpcErrors.PolicyRefused("the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it");
         if (!ProbeClickable.Contains(element.ControlType))
             throw RpcErrors.PolicyRefused($"probe mode may click only buttons, menu items, links, tabs, list items and tree items, not a {element.ControlType}");
         if (InComboBox(element, window))
             throw RpcErrors.PolicyRefused("probe mode never chooses an item of a combo box");
+        var command = RunsCommand(element);
+        if (command && InDialog(element, window))
+            throw RpcErrors.PolicyRefused("the target runs a command in a dialog, whose buttons answer whatever it asks in any language; probe mode clicks there only tabs, list and tree items, and what opens a menu or ends in an ellipsis (...)");
+        var exe = _scope.ExeOf(element.ProcessId);
+        if (command && !_policy.ListsWriteControlsOf(exe))
+            throw RpcErrors.PolicyRefused($"the policy lists no write control of {exe ?? "this app"}, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy");
+        if (ReadsLikeWrite(element))
+            throw RpcErrors.PolicyRefused("the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); probe mode never acts on it");
+        if (ReadsDestructive(element))
+            throw RpcErrors.PolicyRefused("the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it");
         if (WindowReadsLikeWrite(window))
             throw RpcErrors.PolicyRefused("the window's title or text reads like a write (save, post, submit, confirm, ok and the like), so probe mode clicks nothing in it");
     }
+
+    /// <summary>
+    /// Whether a click on the element runs a command, whatever its label says: a button, split button or link, or a menu
+    /// item, unless it opens something rather than acts. A menu item or button that opens a submenu or a drop-down (<see
+    /// cref="IUiNode.Expandable"/>), or a button or menu item whose label ends in an ellipsis (Windows' convention for
+    /// "opens a dialog that asks for more"; a menu's shortcut after a tab is left out), opens something. Tabs, list items
+    /// and tree items select. Fails closed: an element that goes away counts.
+    /// </summary>
+    private static bool RunsCommand(IUiNode element)
+    {
+        try
+        {
+            var type = element.ControlType;
+            if (type is "TabItem" or "ListItem" or "TreeItem") return false;
+            if (type is "SplitButton" or "Hyperlink") return true;
+            if (element.Expandable) return false;
+            var label = element.Name;
+            var tab = label.IndexOf('\t');
+            if (tab >= 0) label = label[..tab];
+            label = label.TrimEnd();
+            return !(label.EndsWith("...", StringComparison.Ordinal) || label.EndsWith('\u2026'));
+        }
+        catch (ElementGoneException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether the element is in a dialog: the window, or a window between it and the element (UI Automation nests an
+    /// owned window under its owner), is a Window that is a Win32 dialog (class #32770: message boxes, task dialogs, the
+    /// file dialogs) or has an owner window (WinForms ShowDialog and Win32 dialogs set one). A popup menu has an owner
+    /// too, but is a Menu, not a Window. Fails closed: an element or window that goes away counts.
+    /// </summary>
+    private bool InDialog(IUiNode element, IUiNode window)
+    {
+        try
+        {
+            var cur = element.GetParent();
+            for (var i = 0; i < 64 && cur is not null; i++)
+            {
+                if (IsDialogWindow(cur)) return true;
+                if (cur.Id == window.Id) return false;
+                cur = cur.GetParent();
+            }
+            return IsDialogWindow(window);
+        }
+        catch (ElementGoneException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Whether the node is a Window that is a Win32 dialog (class #32770) or has an owner window (<see cref="InDialog"/>).</summary>
+    private bool IsDialogWindow(IUiNode node) =>
+        string.Equals(node.ControlType, "Window", StringComparison.OrdinalIgnoreCase)
+        && (node.ClassName == "#32770" || _desktop.GetOwnerWindow(node) is not null);
 
     /// <summary>Whether a window's title or any of its static texts has a write word. Fails closed: an unreadable window counts.</summary>
     private static bool WindowReadsLikeWrite(IUiNode window)

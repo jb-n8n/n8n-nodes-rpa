@@ -146,7 +146,8 @@ once, without waiting: put a `waitFor` before it while the page loads. A variabl
 ```
 
 A variable condition is refused on `signIn`, `submit` and `download` steps, on a `paginate` that holds a `submit` or a
-`download`, and on the click that opens a write window. To skip a download or an export by a value, use an
+`download`, on a step with allowed requests (`allow`), and on the click that opens a write window. Sign Steps refuses
+to allow a request on a step with a variable condition. To skip a download or an export by a value, use an
 [optional group](#optional-groups). No condition may test a variable that a secret `fill` types or that
 `signIn.changePassword` sets. Desktop steps take `when: { "visible": <locator> }` only.
 
@@ -155,14 +156,18 @@ A variable condition is refused on `signIn`, `submit` and `download` steps, on a
 One sign-in can serve several exports, and a run can skip the ones an account does not need. On the review page, the
 approver writes each group as `first-last variable` in **Steps that run only when a variable is true**, for example
 `9-14 exportSales`. Steps 9 to 14 then run only when the run variable `exportSales` is `true`. The page that confirms
-the approval says it in words: `Optional groups: steps 9 to 14 run only when exportSales is true`. Each step of the
+the approval says it in words: `Optional groups: steps 9 to 14 run only when exportSales is true. Set it in Run steps → Options → Variables: false or no value skips the group`. Each step of the
 group is signed with `"runIf": "exportSales"`.
 
-- Set the variable in **Run Steps → Options → Variables**, to `true` or `false`, for example
-  `exportSales` = `{{ $json.exportSales }}` for each account. Anything else, or no value, stops the run before the
-  browser opens: `steps 9 to 14 run only when exportSales is true: set the variable exportSales to true or false in Options → Variables`.
-- `false` skips the steps of the group. The log notes each one `skipped` with `exportSales is false`, and a skipped
-  download returns no file. Skipping never adds, moves or changes a step, and a write in the group is still a write.
+- Set the variable in **Run Steps → Options → Variables**, to `true` or `false` (any case, spaces around it are
+  ignored), for example `exportSales` = `{{ $json.exportSales ?? 'false' }}` for each account. The workflow the import
+  form hands over is made before the approver chooses groups: add the variable there yourself.
+- `false`, or no value, skips the steps of the group: a group runs only when asked. The log notes each one `skipped`
+  with `exportSales is false` (or `exportSales is not set`), the Data output's `skippedGroups` lists each skipped group
+  with its steps and why, and a skipped download returns no file. Skipping never adds, moves or changes a step, and a
+  write in the group is still a write.
+- Any other value is a configuration error before the browser opens, whose guidance points at Options → Variables:
+  `steps 9 to 14 run only when exportSales is true, and its value is neither true nor false: set exportSales to true or false in Run Steps → Options → Variables, or leave it empty to skip them`.
 - A group is top-level steps that follow one another, one group per variable, never step 1 (the start page opens
   before the steps run). It never holds the sign-in, and it may
   not use a variable that a secret `fill` types or that a password change sets.
@@ -196,12 +201,16 @@ so such a post is blocked. The import's test run finds them for you:
 - **Signed.** A ticked request is signed on its step as `"allow": [{ "method": "POST", "host": "portal.example.com",
   "path": "/export.asp" }]`: method, host and path exactly, no wildcards, at most 5 per step. The query string is not
   checked: the same method, host and path with any query passes. A run sends it only while that step runs (from its
-  start until the network is quiet after it), at most 3 times each time the step runs, from the page or a frame on its
-  sites. Any other write fails `policy_violation`.
+  start until every request the step started is done and nothing changed for half a second, up to the step's
+  timeout, so a follow-up post that comes after a slow request of the step still passes), at most 3 times each time
+  the step runs, from the page or a frame on its sites. A request the page starts later is blocked. Any other write
+  fails `policy_violation`. The import's test run waits less after each step (at most 2 seconds, never for an event
+  stream or a request open longer than 2 seconds); that shorter wait never closes an allowed request's window.
 - **Later requests.** The test run never sends a write, so it cannot see what a page posts after the first form post.
   When a signed run is stopped by one, its error says what to add: `To allow it, sign these steps again on the import
   form and add "10 POST portal.example.com/x" under Other requests to allow`. Type that line in **Other requests to
-  allow** on the review page.
+  allow** on the review page. A POST to a site the run may only load files from cannot be allowed on a step: its error
+  says so and, if it only reads, to list it under the Site Login's **Requests That Only Read**.
 - **Paths that change.** A path with an id in it (`/orders/48213/export`) is allowed exactly as the test run saw it.
   The next run sends another id, is blocked, and its error names the new path. Such a request cannot be allowed here.
   When it only reads, list it under the Site Login's **Requests That Only Read** with a `*`, taken on trust.
@@ -211,8 +220,8 @@ so such a post is blocked. The import's test run finds them for you:
   **Approvers May Allow Requests** is on. That switch is off by default, and off for every Site Login saved before it
   existed: turn it on to let the approver decide ([Security](security.md#signing-and-approval)). Unsigned steps with `allow` need **Allow Unsigned Writes**.
 - An import removes `allow` from a step document and the page ticks only what the approved version allowed, when its
-  signature fits and the step is unchanged. Approval by email signs no allowed requests, and steps that came partly
-  replayed are approved on the import form only.
+  signature fits and the step is unchanged. Approval by email signs no allowed requests, so steps that came partly
+  replayed, or whose test run blocked a request they send, are approved on the import form only.
 
 ## Sign-in
 
@@ -248,7 +257,19 @@ code" or "Send me the code". `totp.check` lists 1 to 5 checkboxes to tick before
     "via": [{ "role": "button", "name": "Use a verification code" }, { "role": "button", "name": "Send me the code" }], "check": [{ "label": "Trust this browser" }] } } }
 ```
 
-**Code from a workflow.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`). When
+**Code from the TOTP Secret.** By default the code is made from the Site Login's **TOTP Secret** (`"source": "seed"`).
+When the steps make a code from the key, the run checks it before the browser opens: one with a character outside A to
+Z and 2 to 7, or shorter than 16 characters, stops the run as a configuration error that names the problem, not the
+key. Steps that make no code from it (no `totp`, or `"source": "workflow"`) are not stopped by it. When the site
+plainly refuses the code (a wrong key, or the n8n host's clock off), the run stops `auth_blocked` (`the site
+refused the code made from the Site Login's TOTP Secret …`) and the login breaker opens for that account, as after a
+wrong password: a corrected TOTP Secret gets one try. Plainly refused means a new error shows near the code field (an
+alert, an element marked as an error, or the field marked invalid), or the submit loaded a new page that shows the code
+field again. A code may take up to 15 seconds to leave the code page. Anything less clear is not a refusal, so the
+breaker does not open: a code field that a single-page app re-draws in place, or one still showing after those 15
+seconds. The run then goes on, and fails as a changed site if the sign-in did not finish.
+
+**Code from a workflow.** When
 the code comes from somewhere else, such as an email or a desktop authenticator app, set `"source": "workflow"` in
 `totp` and pick that workflow in **Options → One-Time Code Workflow**. Publish that workflow first: the node starts it
 by its ID, and n8n 2.x refuses one that is not published ("Workflow is not active and cannot be executed"). The run
@@ -260,7 +281,8 @@ waits up to **Code Timeout (Seconds)** (120). The code is masked like every secr
 logs or errors. `requestedAt` is the moment the run made the site send the code: right before the password submit,
 or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
 `via` button again when the code page shows it (with a new `requestedAt`), or else waits for the next 30-second code
-window, and runs the workflow once more. A code the site rejected is never typed again: when the workflow
+window, and runs the workflow once more. A rejection is judged as for a code from the TOTP Secret: only a plain
+refusal counts. A code the site rejected is never typed again: when the workflow
 returns it a second time, the run stops `auth_blocked`. A run that stops after a refused code (refused twice, or given
 back) opens the login breaker for that account, as `login_failed` does: later runs skip it until a new **Login
 Breaker Reset Key**. Steps with `"source": "workflow"`
@@ -346,9 +368,14 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
 
 - A data feed needs an **ID Pattern** and an `extract` step, or empty steps (a first run, which also needs
   **Options → Name**). A file download needs exactly one `download` step outside `paginate`, no `extract`, and a check
-  that names the file or its columns. The refusals are configuration errors:
+  that names the file or its columns.
+- Steps with more than one `download` step, a `download` inside `paginate`, or a `download` and an `extract` run
+  without repair when AI Repair is on: AI repair cannot repair them, so the run is not refused. Data and the error
+  item's details carry `repairOff` with the reason, and a changed page fails `drift_detected` with it after the
+  message: `AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step`.
+  `steps check` warns about such steps. Split them into one bot per file for a bot that repairs itself.
+- The other refusals are configuration errors:
   - `AI repair needs an ID Pattern and an extract step.`
-  - `AI repair of a download needs exactly one download step, outside paginate, and no extract step.`
   - `AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).`
   - `AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off`
   - `A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.`
@@ -364,11 +391,32 @@ the **Repaired Steps** output. Nothing repaired runs until Sign Steps signs it.
   the output says `the repaired steps did not pass the proof, so the rows were not delivered (turn on Options → Deliver Unconfirmed Rows to receive them)`.
 - A file downloaded during a repair reaches Data only when the proof passed. **Deliver Unconfirmed Rows** never
   releases a file: `the repaired steps did not pass the proof, so the downloaded file was not delivered`.
+- An empty result never proves a repair, whatever the download step's checks allow: a file with no data rows (a CSV,
+  text or XLSX file with its header only) or no bytes does not count. The chat model is told so when it downloads one
+  and may set the page's choices and download again; a proof that downloads one fails
+  `the proof downloaded a file with no data rows, and an empty result cannot confirm repaired steps`. A data feed's proof
+  with no rows fails the same way (`a zero-row proof cannot confirm recorded steps`).
+- Repaired steps keep nothing of the run that repaired them, so steps that every login shares (one run per login) still
+  work for each login. A variable's value in a control's name or a step's intent becomes the variable
+  (`Login as {{var.account}}`); a locator candidate that names the run's Site Login username, a variable's value
+  elsewhere, or an identifier from an address the run visited (an account code, a record id, a one-time file address)
+  is dropped, and a step with no candidate left is refused (`step "…" finds its control only by "…", which belongs to
+  the login or the visit that wrote it, …`). The page check after the step that leads to the data keeps only the generic
+  part of its address (`/export` for `/account/NF-4101/export`). A value counts only as a whole word in its own case
+  (a `currency` of `EUR` leaves `Europe` alone); the same value in capitals drops a candidate but never becomes the
+  variable. A variable whose value is `true` or `false`, or that drives an optional group, is not a value of the login.
+  A value the approved steps' own names, texts, selectors or addresses already name stays.
 - A repair may not change the file checks of the download step. The proven file is in the item's evidence, and Sign
   Steps refuses an item whose file evidence does not fit its steps (`the Repaired steps item has file evidence that does not match its steps`).
 - The model sees a masked snapshot of the page, including what text fields and drop-downs hold (not password or
-  credential-looking fields, and nothing on a login page), and the run's variable names and values that are not
-  secret. That data goes to the chat model's provider.
+  credential-looking fields, and nothing on a login page), whether a checkbox or radio button is ticked
+  (`checked=true`) and whether a menu or section is open (`expanded=false`), and the run's variable names and values
+  that are not secret. That data goes to the chat model's provider.
+- Only what leads to the data becomes a step. A click on a checkbox is recorded as a `check` step that
+  sets the state the click reached, and repeated settings of one box keep the last. Exploration is cut: clicks (box
+  clicks included) that end on the page exactly as it was before them, and everything after the last step that reads
+  the rows or downloads the file. A repair that sets a box against an approved `check` step is refused
+  (`step "…" would untick a box the approved step "…" ticks; a repair may not change what the approved steps choose`).
 
 **Desktop steps.** AI repair works on signed desktop steps too, with the same switches: a chat model on the Model
 input, **AI Repair** on and a **Goal**. When a step no longer finds its control (a button renamed, a command moved to
@@ -388,10 +436,17 @@ screenshot of the app's windows too, and fixes the steps from there:
 - It may point a failed step at another control, open menus and expand items to look, and add up to 2 steps (a click
   through a new dialog). It never changes a declared write step, never moves a step that types a secret variable, and
   gives up with its reason when a fix would need either.
-- It does not write before approval. Exploring runs in the runner's repair mode (menus, tabs and list items only,
-  nothing that reads like a write or like delete, cancel, reject or sign out, no combo box item, Escape only to close
-  a menu). A changed click runs once in probe mode: a button, menu item, link, tab, list or tree item whose name, id,
-  window title and window text have no write word. Anything else is added for the approver without being run.
+- Before approval it acts only in two runner modes. Exploring runs in the runner's repair mode (menus, tabs and list
+  items only, nothing that reads like a write or like delete, cancel, reject or sign out, no combo box item, Escape
+  only to close a menu). A changed click runs once in probe mode (at most 12 a run): a button, menu item, link, tab,
+  list or tree item (no combo box item) whose name and id have no write word and do not read like delete, cancel,
+  reject or sign out, in a window whose title and text have no write word. The words are English, so probe mode also
+  reads the structure, in any language. A command (a link, a split button, or a button or menu item that does not
+  open a submenu and whose label does not end in `...`) is never clicked in a dialog, and nowhere at all while the
+  runner's policy lists no write control of the app. A command outside a dialog that the policy does not list and
+  whose name has no English write word is clicked once before approval: list all of the app's write controls in the
+  policy before you turn on AI repair ([Security](security.md#desktop-runs)). Anything else is added for the approver
+  without being run.
 - The steps go on after a fix up to the first step that is a declared write or looks like one (what the review page
   flags as a candidate write): that step's control is found and not run. Only the failed step waits its full timeout
   before the chat model is asked. While the repair runs the steps on, each waits at most 5 seconds for its control to
@@ -422,14 +477,16 @@ screenshot of the app's windows too, and fixes the steps from there:
 
 ## Output
 
-Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, account? }`,
+Data: `{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, repairOff?, account? }`,
 plus binaries named `<verb>_<step index>` (for example `screenshot_3`, `file_5`). Desktop runs add `values` (what
 `read` steps returned). `account` is the user name of the RPA Site Login on the node, when one is set: with many
 accounts, it says which account the item is (never the password or a code), also for steps that do not sign in. `lane` is `script` for signed steps and
 `agent` for a repair. `confirmed` is `true` only when
-**Stated Total Pattern** matched the row count. Take a file in the next node through `files[0].binaryProperty`, not a
-fixed name, because the index changes when a step is added. A run never reports success when a required step failed
-or was skipped.
+**Stated Total Pattern** matched the row count. `skippedGroups` lists the [optional groups](#optional-groups) the run
+skipped, each `{ name, from, to, why }`. `repairOff` says why AI Repair, though on, did not run (see [AI Repair](#ai-repair)). Take a file in the next node through `files[].binaryProperty`: the index in
+its name changes when a step is added before the download, and with optional groups a skipped download leaves no file,
+so `files[0]` may be another export's. The workflow the import form hands over uploads a file by its step's name and
+fails when it is not there. A run never reports success when a required step failed or was skipped.
 
 ## Desktop steps
 
@@ -456,7 +513,7 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 | `select` | `{ field, option }` |
 | `check` | `{ field, checked? }` |
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
-| `read` | `{ target, as }` returns the element's text in Data `values`, or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below) |
+| `read` | `{ target, as }` returns the element's text in Data `values`, or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
 | `expectFile` | `{ pattern, check? }` the file the app saved into the run's export folder, returned like a download |
 
@@ -487,8 +544,8 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 
 ## Step schema
 
-`packages/engine/schema/steps.schema.json` is a JSON Schema (draft-07) of the browser step document, for autocomplete
-and checks in an editor. The published package carries a copy at `dist/schema/steps.schema.json`
+`packages/engine/schema/steps.schema.json` is a JSON Schema (draft-07) of the step document, browser and desktop, for
+autocomplete and checks in an editor. The published package carries a copy at `dist/schema/steps.schema.json`
 (https://unpkg.com/n8n-nodes-rpa/dist/schema/steps.schema.json). Map it in the editor settings, not with a `$schema`
 key, because Run Steps refuses keys it does not know. In VS Code, `json.schemas` in `.vscode/settings.json`:
 
@@ -501,5 +558,6 @@ that `detect.require` names one of the checks, that a document without `startUrl
 `startUrl` parses as a URL (and the schema is stricter than Run Steps in one case: it refuses `http:host` without the
 two slashes), lengths counted in UTF-16 units, that no value uses a `{{$...}}` template, that no `when` tests a
 variable that a secret `fill` types or that `signIn.changePassword` sets, and the rules of optional groups across steps
-(one group per variable, steps that follow one another, no check before a later write). A desktop step set does not validate against
-it.
+(one group per variable, steps that follow one another, no check before a later write). For a desktop step set, two
+more: that no two `read` steps share an `as`, and that a step with `write: true` holds no `{{var.name}}` in its
+locators. `npx n8n-nodes-rpa steps check <file>` runs every check offline, as Import steps reads the document.

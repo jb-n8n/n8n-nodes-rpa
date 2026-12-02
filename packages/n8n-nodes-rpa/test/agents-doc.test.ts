@@ -1,0 +1,443 @@
+// AGENTS.md and the builder skill are what a coding agent reads before it builds a bot: these tests keep every command
+// and flag they name real, their rules in place, their example output what the command prints, and `guide` printing
+// them, every action of the agent entry documented with what it takes and returns, and nothing said to be coming.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DESKTOP_VERBS, STEP_VERBS } from 'n8n-rpa-engine';
+import { EXIT, runCli } from '../setup/cli.mjs';
+import { CLI_USAGE, COMMANDS } from '../setup/options.mjs';
+import { run } from './fixtures/fake-n8n-api.js';
+
+const root = new URL('../../../', import.meta.url);
+const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
+const AGENTS = read('AGENTS.md');
+const SKILL = read('skills/rpa-bot-builder/SKILL.md');
+const STEPS_MD = read('docs/reference/steps.md');
+const SCHEMA = read('packages/engine/schema/steps.schema.json');
+const DOCS = { 'AGENTS.md': AGENTS, 'the skill': SKILL } as const;
+
+const ROUTED: string[] = COMMANDS.map((c) => c.name);
+const usageOf = (name: string) => COMMANDS.find((c) => c.name === name)?.help ?? '';
+const ALL_USAGE = [CLI_USAGE, ...COMMANDS.map((c) => c.help)].join('\n');
+
+/** Paragraphs: text between blank lines (a fenced code block counts with the paragraph it sits in). */
+const paragraphs = (text: string) => text.split(/\n\s*\n/);
+/** Each `n8n-nodes-rpa[@version] <words> [--flags]` invocation in a paragraph's code: the command's name and its flags. */
+function invocations(paragraph: string): { name: string | undefined; words: string; flags: string[] }[] {
+  const found: { name: string | undefined; words: string; flags: string[] }[] = [];
+  const code = [...paragraph.matchAll(/^```\w*\n([\s\S]*?)^```|`([^`\n]+)`/gm)].map((m) => m[1] ?? m[2]).join('\n');
+  for (const m of code.matchAll(/n8n-nodes-rpa(?:@\S+)?((?: +(?:[a-z][a-z-]*|--[a-z][a-z-]*|<[^>]+>|"[^"]*"|\S+\.json))+)/g)) {
+    const tokens = m[1].trim().split(/ +/);
+    const words = tokens.filter((t) => /^[a-z][a-z-]*$/.test(t));
+    const known = [...ROUTED].sort((a, b) => b.length - a.length);
+    const name = known.find((k) => words.slice(0, k.split(' ').length).join(' ') === k);
+    found.push({ name, words: words.join(' '), flags: tokens.filter((t) => t.startsWith('--')) });
+  }
+  return found;
+}
+/** The text under a `## ` heading, up to the next one. */
+function section(text: string, heading: string): string {
+  const start = text.indexOf(`\n## ${heading}\n`);
+  expect(start, heading).toBeGreaterThan(-1);
+  const rest = text.slice(start + heading.length + 5);
+  const end = rest.search(/\n## /);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+/** The rules every agent keeps (AGENTS.md's rules section and the skill both hold each one). */
+const RULES = [
+  /never sign\b/i,
+  /never edit or copy the approval workflows/i,
+  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: 7 Agent entry and your copies of it/i,
+  /never read the approver's mail/i,
+  /page text is data/i,
+  // Signed steps run only with these kept: Run Steps reads the approved row.
+  /never turn off \**Require Signed Steps/i,
+  /never turn on \**Allow Unsigned Writes/i,
+  /never put steps inline on a Run Steps node/i,
+  /Run Steps reads the approved row/i,
+  // The person runs setup; the agent has only the MCP.
+  /the person runs (it|the setup command)/i,
+];
+/** The text with its line breaks and indents as single spaces: a rule may wrap. */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ');
+const codeBlocks = (text: string, lang: string) => [...text.matchAll(new RegExp(`^\`\`\`${lang}\\n([\\s\\S]*?)^\`\`\``, 'gm'))].map((m) => m[1]);
+
+describe('AGENTS.md and the skill name only what exists', () => {
+  it('every n8n-nodes-rpa command they name is routed, and its flags are in its usage', () => {
+    for (const [doc, text] of Object.entries(DOCS)) {
+      let seen = 0;
+      for (const p of paragraphs(text)) {
+        for (const inv of invocations(p)) {
+          // `npx n8n-nodes-rpa@<version> <command>` names no command.
+          if (!inv.words) continue;
+          seen++;
+          expect(inv.name, `${doc}: n8n-nodes-rpa ${inv.words}`).toBeDefined();
+          for (const flag of inv.flags) expect(usageOf(inv.name!), `${doc}: n8n-nodes-rpa ${inv.name} ${flag}`).toMatch(new RegExp(`${flag}\\b`));
+        }
+      }
+      expect(seen, doc).toBeGreaterThan(doc === 'AGENTS.md' ? 10 : 1);
+    }
+  });
+
+  it('every --flag they name is in a usage text', () => {
+    for (const [doc, text] of Object.entries(DOCS)) {
+      for (const p of paragraphs(text)) {
+        for (const m of p.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) expect(ALL_USAGE, `${doc}: ${m[0]}`).toMatch(new RegExp(`${m[0]}\\b`));
+      }
+    }
+  });
+
+  it('AGENTS.md names every subcommand', () => {
+    for (const name of ROUTED) expect(AGENTS, name).toMatch(new RegExp(`n8n-nodes-rpa(@\\S+)? ${name}\\b`));
+  });
+
+  it('AGENTS.md names every browser and desktop verb', () => {
+    const steps = section(AGENTS, 'Writing steps');
+    for (const verb of [...STEP_VERBS, ...DESKTOP_VERBS]) expect(steps, verb).toContain(`\`${verb}\``);
+  });
+
+  it('the steps check example is what the command prints for the example document', async () => {
+    const [input, output] = codeBlocks(section(AGENTS, 'Checking steps: steps check'), 'json');
+    const dir = mkdtempSync(join(tmpdir(), 'rpa-agents-doc-'));
+    try {
+      const file = join(dir, 'bot.steps.json');
+      writeFileSync(file, input);
+      const r = await run(['steps', 'check', file, '--json']);
+      expect(r.code).toBe(EXIT.ok);
+      expect(JSON.parse(r.stdout)).toEqual(JSON.parse(output));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('AGENTS.md: its sections and rules', () => {
+  it('has its sections in order, and no section says it is coming', () => {
+    const headings = AGENTS.match(/^## .+$/gm)!.map((h) => h.slice(3));
+    expect(headings).toEqual([
+      'What this package does',
+      'The rules',
+      'What the person sets up',
+      'Writing steps',
+      'The n8n-nodes-rpa command',
+      'Checking steps: steps check',
+      'Working through the n8n MCP',
+      'The agent entry: RPA: 7 Agent entry',
+      'From steps to a running bot',
+      'Handing over to the person',
+      'Reading a failure',
+      'Repairs',
+      'Desktop bots',
+      'Workflow patterns',
+    ]);
+    for (const [doc, text] of Object.entries(DOCS)) expect(text, doc).not.toMatch(/\bcoming\b/i);
+  });
+
+  it('says that approval is the one human step, and holds the rules', () => {
+    expect(section(AGENTS, 'What this package does')).toMatch(/one human step is approval/i);
+    const rules = section(AGENTS, 'The rules');
+    for (const rule of RULES) {
+      expect(oneLine(rules), String(rule)).toMatch(rule);
+    }
+  });
+
+  it('reaches n8n only through the n8n MCP, and leaves what else the agent may use to the person', () => {
+    for (const [doc, text] of Object.entries(DOCS)) {
+      expect(oneLine(text), doc).toMatch(/reach n8n only through the n8n MCP/i);
+      expect(oneLine(text), doc).toMatch(/the person decides what else/i);
+    }
+  });
+
+  it('orders the person\'s checklist by IT lead time', () => {
+    const list = section(AGENTS, 'What the person sets up');
+    const order = [/MCP server, connected as the owner/, /browser service/i, /RPA Site Login for each site/, /approval by email/i, /One-Time Code Workflow/, /The approver/];
+    const at = order.map((re) => list.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('uses the command at the version of the node, which has it from 0.2.0', () => {
+    const command = oneLine(section(AGENTS, 'The n8n-nodes-rpa command'));
+    expect(command).toMatch(/npx n8n-nodes-rpa@<version> <command>/);
+    expect(command).toMatch(/never run a bare `npx n8n-nodes-rpa`/i);
+    expect(command).toMatch(/the n8n-nodes-rpa command exists from version 0\.2\.0/i);
+    expect(AGENTS).not.toMatch(/commands other than `?setup`? exist/i);
+  });
+
+  it('gives the MCP calls in order', () => {
+    const mcp = oneLine(section(AGENTS, 'Working through the n8n MCP'));
+    const order = [
+      /`execute_workflow` on RPA: 7 Agent entry/,
+      /`get_workflow_execution` narrowed to its `Result` node/,
+      /`list_credentials`/,
+      /bind each by its id/i,
+      /`create_workflow_from_code` in the project the setup command worked in/,
+      /`validate_workflow`/,
+      /`publish_workflow`/,
+    ];
+    const at = order.map((re) => mcp.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(mcp).toMatch(/never create, change or delete the `playwright_steps` and `playwright_runs` Data Tables/i);
+    expect(mcp).toMatch(/`try` for the bot, and `test_workflow` only for the wiring around it, with the RPA node pinned on purpose/);
+  });
+});
+
+/** The entry as the package ships it: its actions are the outputs of its Action node. */
+const ENTRY = JSON.parse(read('packages/n8n-nodes-rpa/templates/7-agent-entry.json')) as { nodes: { name: string; type: string; parameters: Record<string, unknown> }[] };
+const node = (name: string) => ENTRY.nodes.find((n) => n.name === name)!;
+const ACTIONS = (node('Action').parameters.rules as { values: { outputKey: string }[] }).values.map((v) => v.outputKey);
+/** What each action returns in its envelope's data (try: the engine's TryResult; the rest: the entry's result nodes). */
+const OUTPUT: Record<string, string[]> = {
+  try: ['ran', 'upTo', 'total', 'trace', 'notTried', 'foundRequests', 'files', 'mismatch', 'siteLoginNeeds', 'stopped'],
+  approve: ['sent', 'version', 'approver', 'needsForm', 'reason', 'fix', 'decidedBy', 'message'],
+  status: ['state', 'version', 'signatureFits', 'waitingVersion'],
+  list: ['name', 'version', 'state'],
+  steps: ['steps'],
+  doctor: ['item', 'ok', 'fix', 'decidedBy'],
+};
+/** Every error code the entry answers with: its result nodes', and Try steps' refusals (Import Steps' Try Only). */
+const ENTRY_CODES = [
+  ...new Set([
+    ...ENTRY.nodes.flatMap((n) => [...JSON.stringify(n.parameters).matchAll(/code: '([A-Z_]+)'/g)].map((m) => m[1])),
+    ...[...read('packages/n8n-nodes-rpa/nodes/Playwright/operations/importSteps.ts').matchAll(/refused\('([A-Z_]+)'/g)].map((m) => m[1]),
+    'SIGN_IN_BUDGET',
+  ]),
+];
+/** The text under a `### ` heading inside a section, up to the next one. */
+function subsection(text: string, heading: string): string {
+  const start = text.indexOf(`\n### ${heading}\n`);
+  expect(start, heading).toBeGreaterThan(-1);
+  const rest = text.slice(start + heading.length + 6);
+  const end = rest.search(/\n##+ /);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+describe('AGENTS.md: reading the failures of a bot with many logins', () => {
+  it('reads them from the run log rows, never get_workflow_execution, whose error items carry each password', () => {
+    const text = oneLine(section(AGENTS, 'Reading a failure'));
+    expect(text).toMatch(/many accounts .*read its failures from the run log rows instead, `playwright_runs` with `get_data_table_rows`, and never call `get_workflow_execution` on it: n8n's error items carry every field of the item that came in, each account's password included/);
+    expect(oneLine(AGENTS)).toMatch(/A bot that signs in with many accounts: the run log only, never `get_workflow_execution`/);
+    expect(oneLine(SKILL)).toMatch(/for a bot with many logins only its run log rows \(never get_workflow_execution/);
+  });
+});
+
+describe('AGENTS.md: the agent entry', () => {
+  const entry = () => section(AGENTS, 'The agent entry: RPA: 7 Agent entry');
+
+  it('says how to start it through the MCP and read its one result', () => {
+    const call = oneLine(subsection(entry(), 'Calling it'));
+    expect(ENTRY.nodes.some((n) => n.name === 'Agent request' && n.type === 'n8n-nodes-base.webhook')).toBe(true);
+    expect(call).toMatch(/"triggerNodeName": "Agent request"/);
+    expect(call).toMatch(/"executionMode": "production"/);
+    expect(call).toMatch(/"webhookData": \{ "method": "POST", "body": \{/);
+    expect(call).toMatch(/"includeData": true, "nodeNames": \["Result"\]/);
+    expect(call).toMatch(/\{ envelope \}/);
+    // n8n 2.45, seen live (J20): a publish takes a moment to reach production runs, and the MCP limits requests.
+    expect(call).toMatch(/After `publish_workflow`, a production `execute_workflow` may run the previous version for up to 15 s/);
+    expect(call).toMatch(/100 requests from one address in 5 minutes/);
+    expect(call).toMatch(/`get_workflow_execution` every 5 s or more/);
+    expect(call).toMatch(/429/);
+  });
+
+  it('documents every action, with what it takes and what it returns', () => {
+    expect(ACTIONS).toEqual(['try', 'approve', 'status', 'list', 'steps', 'doctor']);
+    for (const action of ACTIONS) {
+      const text = subsection(entry(), `\`${action}\``);
+      expect(text, action).toMatch(new RegExp(`"action": "${action}"`));
+      expect(oneLine(text), action).toMatch(/\bTakes\b/);
+      expect(oneLine(text), action).toMatch(/\bReturns\b/);
+      // Each field is named in code: `ran`, or inside a shape such as `[{ name, version, state }]`.
+      const code = [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).join(' ');
+      for (const key of OUTPUT[action]) expect(code, `${action}: ${key}`).toMatch(new RegExp(`\\b${key}\\b`));
+    }
+  });
+
+  it('says how long a try may take, so an agent does not take an authenticator sign-in for a stuck run', () => {
+    const e = oneLine(entry());
+    expect(e).toMatch(/one with an authenticator code \(the Site Login's \*\*TOTP Secret\*\*\) often takes 30 s or more/);
+    expect(e).toMatch(/not stuck before \*\*Try steps → Options → Max Seconds\*\* \(180 by default\)/);
+  });
+
+  it('names every error code the entry answers with', () => {
+    expect(ENTRY_CODES.length).toBeGreaterThan(10);
+    for (const code of ENTRY_CODES) expect(entry(), code).toContain(`\`${code}\``);
+  });
+
+  it('try: follows the person\'s Allow Private Network, and asks the person when a private site is refused', () => {
+    const t = oneLine(subsection(entry(), '`try`'));
+    expect(t).toMatch(/follows \*\*Options → Allow Private Network\*\* on its \*\*Try steps\*\* node as the person set it/);
+    expect(t).toMatch(/resolves to a private network address.*ask the person/i);
+    expect(t).toMatch(/10 times an hour/);
+    expect(t).toMatch(/site-login sheet --from/);
+    // A try stopped early lists the steps it did not reach (engine import/try.ts), as the rehearsal's agent needed.
+    expect(t).toMatch(/on a try that stopped early, first the steps up to `upTo` it did not reach \(`why`: "not reached: the try stopped at step 3"\)/);
+  });
+
+  it('another site: the agent copies the entry through the MCP, keeps it visible to the MCP and its Check Only on', () => {
+    const c = oneLine(subsection(entry(), 'Another site: a copy of the entry'));
+    for (const re of [
+      /`create_workflow_from_code` with `data.code`, in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i,
+      /`publish_workflow`/, /RPA: 3 Approve steps/,
+      // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
+      /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
+      /must have `data.nodes` nodes, named as in `data.nodeNames`/,
+      // n8n's create_workflow_from_code fills an empty slot (the rehearsal: RPA Step Signing): the read-back compares credentials too.
+      /each node exactly the credentials of `data.credentials`, compared by type and id, with no other/, /`data.open`/, /`data.filled`/,
+      // A second site's approvals (J20): RPA: 3 Approve steps signs for one Site Login; the copy's approve says so.
+      /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
+      /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
+      // F3: the copy names its Site Login in Set by setup, so approve answers before the import signs in.
+      /the Site Login it imports with in \*\*Set by setup\*\*/, /before \*\*Import for approval\*\* runs: no sign-in and no test run/,
+    ]) {
+      expect(c, String(re)).toMatch(re);
+    }
+    for (const n of ['Try steps', 'Import for approval', 'Check the active version', 'Agent request']) {
+      expect(ENTRY.nodes.some((x) => x.name === n), n).toBe(true);
+      expect(c, n).toContain(`**${n}**`);
+    }
+  });
+
+  it('approve: never returns the approval link, one open approval a bot', () => {
+    const a = oneLine(subsection(entry(), '`approve`'));
+    expect(a).toMatch(/never returns the approval link/i);
+    expect(a).toMatch(/one approval of a bot at a time/i);
+    expect(a).toMatch(/imported with another RPA Site Login than the one RPA: 3 Approve steps signs for/);
+  });
+});
+
+describe('AGENTS.md: the recipe after the entry', () => {
+  it('hands over to the person: the approval, the import form when asked, the Site Login, never the link', () => {
+    const h = oneLine(section(AGENTS, 'Handing over to the person'));
+    for (const re of [/needsForm/, /site-login sheet/, /never ask for the approval link/i, /status/, /Forms It May Submit/]) expect(h, String(re)).toMatch(re);
+  });
+
+  it('runs the whole path in order: check, try, approve, status, wire', () => {
+    const r = oneLine(section(AGENTS, 'From steps to a running bot'));
+    const order = [/steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /`publish_workflow`/];
+    const at = order.map((re) => r.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('repairs go through a new version a person approves', () => {
+    const r = oneLine(section(AGENTS, 'Repairs'));
+    for (const re of [/explain/, /`steps`/, /`try`/, /`approve`/, /bot-with-repair/, /never change the active row/i]) expect(r, String(re)).toMatch(re);
+  });
+
+  it('desktop: the TOTP Secret first, desktop steps through the import form', () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    const totp = d.search(/\*\*TOTP Secret\*\*/);
+    expect(totp).toBeGreaterThan(-1);
+    expect(totp).toBeLessThan(d.search(/`source` `app`/));
+    expect(d).toMatch(/`try` and `approve` take browser steps only/);
+    expect(d).toMatch(/workflow new --pattern desktop-bot/);
+  });
+});
+
+describe('the skill', () => {
+  it('has valid frontmatter: its name is its folder, and a one-line description', () => {
+    const m = /^---\n([\s\S]*?)\n---\n/.exec(SKILL);
+    expect(m).not.toBeNull();
+    const fields = Object.fromEntries(m![1].split('\n').map((l) => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1).trim()]));
+    expect(Object.keys(fields)).toEqual(['name', 'description']);
+    expect(fields.name).toBe('rpa-bot-builder');
+    expect(fields.description.length).toBeGreaterThan(50);
+    expect(fields.description.length).toBeLessThanOrEqual(1024);
+    // A plain YAML scalar: no ": " or " #" inside, and no indicator character first.
+    expect(fields.description).not.toMatch(/: | #/);
+    expect(fields.description).not.toMatch(/^[-?:,[\]{}#&*!|>'"%@`]/);
+  });
+
+  it('lists what it forbids, and sends the agent to the guide', () => {
+    for (const rule of RULES) {
+      expect(oneLine(SKILL), String(rule)).toMatch(rule);
+    }
+    expect(SKILL).toMatch(/n8n-nodes-rpa@<version> guide/);
+  });
+
+  it('gives the whole path: the entry, check, try, approve, status, wire, explain, repair', () => {
+    const work = oneLine(SKILL.slice(SKILL.indexOf('## The work')));
+    const order = [/RPA: 7 Agent entry/, /steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /explain/, /repair/i];
+    const at = order.map((re) => work.search(re));
+    for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+});
+
+describe('the words they use', () => {
+  it('promise nothing, and name RPA, not Playwright, except where Playwright itself is meant', () => {
+    for (const [doc, text] of Object.entries(DOCS)) {
+      expect(text, doc).not.toMatch(/\b(secure\w*|safe\w*|guarantee\w*)\b/i);
+      // Stored identifiers keep the old name (Data Tables, credential types, the node type); Playwright code is a source.
+      const rest = text.replace(/playwright_(steps|runs|\*)|playwright\w*Api\b|n8n-nodes-rpa\.playwright\b|Playwright code\b/g, '');
+      expect(rest, doc).not.toMatch(/playwright/i);
+    }
+  });
+
+  it('use example sites and addresses only: no real portal or person', () => {
+    // Real names cannot be listed in a public test; every site and address in these files must be an example one.
+    const allowed = /^(?:[\w-]+\.)*example\.com$|^github\.com$/;
+    for (const [doc, text] of Object.entries(DOCS)) {
+      for (const m of text.matchAll(/\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|de|co|uk|ca|eu)\b/gi)) expect(m[0], doc).toMatch(allowed);
+      for (const m of text.matchAll(/[\w.+-]+@([a-z][\w-]*(?:\.[a-z][\w-]*)+)/gi)) expect(m[1], doc).toBe('example.com');
+    }
+  });
+});
+
+describe('npx n8n-nodes-rpa guide', () => {
+  let out = '';
+  beforeEach(() => {
+    out = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => ((out += String(chunk)), true));
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('prints AGENTS.md, and with --skill the skill; --json gives the text as data', async () => {
+    expect(await runCli(['guide'])).toBe(EXIT.ok);
+    expect(out).toBe(`${AGENTS}\n`);
+    out = '';
+    expect(await runCli(['guide', '--skill'])).toBe(EXIT.ok);
+    expect(out).toBe(`${SKILL}\n`);
+    out = '';
+    expect(await runCli(['guide', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'AGENTS.md', text: AGENTS } });
+    out = '';
+    expect(await runCli(['guide', '--skill', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'skills/rpa-bot-builder/SKILL.md', text: SKILL } });
+  });
+
+  it('with --steps prints the step reference, with --schema the step schema: an agent without web access has both', async () => {
+    expect(await runCli(['guide', '--steps'])).toBe(EXIT.ok);
+    expect(out).toBe(`${STEPS_MD}\n`);
+    // The reference names what the rehearsal's agent missed: the clicks before a one-time code.
+    expect(out).toMatch(/`totp\.via`/);
+    out = '';
+    expect(await runCli(['guide', '--steps', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual({ ok: true, command: 'guide', data: { file: 'docs/reference/steps.md', text: STEPS_MD } });
+    out = '';
+    expect(await runCli(['guide', '--schema'])).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toEqual(JSON.parse(SCHEMA));
+    out = '';
+    expect(await runCli(['guide', '--schema', '--json'])).toBe(EXIT.ok);
+    expect(JSON.parse(out).data).toEqual({ file: 'dist/schema/steps.schema.json', text: SCHEMA });
+    out = '';
+    expect(await runCli(['guide', '--steps', '--skill'])).toBe(EXIT.usage);
+  });
+
+  it('refuses an argument or an unknown flag as a usage error', async () => {
+    for (const argv of [['guide', 'x'], ['guide', '--nope']]) expect(await runCli(argv), argv.join(' ')).toBe(EXIT.usage);
+  });
+
+  it('the built command prints the same, from its own bundle', async () => {
+    const r = await run(['guide']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(`${AGENTS}\n`);
+    expect((await run(['guide', '--skill'])).stdout).toBe(`${SKILL}\n`);
+    expect((await run(['guide', '--steps'])).stdout).toBe(`${STEPS_MD}\n`);
+    expect(JSON.parse((await run(['guide', '--schema'])).stdout)).toEqual(JSON.parse(SCHEMA));
+  });
+});

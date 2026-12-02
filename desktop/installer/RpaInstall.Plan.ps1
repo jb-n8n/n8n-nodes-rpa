@@ -14,8 +14,10 @@
 # files in the data directory and change what is in logs\. So the installer refuses a link or junction where it expects
 # the data directory, logs\, policy-backups\, policy-changes\, policy.json or a token, refuses one of those that someone
 # other than Administrators or SYSTEM owns (logs\ it takes over instead) and a file of those names that has a second
-# name (a hard link), passes /L to every icacls call, and removes folders through handles (Remove-RpaTree), which
-# removes a link or junction inside as the link itself and does not enter it. A data directory that is there when the
+# name (a hard link), sets access rules through handles (Set-RpaAccessRules), which leaves rules that are in place
+# as they are, never enters a link or junction and never changes one or a file with a second name, and removes
+# folders through handles (Remove-RpaTree), which removes a link or junction inside as the link itself and does not
+# enter it. A data directory that is there when the
 # user of the install is new to it (a first install, another -User) is used only when everything in it belongs to
 # Administrators, to SYSTEM or to that user, which must have been there already.
 #
@@ -431,7 +433,7 @@ function Get-RpaInstallPlan {
         $allowFrom = @($Facts.InstalledAllowFrom)
         $publicNetwork = ($allowFrom -notcontains 'any') -or $includePublic -or [bool]$Facts.InstalledPublicNetwork
       }
-      else { $refusals.Add('Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.') }
+      else { $refusals.Add('Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.') }
       foreach ($address in $given) {
         if (-not (Test-RpaAddress $address)) { $refusals.Add(('-AllowFrom: {0} is not an IP address or a range such as 10.0.0.0/24.' -f $address)) }
         # A range of every address would open the ports on every network without the two switches meant for that.
@@ -442,7 +444,7 @@ function Get-RpaInstallPlan {
           if ($browser) { $warnings.Add('This machine is on a network that Windows treats as Public. The firewall rules are for Domain and Private networks, so they let nothing in on that network.') }
           else { $warnings.Add('This machine is on a network that Windows treats as Public. The firewall rule is for Domain and Private networks, so it lets nothing in on that network.') }
         } else {
-          $refusals.Add("This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n address>, or add -IncludePublicNetwork, or use -NoFirewall.")
+          $refusals.Add("This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n's IP address>, or add -IncludePublicNetwork, or use -NoFirewall.")
         }
       }
     }

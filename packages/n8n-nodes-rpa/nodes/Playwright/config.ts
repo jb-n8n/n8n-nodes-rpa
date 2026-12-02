@@ -227,6 +227,7 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
       ...(strict ? { signedRequestsNeedForms: true } : {}),
     },
     secrets: { username, password, ...(totp ? { totpSecret: totp } : {}) },
+    ...(listedLogin.length ? {} : { defaultLoginPage: true as const }),
   };
 }
 
@@ -325,8 +326,22 @@ export function parseConnectionLine(kind: LineKind, line: string): { url: string
   return { url, token, fingerprint };
 }
 
+/**
+ * The RPA Browser fields that decide where the browser runs and where the token goes. They take no expression
+ * (noDataExpression): n8n drops the "=" of such a field on a run, so an expression arrives as its own text, which is
+ * refused here by name. Item data never chooses the endpoint. (Connection Line and Certificate Fingerprint are checked
+ * by their own formats.)
+ */
+const BROWSER_TYPED_FIELDS = [['mode', 'Mode'], ['wsUrl', 'Endpoint URL'], ['token', 'Token'], ['privateNetwork', 'Private Network Endpoint']] as const;
+const browserExpression = (label: string) => `${label} in the RPA Browser credential must be typed in, not set with an expression.`;
+
 /** RPA Browser credential (playwrightBrowserApi) → endpoint. Empty fields fall back to the reference compose stack. */
 export function browserConfig(data: CredentialData): BrowserEndpoint {
+  for (const [key, label] of BROWSER_TYPED_FIELDS) {
+    const v = data[key];
+    // A boolean field (Private Network Endpoint) holds text only when it came from an expression.
+    if (typeof v === 'string' && (v.trimStart().startsWith('=') || v.includes('{{') || key === 'privateNetwork')) throw new ConfigError(browserExpression(label));
+  }
   const mode = text(data, 'mode') || 'playwright';
   // Slow Motion (ms): only a positive number counts, at most MAX_SLOW_MO.
   const slow = typeof data.slowMo === 'number' && Number.isFinite(data.slowMo) && data.slowMo >= 1 ? { slowMo: Math.min(MAX_SLOW_MO, Math.floor(data.slowMo)) } : {};
@@ -472,6 +487,11 @@ export type PolicyOperation = 'quick' | 'fillForm' | 'runSteps' | 'signSteps';
 export interface SiteLogin {
   policy: PortalPolicy;
   secrets: PortalSecrets;
+  /**
+   * Pages Where the Password May Be Typed is empty, so `policy.login` is the Login Page URL's page alone: a list the
+   * person types replaces it (a try's pages name it too, import/try.ts). Absent when pages are listed.
+   */
+  defaultLoginPage?: true;
 }
 
 /** A URL the run may not open. The node reports it as policy_violation, never as a configuration error. */
@@ -516,6 +536,15 @@ function allowedHost(entry: string): string {
   const scheme = SCHEME.exec(entry.trim());
   if (scheme && !/^https?:\/\/$/i.test(scheme[0])) throw new ConfigError(ALLOWED_HOST_NOT_HTTP(shown(entry.trim())));
   return normalizeHost(entry);
+}
+
+/**
+ * The sites a person named for a run, the only ones a try admits private addresses for (PortalPolicy.privateHosts): the
+ * Site Login's Sites the Browser May Open, else Also Allow These Sites as typed on the node. Never a start URL's host,
+ * which in a try may come from the agent's request or the step document.
+ */
+export function namedHosts(siteLogin: SiteLogin | undefined, allowedHosts: string[]): string[] {
+  return siteLogin ? [...siteLogin.policy.navHosts] : allowedHosts.map(allowedHost);
 }
 
 /**

@@ -6,8 +6,8 @@ import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { codeWorkflowOptions } from './codeWorkflow.js';
 import {
-  asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isObject, literalBoolean, literalString, readCommonOptions, rowCheckPatterns, rowChecks,
-  splitList, type CommonOptions,
+  asBoolean, asNumber, asString, clamp, credentialId, errorMessage, field, isExpressionText, isObject, literalBoolean, literalString, rawParameter, readCommonOptions,
+  rowCheckPatterns, rowChecks, splitList, type CommonOptions,
 } from './common.js';
 
 export const EXPECTED_VERSION_WHOLE = 'Expected Version must be a whole number';
@@ -54,6 +54,11 @@ export interface RunStepsParams {
   approvedBy: string;
   aiRepair: boolean;
   goal: string;
+  /**
+   * The Goal a failed repair is held by (repair-stop.ts): the Goal as typed, or, when it is an expression, the expression
+   * as saved. A value built from the time or item data differs each run, and would let every run pay for the same repair.
+   */
+  goalKey: string;
   /** Expected File's raw collection value; turned into RepairInput.download with the engine's MIME table (expectedDownload). */
   expectedFile: unknown;
   output?: OutputSpec;
@@ -177,6 +182,8 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
   const aiRepair = asBoolean(get('aiRepair', false), false);
   const goal = asString(get('goal', '')).trim();
   if (aiRepair && !goal) throw new ConfigError(GOAL_NEEDS_TEXT);
+  const rawGoal = rawParameter(ctx, 'goal');
+  const goalKey = isExpressionText(rawGoal) ? String(rawGoal).trim() : goal;
   const output = outputOption(opt);
   const expectedVersion = expectedVersionOption(opt('expectedVersion'));
   return {
@@ -187,6 +194,7 @@ export function readRunStepsParams(ctx: NodeContext, i: number): RunStepsParams 
     approvedBy: asString(get('approvedBy', '')).trim(),
     aiRepair,
     goal,
+    goalKey,
     expectedFile: get('expectedFile', {}),
     ...(output ? { output } : {}),
     vars: variablesOption(opt('variables')),

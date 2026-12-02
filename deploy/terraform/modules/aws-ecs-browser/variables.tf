@@ -123,7 +123,7 @@ variable "image" {
       can(regex("@sha256:[a-f0-9]{64}$", var.image)) ||
       can(regex(":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", split("@", element(split("/", var.image), length(split("/", var.image)) - 1))[0]))
     )
-    error_message = "image needs a tag (:0.1.0) or a digest (@sha256:<64 hex characters>)."
+    error_message = "image needs a tag (:0.2.0) or a digest (@sha256:<64 hex characters>)."
   }
 }
 

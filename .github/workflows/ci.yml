@@ -1,7 +1,7 @@
 # Build, typecheck, lint, tests, offline acceptance, dependency audit, the deploy checks (Terraform and the Helm chart), the
-# rpa-browser image build and its docker tests (plus a native arm64 build when images/ changed), and a secret scan. The
-# chart's end-to-end drain check on a kind cluster is kind-e2e.yml. Uses no repository secrets: the acceptance suite runs
-# offline (no ANTHROPIC_API_KEY, no compose stack).
+# rpa-browser image build and its docker tests (plus a native arm64 build when images/ changed), a check that every
+# action is pinned by a full commit SHA, and a secret scan. The chart's end-to-end drain check on a kind cluster is
+# kind-e2e.yml. Uses no repository secrets: the acceptance suite runs offline (no ANTHROPIC_API_KEY, no compose stack).
 # Actions are pinned by full commit SHA; downloaded tools by version and SHA-256.
 name: CI
 
@@ -219,6 +219,27 @@ jobs:
           persist-credentials: false
       - name: Build the image (linux/arm64, not pushed)
         run: docker build --platform linux/arm64 -t rpa-browser:ci-arm64 images/browser
+
+  # Every action is pinned by a full commit SHA: a tag or a branch can be moved to other code. The repository's Actions
+  # settings can require the same ("Require actions to be pinned to a full-length commit SHA"); this check holds in
+  # every pull request whatever they say. Local reusable workflows (./.github/workflows/...) are this commit's code.
+  actions-pinned:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every action is pinned by a full commit SHA
+        run: |
+          set -euo pipefail
+          unpinned="$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml | grep -vE 'uses:[[:space:]]+(\./[^[:space:]]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40})([[:space:]]+#.*)?$' || true)"
+          if [ -n "$unpinned" ]; then
+            echo "::error::these actions are not pinned by a full commit SHA (owner/repo@<40 hex digits> # vX.Y.Z):"
+            echo "$unpinned"
+            exit 1
+          fi
+          echo "every action is pinned by a full commit SHA"
 
   gitleaks:
     runs-on: ubuntu-latest

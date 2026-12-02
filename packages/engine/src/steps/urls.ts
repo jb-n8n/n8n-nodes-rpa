@@ -83,6 +83,9 @@ function paramName(raw: string): string {
     return raw.toLowerCase();
   }
 }
+/** Whether a query (or path) parameter's raw name, as written in a URL, is one whose value never leaves the engine. */
+export const sensitiveParam = (rawName: string): boolean => isSensitive(paramName(rawName));
+
 /** Array-style names (`token[]`) are matched without their trailing `[]`. */
 function isSensitive(name: string): boolean {
   const base = name.endsWith('[]') ? name.slice(0, -2) : name;

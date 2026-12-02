@@ -49,7 +49,7 @@ const prose = (text: string) => text.replace(/^```[\s\S]*?^```/gm, '');
 
 // Hard-coded (not imported): the docs must say exactly what the node says.
 const GOLDEN_MESSAGES = [
-  'Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).',
+  'Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\\Program Files\\RPA Runner\\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).',
   'The browser server is version X but this node needs Y. Use image mcr.microsoft.com/playwright:vY.',
   'Chromium not found. Run: npx playwright install chromium',
   'URL must start with http:// or https:// (got "file:").',
@@ -59,7 +59,7 @@ const GOLDEN_MESSAGES = [
   'Visible Text "Submit" matches 3 elements. Use a more specific locator; it must match exactly one.',
   'The steps are not signed, or the signature is not valid, and Require Signed Steps is on. To sign a bot again, for example after the signing key changed, open the import form, leave Bot file empty and type the bot\'s name. Its steps may also have been changed in the Data Table after they were approved: read every step on the form before you approve. Steps used without the form: sign them with Sign Steps first.',
   'Expected 120 rows (the page says "120 results") but found 117. Nothing was marked successful.',
-  'A previous login of this account on example.com failed, so no login was tried.',
+  'A previous login of this account on example.com failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.',
 ];
 /** The browser guide's setup command: run in the compose stack's n8n container, where the image installs the package. */
 const SETUP_IN_STACK = 'RPA_BROWSER_TOKEN="$(sed -n \'s/^BROWSER_TOKEN=//p\' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --browser-url ws://browser:3000/';
@@ -68,10 +68,12 @@ const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the toke
 describe('the README', () => {
   it('is the way in: its sections in order, at most 250 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
-      'What it replaces', 'Three ways in', 'How approval works', 'Where the browser runs', 'Where things live', 'Project status', 'Development',
+      'Who it is for', 'What it replaces', 'Install', 'Quick start', 'Ways in', 'How approval works', 'Self-healing', 'Where the browser runs', 'Where things live',
+      'Security', 'Project status', 'Development',
     ].map((h) => `## ${h}`));
     expect(doc.readme.split('\n').length).toBeLessThanOrEqual(250);
-    for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have']) expect(doc.readme).toContain(way);
+    for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
+    expect(doc.readme).toContain('(AGENTS.md)');
     for (const guide of ['browser-bot', 'desktop-bot', 'move-a-bot', 'record-a-bot']) expect(doc.readme).toContain(`(docs/guides/${guide}.md)`);
     expect(doc.readme).toContain('Power Automate Desktop has no importer');
   });
@@ -81,9 +83,13 @@ describe('the README', () => {
     for (const text of ['docker compose up -d browser', 'rpa status', '(docs/reference/operator.md#where-the-browser-runs)']) expect(s, text).toContain(text);
   });
 
-  it('says plainly what is not released', () => {
-    expect(section(doc.readme, '## Project status')).toContain('**Not released yet:**');
-    expect(doc.readme).toContain('Version 0.1.0 (browser bots) is on npm');
+  it('names the release of each part, and the setup command at the node\'s version', () => {
+    const install = section(doc.readme, '## Install');
+    for (const text of ['`n8n-nodes-rpa`', 'npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>', '/home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup',
+      'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`', "Get-Rpa.ps1 -AllowFrom <n8n's IP address>", 'gh attestation verify']) expect(install, text).toContain(text);
+    for (const text of ['npx n8n-nodes-rpa@0.2.0', 'ghcr.io/jb-n8n/rpa-browser:0.2.0', '`browser-v0.2.0`', '`desktop-v0.2.0`']) expect(doc.npm, text).toContain(text);
+    expect(section(doc.readme, '## Quick start')).toContain(SETUP_IN_STACK);
+    expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
   it('counts six credentials', () => {
@@ -115,6 +121,8 @@ describe('every page', () => {
       expect(text, `${name}: em dash`).not.toContain('—');
       expect(text.match(/\b(simply|just|easy|seamless(ly)?|robust|leverage|guarantees?|ensures?)\b/gi) ?? [], name).toEqual([]);
       expect(text, name).not.toMatch(/proposal/i);
+      // 0.2.0 is published: no page says a part is still to come.
+      expect(text, name).not.toMatch(/not released yet|until 0\.2\.0|not published yet/i);
     }
   });
 
@@ -128,7 +136,7 @@ describe('every page', () => {
   });
 
   it('every relative link resolves, to a file and to a heading', () => {
-    const files = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'desktop/README.md', 'packages/n8n-nodes-rpa/README.md',
+    const files = ['README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'desktop/README.md', 'packages/n8n-nodes-rpa/README.md',
       ...['docs', 'docs/guides', 'docs/reference', 'docs/install', 'docs/deploy', 'docs/onboarding']
         .flatMap((d) => readdirSync(new URL(`${d}/`, root)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
     // GitHub's heading anchors: lower case, punctuation removed, spaces as hyphens, a repeat gets -1, -2.
@@ -228,9 +236,9 @@ describe('the browser bot guide', () => {
 
 describe('the desktop bot guide and the Windows guide', () => {
   it('teaches the short path: one command, one line, record, approve on the form, run', () => {
-    for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n address>', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
+    for (const text of ['.\\Get-Rpa.ps1 -AllowFrom <n8n\'s IP address>', 'Set-Location $env:USERPROFILE\\Downloads', '& "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens', '**Connection Line**',
       'Which of these change from run to run?', '**Allow this app…**', 'packages/n8n-nodes-rpa/templates/5-import-a-bot.json', '**Approve and sign**',
-      'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**', '**Not released yet.**',
+      'Approved and signed: erp-line-items version 1 is now the version that runs under that name.', '**RPA Secret Variables**',
       // The setup command asks for the line only on a Windows setup, tests the machine, and asks about a second machine.
       'n8n-nodes-rpa setup --windows', 'Paste the Connection Line, which starts', 'The Windows machine is connected.', 'another Windows machine (a)', '`RPA Desktop Runner (<address>)`']) {
       expect(doc.desktopBot, text).toContain(text);
@@ -240,7 +248,7 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('keeps the section numbers the installer, the credentials and the licensing note name', () => {
     const headings = doc.windows.match(/^## .+$/gm) ?? [];
     for (const h of ['## 4. Signing in', '## 6. Connect n8n', '## 10. Changing the tokens and the certificates']) expect(headings).toContain(h);
-    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(480);
+    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(500); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
@@ -346,12 +354,12 @@ describe('the steps reference', () => {
   });
 
   it('lists the Data fields, and states the AI Repair rules and messages word for word', () => {
-    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, account? }');
+    expect(doc.steps).toContain('{ url, title, status, name, version, hash, lane, confirmed, llmCalls, durationMs, llmTokens, log, rows?, files?, blockedRequests?, submitted?, passwordChanged?, skippedGroups?, repairOff?, account? }');
     const s = section(doc.steps, '## AI Repair');
     const flat = s.replace(/\s+/g, ' ');
     for (const text of ['screenshot, PDF, read and table steps', '`submit`', '`download.via`', 'after a write', 'one repair per workflow execution', 'every Run Steps node',
       'AI repair already ran in this execution', 'A sub-workflow call is its own execution, with its own repair.',
-      'AI repair of a download needs exactly one download step, outside paginate, and no extract step.',
+      'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step',
       'AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).',
       'AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off',
       'A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.',
@@ -406,7 +414,7 @@ describe('the security reference', () => {
     for (const text of ['what they send is not checked', '(with `next`, both of its pages)']) expect(row('| Run Steps with a Site Login |'), text).toContain(text);
     for (const text of ['refused before the browser opens', 'never delivered', 'never imported']) expect(row('| Import Steps |'), text).toContain(text);
     const typed = section(doc.security, '## Settings you must type').replace(/\s+/g, ' ');
-    for (const text of ['Ten settings must be set directly', "**AI Repair Reset Key**", '**Show the Model Screenshots**', 'They hold for browser and desktop steps alike', '**Require Signed Steps**', '**Allow Private Network**', '**Allow Unsigned Writes**', '**Deliver Unconfirmed Rows**',
+    for (const text of ['Twelve settings must be set directly', "**AI Repair Reset Key**", "Import Steps' **Try Only** and **Sign-Ins Per Hour**", '**Show the Model Screenshots**', 'They hold for browser and desktop steps alike', '**Require Signed Steps**', '**Allow Private Network**', '**Allow Unsigned Writes**', '**Deliver Unconfirmed Rows**',
       "Run Steps' **Login Breaker Reset Key**", '**One-Time Code Workflow**', "Sign Steps' **Approver Allowlist** and **Approval Form Page**"]) expect(typed, text).toContain(text);
     for (const text of ['One shared signing key', 'GET side effects', 'images or canvas', 'Closed shadow roots']) expect(section(doc.security, '## Accepted risks'), text).toContain(text);
   });
@@ -509,6 +517,6 @@ describe('the templates reference', () => {
     for (const status of ['pending', 'active', 'rejected', 'expired']) expect(doc.templates).toContain(`\`${status}\``);
     const flat = doc.templates.replace(/\s+/g, ' ');
     for (const text of ['Showing \\d+-\\d+ of (\\d+)', 'every host, form submission, download and pop-up handler', 'not their intents', 'look-alikes for `<`, `>` and `&`', 'an invisible space in each address', 'safety flags first',
-      'Rejected Repaired steps can come back unchanged if the next repair produces the same steps. They reuse their row.']) expect(flat, text).toContain(text);
+      'Rejected Repaired steps can come back unchanged if the next repair produces the same steps as the same version. They reuse their row.']) expect(flat, text).toContain(text);
   });
 });

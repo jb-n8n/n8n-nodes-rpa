@@ -60,7 +60,7 @@ export function pageAllowed(url: string, policy: Pick<PortalPolicy, 'navHosts'>)
 
 // Runs in the page. Self-contained: no closures over module scope. Reads names only, never a field's value, and
 // changes nothing on the page.
-function readControls(arg: { max: number; clip: number }): { buttons: string[]; fields: string[] } {
+function readControls(arg: { max: number; clip: number }): { buttons: string[]; fields: string[]; buttonRoles: string[]; fieldRoles: string[] } {
   const attr = (e: Element, name: string) => Element.prototype.getAttribute.call(e, name);
   const squash = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, arg.clip + 1);
   const SKIP = new Set(['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'OPTION', 'DATALIST']);
@@ -117,20 +117,40 @@ function readControls(arg: { max: number; clip: number }): { buttons: string[]; 
     }
     return squash(attr(el, 'placeholder')) || squash(attr(el, 'title'));
   };
+  // The control's role as a role locator names it: its own role attribute, else its element's. Never a value.
+  const INPUT_ROLES: Record<string, string> = {
+    checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox', submit: 'button', button: 'button', reset: 'button', image: 'button',
+  };
+  const roleOf = (el: Element): string => {
+    const own = squash(attr(el, 'role')).split(' ')[0];
+    if (own) return own;
+    if (el.tagName === 'A') return 'link';
+    if (el.tagName === 'BUTTON') return 'button';
+    if (el.tagName === 'TEXTAREA') return 'textbox';
+    if (el.tagName === 'SELECT') return (el as HTMLSelectElement).multiple || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
+    if (el.tagName === 'INPUT') return INPUT_ROLES[(el as HTMLInputElement).type] ?? 'textbox';
+    return '';
+  };
   const BUTTONS = 'button, input[type=submit], input[type=button], input[type=reset], input[type=image], a[href], [role=button], [role=link]';
   const FIELDS = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]), select, textarea, '
     + '[role=textbox], [role=combobox], [role=listbox], [role=searchbox], [role=spinbutton], [role=checkbox], [role=radio], [role=switch], [role=slider]';
   const collect = (selector: string, name: (el: Element) => string) => {
     const out: string[] = [];
+    const roles: string[] = [];
     for (const el of Array.from(document.querySelectorAll(selector))) {
       if (out.length >= arg.max) break;
       if (!shows(el)) continue;
       const n = name(el);
-      if (n) out.push(n);
+      if (n) {
+        out.push(n);
+        roles.push(roleOf(el));
+      }
     }
-    return out;
+    return { out, roles };
   };
-  return { buttons: collect(BUTTONS, buttonName), fields: collect(FIELDS, fieldName) };
+  const buttons = collect(BUTTONS, buttonName);
+  const fields = collect(FIELDS, fieldName);
+  return { buttons: buttons.out, fields: fields.out, buttonRoles: buttons.roles, fieldRoles: fields.roles };
 }
 
 /** A name from the page as text: one line, no control characters, masked, URLs cut, quotes and angle brackets replaced, cut. */
@@ -180,15 +200,32 @@ function wantedText(loc: Locator): string {
   return 'role' in loc ? (loc.name ?? loc.role) : 'label' in loc ? loc.label : 'text' in loc ? loc.text : 'testId' in loc ? loc.testId : loc.css;
 }
 
+/** What one look saw: the shown names of each kind, each once, in page order, and the role of each name (its first control's). */
+interface Seen { buttons: string[]; fields: string[]; roles: Record<ControlKind, Map<string, string>> }
+
 /** One look: the page's visible links and buttons and its fields and lists, as shown names, each once, in page order. */
-async function lookOnce(page: Page, masker: Masker): Promise<{ buttons: string[]; fields: string[] } | undefined> {
+async function lookOnce(page: Page, masker: Masker): Promise<Seen | undefined> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), LOOK_MS); });
   try {
     const raw = await Promise.race([page.evaluate(readControls, { max: PAGE_MAX, clip: PAGE_CLIP }).catch(() => undefined), late]);
     if (!raw) return undefined;
-    const shown = (names: unknown) => [...new Set((Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string').map((n) => shownName(n, masker)).filter(Boolean))];
-    return { buttons: shown(raw.buttons), fields: shown(raw.fields) };
+    // Each name once, with the role of the first control that showed it (a role the page made up is kept only when it is a word).
+    const shown = (names: unknown, roles: unknown) => {
+      const byName = new Map<string, string>();
+      const list = Array.isArray(names) ? names : [];
+      const roleList = Array.isArray(roles) ? roles : [];
+      list.forEach((n, i) => {
+        if (typeof n !== 'string') return;
+        const name = shownName(n, masker);
+        const role = typeof roleList[i] === 'string' && /^[a-z]{1,20}$/.test(roleList[i]) ? roleList[i] as string : '';
+        if (name && !byName.has(name)) byName.set(name, role);
+      });
+      return byName;
+    };
+    const buttons = shown(raw.buttons, raw.buttonRoles);
+    const fields = shown(raw.fields, raw.fieldRoles);
+    return { buttons: [...buttons.keys()], fields: [...fields.keys()], roles: { buttons, fields } };
   } finally {
     clearTimeout(timer);
   }
@@ -249,6 +286,8 @@ export interface PageLook {
 export async function lookAtPage(opts: {
   page: Page; policy: Pick<PortalPolicy, 'navHosts'>; masker: Masker; vars: Record<string, string>;
   steps: Step[]; failed: number; missing: Locator; every: boolean;
+  /** Also give each offered name with its role (MissingControl.candidates): the agent entry's try sets it. */
+  roles?: boolean;
 }): Promise<PageLook | undefined> {
   const { page, masker, steps, failed, missing } = opts;
   try {
@@ -259,9 +298,11 @@ export async function lookAtPage(opts: {
     if (!seen) return undefined;
     const entry = (index: number, s: Step, loc: Locator, k: ControlKind): MissingControl => {
       const ranked = loc.frame ? [] : nearestFirst(wantedText(loc), seen[k]);
+      const offered = ranked.slice(0, MAX_OFFERED);
       return {
         step: index + 1, intent: maskClipped(masker, s.intent, INTENT_CHARS), lookedFor: maskClipped(masker, describeForUser(loc), LOOKED_FOR_CHARS),
-        kind: k, offered: ranked.slice(0, MAX_OFFERED), more: Math.max(0, ranked.length - MAX_OFFERED),
+        kind: k, offered, more: Math.max(0, ranked.length - MAX_OFFERED),
+        ...(opts.roles ? { candidates: offered.map((name) => ({ role: seen.roles[k].get(name) ?? '', name })) } : {}),
       };
     };
     const own = entry(failed, step, missing, kind);

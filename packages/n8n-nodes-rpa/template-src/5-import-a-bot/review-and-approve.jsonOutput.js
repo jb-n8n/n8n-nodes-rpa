@@ -156,7 +156,7 @@
                                 && now[c.step - 1]
                                 && same(was[c.step - 1], now[c.step - 1])
                                 ? was[c.step - 1].write === true
-                                : !c.signsIn
+                                : !c.signsIn && c.marked !== true
                             )
                           ).map(label).join(',')
                       )(approvedOf(l), (Array.isArray(l.steps?.steps) ? l.steps.steps : []))
@@ -169,6 +169,22 @@
                         html: '<p><em>'
                           + e(
                             markNote(l)
+                              + (
+                                // Steps the steps given marked as writes that the rule does not flag, when no verified
+                                // approved version says what they were: this page cannot check such a mark.
+                                (m) => (
+                                  m.length === 0
+                                    ? ''
+                                    : (m.length === 1 ? 'Step ' + m[0] + ' is' : 'Steps ' + m.slice(0, -1).join(', ') + ' and ' + m[m.length - 1] + ' are')
+                                      + ' marked as a write in the steps given, which this page cannot check: '
+                                      + (m.length === 1 ? 'it starts unticked, so tick it again if it saves' : 'they start unticked, so tick them again if they save')
+                                      + ', sends or submits. '
+                                )
+                              )(
+                                (
+                                  (was) => (was ? [] : writes.filter((c) => c.marked === true).map((c) => c.step))
+                                )(approvedOf(l))
+                              )
                               + (
                                 (moved) => (
                                   moved.length === 0
@@ -192,7 +208,7 @@
                                           x
                                             && now[i]
                                             && !same(x, now[i])
-                                            && ((c) => (c ? !c.signsIn : false))(
+                                            && ((c) => (c ? !c.signsIn && c.marked !== true : false))(
                                               writes.find((c) => c.step === i + 1)
                                             ) !== (x.write === true)
                                             ? i + 1
@@ -250,7 +266,8 @@
                     : (
                       // Browser steps: the requests the test run blocked, to tick, and the approver's other requests and
                       // optional groups. Ticks and boxes start from the approved version only when its signature fits
-                      // (approvedOf) and the step is unchanged (same, which leaves allow, runIf and write aside).
+                      // (approvedOf) and the step is unchanged (same, which leaves allow, runIf and write aside); the
+                      // stored version's other choices are named above the boxes.
                       (found, was, now) => (
                         (ok, kept) => [{
                           fieldType: 'html',
@@ -271,10 +288,71 @@
                               : ''
                           )
                             + '<p><em>Optional groups: write each group as first-last variable, one per line, for example 9-14 exportSales. '
-                            + 'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables). '
+                            + 'Steps 9 to 14 then run only when the run variable exportSales is true (set it to true or false in Run steps, Options, Variables; with no value they are skipped). '
                             + 'The import ran every step: a run that skips a group was not tried, and the step after a skipped group goes on from the page the step before the group left. '
                             + 'A group may not hold a check (a wait, a detect or an expected page) when a later step sends a form or an allowed request. '
-                            + (was ? markNote(l) : '')
+                            + (
+                              // The stored version's groups and allowed requests that do not start filled in below: all
+                              // of them when its signature does not fit (never taken from an unverified row), else those
+                              // of steps that changed. Written as the boxes take them, so they can be typed again.
+                              (stored) => (
+                                (left) => (was ? 'The boxes start as the approved version had them, for the steps that did not change. ' : '')
+                                  + (
+                                    left.length
+                                      ? (
+                                        was
+                                          ? 'Not filled in from the approved version, because their steps changed: '
+                                          : 'Not filled in: the stored version had these, but its signature '
+                                            + (
+                                              (SIGN_STEPS_JSON).approvedVersion?.signatureFits === false
+                                                ? 'does not fit this form'
+                                                : 'could not be checked'
+                                            )
+                                            + ', so they are not taken from it: '
+                                      )
+                                        + e(left.join('; '))
+                                        + '. Type them again below if they still apply, or the new version runs without them. '
+                                      : ''
+                                  )
+                              )(
+                                stored.map((x, i) => i).filter(
+                                  (i) => stored[i] && typeof stored[i].runIf === 'string'
+                                    && (i === 0 || !stored[i - 1] || stored[i - 1].runIf !== stored[i].runIf)
+                                ).map(
+                                  (i) => (
+                                    (to) => (
+                                      was && Array.from({ length: to - i }, (x, j) => i + j + 1).every((n) => kept(n))
+                                        ? ''
+                                        : 'optional group ' + (i + 1) + '-' + to + ' ' + stored[i].runIf
+                                    )
+                                  )(
+                                    stored.findIndex((x, j) => j > i && (!x || x.runIf !== stored[i].runIf)) === -1
+                                      ? stored.length
+                                      : stored.findIndex((x, j) => j > i && (!x || x.runIf !== stored[i].runIf))
+                                  )
+                                ).concat(
+                                  stored.flatMap(
+                                    (x, i) => (
+                                      was && kept(i + 1)
+                                        ? []
+                                        : [].concat((x && x.allow) || []).filter((a) => a).map(
+                                          (a) => 'allowed request ' + (i + 1) + ' ' + a.method + ' ' + a.host + a.path
+                                        )
+                                    )
+                                  )
+                                ).filter((x) => x)
+                              )
+                            )(
+                              (
+                                (r) => {
+                                  if (!r) return [];
+                                  try {
+                                    const d = JSON.parse(String(r.steps));
+                                    return Array.isArray(d) ? d : d && Array.isArray(d.steps) ? d.steps : [];
+                                  } catch (x) { return []; }
+                                }
+                              )(APPROVED_OF_LIST)
+                            )
                             + '</em></p>'
                         }].concat(
                           ok.length
@@ -588,7 +666,7 @@
                   && String(k.approvedVersion.version) === String(r.version)
               )((APPROVED_OF_LIST), SIGN_STEPS_JSON)
               ? 'The ticks start as the approved version had them. '
-              : 'The ticks start from the rule: the marks of the stored version are not shown, because its signature '
+              : 'The ticks start from the rule: the marks of the stored version are not ticked, because its signature '
                 + (
                   (SIGN_STEPS_JSON).approvedVersion?.signatureFits === false
                     ? 'does not fit this form'

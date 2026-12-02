@@ -65,7 +65,8 @@ describe('template 5 after the upgrade from 0.1.0', () => {
       // A browser setup asks nothing about a Windows machine (the setup command's onboarding change): only the update.
       [[/Update this form to this version\? \(y\/N\) /, 'y']]);
     expect(yes.code, yes.out).toBe(0);
-    expect(fake.state.credentials.map((c) => c.id), 'no second key').toEqual(CREDS.map((c) => c.id));
+    // The agent entry's header aside (setup.test.ts, the agent entry).
+    expect(fake.state.credentials.filter((c) => c.type !== 'httpHeaderAuth').map((c) => c.id), 'no second key').toEqual(CREDS.map((c) => c.id));
     const [form] = fake.state.workflows;
     expect(form.id).toBe('w-010');
     const node = (name: string) => form.nodes.find((x: { name: string }) => x.name === name) as { parameters: IDataObject; credentials?: Record<string, { id: string; name: string }> };

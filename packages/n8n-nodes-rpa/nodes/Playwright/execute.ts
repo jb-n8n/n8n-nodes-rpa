@@ -5,7 +5,7 @@ import type { NodeContext } from './context.js';
 import type { Engine } from './engine.js';
 import { legacySiteLoginKey, loginCorrected, loginFingerprints, openBreaker, resetBreaker, siteLoginKey, tripBreaker, type BreakerCode, type BreakerRecord, type LoginFingerprints } from './guard.js';
 import type { GuardStore } from './guard-store.js';
-import { codeRefused } from './errors.js';
+import { codeRefused, totpRefused } from './errors.js';
 import { isObject } from './operations/common.js';
 
 /** The lock outlives the run budget by this much, in case a release is ever missed. */
@@ -37,8 +37,12 @@ export interface GuardSpec {
   fingerprints?: LoginFingerprints;
 }
 
-/** Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's `account` names it). */
-export const siteLoginLockedOut = (loginHost: string): string => `A previous login of this account on ${loginHost} failed, so no login was tried.`;
+/**
+ * Golden `locked_out` message for a Site Login: the breaker is kept per account, so it says this account (the item's
+ * `account` names it). It names the TOTP Secret too: a refused code made from it opens the breaker (breakerFor).
+ */
+export const siteLoginLockedOut = (loginHost: string): string =>
+  `A previous login of this account on ${loginHost} failed (the site refused its username, password or code from its TOTP Secret, or locked it), so no login was tried.`;
 /**
  * Golden `locked_out` message for a breaker RPA 0.1.0 opened: kept under the Site Login alone (legacySiteLoginKey, the
  * static-data key `site-login:<credential id>` without an account part) and without a login fingerprint, it stops every
@@ -66,13 +70,17 @@ export type RunOneResult = GuardedResult<TaskResult>;
 
 export const isBreakerCode = (code: ErrorCode | undefined): code is BreakerCode => code === 'login_failed' || code === 'account_locked';
 /**
- * The breaker a failed run opens, or undefined: login_failed and account_locked as they are, and auth_blocked only when
- * the run typed a one-time code the site refused (codeRefused: rejected twice, or the same code given back), so a
- * scheduled bot does not type wrong codes run after run on a site that locks accounts. No code at all (a timeout,
- * several mails, no TOTP Secret) opens nothing.
+ * The breaker a failed run opens, or undefined: login_failed and account_locked as they are, login_failed for a code made
+ * from the TOTP Secret that the site refused (totpRefused), and auth_blocked only when the run typed a code from the
+ * workflow that the site refused (codeRefused: rejected twice, or the same code given back), so a scheduled bot does not
+ * type wrong codes run after run on a site that locks accounts. No code at all (a timeout, several mails, no TOTP
+ * Secret) opens nothing.
  */
 export function breakerFor(code: ErrorCode | undefined, message: string): BreakerCode | undefined {
   if (isBreakerCode(code)) return code;
+  // A code made from the TOTP Secret that the site refused is a wrong login, as a wrong password is: a corrected TOTP
+  // Secret (part of the login fingerprint) gets one try.
+  if (totpRefused(code, message)) return 'login_failed';
   return codeRefused(code, message) ? 'auth_blocked' : undefined;
 }
 
@@ -158,6 +166,12 @@ interface GuardedOptions<T> {
   loginFailure: (result: T) => { code: BreakerCode; message: string } | undefined;
   /** Whether the call changed the Site Login's password (later calls for the key in this execution are then turned away). */
   passwordChanged?: (result: T) => boolean;
+  /**
+   * Whether the call typed the login (default: yes). A corrected login clears the breaker it got past only once it was
+   * typed and not rejected: a call that typed nothing (a sign-in budget refusal, a try that stopped before the sign-in)
+   * says nothing about the login and leaves the breaker as it was.
+   */
+  typedLogin?: (result: T) => boolean;
 }
 
 async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promise<GuardedResult<T>> {
@@ -199,9 +213,9 @@ async function guardedCall<T>(ctx: NodeContext, opts: GuardedOptions<T>): Promis
     if (changedNow) changedInExecution(ctx)[guard.key] = true;
     const login = changedNow ? undefined : opts.loginFailure(result);
     if (!login) {
-      // The corrected login was not rejected: clear the breaker it got past. A failed clear only means the next run
-      // compares the login again.
-      for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
+      // The corrected login was typed and not rejected: clear the breaker it got past. A failed clear only means the next
+      // run compares the login again.
+      if (opts.typedLogin?.(result) !== false) for (const p of after.passed) await resetBreaker(guard.store, staticData, p.key, p.record).catch(() => undefined);
       return { kind: 'ran', result, tripped: false };
     }
     // Without a fingerprint (none could be computed) the record opens only with a new reset key.

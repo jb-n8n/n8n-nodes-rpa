@@ -1,11 +1,12 @@
 import { NodeConnectionTypes, NodeOperationError, type IBinaryKeyData, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
 import type {
-  AdoptInput, AdoptResult, BrowserEndpoint, DesktopDraft, Draft, ErrorCode, FlowNode, ImportOptions, ImportReport, ImportSource, Masker, OutputSpec, PortalPolicy, Proposal, UiPathFlow,
+  AdoptInput, AdoptResult, BrowserEndpoint, DesktopDraft, Draft, ErrorCode, FlowNode, ImportOptions, ImportReport, ImportSource, Masker, OutputSpec, PortalPolicy, Proposal,
+  TryOutcome, UiPathFlow,
 } from 'n8n-rpa-engine';
-import { browserConfig, ConfigError, CREDENTIALS, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
+import { browserConfig, ConfigError, CREDENTIALS, namedHosts, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
+import { CHECKED_NOT_RUN, configNodeError, decisionFor, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
 import { breakerFor, noteRepairRan, repairAlreadyRan, runGuarded, siteLoginGuard, type GuardedResult } from '../execute.js';
 import {
   DESKTOP_DOCUMENT_EVIDENCE_LINE, DESKTOP_EVIDENCE_LINE, DESKTOP_RECORDING_EVIDENCE_LINE, importAddedSteps, reviewSteps, reviewWrites,
@@ -16,9 +17,10 @@ import { lazyChatModel } from '../model.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
-  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalString, NO_MODEL,
-  readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
+  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
+  literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
 } from './common.js';
+import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
 import { signingPolicy } from './signSteps.js';
 
@@ -71,9 +73,8 @@ export const WRITES_FOR_APPROVAL =
 /** A step list the test run stopped in at a request it sends (partly replayed): it goes to approval, where the request may be allowed. */
 export const PARTLY_FOR_APPROVAL = (step: number) =>
   `The import's test run stopped at step ${step}, at a request these steps send that an import never sends: they go to approval partly replayed. Tick the requests they need on the review page, and check every step from step ${step} on.`;
-/** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make: nothing ran. */
-export const CHECKED_NOT_RUN =
-  "The steps were checked against the rules that Sign Steps and Run Steps apply, and were not run: the message says which rule they break. Correct the step document, or the Site Login's settings, and import it again.";
+/** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make (guidance.ts). */
+export { CHECKED_NOT_RUN };
 /** A UiPath project with browser sequences, imported without an RPA Browser credential (its desktop sequences need none). */
 export const IMPORT_BROWSER_NEEDED = 'The project has browser steps: attach an RPA Browser credential to replay them.';
 
@@ -110,7 +111,27 @@ interface ImportParams {
   importForm: { name: string; address: string };
   /** Options → Hand Over a Place for Accounts: the workflow file reads the accounts in a Get accounts node. */
   accounts: boolean;
+  /** Options → Try Only: the agent entry's try (tryItem). */
+  tryOnly: boolean;
+  /** Options → Sign-Ins Per Hour: with a Site Login, the most sign-ins of one account an hour; 0 for no limit. */
+  signInsPerHour: number;
+  /**
+   * The workflow has Available in MCP on (the agent entry and its copies): an agent may have sent the start URL and the
+   * steps, so a private address is admitted only on a site the person named (namedHosts), as in a try.
+   */
+  namedPrivateOnly: boolean;
   common: CommonOptions;
+}
+
+export const SIGN_INS_PER_HOUR_INVALID = 'Options → Sign-Ins Per Hour must be a whole number of 0 or more.';
+
+/** Options → Sign-Ins Per Hour, a literal: when it is not added, DEFAULT_SIGN_INS_PER_HOUR with Try Only, otherwise no limit. */
+function signInsPerHourOf(ctx: NodeContext, tryOnly: boolean): number {
+  const raw = literalRaw(ctx, 'options.signInsPerHour', 'Sign-Ins Per Hour');
+  if (raw === undefined || raw === null || raw === '') return tryOnly ? DEFAULT_SIGN_INS_PER_HOUR : 0;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isSafeInteger(n) || n < 0) throw new ConfigError(SIGN_INS_PER_HOUR_INVALID);
+  return n;
 }
 
 /** The parameters of one item. Name is checked first: buildWorkflow refuses an empty one or one starting with "=". */
@@ -118,6 +139,8 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
   const get = (name: string, fallback: unknown): unknown => ctx.getNodeParameter(name, i, fallback);
   // Literal and the same for every item, as in Run Steps.
   const breakerResetKey = literalString(ctx, 'options.breakerResetKey', 'Login Breaker Reset Key');
+  const tryOnly = literalBoolean(ctx, i, 'options.tryOnly', 'Try Only', false);
+  const signInsPerHour = signInsPerHourOf(ctx, tryOnly);
   const common = readCommonOptions(ctx, i);
   const name = asString(get('stepsName', '')).trim();
   if (!name) throw new ConfigError(NAME_REQUIRED);
@@ -144,6 +167,10 @@ function readImportParams(ctx: NodeContext, i: number): ImportParams {
     approvedBeforeHandOver: asBoolean(ctx.getNodeParameter('options.approvedBeforeHandOver', i, false), false),
     importForm: { name: asString(ctx.getNodeParameter('options.importFormName', i, '')).trim(), address: asString(ctx.getNodeParameter('options.importFormAddress', i, '')).trim() },
     accounts: asBoolean(ctx.getNodeParameter('options.handOverAccounts', i, false), false),
+    tryOnly,
+    signInsPerHour,
+    // Fails closed: an n8n that cannot say whether the MCP sees the workflow is treated as one where it does.
+    namedPrivateOnly: typeof ctx.getWorkflowSettings !== 'function' || ctx.getWorkflowSettings().availableInMCP === true,
     ...codeWorkflowOptions(ctx, (option) => field(ctx.getNodeParameter('options', i, {}), option)),
     common,
   };
@@ -175,12 +202,19 @@ async function readSource(ctx: NodeContext, i: number, p: ImportParams): Promise
   return data;
 }
 
+/**
+ * The code of a draft that was not replayed because its account used its Options → Sign-Ins Per Hour: not an engine code
+ * (no login failed, no breaker is open), so the agent entry answers SIGN_IN_BUDGET, never LOCKED_OUT.
+ */
+export const SIGN_IN_BUDGET_CODE = 'sign_in_budget';
+type DraftCode = ErrorCode | typeof SIGN_IN_BUDGET_CODE;
+
 /** What became of one draft. `code` is the engine's error code when the engine refused or failed it. */
 type DraftOutcome =
   | { draft: Draft; kind: 'adopted'; proposal: Proposal; /** The chat model repaired the draft (the agent lane). */ byModel: boolean }
   | { draft: Draft; kind: 'forApproval'; review: IDataObject }
   | { draft: Draft; kind: 'notAdoptable'; code?: ErrorCode; reason: string }
-  | { draft: Draft; kind: 'failed'; code?: ErrorCode; reason: string; captures?: Captures; guidance?: string };
+  | { draft: Draft; kind: 'failed'; code?: DraftCode; reason: string; captures?: Captures; guidance?: string };
 
 /** A failed draft's failure screenshot and trace (Debug Trace not Never); the node scrubs the trace again before it is attached. */
 interface Captures { screenshot?: Buffer; trace?: Buffer }
@@ -238,6 +272,8 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     // An empty id would key every id-less Site Login's breaker together ("site-login:").
     if (siteLoginId === '') throw new ConfigError(SITE_LOGIN_NO_ID);
     p = readImportParams(ctx, i);
+    // The agent entry's try: its own path, whose every answer is a Data item.
+    if (p.tryOnly) return await tryItem(ctx, engine, i, deps, p, siteLoginId);
     data = await readSource(ctx, i, p);
     // Work It Out From the File: the file's name, else what it holds, decides the source before anything else is read.
     if (p.source === 'auto') {
@@ -262,10 +298,12 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
 
   const download = expectedDownload(engine, p.expectedFile);
   const secrets = siteLogin?.secrets;
-  const masker = engine.createMasker([secrets?.username, secrets?.password, secrets?.totpSecret]);
+  // As a run's masker (the engine's laneMasker): the username is masked as a whole word in its own case, so a site name
+  // that starts with it stays readable.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
   // The report, the reasons and the withheld-steps check follow the importers' rule: secrets of MIN_SECRET_LENGTH or
-  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The full masker above still
-  // scrubs failure traces, where over-masking costs nothing.
+  // more are found anywhere, shorter ones only as a whole string (trimmed, any case). The masker above scrubs failure
+  // traces.
   const slValues = [secrets?.username, secrets?.password, secrets?.totpSecret].filter((s): s is string => typeof s === 'string' && s.length > 0);
   const textMasker = engine.createMasker(slValues.filter((s) => s.length >= MIN_SECRET_LENGTH));
   const short = slValues.filter((s) => s.length < MIN_SECRET_LENGTH).map((s) => s.trim().toLowerCase());
@@ -367,7 +405,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
             desktop: true, secretVariables: d.secretVariables, ...(hasStart ? { startValues } : {}),
             ...(source === 'recording' ? { added: importAddedSteps(d.script.steps) } : {}),
           }) as unknown as IDataObject[],
-          writeCandidates: reviewWrites(d.script.steps, engine.desktopWriteCandidates(d.script), d.secretVariables) as unknown as IDataObject[],
+          writeCandidates: desktopWriteCandidates(engine, d),
         };
       } catch (error) {
         problem = mask(errorMessage(error));
@@ -444,29 +482,177 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
     const what = `${first.code ? `${first.code}: ` : ''}${withReplayVariableHint(shownMessage(mask(first.reason)))}`;
     const message = outcomes.length === 1 ? what : NONE_ADOPTED(outcomes.length, `${first.draft.name}: ${what}`);
     // No description when the message itself says what to do (guidanceFor gives '').
-    const guidance = first.code ? first.guidance ?? guidanceFor(first.code, first.reason) : '';
+    const code = first.code === SIGN_IN_BUDGET_CODE ? undefined : first.code;
+    const guidance = code ? first.guidance ?? guidanceFor(code, first.reason) : first.code ? first.guidance ?? SIGN_IN_BUDGET_FIX : '';
+    // Who acts on it (the agent entry answers with it): the cause the guidance was chosen for, as explain decides; the
+    // person for a spent budget (they wait, or raise the setting).
+    const decided = code ? { guidance, decidedBy: decisionFor(code, first.reason, guidance).decidedBy } : first.code ? { guidance, decidedBy: 'person' } : {};
     const description = first.code ? (guidance ? `${first.code}: ${guidance}` : undefined) : 'No step list was replayed. The reasons are in details.drafts.';
     const error = new NodeOperationError(node, message, { itemIndex: i, ...(description ? { description } : {}) });
     error.message = message;
     Object.assign(error.context, { code: first.code ?? null, name: p.name });
     const item: INodeExecutionData = {
-      json: errorJson(message, message, { code: first.code ?? null, configError: false, name: p.name, traceRef: captures.trace ? 'trace' : null, ...fields }),
+      json: errorJson(message, message, { code: first.code ?? null, configError: false, name: p.name, traceRef: captures.trace ? 'trace' : null, ...decided, ...fields }),
       pairedItem: paired,
       ...binaryField,
     };
     return { kind: 'error', item, error };
   }
 
+  // The Site Login browser steps were imported with, by id and name: Sign Steps refuses to sign them for another one (a
+  // bot run with this one would fail script_untrusted), and the agent entry does not send them to an approval that would.
+  // Outside the digest: it says where the steps belong, it is not part of what is signed.
+  const siteLoginName = ctx.getNode().credentials?.[CREDENTIALS.siteLogin]?.name;
+  const importedWith: IDataObject = siteLoginId ? { siteLogin: { id: siteLoginId, name: typeof siteLoginName === 'string' ? siteLoginName : '' } } : {};
   const repaired: INodeExecutionData[] = [];
   for (const o of outcomes) {
     if (o.kind === 'adopted') {
       const item = await repairedStepsItem(ctx, engine, withLeftOut(o.proposal), { byModel: o.byModel });
-      repaired.push({ ...item, pairedItem: paired });
+      repaired.push({ ...item, json: { ...item.json, ...importedWith }, pairedItem: paired });
     }
-    if (o.kind === 'forApproval') repaired.push({ json: o.review, pairedItem: paired });
+    if (o.kind === 'forApproval') repaired.push({ json: { ...o.review, ...importedWith }, pairedItem: paired });
   }
   for (const o of desktopOut) if (o.review) repaired.push({ json: o.review, pairedItem: paired });
   return { kind: 'ok', data: { json: fields, pairedItem: paired, ...binaryField }, repaired };
+}
+
+/** Why a try did not run, as the agent entry passes it on: a code, the message, the fix, and who acts on it. */
+export interface TryRefusal { code: string; message: string; fix: string; decidedBy: 'agent' | 'person' }
+
+export const TRY_ONLY_BROWSER_STEPS = 'Try Only takes one browser step document (Source: Step Document): desktop steps and other sources are not tried.';
+const FIX = {
+  document: 'Correct the step document (npx n8n-nodes-rpa steps check <file> says what is wrong), then try again.',
+  browser: 'Ask the person to connect a browser: npx n8n-nodes-rpa setup --browser-url <ws-url> makes the RPA Browser credential, or they pick one on this node.',
+  setting: "Ask the person to correct this node's settings or credentials, as the message says.",
+  lockedOut: "Ask the person: a sign-in of this account failed earlier. They check the Site Login's username, password and TOTP Secret (or unlock the account), then change Options → Login Breaker Reset Key on this node.",
+  busy: 'Another run of this account is in progress: try again in a few minutes.',
+} as const;
+
+/**
+ * What this node has for a try, by name only (never a credential's data): its RPA Browser, its RPA Site Login, and
+ * whether a One-Time Code Workflow is picked. The agent entry's doctor reads it.
+ */
+function trySetup(ctx: NodeContext, p: ImportParams): IDataObject {
+  const nameOf = (type: string): string | null => {
+    if (credentialId(ctx, type) === undefined) return null;
+    const name = ctx.getNode().credentials?.[type]?.name;
+    return typeof name === 'string' ? name : '';
+  };
+  return { browser: nameOf(CREDENTIALS.browser), siteLogin: nameOf(CREDENTIALS.siteLogin), codeWorkflow: p.codeWorkflowId !== '' };
+}
+
+/**
+ * Options → Try Only (the agent entry's try): one browser step document, tried by engine.tryDraft behind the Site
+ * Login's breaker and run lock, with Options → Sign-Ins Per Hour taken under the lock when the tried steps sign in.
+ * AI Repair is off whatever the node says; Options → Allow Private Network is as the person set it, for the sites the person
+ * named only (namedHosts); Options → Debug Trace as the person set it (the trace as binary `trace`). Nothing goes to Repaired Steps. Every answer is
+ * one Data item: `setup` (trySetup), and `try` (the engine's result) or `refused` (TryRefusal). With no step document
+ * (empty Recording or Code) nothing runs and the item has `setup` only.
+ */
+async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: ImportStepsDeps, p: ImportParams, siteLoginId: string | undefined): Promise<ItemOutcome> {
+  const paired: IPairedItemData[] = [{ item: i }];
+  const setup = trySetup(ctx, p);
+  const answer = (more: IDataObject, binary?: IBinaryKeyData): ItemOutcome => ({ kind: 'ok', data: { json: { setup, ...more }, pairedItem: paired, ...(binary ? { binary } : {}) }, repaired: [] });
+  const refused = (code: string, message: string, fix: string, decidedBy: TryRefusal['decidedBy']) => answer({ refused: { code, message, fix, decidedBy } });
+  if (p.inputFrom === 'text' && asString(ctx.getNodeParameter('sourceText', i, '')).trim() === '') return answer({});
+  if (p.source !== 'steps' && p.source !== 'auto') return refused('DOCUMENT', TRY_ONLY_BROWSER_STEPS, FIX.document, 'agent');
+  let data: Buffer | string;
+  let endpoint: BrowserEndpoint;
+  let siteLogin: SiteLogin | undefined;
+  try {
+    data = await readSource(ctx, i, p);
+  } catch (error) {
+    return refused('DOCUMENT', errorMessage(error), FIX.document, 'agent');
+  }
+  try {
+    if (credentialId(ctx, CREDENTIALS.browser) === undefined) return refused('BROWSER_MISSING', `${BROWSER_CREDENTIAL_NEEDED}${slotNote(ctx, CREDENTIALS.browser)}`, FIX.browser, 'person');
+    endpoint = browserConfig(await browserCredentials(ctx, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
+    if (siteLogin && !redisAttached(ctx.getNode()) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(ctx.getNode()));
+  } catch (error) {
+    return refused('SETTING', errorMessage(error), FIX.setting, 'person');
+  }
+  const secrets = siteLogin?.secrets;
+  // As importItem's and a run's masker: the username as a whole word in its own case.
+  const masker = engine.createMasker([secrets?.password, secrets?.totpSecret], { username: secrets?.username });
+  const mask = (text: string) => masker.mask(text);
+  const imported = engine.importSource('steps', data, {
+    name: p.name, ...(p.startUrl || siteLogin ? { startUrl: p.startUrl || siteLogin?.policy.startUrl } : {}), ...(Object.keys(p.vars).length ? { vars: p.vars } : {}),
+    ...(secrets ? { secrets } : {}), hasSiteLogin: siteLogin !== undefined,
+  });
+  const firstError = imported.report.items.find((item) => item.kind === 'error');
+  if (firstError || imported.drafts.length !== 1 || (imported.desktopDrafts ?? []).length > 0) {
+    return refused('DOCUMENT', firstError ? mask(NOTHING_IMPORTED(firstError.reason)) : TRY_ONLY_BROWSER_STEPS, FIX.document, 'agent');
+  }
+  const draft = imported.drafts[0];
+  if (endpoint.mode === 'cdp' && hasDownloadStep(draft.script)) return refused('SETTING', engine.DOWNLOAD_NEEDS_BROWSER_SERVER, FIX.setting, 'person');
+  let policy: PortalPolicy;
+  try {
+    const start = p.startUrl || draft.script.startUrl || '';
+    if (!siteLogin && !start) throw new ConfigError(IMPORT_NEEDS_START);
+    // Options → Allow Private Network as the person set it, a private address only for a site the person named (the Site
+    // Login's, or Also Allow These Sites): never for a start URL's host alone, which the agent's request or the document gives.
+    policy = {
+      ...policyFor({ siteLogin, url: start || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' }),
+      privateHosts: namedHosts(siteLogin, p.common.allowedHosts),
+    };
+  } catch (error) {
+    return refused('DOCUMENT', mask(errorMessage(error)), FIX.document, 'agent');
+  }
+  const idPattern = p.idPattern ?? engine.statedIdPattern(draft.script);
+  const budgetMs = p.common.maxSeconds * 1000;
+  // The tried steps sign in when one of them (up to the first one a try may not run) is a signIn: one sign-in.
+  const { upTo } = engine.tryableUpTo(draft.script);
+  const signsIn = siteLogin !== undefined && draft.script.steps.slice(0, upTo).some((step) => 'signIn' in step);
+  const signal = ctx.getExecutionCancelSignal();
+  const run = () => engine.tryDraft({
+    draft: draft.script, policy, siteLogin: siteLogin !== undefined, ...(siteLogin?.defaultLoginPage ? { defaultLoginPage: true } : {}), ...(secrets ? { secrets } : {}), ...codeSettingsFor(ctx, p, secrets?.username || undefined),
+    endpoint, ...(idPattern ? { output: { idPattern: regexOption(idPattern, 'ID Pattern') } } : {}), vars: p.vars, budgetMs, defaultStepTimeoutMs: p.common.timeoutMs,
+    viewport: p.common.viewport, saveTrace: p.common.saveTrace, ...(signal ? { signal } : {}),
+  });
+  type Ran = TryOutcome | BudgetRefusal;
+  let ran: GuardedResult<Ran>;
+  try {
+    if (siteLogin && siteLoginId) {
+      const guard = siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, budgetMs + TOTP_WAIT_MS)(await openGuardStore(ctx, i, deps));
+      ran = await runGuarded<Ran>(ctx, {
+        guard,
+        // Given back when the try did not reach the sign-in (nothing typed): no step ran, or a step before it or the
+        // Site Login's own policy stopped it (an unlisted sign-in page). Taken first, under the run lock, either way.
+        call: () => withSignIns(guard, signsIn ? 1 : 0, p.signInsPerHour, run, (r) => !r.ok || r.result.ran === 0 || !r.signInTried),
+        // Only a try that typed the Site Login's credentials opens the breaker: a login page's words ("too many failed
+        // attempts") on a try that stopped before the sign-in say nothing about this account's login.
+        loginFailure: (r) => {
+          const stopped = 'ok' in r && r.ok && r.signInTried ? r.result.stopped : undefined;
+          const b = stopped ? breakerFor(stopped.code as ErrorCode, stopped.message) : undefined;
+          return b && stopped ? { code: b, message: stopped.message } : undefined;
+        },
+        typedLogin: (r) => 'ok' in r && r.ok && r.signInTried,
+      });
+    } else {
+      ran = { kind: 'ran', result: await run(), tripped: false };
+    }
+  } catch (error) {
+    return refused('SETTING', mask(errorMessage(error)), FIX.setting, 'person');
+  }
+  if (ran.kind === 'blocked') return ran.code === 'busy' ? refused('BUSY', ran.message, FIX.busy, 'agent') : refused('LOCKED_OUT', ran.message, FIX.lockedOut, 'person');
+  const r = ran.result;
+  if ('budget' in r) return refused('SIGN_IN_BUDGET', r.budget, r.fix, 'person');
+  if (!r.ok) return refused('DOCUMENT', mask(r.message), FIX.document, 'agent');
+  // Options → Debug Trace: the engine's trace as binary `trace`. tryDraft scrubbed it with the run's masker and policy
+  // as a try's (no download body, no write's response body), and gives none it could not scrub: it is not scrubbed again.
+  const traced = p.common.saveTrace !== 'never' ? r.traceFile : undefined;
+  const binary = traced ? { trace: await ctx.helpers.prepareBinaryData(traced, `${slug(draft.name)}-try-trace.zip`, 'application/zip') } : undefined;
+  return answer({ name: draft.name, try: maskDeep(r.result as unknown as IDataObject, mask), ...(binary ? { traceRef: 'trace' } : {}) }, binary);
+}
+
+/**
+ * A desktop draft's write candidates on the review page: the rule's, and the steps the source marked as writes (a stored
+ * row's, when a bot is signed again). A mark the rule does not make is `marked`, and the review page lists it unticked.
+ */
+function desktopWriteCandidates(engine: Engine, d: DesktopDraft): IDataObject[] {
+  const ruled = engine.desktopWriteCandidates(d.script);
+  return reviewWrites(d.script.steps, d.writeCandidates, d.secretVariables).map((c) => (ruled.includes(c.step) ? c : { ...c, marked: true })) as unknown as IDataObject[];
 }
 
 /**
@@ -504,7 +690,7 @@ function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffe
   let trace: Buffer | undefined;
   if (r.trace) {
     try {
-      trace = engine.scrubTrace(r.trace, o);
+      trace = engine.scrubTrace(r.trace, { masker: o.masker, policy: o.policy });
     } catch {
       trace = undefined;
     }
@@ -541,9 +727,14 @@ function pairsFlow(name: string, drafts: Draft[], desktopDrafts: DesktopDraft[])
   return nodes.length ? { name, nodes } : undefined;
 }
 
-/** The policy for a run: the Site Login's (Start URL may move the start page within it), or Start URL's site plus Also Allow These Sites. */
+/**
+ * The policy for a run: the Site Login's (Start URL may move the start page within it), or Start URL's site plus Also
+ * Allow These Sites. In a workflow the MCP can run, a private address only on the hosts the person named (namedHosts):
+ * never on a start site that came only from the agent's request or the steps.
+ */
 function policyOf(p: ImportParams, siteLogin: SiteLogin | undefined, url: string): PortalPolicy {
-  return policyFor({ siteLogin, url: url || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' });
+  const policy = policyFor({ siteLogin, url: url || undefined, allowedHosts: p.common.allowedHosts, allowPrivateNetwork: p.common.allowPrivateNetwork, operation: 'runSteps' });
+  return p.namedPrivateOnly ? { ...policy, privateHosts: namedHosts(siteLogin, p.common.allowedHosts) } : policy;
 }
 
 /**
@@ -625,14 +816,18 @@ async function adoptAll(
       ...(signal ? { signal } : {}),
       ...(repair ? { repair } : {}),
     };
-    let ran: GuardedResult<AdoptResult>;
+    let ran: GuardedResult<AdoptResult | BudgetRefusal>;
+    // Options → Sign-Ins Per Hour: an adoption that signs in does so twice (its run and its replay in a fresh browser).
+    const signIns = siteLogin && siteLoginId && draft.script.steps.some((step) => 'signIn' in step) ? 2 : 0;
     try {
       // One store per adoption: runGuarded closes it. Queue mode without Redis was refused before the import.
       const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
-      ran = await runGuarded(ctx, {
+      ran = await runGuarded<AdoptResult | BudgetRefusal>(ctx, {
         ...(guard ? { guard } : {}),
-        call: () => engine.adoptDraft(input),
-        loginFailure: (r) => { const b = r.ok ? undefined : breakerFor(r.code, r.message); return b ? { code: b, message: r.ok ? '' : r.message } : undefined; },
+        // As in a try, and given back when the import refused the steps before any browser.
+        call: () => (guard ? withSignIns(guard, signIns, p.signInsPerHour, () => engine.adoptDraft(input), (r) => !r.ok && r.configError === true) : engine.adoptDraft(input)),
+        loginFailure: (r) => { if ('budget' in r || r.ok || !typedLogin(engine, r, signIns > 0)) return undefined; const b = breakerFor(r.code, r.message); return b ? { code: b, message: r.message } : undefined; },
+        typedLogin: (r) => !('budget' in r) && (r.ok ? signIns > 0 || r.lane === 'agent' : typedLogin(engine, r, signIns > 0)),
       });
     } catch (error) {
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });
@@ -640,6 +835,10 @@ async function adoptAll(
     }
     if (ran.kind === 'blocked') {
       outcomes.push({ draft, kind: 'failed', code: ran.code, reason: ran.message });
+      continue;
+    }
+    if ('budget' in ran.result) {
+      outcomes.push({ draft, kind: 'failed', code: SIGN_IN_BUDGET_CODE, reason: ran.result.budget, guidance: ran.result.fix });
       continue;
     }
     const r = ran.result;
@@ -658,6 +857,17 @@ async function adoptAll(
     }
   }
   return outcomes;
+}
+
+/**
+ * Whether a failed adoption typed the Site Login's credentials, so that its login failure may open the breaker: the
+ * draft run says so itself (credentialsSubmitted); the agent lane names a login failure only after its own sign-in; a
+ * proof runs after a draft run that passed, so it signed in when the draft has a sign-in (`signsIn`). A login page's
+ * words on a run that stopped before the sign-in never do.
+ */
+function typedLogin(engine: Engine, r: Extract<AdoptResult, { ok: false }>, signsIn: boolean): boolean {
+  if (r.credentialsSubmitted === true || r.lane === 'agent') return true;
+  return signsIn && r.credentialsSubmitted === undefined && r.message.startsWith(engine.IMPORT_PROOF_FAILED);
 }
 
 /**

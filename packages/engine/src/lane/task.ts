@@ -13,8 +13,9 @@ import { shownMessage } from '../steps/urls.js';
 import { newRunState, type StepContext } from '../steps/run.js';
 import {
   CODE_WORKFLOW_NOT_SET, expectedFileInvalid, FIRST_RUN_NEEDS_NAME, FIRST_RUN_NEEDS_TARGET, NO_STEPS_NO_REPAIR, REPAIR_ALREADY_RAN, REPAIR_DOWNLOAD_NEEDS_CHECK, REPAIR_PASSWORD_CHANGE_HALF_DONE, REPAIR_SIGN_IN_HALF_DONE, REPAIR_NEEDS_ID_AND_EXTRACT, REPAIR_NO_CAPTURES,
-  REPAIR_ONE_DOWNLOAD, REPAIR_REFUSED_CHOICES, REPAIR_REFUSED_WRITES,
+  REPAIR_REFUSED_CHOICES, REPAIR_REFUSED_WRITES,
 } from '../messages.js';
+import { downloadOf, rawSteps, repairOffReason } from '../steps/repairable.js';
 import type { SaveTrace } from '../trace/trace.js';
 import type {
   BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, Script, StepLogEntry,
@@ -91,6 +92,8 @@ export interface TaskInput {
   repair?: RepairInput;
   /** Report Every Missing Control (ScriptLaneInput.reportEveryMissing): the import's replay sets it. Off by default. */
   reportEveryMissing?: boolean;
+  /** Offer Roles (ScriptLaneInput.offerRoles): the agent entry's try sets it. Off by default. */
+  offerRoles?: boolean;
 }
 export interface AgentActionSummary {
   tool: string;
@@ -142,36 +145,20 @@ export interface AgentLaneSuccess {
   passwordChanged?: true;
   trace?: Buffer;
 }
-export type TaskFailure = LaneFailure & {
+/**
+ * Why AI Repair, though on, could not run in this run whatever happened (steps/repairable.ts): the steps ran without it.
+ * A drift's message ends with it too. Absent when AI Repair is off or could run.
+ */
+type RepairOff = { repairOff?: string };
+export type TaskFailure = LaneFailure & RepairOff & {
   lane: 'script' | 'agent'; configError?: boolean; agentLog?: AgentActionSummary[]; tokens?: number; llmCalls?: number; transcript?: ChatMessage[];
   /** Desktop repair: screenshots the model got and their estimated share of `tokens`; why it went on without them. */
   pictures?: { count: number; tokens: number }; pictureNote?: string;
 };
-export type TaskResult = LaneSuccess | AgentLaneSuccess | TaskFailure;
-
-/** The steps of a raw document (bare array or `{ steps }`), paginate bodies included; [] for anything else. Never throws. */
-function rawSteps(raw: unknown): Record<string, unknown>[] {
-  const top = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { steps?: unknown }).steps) ? (raw as { steps: unknown[] }).steps : [];
-  const out: Record<string, unknown>[] = [];
-  const walk = (list: unknown[]) => {
-    for (const s of list) {
-      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
-      const step = s as Record<string, unknown>;
-      out.push(step);
-      const pages = step.paginate as { each?: unknown } | undefined;
-      if (pages && typeof pages === 'object' && Array.isArray(pages.each)) walk(pages.each);
-    }
-  };
-  walk(top);
-  return out;
-}
+export type TaskResult = (LaneSuccess & RepairOff) | AgentLaneSuccess | TaskFailure;
 
 /** Steps whose output the agent lane never reproduces (it returns rows or one downloaded file): repair refuses them. */
 const CAPTURE_VERBS = ['screenshot', 'pdf', 'read', 'extractTable'];
-
-const downloadOf = (s: Record<string, unknown>) => (s.download && typeof s.download === 'object' ? (s.download as { via?: unknown; check?: unknown }) : undefined);
 
 /** Whether a check can tell the right file from the wrong one: it sets `name` or `columns`. */
 const namesFile = (check: unknown): boolean =>
@@ -195,9 +182,10 @@ export function downloadTemplateOf(script: Script): DownloadTemplate | undefined
 /**
  * Why AI repair cannot run on these steps, or undefined. Checked before any browser opens. Rows documents:
  * an ID Pattern and an extract step (or empty steps); no form submissions; no capture, read or table step (paginate
- * bodies included); a name for a first run. File documents: no writes; one top-level download and no extract; no
- * capture steps; a check that names the file or its columns; a first run's Expected File valid under the download step
- * rules; a name for a first run.
+ * bodies included); a name for a first run. File documents: no choices and no writes, then no capture steps; a check that names the file or
+ * its columns; a first run's Expected File valid under the download step rules; a name for a first run. Steps out of
+ * repair's reach whatever the settings (repairOffReason: several downloads, one in paginate, a download and an extract)
+ * are no configuration error past the choices and writes: runTask runs them without repair and says why.
  */
 export function repairPrecondition(raw: unknown, output: OutputSpec | undefined, repair: Pick<RepairInput, 'name' | 'download'>): string | undefined {
   const empty = isEmptySteps(raw);
@@ -205,10 +193,7 @@ export function repairPrecondition(raw: unknown, output: OutputSpec | undefined,
   if (repairKind(raw, output, repair) === 'file') {
     if (steps.some((s) => s.runIf !== undefined || s.allow !== undefined)) return REPAIR_REFUSED_CHOICES;
     if (steps.some((s) => 'submit' in s || downloadOf(s)?.via !== undefined)) return REPAIR_REFUSED_WRITES;
-    const top = Array.isArray(raw) ? raw : (raw as { steps?: unknown[] } | undefined)?.steps ?? [];
-    const topDownloads = top.filter((s) => s && typeof s === 'object' && downloadOf(s as Record<string, unknown>)).length;
-    const downloads = steps.filter((s) => downloadOf(s)).length;
-    if (!empty && (topDownloads !== 1 || downloads !== 1 || steps.some((s) => 'extract' in s))) return REPAIR_ONE_DOWNLOAD;
+    if (!empty && repairOffReason(raw)) return undefined;
     if (steps.some((s) => CAPTURE_VERBS.some((verb) => verb in s))) return REPAIR_NO_CAPTURES;
     if (!empty) {
       if (!namesFile(downloadOf(steps.find((s) => downloadOf(s))!)?.check)) return REPAIR_DOWNLOAD_NEEDS_CHECK;
@@ -252,6 +237,15 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
   if (repair) {
     const refused = repairPrecondition(input.script, input.output, repair);
     if (refused) return { ...laneFailure(t0, maskerOf(input), 'policy_violation', refused), lane: empty ? 'agent' : 'script', configError: true };
+  }
+  // Steps AI repair can never repair run without it, with AI Repair still on: the result says why (and a drift too).
+  const off = repair && !empty ? repairOffReason(input.script) : undefined;
+  if (off) {
+    const { repair: _off, ...withoutRepair } = input;
+    // An import's test run stays one: it keeps learning the writes its steps send.
+    if (learningTasks.has(given)) learningTasks.add(withoutRepair);
+    const r = await runTask(withoutRepair);
+    return { ...r, repairOff: off, ...(!r.ok && r.code === 'drift_detected' ? { message: `${r.message} (${off})` } : {}) } as TaskResult;
   }
   if (!input.codeProvider && takesCodeFromWorkflow(input.script)) {
     return { ...laneFailure(t0, maskerOf(input), 'policy_violation', CODE_WORKFLOW_NOT_SET), lane: 'script', configError: true };

@@ -268,6 +268,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: false,
     noDataExpression: true,
     description: `Whether unsigned steps may sign in, submit a form or download through a form. With this on, whoever can set the steps drives the Site Login and, on a login page that copies typed values into the page, can read its password out through step outcomes. Turn it on only when everyone who can set the steps is trusted with that credential. ${LITERAL}`,
+    builderHint: { propertyHint: 'Keep it off. A coding agent never turns it on: a person approves every version of the steps instead.' },
     displayOptions: only(['runSteps']),
   },
   {
@@ -313,7 +314,7 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     default: '',
     noDataExpression: true,
     description:
-      "A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself. Type it, not an expression.",
+      "A repair that failed does not try again for the same steps and Goal, so that each run does not pay for it. To let it try again, change this value (for example to today's date). A new approved version of the steps, or a new Goal, tries again by itself (a Goal that is an expression counts by the expression as written, not by its value each run). Type it, not an expression.",
     displayOptions: withAiRepair,
   },
   {
@@ -345,6 +346,25 @@ export const OPTION_ENTRIES: INodeProperties[] = [
     typeOptions: { minValue: 1, numberPrecision: 0 },
     description:
       'The version the imported steps get. 1 for a new bot. To change an approved bot, give one more than the highest version any row of its name has in the steps table (active, rejected or superseded), so the new steps are a new version under the same name and no two rows share a name and version: the import form does this. A version in a step document is never used.',
+    displayOptions: only(['importSteps']),
+  },
+  {
+    displayName: 'Try Only',
+    name: 'tryOnly',
+    type: 'boolean',
+    default: false,
+    noDataExpression: true,
+    description: `Whether to only try a browser step document, for coding agents (the workflow RPA: 7 Agent entry): the steps up to the first one a try may not run (a submit, a download through a form, a secret fill, a password change) run once, with every write blocked and AI Repair off, and nothing goes to Repaired Steps or to approval. Allow Private Network applies as set on this node, and only to the Site Login's sites or Also Allow These Sites, never to a start URL alone. Debug Trace applies as set on this node. Data gets what happened to each step, the steps not tried and why, the requests the steps would send, the files they downloaded (names and sizes), on a mismatch the controls the page offers, and the Site Login changes the steps need. With no step document it runs nothing and says which credentials and options this node has. ${LITERAL}`,
+    displayOptions: only(['importSteps']),
+  },
+  {
+    displayName: 'Sign-Ins Per Hour',
+    name: 'signInsPerHour',
+    type: 'number',
+    default: 10,
+    typeOptions: { minValue: 0, numberPrecision: 0 },
+    noDataExpression: true,
+    description: `With a Site Login, the most sign-ins of one account in an hour, successful ones included: a try that reaches the sign-in counts one, an import two (its run and its replay). One more is refused before any sign-in. 0: no limit. Not added: 10 with Try Only, otherwise no limit. ${LITERAL}`,
     displayOptions: only(['importSteps']),
   },
   {

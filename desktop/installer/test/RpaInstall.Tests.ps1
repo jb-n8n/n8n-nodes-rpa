@@ -304,7 +304,7 @@ Describe 'Get-RpaInstallPlan' {
   }
 
   Context 'who may connect' {
-    BeforeAll { $script:SayWhich = 'Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.' }
+    BeforeAll { $script:SayWhich = 'Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.' }
 
     It 'refuses a first install with firewall rules and neither -AllowFrom nor -AllowFromAnyAddress' {
       $parameters = New-TestParameters @{ UserPassword = New-TestPassword; AllowFrom = @() }
@@ -459,7 +459,7 @@ Describe 'Get-RpaInstallPlan' {
 
   Context 'on which networks the firewall rules apply' {
     BeforeAll {
-      $script:PublicRefusal = "This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n address>, or add -IncludePublicNetwork, or use -NoFirewall."
+      $script:PublicRefusal = "This machine's network is Public, and -AllowFromAnyAddress does not open the ports on a Public network. Use -AllowFrom <n8n's IP address>, or add -IncludePublicNetwork, or use -NoFirewall."
       $script:PublicWarning = 'This machine is on a network that Windows treats as Public. The firewall rules are for Domain and Private networks, so they let nothing in on that network.'
       $script:PublicWarningOne = 'This machine is on a network that Windows treats as Public. The firewall rule is for Domain and Private networks, so it lets nothing in on that network.'
     }
@@ -551,7 +551,7 @@ Describe 'Get-RpaInstallPlan' {
     It '-IncludePublicNetwork alone does not say which addresses may connect' {
       $parameters = New-TestParameters @{ UserPassword = New-TestPassword; AllowFrom = @(); IncludePublicNetwork = $true }
       $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
-      $plan.Refusals | Should -BeExactly @('Say which addresses may connect: -AllowFrom <n8n address>, or -AllowFromAnyAddress, or -NoFirewall.')
+      $plan.Refusals | Should -BeExactly @('Say which addresses may connect: -AllowFrom <n8n''s IP address>, or -AllowFromAnyAddress, or -NoFirewall.')
     }
 
     It 'a rule for every network names all three kinds; one without Public names Domain and Private' {
@@ -1891,6 +1891,192 @@ Describe 'Protect-RpaDataDirectory' {
       }
       (Get-Acl -LiteralPath $other).Sddl | Should -BeExactly $before
     } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+# The bot user can put a link, a junction or a second name for another file into the data directory and logs\ at any
+# time, also between the installer's last look and the moment it sets their access rules, which pass on to what is in
+# them. Set-RpaAccessRules changes nothing when the rules are in place already, and otherwise works through handles:
+# the folder is held open without delete sharing, each entry is opened by its name inside the held folder without
+# following a link, a link is never entered or changed, and a file with a second name is not changed.
+Describe 'Set-RpaAccessRules' {
+  BeforeAll {
+    $script:Cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+    $script:Icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
+    # Users (S-1-5-32-545) stands for the bot user of this install, Guests (S-1-5-32-546) for the one before it.
+    $script:Bot = 'S-1-5-32-545'
+    $script:EarlierBot = 'S-1-5-32-546'
+    function Invoke-SetRules([string]$Path, [string]$Kind, [string]$Sid, [switch]$File, [scriptblock]$BeforeOpen) {
+      InModuleScope RpaInstall -Parameters @{ Path = $Path; Kind = $Kind; Sid = $Sid; File = [bool]$File; BeforeOpen = $BeforeOpen } {
+        Set-RpaAccessRules $Path (Get-RpaAccessRules $Kind $Sid) -File:$File -BeforeOpen $BeforeOpen
+      }
+    }
+    function New-Folder([string]$Path) { [void][IO.Directory]::CreateDirectory($Path); $Path }
+    function New-TestBase([string]$Name) { New-Folder (Join-Path $TestDrive ($Name + '-' + [guid]::NewGuid().ToString('N'))) }
+    # logs\ as an install for another -User finds it: the earlier bot user's rules, and a file and a folder with a file
+    # in it that inherit them.
+    function New-Logs([string]$Base) {
+      $logs = Join-Path $Base 'logs'
+      InModuleScope RpaInstall -Parameters @{ Path = $logs; Sid = $script:EarlierBot } { New-RpaProtectedFolder $Path (Get-RpaAccessRules 'logs' $Sid) }
+      New-Folder (Join-Path $logs 'sub') | Out-Null
+      Set-Content -LiteralPath (Join-Path $logs 'a.log') -Value 'a'
+      Set-Content -LiteralPath (Join-Path $logs 'sub\b.log') -Value 'b'
+      $logs
+    }
+    # A folder outside the tree with a file in it, both inheriting their rules from where they are.
+    function New-Victim([string]$Path) {
+      New-Folder $Path | Out-Null
+      Set-Content -LiteralPath (Join-Path $Path 'a.txt') -Value 'a'
+      $Path
+    }
+    function Get-Sddl([string]$Path) { (Get-Acl -LiteralPath $Path).Sddl }
+    # The SIDs an entry's rules name, each with whether the rule is inherited, in one text.
+    function Get-Granted([string]$Path) {
+      @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { '{0}:{1}' -f $_.IdentityReference.Value, $_.IsInherited } | Sort-Object -Unique) -join ' '
+    }
+    function Get-Failure([scriptblock]$Script) { try { & $Script; $null } catch { $_.Exception.Message } }
+    $script:Admin = ($env:OS -eq 'Windows_NT') -and (Test-RpaAdministrator)
+  }
+
+  It 'sets access rules through handles and never with icacls, which works by path and passes rules on through links' {
+    $script:ModuleSource | Should -Not -Match 'icacls'
+  }
+
+  It 'on Windows: leaves a folder whose owner and rules are in place as they are, and opens nothing in it' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'unchanged'
+    $logs = Join-Path $base 'logs'
+    InModuleScope RpaInstall -Parameters @{ Path = $logs; Sid = $script:Bot } { New-RpaProtectedFolder $Path (Get-RpaAccessRules 'logs' $Sid) }
+    Set-Content -LiteralPath (Join-Path $logs 'a.log') -Value 'a'
+    $before = Get-Sddl $logs
+    $opened = New-Object Collections.Generic.List[string]
+    Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen { param($entry) $opened.Add($entry) }.GetNewClosure()
+    $opened.Count | Should -Be 0
+    Get-Sddl $logs | Should -BeExactly $before
+  }
+
+  It 'on Windows: gives a folder its owner and the new rules whole, and what inherits in it the new rules (another bot user)' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'changed')
+    Get-Granted (Join-Path $logs 'sub\b.log') | Should -Match ([regex]::Escape("$($script:EarlierBot):True"))
+    Invoke-SetRules $logs 'logs' $script:Bot
+    $acl = Get-Acl -LiteralPath $logs
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly 'S-1-5-32-544'
+    $acl.AreAccessRulesProtected | Should -BeTrue
+    $wanted = New-Object Security.AccessControl.RawSecurityDescriptor ('O:BA' + (InModuleScope RpaInstall -Parameters @{ Sid = $script:Bot } { Get-RpaAccessRules 'logs' $Sid }))
+    $acl.GetSecurityDescriptorSddlForm('Access') -replace '^D:[A-Z]*', 'D:' | Should -BeExactly ($wanted.GetSddlForm('Access') -replace '^D:[A-Z]*', 'D:')
+    foreach ($entry in 'a.log', 'sub', 'sub\b.log') {
+      $granted = Get-Granted (Join-Path $logs $entry)
+      $granted | Should -Match ([regex]::Escape("$($script:Bot):True"))
+      $granted | Should -Not -Match ([regex]::Escape($script:EarlierBot))
+    }
+  }
+
+  It 'on Windows: leaves an entry in it whose rules are protected from inheriting, and what is below that entry, as they are' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'protected')
+    $sub = Join-Path $logs 'sub'
+    & $script:Icacls $sub /inheritance:d | Out-Null
+    $before = @((Get-Sddl $sub), (Get-Sddl (Join-Path $sub 'b.log')))
+    Invoke-SetRules $logs 'logs' $script:Bot
+    @((Get-Sddl $sub), (Get-Sddl (Join-Path $sub 'b.log'))) | Should -BeExactly $before
+    Get-Granted (Join-Path $logs 'a.log') | Should -Match ([regex]::Escape("$($script:Bot):True"))
+  }
+
+  It 'on Windows: refuses a folder that is a junction, and changes nothing where it points' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'junction'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $logs = Join-Path $base 'logs'
+    & $script:Cmd /d /c ('mklink /J "{0}" "{1}"' -f $logs, $victim) | Out-Null
+    $before = @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt')))
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot } | Should -BeExactly "$logs is a link or junction. Remove it and run the installer again."
+    @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt'))) | Should -BeExactly $before
+  }
+
+  It 'on Windows: a folder swapped for a junction during the reset is not entered or changed, what it points at keeps its rules, and the run is refused' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'swap-junction'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $logs = New-Logs $base
+    $before = @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt')))
+    $cmd = $script:Cmd
+    $swapped = @{}
+    # Runs between the listing of logs\ and the opening of each entry, as the bot user would: sub\ goes and a junction
+    # to the victim takes its name. (What cmd writes to its error stream must not end the hook.)
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'sub') { return }
+      & $cmd /d /c ('rd /s /q "{0}" && mklink /J "{0}" "{1}"' -f $entry, $victim) 2>&1 | Out-Null
+      $swapped['sub'] = $LASTEXITCODE
+    }.GetNewClosure()
+    $sub = Join-Path $logs 'sub'
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook } | Should -BeExactly "$sub is a link or junction. Remove it and run the installer again."
+    $swapped['sub'] | Should -Be 0
+    @((Get-Sddl $victim), (Get-Sddl (Join-Path $victim 'a.txt'))) | Should -BeExactly $before
+  }
+
+  It 'on Windows: a file swapped for a second name of a file outside during the reset is not changed, and the run is refused' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $base = New-TestBase 'swap-hardlink'
+    $victim = New-Victim (Join-Path $base 'victim')
+    $outside = Join-Path $victim 'a.txt'
+    $logs = New-Logs $base
+    $before = Get-Sddl $outside
+    $cmd = $script:Cmd
+    $swapped = @{}
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'a.log') { return }
+      & $cmd /d /c ('del /f /q "{0}" && mklink /H "{0}" "{1}"' -f $entry, $outside) 2>&1 | Out-Null
+      $swapped['a.log'] = $LASTEXITCODE
+    }.GetNewClosure()
+    $planted = Join-Path $logs 'a.log'
+    Get-Failure { Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook } | Should -BeExactly "$planted has more than one name (a hard link). Check what it is, remove it, and run the installer again."
+    $swapped['a.log'] | Should -Be 0
+    Get-Sddl $outside | Should -BeExactly $before
+  }
+
+  It 'on Windows: while it works, another process can rename neither the folder nor a folder in it that it is in' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the folder needs an administrator'; return }
+    $logs = New-Logs (New-TestBase 'held')
+    $cmd = $script:Cmd
+    $renames = [ordered]@{}
+    # Runs before b.log is opened, while logs\ and sub\ are held.
+    $hook = {
+      param($entry)
+      $ErrorActionPreference = 'Continue'
+      if ((Split-Path -Leaf $entry) -ne 'b.log') { return }
+      foreach ($folder in (Split-Path $entry), $logs) {
+        $said = (& $cmd /d /c ('ren "{0}" renamed' -f $folder) 2>&1 | ForEach-Object { "$_" }) -join ' '
+        $renames[$folder] = 'exit {0}: {1}' -f $LASTEXITCODE, $said.Trim()
+      }
+    }.GetNewClosure()
+    Invoke-SetRules $logs 'logs' $script:Bot -BeforeOpen $hook
+    $renames.Count | Should -Be 2
+    foreach ($folder in @($renames.Keys)) { $renames[$folder] | Should -BeExactly 'exit 1: The process cannot access the file because it is being used by another process.' }
+  }
+
+  It 'on Windows: gives a file its owner and rules, and refuses a file with a second name without changing it' -Skip:($env:OS -ne 'Windows_NT') {
+    if (-not $script:Admin) { Set-ItResult -Skipped -Because 'giving Administrators the file needs an administrator'; return }
+    $base = New-TestBase 'file'
+    $file = Join-Path $base 'policy.json'
+    Set-Content -LiteralPath $file -Value '{}'
+    Invoke-SetRules $file 'file' $script:Bot -File
+    $acl = Get-Acl -LiteralPath $file
+    $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value | Should -BeExactly 'S-1-5-32-544'
+    $acl.AreAccessRulesProtected | Should -BeTrue
+    Get-Granted $file | Should -BeExactly "S-1-5-18:False S-1-5-32-544:False $($script:Bot):False"
+
+    $victim = New-Victim (Join-Path $base 'victim')
+    $outside = Join-Path $victim 'a.txt'
+    $token = Join-Path $base 'token'
+    & $script:Cmd /d /c ('mklink /H "{0}" "{1}"' -f $token, $outside) | Out-Null
+    $before = Get-Sddl $outside
+    Get-Failure { Invoke-SetRules $token 'file' $script:Bot -File } | Should -BeExactly "$token has more than one name (a hard link). Check what it is, remove it, and run the installer again."
+    Get-Sddl $outside | Should -BeExactly $before
   }
 }
 
@@ -5126,7 +5312,7 @@ Describe 'Get-Rpa.ps1' {
   AfterAll { Remove-Item -LiteralPath $script:GetRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
   It 'dot-sourced, defines its functions and does nothing else' {
-    Get-Command Expand-RpaPackage, Add-RpaBrowser, Open-RpaBrowserZip, Get-RpaInstallArguments, Get-RpaPublishedHash -CommandType Function | Should -HaveCount 5
+    Get-Command Expand-RpaPackage, Add-RpaBrowser, Open-RpaBrowserZip, Get-RpaInstallArguments, Get-RpaPublishedHash, Get-RpaUnpackedHash, Get-RpaOtherBuild -CommandType Function | Should -HaveCount 7
   }
 
   It 'downloads from the release it belongs to, at an address written in the script' {
@@ -5260,13 +5446,50 @@ Describe 'Get-Rpa.ps1' {
       Test-Path -LiteralPath $root | Should -BeFalse
     }
 
-    It 'does not unpack into a folder that is there already' {
+    It 'does not unpack into a folder that is there already: of the same zip, it says to install from it; else that it holds another build' {
       $zip = New-TestZip 'rpa-windows-x64.zip'
       $root = Join-Path $script:GetRoot 'there'
       New-Item -ItemType Directory -Path (Join-Path $root '0.3.0') | Out-Null
       $folder = Join-Path $root '0.3.0'
-      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder exists already. To install from it, run $(Join-Path (Join-Path $folder 'rpa-windows-x64') 'Install-Rpa.ps1') with the same parameters; to unpack again, remove $folder first.")
+      $record = Join-Path $folder 'rpa-windows-x64.zip.sha256'
+      # No record of the zip it came from (a Get-Rpa.ps1 from before the release, or by hand): maybe another build.
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder holds a package of version 0.3.0 with no record of the zip it was unpacked from ($record), so it may be another build than $($zip.Zip): remove $folder first, then run this again. Nothing was unpacked.")
       @(Get-ChildItem -LiteralPath $folder).Count | Should -Be 0
+      [IO.File]::WriteAllText($record, ('{0}  rpa-windows-x64.zip' -f $script:Other))
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder holds another build of version 0.3.0: it was unpacked from a zip whose SHA-256 is $($script:Other), not $($zip.Hash), the SHA-256 of $($zip.Zip). Remove $folder first, then run this again. Nothing was unpacked.")
+      [IO.File]::WriteAllText($record, ('{0}  rpa-windows-x64.zip' -f $zip.Hash))
+      { Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation } | Should -Throw -ExpectedMessage ("$folder exists already. To install from it, run $(Join-Path (Join-Path $folder 'rpa-windows-x64') 'Install-Rpa.ps1') with the same parameters; to unpack again, remove $folder first.")
+      @(Get-ChildItem -LiteralPath $folder | ForEach-Object { $_.Name }) | Should -BeExactly @('rpa-windows-x64.zip.sha256')
+    }
+
+    It 'records the SHA-256 of the zip it unpacked beside the package, as a .sha256 file reads' {
+      $zip = New-TestZip 'rpa-windows-x64.zip'
+      $root = Join-Path $script:GetRoot 'recorded'
+      $result = Expand-RpaPackage $zip.Zip $zip.Sha '' '' $root $script:NoAttestation
+      $record = Join-Path (Join-Path $root '0.3.0') 'rpa-windows-x64.zip.sha256'
+      [IO.File]::ReadAllText($record) | Should -BeExactly ('{0}  rpa-windows-x64.zip' -f $zip.Hash)
+      Get-RpaUnpackedHash (Split-Path -Parent $result.Package) | Should -BeExactly $zip.Hash
+      Get-RpaOtherBuild (Split-Path -Parent $result.Package) '0.3.0' $zip.Hash 'the zip' | Should -BeNullOrEmpty
+    }
+
+    It 'says when the package folder of the release holds another build: <Why>' -ForEach @(
+      @{ Why = 'no record'; RecordHash = $null; Expected = '{0} holds a package of version 0.3.0 with no record of the zip it was unpacked from ({1}), so it may be another build than the zip this Get-Rpa.ps1 of release 0.3.0 names: remove {0} first, then run this again. Nothing was unpacked.' }
+      @{ Why = 'another SHA-256'; RecordHash = 'cd' * 32; Expected = '{0} holds another build of version 0.3.0: it was unpacked from a zip whose SHA-256 is {2}, not {3}, the SHA-256 of the zip this Get-Rpa.ps1 of release 0.3.0 names. Remove {0} first, then run this again. Nothing was unpacked.' }
+      @{ Why = 'a record that is not a SHA-256'; RecordHash = 'not-a-hash'; Expected = '{0} holds a package of version 0.3.0 with no record of the zip it was unpacked from ({1}), so it may be another build than the zip this Get-Rpa.ps1 of release 0.3.0 names: remove {0} first, then run this again. Nothing was unpacked.' }
+    ) {
+      $folder = Join-Path (Join-Path $script:GetRoot ('other-' + [guid]::NewGuid().ToString('N'))) '0.3.0'
+      New-Item -ItemType Directory -Path $folder | Out-Null
+      $recordFile = Join-Path $folder 'rpa-windows-x64.zip.sha256'
+      if ($RecordHash) { [IO.File]::WriteAllText($recordFile, ('{0}  rpa-windows-x64.zip' -f $RecordHash)) }
+      Get-RpaOtherBuild $folder '0.3.0' $script:Other 'the zip this Get-Rpa.ps1 of release 0.3.0 names' | Should -BeExactly ($Expected -f $folder, $recordFile, $RecordHash, $script:Other)
+    }
+
+    It 'the script checks the package folder of the release against the SHA-256 it names before it uses that folder' {
+      $source = Get-Content -Raw -LiteralPath $script:GetRpa
+      $check = $source.IndexOf("`$other = Get-RpaOtherBuild `$folder `$Version `$PackageSha256 ('the zip this Get-Rpa.ps1 of release {0} names' -f `$Version)")
+      $check | Should -BeGreaterThan 0
+      $check | Should -BeLessThan $source.IndexOf('if (-not $WithBrowser) { Stop-Rpa')
+      $source | Should -Match ([regex]::Escape('if ($other) { Stop-Rpa $other }'))
     }
 
     It 'hashes and unpacks the zip through one handle that nobody can write through meanwhile' {
@@ -5427,6 +5650,18 @@ Describe 'Get-Rpa.ps1' {
       $source.IndexOf('if (-not $adding) {', $adding + 1) | Should -BeGreaterThan 0
       $source.IndexOf('if (-not $adding) {') | Should -BeLessThan $source.IndexOf('$zipPath = Get-RpaTypedPath $Zip')
       $source.LastIndexOf('if (-not $adding) {') | Should -BeLessThan $source.IndexOf("-OutFile `$zipPath")
+    }
+
+    # A version folder there already stops it without -WithBrowser, with nothing checked: the line that the browser zip of
+    # an install with the browser is checked and unpacked too is said only after those stops.
+    It 'says that it gets the browser zip for an install with the browser only after a version folder there already has stopped it' {
+      $source = Get-Content -Raw -LiteralPath $script:GetRpa
+      $line = $source.IndexOf("Write-Host 'This install has the browser, so its zip is checked and unpacked too")
+      $line | Should -BeGreaterThan 0
+      $source.IndexOf("Write-Host 'This install has the browser, so its zip", $line + 1) | Should -Be -1
+      $line | Should -BeGreaterThan $source.IndexOf('if ($other) { Stop-Rpa $other }')
+      $line | Should -BeGreaterThan $source.IndexOf('if (-not $WithBrowser) { Stop-Rpa')
+      $line | Should -BeLessThan $source.IndexOf('if ($Zip) {')
     }
   }
 

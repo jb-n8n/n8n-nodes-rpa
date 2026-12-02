@@ -4,18 +4,16 @@ This guide installs RPA on a Windows machine, sets n8n up for it with one comman
 approves it, and runs it from n8n with nobody signed in to Windows. It uses **ERP Demo**, a small sample app that comes
 with the package. Plan for about 30 minutes.
 
-> **Not released yet.** The Windows package and the n8n node version it needs (0.2.0) have not been published as a
-> release. Until they are, build the package as [`desktop/README.md`](../../desktop/README.md#building-and-testing)
-> says and run n8n from this repository's compose stack (step 1 of the [browser bot guide](browser-bot.md)).
-
 ## What you need
 
-- **n8n** with the RPA node, version 0.2.0 or later. The quickest way is the compose stack in this repository:
-  `printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env`, then
-  `docker compose up --build -d`. Open http://localhost:5678 and create the owner account. When n8n offers its own
-  Assistant, choose **Set up later in Settings**.
+- **n8n** with the RPA node, version 0.2.0 or later. The quickest way is the compose stack in this repository (skip
+  this if you have it from the browser guide): in the repository folder,
+  `test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env`,
+  then `docker compose up --build -d`. `test -f .env ||` keeps a `.env` you have: new keys would leave a running n8n
+  unable to start with the credentials it saved. Open http://localhost:5678 and create the owner account. When n8n
+  offers its own Assistant, choose **Set up later in Settings**.
 - **A Windows Server 2019 or later machine** (a virtual machine is fine) with an administrator account. n8n must reach
-  it on TCP port 8765 (the runner). Note n8n's address as the Windows machine sees it.
+  it on TCP port 8765 (the runner). Note n8n's IP address as the Windows machine sees it.
 - The app your bot drives, installed for all users under `C:\Program Files`. ERP Demo already is.
 
 Two words first. The **bot user** is the Windows account the bots work as (`rpa-runner`). A **Connection Line** is one
@@ -24,14 +22,28 @@ line of text with all n8n needs to reach the Windows machine: its address, a tok
 ## 1. Install RPA on Windows
 
 On the Windows machine, open **Windows PowerShell** as administrator (Start, type `Windows PowerShell`, right-click it,
-**Run as administrator**). Download the installer script and run it, with your n8n's address after `-AllowFrom`:
+**Run as administrator**). Download the installer script and check it with the [GitHub CLI](https://cli.github.com/),
+with the release's version in place of `<version>`:
 
 ```powershell
+Set-Location $env:USERPROFILE\Downloads
 [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 Invoke-WebRequest -UseBasicParsing https://github.com/jb-n8n/n8n-nodes-rpa/releases/download/desktop-v<version>/Get-Rpa.ps1 -OutFile Get-Rpa.ps1
-Set-ExecutionPolicy -Scope Process Bypass -Force
-.\Get-Rpa.ps1 -AllowFrom <n8n address>
+gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml --source-ref refs/tags/desktop-v<version>
 ```
+
+When `gh` says the verification succeeded, run it, with your n8n's address after `-AllowFrom` (no GitHub CLI on
+this machine: [check it elsewhere](../install/windows.md#12-download-and-check-by-hand)):
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+```
+
+An administrator PowerShell starts in `C:\Windows\system32`: the first line downloads into your Downloads folder
+instead. `<version>` is the version of the latest Windows release on the
+[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`). `-AllowFrom`
+takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
 
 The installer lists what it will change and asks you to type `YES`. On Windows Server it sets up the **unattended**
 mode: a Windows service signs the bot user in when n8n connects and signs it out afterwards, so nobody needs to stay
@@ -56,8 +68,7 @@ docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --win
 
 For an n8n you installed another way, with the node installed from **Settings → Community nodes**, run it where n8n
 runs, as the user n8n runs as, for example
-`docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows`. Until 0.2.0 is on npm, run
-`pnpm install`, `pnpm --filter n8n-nodes-rpa build`, then `node packages/n8n-nodes-rpa/dist/setup.mjs setup --windows` instead.
+`docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --windows`.
 Its first lines say which way it took and why. Before it changes anything it checks that n8n's command line works on
 the database of the n8n that runs there. As another user, or with another `HOME`, it would not, and it stops and says
 so.
@@ -81,6 +92,7 @@ The import form is ready.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
 The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
+  Agent entry: "RPA: 7 Agent entry" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
 ```
@@ -98,7 +110,7 @@ machine's credential is not touched, so its bots stay on it. `s` is for the same
 tokens: the new line is tested first, and replaces the old one only when the test reaches the machine.
 
 If you made an RPA Desktop Runner credential in n8n already, leave out `--windows`: the command picks it when your
-project has only that one, and puts it on **Import steps** of a form that has none (it never replaces one that is set). With several, add `--desktop-runner "<its name>"`. It never reads a credential's
+project has only that one, and puts it on **Import steps** of a form that has none (it never replaces one that is set). It does the same with your project's only **RPA Browser**. With several, add `--desktop-runner "<its name>"`. It never reads a credential's
 values. It uses your project's **RPA Step Signing** credential whatever its name (n8n names one made by hand
 `RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
 takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
@@ -117,9 +129,12 @@ your n8n login: choose **Allow access**. Someone who may not run the form's work
 
 ### No shell on n8n's machine: with an API key
 
-Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa setup --url <n8n address>`
-(Node.js 22 or later) anywhere: it uses n8n's public API and asks for an API key. `--api-key` takes this way also
-where the other would work, and `--no-api-key` refuses it.
+Where you cannot run a command as n8n's user on n8n's machine, run `npx n8n-nodes-rpa@<version> setup --url <n8n address>`
+(Node.js 22.12 or later) anywhere, with the version of the RPA node in your n8n (**Settings → Community nodes**) in place
+of `<version>`: without one, npx runs whatever version npm has as the latest. It uses n8n's public API and asks for an
+API key. `--api-key` takes this way also
+where the other would work, and `--no-api-key` refuses it. Away from n8n's machine, such as on a Mac, it always takes
+this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
@@ -148,13 +163,36 @@ replaces the old line only when n8n's test reaches the machine.
 7. Next to **1. Allow ErpDemo.exe on this machine**, choose **Allow this app…**. Windows asks for administrator rights,
    and the policy tool shows what it will allow and asks: type `y` and Enter. The **policy** is the list of apps the
    bot may start, kept on this machine.
-8. Next to **2. Import the recording in n8n**, choose **Open the import form**. The first time, it asks for the form's
-   address: the one step 2 printed, with n8n's address as this machine sees it in place of `localhost`. Sign in to n8n
-   in the browser that opens, and choose **Allow access** if n8n asks. The browser may offer to save the password. The
-   recorder put the file's path on the clipboard: click **Bot file**, paste it in the window that opens, and Enter.
+8. Next to **2. Import the recording in n8n**, choose **Show the file**, copy the `.rpa-recording.json` file to the
+   computer you use n8n from, and open the form there (step 4). With the compose stack as step 1 of the browser guide
+   starts it, this is the way: n8n answers on its own computer only, and its sign-in works only at `localhost`.
 
-If this machine cannot reach n8n, choose **Show the file** instead, copy the `.rpa-recording.json` file to the computer
-you use n8n from, and open the form there. [Record a bot](record-a-bot.md) explains every stage of the bar.
+[Record a bot](record-a-bot.md) explains every stage of the bar.
+
+### Open the import form from the Windows machine
+
+**Open the import form** opens the form on the Windows machine and puts the file's path on the clipboard. It works
+when the Windows machine reaches n8n at the address n8n gives itself. The first time, it asks for the form's address:
+the one step 2 printed. Sign in to n8n in the browser that opens, and choose **Allow access** if n8n asks. The browser
+may offer to save the password. Click **Bot file**, paste the path in the window that opens, and Enter.
+
+With the compose stack, set two lines in `.env` on n8n's computer, with that computer's IP address on the network the
+Windows machine is on, then run `docker compose up -d` and the command of step 2 again (it prints the new address):
+
+```bash
+RPA_N8N_PUBLIC_URL=http://<n8n's IP address>:<RPA_N8N_PORT, default 5678>/
+RPA_N8N_BIND_ADDRESS=<n8n's IP address>
+```
+
+`RPA_N8N_PUBLIC_URL` becomes n8n's address for its forms, approval links and sign-in (`N8N_WEBHOOK_URL` and
+`N8N_EDITOR_BASE_URL`), and `RPA_N8N_BIND_ADDRESS` publishes n8n on that address instead of `127.0.0.1`. On n8n's
+computer too, `http://localhost:<RPA_N8N_PORT, default 5678>` then no longer answers: open n8n at the
+`RPA_N8N_PUBLIC_URL` address there as well. For an n8n
+installed another way, set `N8N_WEBHOOK_URL` and `N8N_EDITOR_BASE_URL` to the address the Windows machine reaches it
+at. Caution: n8n is then open to everyone who reaches that address, its sign-in page included, and over `http://`
+your n8n password crosses the network unencrypted. Do it only on a network you trust, let only the Windows machine
+reach the port (a firewall), and for more than a test put an HTTPS proxy in front of n8n and give its `https://`
+address. Without these settings, nothing changes: n8n stays on `127.0.0.1`.
 
 ## 4. Import and approve
 

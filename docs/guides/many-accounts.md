@@ -26,12 +26,15 @@ Expression** switch at the right of its name, and type the expression. The same 
 
 - Username `{{ $json.username ?? 'summit-ops' }}`
 - Password `{{ $json.password ?? 'demo-password' }}`
-- TOTP Secret `{{ $json.totpSecret ?? 'JBSWY3DPEHPK3PXP' }}`
+- TOTP Secret `{{ $json.username ? ($json.totpSecret ?? '') : 'JBSWY3DPEHPK3PXP' }}`
 
 The value after `??` is the **fallback**: the account used when the item has no such field. The import form needs it,
-because it signs in once to try the steps and its item has no account. Each field shows `[ERROR: No path back to
-node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the sites and pages fixed: they
-decide what the approved steps may open and post to.
+because it signs in once to try the steps and its item has no account. The TOTP Secret has no `??` fallback: the
+fallback account's key is used only when the item names no account at all (the import's test run), so an account whose
+row has no key gets none and stops, and never types another account's code. A key that is not a base32 authenticator
+key stops that account's run before its password is typed, when its steps make a code from the key. Each field shows
+`[ERROR: No path back to node]`. That is expected: there is no item until a workflow runs. Click **Save**. Keep the
+sites and pages fixed: they decide what the approved steps may open and post to.
 
 The fallback has two costs. n8n masks a password field only when it holds a plain value, so anyone who can edit this
 Site Login can read the fallback password: use an account made for testing. And an item without a `username` field
@@ -121,8 +124,9 @@ With a TOTP Secret the run makes the code itself, and you are done (see **Codes 
    execution. Click **Publish**.
 4. On your bot's RPA node, choose it in **Options → One-Time Code Workflow**. Pick it from the list: an expression is
    refused. Choose it on your import form's **Import steps** node too, then publish the form again: an import replays
-   the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this for a form it
-   makes: add `--code-workflow "RPA: 6 One-time code"` (the workflow's name).
+   the sign-in, and the workflow the form hands over gets it on its RPA node. The setup command does this on the import
+   form and on the agent entry's **Try steps** and **Import for approval**, made or already there: add
+   `--code-workflow "RPA: 6 One-time code"` (the workflow's name). It replaces another one picked there, and says so.
 5. In the bot's sign-in step, `totp` needs `"source": "workflow"`. A recording imported with **One-Time Code
    Workflow** set on **Import steps** gets it. In a step document you write it yourself.
 
@@ -218,9 +222,11 @@ secrets** below).
 
 A bot that exports more than one file signs in once and runs each export in one step list. When an account does not
 need every export, make the exports it may skip optional groups: on the review page, write
-`9-14 exportSales` in **Steps that run only when a variable is true**. Then set `exportSales` in **Options →
-Variables** for each account, from the item: `{{ $json.exportSales }}`, which must give `true` or `false`. An account
-with `false` skips steps 9 to 14 and gets no sales file ([Optional groups](../reference/steps.md#optional-groups)).
+`9-14 exportSales` in **Steps that run only when a variable is true**. Then add `exportSales` to **Options →
+Variables** on the RPA node of the workflow, from the item: `{{ $json.exportSales ?? 'false' }}`, which gives `true`
+or `false`. An account with `false`, or without the field, skips steps 9 to 14 and gets no sales file, and its output's
+`skippedGroups` says so. Any other value stops that account's run as a configuration error
+([Optional groups](../reference/steps.md#optional-groups)).
 
 ## When one account fails
 

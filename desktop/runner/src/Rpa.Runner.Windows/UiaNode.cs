@@ -37,6 +37,15 @@ internal sealed class UiaNode : IUiNode
     public bool IsEnabled => Guard(() => Element.Properties.IsEnabled.ValueOrDefault);
     public bool IsOffscreen => Guard(() => Element.Properties.IsOffscreen.ValueOrDefault);
     public bool IsPassword => Guard(() => Element.Properties.IsPassword.ValueOrDefault);
+
+    // Fails closed: a pattern that cannot be read counts as not expandable (probe mode then treats it as a command).
+    public bool Expandable => Guard(() =>
+    {
+        if (!Element.Patterns.ExpandCollapse.IsSupported) return false;
+        try { return Element.Patterns.ExpandCollapse.Pattern.ExpandCollapseState.Value != ExpandCollapseState.LeafNode; }
+        catch (Exception e) when (e is COMException or PropertyNotSupportedException or UnauthorizedAccessException or InvalidOperationException) { return false; }
+    });
+
     public int ProcessId => Guard(() => Element.Properties.ProcessId.ValueOrDefault);
     public IntPtr Handle => Guard(() => Element.Properties.NativeWindowHandle.ValueOrDefault);
 
@@ -164,6 +173,7 @@ internal sealed class HwndNode(IntPtr hwnd) : IUiNode
     public bool IsEnabled => true;
     public bool IsOffscreen => false;
     public bool IsPassword => false;
+    public bool Expandable => false;
     public int ProcessId => Native.PidOf(hwnd);
     public string? Value => null;
     public IntPtr Handle => hwnd;

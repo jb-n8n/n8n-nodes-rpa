@@ -79,7 +79,7 @@ export const startSiteMismatch = (signed: string, expected: string) => `the sign
 
 // Network guard. Golden: tests assert them verbatim.
 export const browserUnreachable = (url: string) =>
-  `Could not connect to the browser server at ${url}. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run rpa status there (README: Where the browser runs).`;
+  `Could not connect to the browser server at ${url}. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\\Program Files\\RPA Runner\\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).`;
 export const browserVersionMismatch = (server: string, client: string) =>
   `The browser server is version ${server} but this node needs ${client}. Use image mcr.microsoft.com/playwright:v${client}.`;
 export const CHROMIUM_MISSING = 'Chromium not found. Run: npx playwright install chromium';
@@ -92,6 +92,15 @@ export const tokenRefused = (url: string) =>
  */
 export const noFreeBrowserSession = (url: string, seconds: number) =>
   `The browser service at ${url} had no free browser session for ${seconds} s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.`;
+/**
+ * CDP mode: the endpoint's discovery answer (/json/version) named a browser address on another host. The engine connects
+ * only to the configured host. `url`: origin + pathname only; `host`: the other host's name, as parsed.
+ */
+export const cdpOtherHost = (url: string, host: string) =>
+  `The Chrome DevTools Protocol endpoint at ${url} gave a browser address on another host (${host}). The token is sent only to the host in Endpoint URL: if that other host is meant, put its wss:// address in Endpoint URL.`;
+/** CDP mode: the discovery address answered with a redirect, which is not followed. `url`: origin + pathname only. */
+export const cdpDiscoveryRedirect = (url: string) =>
+  `The Chrome DevTools Protocol endpoint at ${url} answered with a redirect, which is not followed: the token is sent only to the address in Endpoint URL. Put the address it redirects to in Endpoint URL.`;
 export const ENDPOINT_NOT_SECURE =
   'Plain ws:// is allowed only on localhost, or on a private-network host with Private Network Endpoint on and a token. Use wss:// for remote endpoints.';
 // A wss:// browser server with a self-signed certificate, trusted by the Certificate Fingerprint in the credential.
@@ -114,6 +123,9 @@ export const BROWSER_CERT_NOT_TRUSTED_CDP =
 export const notHttp = (protocol: string) => `URL must start with http:// or https:// (got "${protocol}").`;
 export const privateAddress = (host: string) =>
   `Blocked: ${host} resolves to a private network address. Turn on Options → Allow Private Network if this site is on your own network.`;
+/** A private address with Allow Private Network on, on a host the person did not name (policy.privateHosts: a try, or an import in a workflow the MCP can run). */
+export const privateNotNamed = (host: string) =>
+  `Blocked: ${host} resolves to a private network address, and this run opens one only on a site named on the node: add ${host} to Options → Also Allow These Sites.`;
 export const offListSite = (host: string, navHosts: string[]) =>
   `Blocked: the page tried to open ${host}, which is not allowed. This run only visits ${navHosts.join(', ')}. Add it under Options → Also Allow These Sites if this is expected.`;
 /** A fatal violation with no more specific message (writes, sockets, sign-in refusals): the v1 text. */
@@ -298,11 +310,13 @@ export const groupVarSecret = (name: string): string => `an optional group may n
 /** R4: skipping a group must never remove a check that guards a later write. */
 export const groupGuardsWrite = (from: number, to: number, write: number): string =>
   `${stepRange(from, to)} ${from === to ? 'includes' : 'include'} a check that guards the write at step ${write}: it cannot be skipped`;
-/** The run variable of an optional group is not `true` or `false` (checked before the browser opens). */
+/** The words of groupVarInvalid that the node's guidance looks for (its configuration error points at Options → Variables). */
+export const GROUP_VAR_INVALID_WORDS = ', and its value is neither true nor false: set ';
+/** The run variable of an optional group has a value other than true or false (checked before the browser opens). */
 export const groupVarInvalid = (name: string, from: number, to: number): string =>
-  `${stepRange(from, to)} run only when ${name} is true: set the variable ${name} to true or false in Options → Variables`;
-/** The log note of a step an optional group skipped. */
-export const groupSkipped = (name: string): string => `${name} is false`;
+  `${stepRange(from, to)} run only when ${name} is true${GROUP_VAR_INVALID_WORDS}${name} to true or false in Run Steps → Options → Variables, or leave it empty to skip them`;
+/** Why an optional group was skipped: its variable is false, or has no value (the default: a group runs only when asked). */
+export const groupSkipped = (name: string, why: 'false' | 'unset'): string => (why === 'unset' ? `${name} is not set` : `${name} is false`);
 /** AI repair and optional groups or allowed requests. */
 export const REPAIR_REFUSED_CHOICES =
   'AI repair does not work yet on steps with optional groups (runIf) or allowed requests (allow): turn AI Repair off for these steps';
@@ -329,13 +343,26 @@ export const COMPILE_EMITS_SUBMIT = 'repaired steps never contain a submit step'
 export const REPAIR_NO_CAPTURES =
   'AI repair works only on steps that extract rows or download one file: remove screenshot, PDF, read and table steps, or turn AI Repair off';
 // Repair of a document that downloads one checked file.
-export const REPAIR_ONE_DOWNLOAD = 'AI repair of a download needs exactly one download step, outside paginate, and no extract step.';
+/**
+ * Steps that download more than one file, download inside paginate, or download and extract: AI repair cannot repair
+ * them, so a run with AI Repair on runs them without it (lane/task.ts) and says this; `steps check` warns with it.
+ */
+export const REPAIR_OFF_DOWNLOADS =
+  'AI repair does not run on these steps: it repairs a download only in steps with exactly one download step, outside paginate, and no extract step';
+/** The fix `steps check` gives with REPAIR_OFF_DOWNLOADS. */
+export const REPAIR_OFF_DOWNLOADS_FIX =
+  'The steps run as they are, without AI repair. For a bot that repairs itself (the bot-with-repair pattern), give it one download step: one bot per file.';
 export const REPAIR_DOWNLOAD_NEEDS_CHECK =
   'AI repair of a download needs a check on the download step that names the file or its columns (check.name or check.columns).';
 export const FIRST_RUN_NEEDS_TARGET =
   'A first run needs either an ID Pattern (to read rows) or an Expected File with a file name pattern or required columns (to download a file), not both.';
 // A first run's Expected File meets the download step rules before the browser opens.
 export const expectedFileInvalid = (issues: string[]) => `Expected File: ${issues.join('; ')}`;
+// An empty result is never evidence that steps an AI wrote work: a file with no data rows (or no bytes) does not count,
+// in the agent's own download as in the proof, whatever the download step's checks allow.
+export const PROOF_EMPTY_FILE = 'the proof downloaded a file with no data rows, and an empty result cannot confirm repaired steps';
+export const AGENT_EMPTY_FILE =
+  'the file has no data rows, so it does not count: if the page has choices (boxes, dates, filters), set them and download again; if the data is really not there, call done with not_found';
 export const FILE_WITHHELD = 'the repaired steps did not pass the proof, so the downloaded file was not delivered';
 // A file task never succeeds without its file.
 export const FILE_NOT_DELIVERABLE = 'the proof passed but there is no downloaded file to deliver, so nothing was delivered';
@@ -409,3 +436,12 @@ export const desktopStepFailure = (number: number, intent: string, runnerSays: s
 /** The credential test's success message, with the Windows session's state as the runner reports it. */
 export const runnerConnected = (session: { interactive?: boolean; locked?: boolean }) =>
   `Connected to the desktop runner (${session?.locked ? 'its Windows session is locked: a run fails until it is unlocked' : session?.interactive ? 'its Windows session is ready for a run' : 'it has no Windows session to work in yet'})`;
+
+/** The site kept its code page after the code made from the TOTP Secret (`detected:mfa_totp: …`, auth_blocked; the node opens the login breaker). */
+export const TOTP_CODE_REFUSED =
+  "the site refused the code made from the Site Login's TOTP Secret: check that it is this account's key, and that the n8n host's clock is right";
+/** A TOTP Secret with a character outside base32, or a length no key has (checked before the browser opens; never quoted). */
+export const TOTP_SECRET_NOT_BASE32 =
+  "the Site Login's TOTP Secret is not an authenticator key: it may hold only the letters A to Z and the digits 2 to 7 (spaces are ignored), and none may be missing or extra";
+/** A TOTP Secret shorter than any authenticator key (checked before the browser opens; never quoted). */
+export const TOTP_SECRET_TOO_SHORT = "the Site Login's TOTP Secret is too short for an authenticator key (16 characters or more): check that it was copied whole";

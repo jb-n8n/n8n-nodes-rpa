@@ -1,8 +1,25 @@
 import type { RequestRecord, Violation } from '../types.js';
 
+/** How mask() treats the Site Login user name: `data` is text a run returns as data (rows, read values). */
+export interface MaskOptions {
+  /** Data: a user name of USERNAME_DATA_MIN_LENGTH - 1 characters or fewer is left as it is (it would cut rows apart). */
+  data?: boolean;
+}
+/** mask() options for data: rows, read values, downloaded file names and their evidence. */
+export const AS_DATA: Readonly<MaskOptions> = { data: true };
+/** How containsSecret() treats the Site Login user name: `capture` is a screenshot or PDF check, which it never refuses. */
+export interface ContainsOptions {
+  capture?: boolean;
+}
+
 export interface Masker {
-  mask(text: string): string;
-  containsSecret(text: string): boolean;
+  /**
+   * Every secret replaced by [secret]. The Site Login user name (createMasker's `username`) only as a whole word with
+   * its own case, and in `data` only when longer than 3 characters.
+   */
+  mask(text: string, opts?: MaskOptions): string;
+  /** Whether the text holds a secret; with `capture`, the user name does not count. */
+  containsSecret(text: string, opts?: ContainsOptions): boolean;
   readonly secrets: readonly string[];
   /** Length of the longest form mask() looks for (0 without secrets): text cut before masking drops this many characters. */
   readonly maxLength: number;
@@ -181,8 +198,21 @@ function decodeNormalize(t: string): string {
   return out.normalize('NFKC').replace(/\s+/gu, ' ');
 }
 
-/** A secret and how it is matched. A whole number (a one-time code) never matches inside a longer run of digits. */
-type Entry = { value: string; wholeNumber: boolean };
+/**
+ * A secret and how it is matched. A whole number (a one-time code) never matches inside a longer run of digits. The
+ * user name (`word`) is not a secret like the others: it matches only as a whole word with its own case, is left out of
+ * short data, and never refuses a capture.
+ */
+type Entry = { value: string; wholeNumber: boolean; word?: boolean };
+/** A user name this long or longer is masked in data too; a shorter one (`ops`, `001`) would cut rows apart. */
+export const USERNAME_DATA_MIN_LENGTH = 4;
+// A whole word: no letter, digit or "_" directly before or after. An escape directly before (%3D, \x3d, \u003d, &#61;,
+// or a JSON/JS escape such as \n in trace text)
+// counts as a boundary: what it stands for is not known here, and masking one more place is the safe side.
+const WORD_BEFORE = String.raw`(?:(?<![\p{L}\p{N}_])|(?<=%[0-9A-Fa-f]{2})|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=&#?[0-9A-Za-z]{1,8};)|(?<=\\[ntrbf]))`;
+const WORD_AFTER = String.raw`(?![\p{L}\p{N}_])`;
+/** The user name's own pattern: found case-insensitively in any encoding, then kept only where it reads in its own case. */
+type Word = { re: RegExp; loose: RegExp; exact: string; short: boolean; max: number; decoded: RegExp };
 // No digit directly before, judged by what the text decodes to: an escape for a non-digit (%22, \x22, ") ends in a
 // digit character but is not one, so the code after it is still a whole number. An escaped digit (%31, 1) is not.
 const NOT_DIGIT_BEFORE = String.raw`(?:(?<![0-9])|(?<=(?:%|\\x)(?!3[0-9])[0-9A-Fa-f]{2})|(?<=\\u(?!003[0-9])[0-9A-Fa-f]{4}))`;
@@ -204,15 +234,35 @@ interface Compiled {
   subsets: Map<string, RegExp>;
   b64: string[];
   decoded?: RegExp;
+  /** The user name, when there is one and no other secret has its value. */
+  word?: Word;
+  /** The user name's base64 forms (not in data). */
+  wordB64: string[];
   maxLength: number;
 }
 
 /** Distinct sets of present secrets kept compiled; past this the cache starts over (a run sees only a few). */
 const MAX_SUBSETS = 64;
 
+function compileWord(e: Entry): Word | undefined {
+  const exact = decodeNormalize(e.value).trim();
+  if (!exact || !e.value.trim()) return undefined;
+  const p = secretPattern(e.value);
+  return {
+    re: new RegExp(`${WORD_BEFORE}(?:${p.src})${WORD_AFTER}`, 'giu'),
+    loose: new RegExp(`(?:${p.src})`, 'iu'),
+    exact,
+    short: Array.from(e.value.trim()).length < USERNAME_DATA_MIN_LENGTH,
+    max: p.max,
+    decoded: new RegExp(`(?<![\\p{L}\\p{N}_])${esc(exact)}(?![\\p{L}\\p{N}_])`, 'u'),
+  };
+}
+
 function compile(entries: Entry[]): Compiled {
+  const username = entries.find((e) => e.word);
+  const secrets = entries.filter((e) => !e.word);
   // Longest secret first: at a position where two secrets match, the longer one wins (one alternation, leftmost first).
-  const bySize = [...entries].sort((a, b) => b.value.length - a.value.length);
+  const bySize = [...secrets].sort((a, b) => b.value.length - a.value.length);
   const patterns = bySize.map(({ value, wholeNumber }): Pattern => {
     // A blank secret (only whitespace) is matched exactly: as a whitespace run it would match every space of every text.
     const p = value.trim() ? secretPattern(value) : alt(esc(value), value.length);
@@ -222,25 +272,51 @@ function compile(entries: Entry[]): Compiled {
   const b64 = [...new Set(bySize.flatMap((e) => base64Forms(e.value)))].sort((a, b) => b.length - a.length);
   // Decode-normalized secrets, for containsSecret on decode-normalized text (forms the per-character pattern misses).
   const normalized = new Map<string, boolean>();
-  for (const e of entries) {
+  for (const e of secrets) {
     const n = decodeNormalize(e.value).trim();
     if (n) normalized.set(n, (normalized.get(n) ?? true) && e.wholeNumber);
   }
   const decodedSource = [...normalized].map(([n, whole]) => (whole ? `${NOT_DIGIT_BEFORE}${esc(n)}${NOT_DIGIT_AFTER}` : esc(n))).join('|');
+  const word = username ? compileWord(username) : undefined;
+  const wordB64 = word && username ? [...new Set(base64Forms(username.value))].filter((t) => !b64.includes(t)).sort((a, b) => b.length - a.length) : [];
   return {
     patterns,
     subsets: new Map(),
     b64,
     ...(decodedSource ? { decoded: new RegExp(decodedSource, 'iu') } : {}),
-    maxLength: Math.max(0, ...patterns.map((p) => p.max), ...b64.map((t) => t.length)),
+    ...(word ? { word } : {}),
+    wordB64,
+    maxLength: Math.max(0, ...patterns.map((p) => p.max), ...b64.map((t) => t.length), word?.max ?? 0, ...wordB64.map((t) => t.length)),
   };
 }
 
 /** Base64 first (case-sensitive): a raw match inside a base64 run would break the run before it is recognised. */
-function maskBase64(c: Compiled, text: string): string {
+function maskBase64(c: Compiled, text: string, opts: MaskOptions = {}): string {
+  const out = replaceForms(text, c.b64);
+  return opts.data ? out : replaceForms(out, c.wordB64);
+}
+
+/** Every occurrence of each form, in order, replaced by [secret]. */
+function replaceForms(text: string, forms: readonly string[]): string {
   let out = text;
-  for (const n of c.b64) if (out.includes(n)) out = out.split(n).join(REPLACEMENT);
+  for (const n of forms) if (out.includes(n)) out = out.split(n).join(REPLACEMENT);
   return out;
+}
+
+/**
+ * The user name, after every other secret: only as a whole word that reads in its own case (found in any encoding, then
+ * decoded and compared), never inside a [secret] already there, and in data only when it is not short.
+ */
+function maskWord(c: Compiled, text: string, opts: MaskOptions = {}): string {
+  const w = c.word;
+  if (!w || (opts.data && w.short) || !w.loose.test(text)) return text;
+  return text.split(REPLACEMENT).map((part) => part.replace(w.re, (m) => (decodeNormalize(m).trim() === w.exact ? REPLACEMENT : m))).join(REPLACEMENT);
+}
+
+/** Whether the text holds the user name as a whole word in its own case. */
+function hasWord(w: Word, text: string): boolean {
+  if (w.loose.test(text)) for (const m of text.matchAll(w.re)) if (decodeNormalize(m[0]).trim() === w.exact) return true;
+  return w.decoded.test(decodeNormalize(text));
 }
 
 /**
@@ -269,29 +345,42 @@ const compiledOf = new WeakMap<Masker, () => Compiled>();
 
 /**
  * Test-only reference, not exported by the package: mask() as it ran before maskPatterns, one global alternation of
- * every pattern. mask() must return exactly this.
+ * every pattern (then the user name, as mask() does). mask() must return exactly this.
  */
-export function maskWithOneAlternation(masker: Masker, text: string): string {
+export function maskWithOneAlternation(masker: Masker, text: string, opts: MaskOptions = {}): string {
   const get = compiledOf.get(masker);
   if (!get) throw new Error('not a masker from createMasker');
   const c = get();
-  const out = maskBase64(c, String(text));
-  return c.patterns.length ? out.replace(new RegExp(c.patterns.map((p) => p.src).join('|'), 'giu'), REPLACEMENT) : out;
+  const out = maskBase64(c, String(text), opts);
+  return maskWord(c, c.patterns.length ? out.replace(new RegExp(c.patterns.map((p) => p.src).join('|'), 'giu'), REPLACEMENT) : out, opts);
 }
 
-/** Masks every listed secret, in every common encoding, longest first. Empty/undefined entries are ignored. */
-export function createMasker(secrets: Array<string | undefined | null>): Masker {
+/**
+ * Masks every listed secret, in every common encoding, longest first. Empty/undefined entries are ignored. `username`:
+ * the Site Login user name, masked only as a whole word in its own case (see Masker.mask); when it is also one of the
+ * secrets, it stays a secret.
+ */
+export function createMasker(secrets: Array<string | undefined | null>, opts: { username?: string | null } = {}): Masker {
   const entries: Entry[] = [];
   const addAll = (values: readonly (string | undefined | null)[], wholeNumber: boolean): boolean => {
     let added = false;
     for (const v of values) {
-      if (typeof v !== 'string' || v.length === 0 || entries.some((e) => e.value === v)) continue;
+      if (typeof v !== 'string' || v.length === 0) continue;
+      const known = entries.find((e) => e.value === v);
+      if (known) {
+        // A value added later as a secret (a typed variable equal to the user name) becomes a secret.
+        if (known.word) { delete known.word; added = true; }
+        continue;
+      }
       entries.push({ value: v, wholeNumber });
       added = true;
     }
     return added;
   };
   addAll(secrets, false);
+  if (typeof opts.username === 'string' && opts.username.length > 0 && !entries.some((e) => e.value === opts.username)) {
+    entries.push({ value: opts.username, wholeNumber: false, word: true });
+  }
   let c = compile(entries);
   const masker: Masker = {
     get secrets(): readonly string[] {
@@ -300,17 +389,19 @@ export function createMasker(secrets: Array<string | undefined | null>): Masker 
     get maxLength(): number {
       return c.maxLength;
     },
-    mask(text: string): string {
-      return maskPatterns(c, maskBase64(c, String(text)));
+    mask(text: string, o: MaskOptions = {}): string {
+      return maskWord(c, maskPatterns(c, maskBase64(c, String(text), o)), o);
     },
-    containsSecret(text: string): boolean {
+    containsSecret(text: string, o: ContainsOptions = {}): boolean {
       const t = String(text);
       if (c.b64.some((n) => t.includes(n))) return true;
       if (c.patterns.some((p) => found(p, t))) return true;
-      return c.decoded ? c.decoded.test(decodeNormalize(t)) : false;
+      if (c.decoded?.test(decodeNormalize(t))) return true;
+      if (o.capture || !c.word) return false;
+      return c.wordB64.some((n) => t.includes(n)) || hasWord(c.word, t);
     },
-    add(values: readonly (string | undefined | null)[], opts: { wholeNumber?: boolean } = {}): void {
-      if (addAll(values, opts.wholeNumber === true)) c = compile(entries);
+    add(values: readonly (string | undefined | null)[], o: { wholeNumber?: boolean } = {}): void {
+      if (addAll(values, o.wholeNumber === true)) c = compile(entries);
     },
   };
   compiledOf.set(masker, () => c);

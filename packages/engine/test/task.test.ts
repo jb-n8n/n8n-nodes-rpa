@@ -12,12 +12,12 @@ import type { ProveInput } from '../src/prove/prove.js';
 import { signScript } from '../src/sign.js';
 import {
   FIRST_RUN_NEEDS_NAME, FIRST_RUN_NEEDS_TARGET, NO_STEPS_NO_REPAIR, REPAIR_ALREADY_RAN, REPAIR_DOWNLOAD_NEEDS_CHECK, REPAIR_NEEDS_ID_AND_EXTRACT,
-  FILE_NOT_DELIVERABLE, FILE_WITHHELD, REPAIR_NO_CAPTURES, REPAIR_ONE_DOWNLOAD, REPAIR_REFUSED_WRITES, ROWS_WITHHELD,
+  FILE_NOT_DELIVERABLE, FILE_WITHHELD, REPAIR_NO_CAPTURES, REPAIR_OFF_DOWNLOADS, REPAIR_REFUSED_CHOICES, REPAIR_REFUSED_WRITES, ROWS_WITHHELD,
   UNSIGNED_REQUIRED, UNSIGNED_WRITES,
 } from '../src/messages.js';
 import type { BrowserEndpoint, Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use, type FakeTurn } from './fake-model.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, reportScript, SECRETS, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, reportScript, SECRETS, SIGN_IN_STEPS, TEST_KEY } from './helpers.js';
 import { bound } from './timing.js';
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
@@ -742,14 +742,21 @@ describe('repair rules', () => {
     it('a download with via is a write refusal', () => {
       expect(repairPrecondition(doc({ intent: 'x', download: { trigger: { css: 'a' }, via: { path: '/x' }, check: { name: 'a' } } }), out, {})).toBe(REPAIR_REFUSED_WRITES);
     });
-    it('two downloads', () => expect(repairPrecondition(doc(DL, DL), out, {})).toBe(REPAIR_ONE_DOWNLOAD));
-    it('a download inside paginate', () => {
+    // Out of repair's reach whatever the settings: no configuration error, the run goes on without repair (below).
+    it('two downloads are no configuration error', () => expect(repairPrecondition(doc(DL, DL), out, {})).toBeUndefined());
+    it('a download inside paginate is no configuration error', () => {
       const nested = doc({ intent: 'Pages', paginate: { next: { role: 'link', name: 'Next' }, each: [DL] } } as Step);
-      expect(repairPrecondition(nested, out, {})).toBe(REPAIR_ONE_DOWNLOAD);
+      expect(repairPrecondition(nested, out, {})).toBeUndefined();
     });
-    it('a download plus an extract step', () => {
+    it('a download plus an extract step is no configuration error', () => {
       const ex: Step = { intent: 'Read the rows', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}' } };
-      expect(repairPrecondition(doc(DL, ex), { idPattern: 'N26-\\d{4}' }, {})).toBe(REPAIR_ONE_DOWNLOAD);
+      expect(repairPrecondition(doc(DL, ex), { idPattern: 'N26-\\d{4}' }, {})).toBeUndefined();
+    });
+    it('several downloads with a capture: no configuration error either; choices and form downloads stay refused first', () => {
+      const shot: Step = { intent: 'Shot', screenshot: { capture: 'viewport' } };
+      expect(repairPrecondition(doc(DL, DL, shot), out, {})).toBeUndefined();
+      expect(repairPrecondition(doc(DL, { ...DL, runIf: 'more' } as Step), out, {})).toBe(REPAIR_REFUSED_CHOICES);
+      expect(repairPrecondition(doc(DL, { intent: 'x', download: { trigger: { css: 'a' }, via: { path: '/x' }, check: { name: 'a' } } }), out, {})).toBe(REPAIR_REFUSED_WRITES);
     });
     it('a download plus a screenshot', () => {
       expect(repairPrecondition(doc(DL, { intent: 'Shot', screenshot: { capture: 'viewport' } }), out, {})).toBe(REPAIR_NO_CAPTURES);
@@ -798,11 +805,35 @@ describe('repair rules', () => {
       expect(downloadTemplateOf(doc(DL))).toEqual({ check: { name: '^LINEITEMS_' } });
       expect(downloadTemplateOf(doc(DL, DL))).toBeUndefined();
     });
-    it('runTask returns a policy_violation config error for an unrepairable download document before any browser opens', async () => {
+    it('runTask runs steps with several downloads without repair, and says why in the result', async () => {
       const model = fakeModel([]);
-      configError(await runTask(task({ model, endpoint: NO_BROWSER }, doc(DL, DL))), REPAIR_ONE_DOWNLOAD, 'script');
+      const r = await runTask(task({ model, endpoint: NO_BROWSER }, doc(DL, DL)));
+      expect(r).toMatchObject({ ok: false, lane: 'script', repairOff: REPAIR_OFF_DOWNLOADS });
+      expect(r).not.toHaveProperty('configError');
+      // Without AI repair nothing is said.
+      expect(await runTask(task({ endpoint: NO_BROWSER }, doc(DL, DL)))).not.toHaveProperty('repairOff');
       configError(await runTask(firstRun({ model, endpoint: NO_BROWSER, download: TEMPLATE })), FIRST_RUN_NEEDS_TARGET, 'agent');
       expect(model.invocations).toHaveLength(0);
+    });
+    describe('several downloads on the sandbox, with AI repair on', () => {
+      const link = (name: string, file: string): Step => ({ intent: `Download ${name}`, download: { trigger: { role: 'link', name }, check: { name: file } } });
+      const exports = (second = 'Sales CSV'): Script => {
+        return { ...baselineScript(portal.url), name: 'two-exports', steps: [...SIGN_IN_STEPS, { intent: 'Open Exports', goto: `${portal.url}/acme/exports` }, link('Inventory CSV', '^inventory-'), link(second, '^sales-')] };
+      };
+      it('the run delivers both files and says AI repair did not run', async () => {
+        const model = fakeModel(HEAL());
+        const r = await runTask(task({ model, output: {} }, exports()));
+        expect(r).toMatchObject({ ok: true, lane: 'script', repairOff: REPAIR_OFF_DOWNLOADS });
+        if (r.ok) expect(r.files.map((f) => f.fileName)).toEqual([expect.stringMatching(/^inventory-/), expect.stringMatching(/^sales-/)]);
+        expect(model.invocations).toHaveLength(0);
+      });
+      it('a drift says why AI repair did not run, and the model is never called', async () => {
+        const model = fakeModel(HEAL());
+        const r = await runTask(task({ model, output: {} }, exports('Sales report')));
+        expect(r).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script', repairOff: REPAIR_OFF_DOWNLOADS });
+        if (!r.ok) expect(r.message.endsWith(` (${REPAIR_OFF_DOWNLOADS})`)).toBe(true);
+        expect(model.invocations).toHaveLength(0);
+      });
     });
     it('empty steps: an Expected File the download step rules refuse is a configuration error naming the problem', () => {
       const asks = (download: object) => repairPrecondition(undefined, {}, { name: 'n', download: download as DownloadTemplate });

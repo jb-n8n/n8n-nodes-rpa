@@ -7,7 +7,7 @@ export type ResolveHost = (hostname: string) => Promise<string[]>;
 
 export interface AddressGuard {
   check(host: string): Promise<{ ok: true; addresses: string[] } | { ok: false; reason: 'private' | 'unresolved' }>;
-  /** True when the policy admits private addresses for this host: allowPrivateNetwork and a navigation host, port included. */
+  /** True when the policy admits private addresses for this host: allowPrivateNetwork and a navigation host (on privateHosts when set), port included. */
   admitted(host: string): boolean;
   /** The same session's guard under another policy: the lookups, their cache, the name cap and the in-flight limit are shared. */
   withPolicy(policy: PortalPolicy): AddressGuard;
@@ -143,7 +143,7 @@ function parseV6(input: string): number[] | null {
   return [...head, ...new Array<string>(halves.length === 2 ? missing : 0).fill('0'), ...tail].map((g) => parseInt(g, 16));
 }
 
-function privateV4([a, b, c]: number[]): boolean {
+function privateV4([a, b, c, d]: number[]): boolean {
   return a === 0                                         // 0.0.0.0/8 unspecified
     || a === 10                                          // 10/8
     || a === 127                                         // 127/8 loopback
@@ -157,6 +157,7 @@ function privateV4([a, b, c]: number[]): boolean {
     || (a === 198 && (b === 18 || b === 19))             // 198.18/15 benchmarking
     || (a === 198 && b === 51 && c === 100)              // 198.51.100/24 TEST-NET-2
     || (a === 203 && b === 0 && c === 113)               // 203.0.113/24 TEST-NET-3
+    || (a === 168 && b === 63 && c === 129 && d === 16)  // 168.63.129.16/32 Azure WireServer (host platform endpoint)
     || (a >= 224 && a <= 239)                            // 224/4 multicast
     || a >= 240;                                         // 240/4 reserved, includes broadcast 255.255.255.255
 }
@@ -188,6 +189,7 @@ function privateV6(g: number[]): boolean {
  * True for loopback, RFC 1918, ULA, link-local, site-local, CGNAT, unspecified, multicast, reserved 240/4 (broadcast
  * included), benchmarking 198.18/15, IETF protocol assignments 192.0.0/24, the documentation ranges (192.0.2/24,
  * 198.51.100/24, 203.0.113/24, 2001:db8::/32, 3fff::/20), IPv6 benchmarking 2001:2::/48, the 6to4 relay 192.88.99/24,
+ * Azure's WireServer 168.63.129.16 (public by its range, but served by the host of every Azure VM, like 169.254.169.254),
  * Teredo 2001::/32, local-use NAT64
  * 64:ff9b:1::/48, discard-only 100::/64, and the IPv4-mapped, IPv4-translated, IPv4-compatible, NAT64 64:ff9b::/96 and
  * 6to4 2002::/16 forms of the private IPv4 ranges. Anything that is not an IP address counts as
@@ -209,7 +211,7 @@ export function isPrivateAddress(ip: string): boolean {
  * hostname, port ignored), 2 at a time, each within 4 s; a timeout or a failed lookup is unresolved. Hosts listed on the
  * policy use dns.lookup, are never capped and go ahead of names admitted only by the '*' wildcard, which use c-ares and
  * are capped at 64 distinct names (later ones are unresolved). A host with any private address is refused unless allowPrivateNetwork is on and the host (port included) is a
- * navigation host: never through sub-resource or frame hosts.
+ * navigation host, and on privateHosts when the policy has that list: never through sub-resource or frame hosts.
  */
 export function createAddressGuard(policy: PortalPolicy, opts: GuardOptions = {}): AddressGuard {
   return guardFor(policy, opts, createLookups(opts));
@@ -222,7 +224,8 @@ function guardFor(policy: PortalPolicy, opts: GuardOptions, lookups: Lookups): A
     ...policy.navHosts, ...(Array.isArray(policy.subresourceHosts) ? policy.subresourceHosts : []), ...(policy.frameHosts ?? []),
     ...policy.login.map((l) => l.host), ...policy.allowedSubmits.map((a) => a.host), ...(policy.writeWindow?.hosts ?? []),
   ].map(hostnameOf));
-  const admitted = (host: string) => policy.allowPrivateNetwork === true && policy.navHosts.includes(host);
+  const admitted = (host: string) =>
+    policy.allowPrivateNetwork === true && policy.navHosts.includes(host) && (policy.privateHosts === undefined || policy.privateHosts.includes(host));
   return {
     admitted,
     withPolicy: (next) => guardFor(next, opts, lookups),

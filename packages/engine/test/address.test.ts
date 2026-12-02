@@ -30,6 +30,8 @@ const PRIVATE = [
   '2002:7f00:1::', '2002:a00:1::1', '2002:c0a8:101::', '2001::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2',
   '64:ff9b:1::1', '64:ff9b:1:ffff::5db8:d70e', 'fec0::1', 'feff::1', '::ffff:0:a00:1', '::ffff:0:7f00:1',
   '2001:db8::1', '2001:db8:ffff::1', '100::1', '100::ffff:1:2',
+  // Azure's WireServer (a /32 that answers on every Azure VM, like the metadata address), and its IPv6 forms.
+  '168.63.129.16', '::ffff:168.63.129.16', '64:ff9b::a83f:8110',
 ];
 const PUBLIC = [
   '93.184.215.14', '8.8.8.8', '1.1.1.1', '11.0.0.1', '172.15.255.255', '172.32.0.1', '100.63.255.255', '100.128.0.1',
@@ -37,6 +39,7 @@ const PUBLIC = [
   // Neighbours of the added ranges.
   '198.17.255.255', '198.20.0.1', '192.0.1.1', '192.0.3.1', '198.51.101.1', '203.0.114.1', '192.88.100.1',
   '2002:5db8:d70e::', '::ffff:0:5db8:d70e', '2001:1::1', '2001:db9::1', '100:0:0:1::1', 'fe00::1',
+  '168.63.129.15', '168.63.129.17',
 ];
 
 describe('isPrivateAddress', () => {
@@ -99,6 +102,15 @@ describe('createAddressGuard', () => {
     expect(await g.check('127.0.0.1:9090')).toEqual({ ok: false, reason: 'private' });
     expect(await g.check('intranet.example:8443')).toEqual({ ok: false, reason: 'private' });
     expect(await g.check('cdn.example')).toEqual({ ok: false, reason: 'private' });
+  });
+  it('privateHosts narrows the opt-in: a navigation host a person did not name is not admitted', async () => {
+    const p = policy({ navHosts: ['intranet.example', '127.0.0.1:8080'], allowPrivateNetwork: true, privateHosts: ['127.0.0.1:8080', 'other.example'] });
+    const g = createAddressGuard(p, { resolveHost: resolver() });
+    expect(await g.check('127.0.0.1:8080')).toEqual({ ok: true, addresses: ['127.0.0.1'] });
+    expect(await g.check('intranet.example')).toEqual({ ok: false, reason: 'private' });
+    // Named but not a navigation host: still not admitted.
+    expect(g.admitted('other.example')).toBe(false);
+    expect(createAddressGuard(policy({ navHosts: ['intranet.example'], allowPrivateNetwork: true, privateHosts: [] })).admitted('intranet.example')).toBe(false);
   });
   it('one private address among public ones counts as private', async () => {
     const g = createAddressGuard(policy({ navHosts: ['mixed.example'] }), { resolveHost: resolver() });

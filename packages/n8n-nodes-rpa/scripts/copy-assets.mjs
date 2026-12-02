@@ -1,8 +1,9 @@
 // Copies icons and codex files next to the compiled node and credentials (what `n8n-node build` does), and bundles the
 // engine: its compiled JavaScript goes to dist/engine, which the node loads by path (nodes/Playwright/engine.ts), and its
 // step schema to dist/schema. The engine is not published on its own; its runtime dependencies (playwright-core, fflate)
-// are this package's.
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+// are this package's. It also copies the guide for coding agents (the repository's AGENTS.md) and the builder skill
+// (skills/) into the package, which ships them (package.json `files`); the copies are not committed.
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,3 +31,7 @@ writeFileSync(join(root, 'dist', 'engine', 'package.json'), '{ "type": "module" 
 // The step document's JSON Schema, for editors (docs/reference/steps.md: Step schema).
 mkdirSync(join(root, 'dist', 'schema'), { recursive: true });
 cpSync(join(root, '..', 'engine', 'schema', 'steps.schema.json'), join(root, 'dist', 'schema', 'steps.schema.json'));
+// The guide for coding agents and the builder skill, from the repository's root (setup/guide.mts bundles the same files).
+cpSync(join(root, '..', '..', 'AGENTS.md'), join(root, 'AGENTS.md'));
+rmSync(join(root, 'skills'), { recursive: true, force: true });
+cpSync(join(root, '..', '..', 'skills'), join(root, 'skills'), { recursive: true });
