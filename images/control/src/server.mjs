@@ -32,6 +32,7 @@ import { inspect } from 'node:util';
 import pg from 'pg';
 import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
+import { enrollRoute } from './enroll.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
@@ -174,6 +175,7 @@ export function createControl({
   metrics.provide({ leader: () => true });
 
   service.route('GET', '/healthz', healthRoute(health));
+  service.route('POST', '/v1/enroll', enrollRoute({ pool, config, log }));
   admin.route('GET', '/healthz', healthRoute(health));
   admin.route('GET', '/metrics', metricsRoute(metrics));
 

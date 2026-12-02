@@ -1,0 +1,414 @@
+// Enrollment (POST /v1/enroll on the service listener), enrollment tokens and the client key lookup. The tests that
+// need Postgres are skipped, with a message, when RPA_CONTROL_TEST_DATABASE_URL is not set, and run in CI's control-db
+// job (Postgres 16 and 17, direct and through PgBouncer), where RPA_CONTROL_REQUIRE_DB=1 makes a missing database a
+// failure. The others use a stand-in pool that fails when it is asked anything.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { CONTROL_LIMITS } from '../protocol/limits.mjs';
+import { matchesFormat, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
+import { migrate } from '../src/db.mjs';
+import { audiences, machineIdOf, uuidOf } from '../src/enroll.mjs';
+import { createToken, tokenRequest } from '../src/tokens.mjs';
+import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
+import { createControl } from '../src/server.mjs';
+import { dbSkip, withDatabase } from './helpers.js';
+import { LOOPBACK, memoryLog, raw, testConfig } from './service-helpers.js';
+
+const AUDIENCE = 'rpa.example.com:443';
+
+function machineKey() {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  return { privateKey, publicKey: publicKeyText(publicKey) };
+}
+
+/** An enrollment body signed with `key` (and, for a move to a new key, with `currentKey`). */
+function enrollBody({ token, name, key, audience = AUDIENCE, currentKey }) {
+  const fields = { audience, name, publicKey: key.publicKey, tokenHash: secretHash(token) };
+  const body = { token, name, publicKey: key.publicKey, proof: signText(key.privateKey, signedText('enroll', fields)) };
+  if (currentKey) body.currentKeyProof = signText(currentKey.privateKey, signedText('enroll-current-key', fields));
+  return body;
+}
+
+async function post(base, body) {
+  const res = await fetch(`${base}/v1/enroll`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : undefined };
+}
+
+/** A stand-in pool that fails the test if anything asks it. */
+const noDatabase = () => ({
+  query: () => assert.fail('the database was asked'),
+  connect: () => assert.fail('the database was asked'),
+  end: async () => {},
+});
+
+/** Runs fn against a control whose service listener enrolls into a fresh, migrated database. */
+async function withControl(fn, env = {}) {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const mem = memoryLog();
+    const control = createControl({ config: testConfig(env), pool, log: mem.log });
+    await control.listen(LOOPBACK);
+    try {
+      await fn({ pool, base: control.address('service'), mem });
+    } finally {
+      await control.close(0);
+    }
+  });
+}
+
+const newToken = async (pool, { poolName = 'finance', uses = 1, hours } = {}) =>
+  (await createToken(pool, { pool: poolName, uses, hours, createdBy: 'test' })).token;
+
+const usesLeft = async (pool, token) =>
+  (await pool.query('SELECT uses_left FROM tokens WHERE hash = $1', [secretHash(token)])).rows[0].uses_left;
+
+const machineRow = async (pool, name) =>
+  (await pool.query("SELECT id, name, pool, public_key, status FROM machines WHERE translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = lower($1)", [name])).rows[0];
+
+// ---- without a database
+
+test('the audiences of the public host names: the port always written, 443 when none is given', () => {
+  assert.deepEqual(audiences(['rpa.example.com', 'rpa.example.com:8443']), ['rpa.example.com:443', 'rpa.example.com:8443']);
+});
+
+test('a machine id is 16 random bytes in base64url, stored as the same 128 bits in a uuid column', () => {
+  const uuid = '0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0';
+  const id = machineIdOf(uuid);
+  assert.ok(matchesFormat('machineId', id));
+  assert.equal(id.length, 22);
+  assert.equal(uuidOf(id), uuid);
+  for (const bad of ['', 'short', `${id}A`, `${id.slice(0, 21)}=`, `${id.slice(0, 21)}/`, 42, undefined]) assert.equal(uuidOf(bad), undefined, String(bad));
+  // A non-canonical spelling of the same bytes (an unused bit set in the last character) is not an id.
+  const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const sibling = `${id.slice(0, 21)}${ALPHABET[ALPHABET.indexOf(id.at(-1)) ^ 1]}`;
+  assert.equal(Buffer.from(sibling, 'base64url').equals(Buffer.from(id, 'base64url')), true, 'the same bytes');
+  assert.equal(uuidOf(sibling), undefined);
+});
+
+test('a token takes 1 to 500 uses (default 1) and 1 to 168 hours (default 24), for a pool name', () => {
+  assert.deepEqual(tokenRequest({ pool: 'finance' }), { pool: 'finance', uses: 1, hours: 24 });
+  assert.deepEqual(tokenRequest({ pool: 'finance', uses: CONTROL_LIMITS.enrollmentTokenMaxUses, hours: CONTROL_LIMITS.enrollmentTokenMaxHours }), {
+    pool: 'finance',
+    uses: 500,
+    hours: 168,
+  });
+  for (const uses of [0, 501, -1, 1.5, '3', null]) assert.throws(() => tokenRequest({ pool: 'finance', uses }), { field: 'uses' }, String(uses));
+  for (const hours of [0, 169, 2.5, '24', null]) assert.throws(() => tokenRequest({ pool: 'finance', hours }), { field: 'hours' }, String(hours));
+  for (const pool of [undefined, '', '-x', 'a b', 'x'.repeat(64)]) assert.throws(() => tokenRequest({ pool }), { field: 'pool' }, String(pool));
+});
+
+test('a malformed client key is refused without a database query', async () => {
+  for (const key of [undefined, '', 'rpa_ck_short', `rpa_et_${'A'.repeat(43)}`, `rpa_ck_${'A'.repeat(43)}@rpa.example.com`]) {
+    assert.equal(await lookupClientKey(noDatabase(), key), undefined);
+  }
+});
+
+test('enrollment refuses a body that is not an enrollment request before it asks the database, with no-store', async () => {
+  const { log, text } = memoryLog();
+  const control = createControl({ config: testConfig(), pool: noDatabase(), log });
+  await control.listen(LOOPBACK);
+  try {
+    const base = control.address('service');
+    const token = issueSecret('enrollmentToken').secret;
+    const key = machineKey();
+    const cases = [
+      ['not json', 'invalid_message'],
+      ['[]', 'invalid_message'],
+      [JSON.stringify({ ...enrollBody({ token, name: 'pc-01', key }), token: issueSecret('clientKey').secret }), 'invalid_message'],
+      [JSON.stringify({ ...enrollBody({ token, name: 'pc-01', key }), name: 'bad name' }), 'invalid_message'],
+    ];
+    for (const [body, code] of cases) {
+      const r = await post(base, body);
+      assert.equal(r.status, 400);
+      assert.equal(r.json.error, code);
+      assert.equal(r.headers.get('cache-control'), 'no-store');
+    }
+    // A declared body over the limit is refused before it is read.
+    const big = await raw(base, `POST /v1/enroll HTTP/1.1\r\nHost: rpa.example.com\r\nContent-Type: application/json\r\nContent-Length: ${CONTROL_LIMITS.maxControlMessageBytes + 1}\r\n\r\n{`);
+    assert.match(big.data, /^HTTP\/1\.1 413 /);
+    assert.match(big.data, /\r\nCache-Control: no-store\r\n/i);
+    assert.match(big.data, /"error":"too_large"/);
+    assert.equal(big.closedBy, 'server');
+    // The route is on the service listener only.
+    const admin = await fetch(`${control.address('admin')}/v1/enroll`, { method: 'POST', body: '{}' });
+    assert.equal(admin.status, 404);
+    assert.ok(!text().includes(token), 'the token is in no log line');
+  } finally {
+    await control.close(0);
+  }
+});
+
+// ---- with a database
+
+test('a token is stored as its hash with its pool, uses and expiry; defaults 1 use and 24 hours', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const made = await createToken(pool, { pool: 'Finance', createdBy: 'admin' });
+    assert.match(made.token, /^rpa_et_[A-Za-z0-9_-]{43}$/);
+    assert.equal(JSON.stringify(made).includes(made.token), false, 'the token is not in the JSON of the result');
+    const { rows } = await pool.query('SELECT hash, pool, uses_left, EXTRACT(EPOCH FROM expires_at - created_at)::int AS life FROM tokens');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].hash, secretHash(made.token));
+    assert.equal(rows[0].pool, 'Finance');
+    assert.equal(rows[0].uses_left, 1);
+    assert.equal(rows[0].life, 24 * 3600);
+    const most = await createToken(pool, { pool: 'finance', uses: 500, hours: 168, createdBy: 'admin' });
+    const r = await pool.query('SELECT uses_left, EXTRACT(EPOCH FROM expires_at - created_at)::int AS life FROM tokens WHERE id = $1', [most.id]);
+    assert.equal(r.rows[0].uses_left, 500);
+    assert.equal(r.rows[0].life, 168 * 3600);
+  });
+});
+
+test('enrollment uses one token use and adds an active machine in the token pool; the answer names its id and status', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base, mem }) => {
+    const token = await newToken(pool, { poolName: 'Finance', uses: 2 });
+    const key = machineKey();
+    const r = await post(base, enrollBody({ token, name: 'PC-01', key }));
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(Object.keys(r.json).sort(), ['machineId', 'name', 'pool', 'status']);
+    assert.equal(r.json.name, 'PC-01');
+    assert.equal(r.json.pool, 'Finance');
+    assert.equal(r.json.status, 'active');
+    assert.ok(matchesFormat('machineId', r.json.machineId));
+    const row = await machineRow(pool, 'pc-01');
+    assert.equal(row.id, uuidOf(r.json.machineId));
+    assert.equal(row.public_key, key.publicKey);
+    assert.equal(await usesLeft(pool, token), 1);
+    assert.ok(!mem.text().includes(token), 'the token is in no log line');
+    assert.ok(!mem.text().includes(secretHash(token)), 'nor its hash');
+  });
+});
+
+test('an unknown, expired or used-up token is one answer, token_invalid, and changes nothing', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const key = machineKey();
+    const unknown = issueSecret('enrollmentToken').secret;
+    const expired = issueSecret('enrollmentToken');
+    await pool.query(
+      "INSERT INTO tokens (hash, pool, uses_left, created_at, expires_at, created_by) VALUES ($1, 'finance', 5, now() - interval '2 hours', now() - interval '1 second', 'test')",
+      [expired.hash],
+    );
+    const usedUp = await newToken(pool);
+    assert.equal((await post(base, enrollBody({ token: usedUp, name: 'pc-00', key: machineKey() }))).status, 200);
+    for (const token of [unknown, expired.secret, usedUp]) {
+      const r = await post(base, enrollBody({ token, name: 'pc-01', key }));
+      assert.equal(r.status, 403);
+      assert.equal(r.json.error, 'token_invalid');
+    }
+    assert.equal(await machineRow(pool, 'pc-01'), undefined);
+    assert.equal(await usesLeft(pool, expired.secret), 5);
+  });
+});
+
+test('two enrollments racing for the last use of a token: one wins', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool);
+    const [a, b] = await Promise.all([
+      post(base, enrollBody({ token, name: 'pc-a', key: machineKey() })),
+      post(base, enrollBody({ token, name: 'pc-b', key: machineKey() })),
+    ]);
+    assert.deepEqual([a.status, b.status].sort(), [200, 403]);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM machines')).rows[0].n, 1);
+    assert.equal(await usesLeft(pool, token), 0);
+  });
+});
+
+test('a proof that does not verify, or names another audience, is proof_invalid and uses nothing', { skip: dbSkip }, async () => {
+  await withControl(
+    async ({ pool, base }) => {
+      const token = await newToken(pool);
+      const key = machineKey();
+      const other = machineKey();
+      const forged = { ...enrollBody({ token, name: 'pc-01', key }), proof: enrollBody({ token, name: 'pc-01', key: other }).proof };
+      for (const body of [forged, enrollBody({ token, name: 'pc-01', key, audience: 'evil.example.com:443' }), enrollBody({ token, name: 'pc-01', key, audience: 'rpa.example.com:444' })]) {
+        const r = await post(base, body);
+        assert.equal(r.status, 400);
+        assert.equal(r.json.error, 'proof_invalid');
+      }
+      assert.equal(await usesLeft(pool, token), 1);
+      // Each configured public host name is an audience (8443 written, 443 implied).
+      assert.equal((await post(base, enrollBody({ token, name: 'pc-01', key, audience: 'rpa.example.com:8443' }))).status, 200);
+    },
+    { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com,rpa.example.com:8443' },
+  );
+});
+
+test('an enrolled name is name_taken, also in another ASCII case, unless the request carries its current key', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const key = machineKey();
+    const first = await post(base, enrollBody({ token, name: 'pc-01', key }));
+    assert.equal(first.status, 200);
+    for (const name of ['pc-01', 'PC-01', 'Pc-01']) {
+      const r = await post(base, enrollBody({ token, name, key: machineKey() }));
+      assert.equal(r.status, 409, name);
+      assert.equal(r.json.error, 'name_taken');
+    }
+    // A currentKeyProof made with another key than the name's is not the current key.
+    const intruder = machineKey();
+    const bad = await post(base, enrollBody({ token, name: 'pc-01', key: machineKey(), currentKey: intruder }));
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.error, 'proof_invalid');
+    assert.equal((await machineRow(pool, 'pc-01')).public_key, key.publicKey);
+    assert.equal(await usesLeft(pool, token), 9, 'refusals use nothing');
+  });
+});
+
+test('a repeat of an enrolled name and key returns the same id and status and uses one token use', { skip: dbSkip }, async () => {
+  await withControl(
+    async ({ pool, base }) => {
+      const token = await newToken(pool, { uses: 3 });
+      const key = machineKey();
+      const first = await post(base, enrollBody({ token, name: 'pc-01', key }));
+      const again = await post(base, enrollBody({ token, name: 'PC-01', key }));
+      assert.equal(again.status, 200);
+      assert.deepEqual(again.json, first.json);
+      assert.equal(first.json.status, 'pending');
+      assert.equal(await usesLeft(pool, token), 1);
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM machines')).rows[0].n, 1);
+    },
+    { RPA_CONTROL_APPROVE_NEW_MACHINES: '1' },
+  );
+});
+
+test('a move to a new key keeps the id and never makes the status active', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const oldKey = machineKey();
+    const first = await post(base, enrollBody({ token, name: 'pc-01', key: oldKey }));
+    assert.equal(first.json.status, 'active');
+    const newKey = machineKey();
+    const moved = await post(base, enrollBody({ token, name: 'pc-01', key: newKey, currentKey: oldKey }));
+    assert.equal(moved.status, 200);
+    assert.equal(moved.json.machineId, first.json.machineId);
+    assert.equal(moved.json.status, 'active', 'approval off: an active machine stays active');
+    assert.equal((await machineRow(pool, 'pc-01')).public_key, newKey.publicKey);
+    // A pending machine that moves stays pending.
+    await pool.query("UPDATE machines SET status = 'pending'");
+    const third = machineKey();
+    const again = await post(base, enrollBody({ token, name: 'pc-01', key: third, currentKey: newKey }));
+    assert.equal(again.json.status, 'pending');
+    assert.equal(again.json.machineId, first.json.machineId);
+  });
+});
+
+test('with approval of new machines on, a new machine and a move to a new key answer pending', { skip: dbSkip }, async () => {
+  await withControl(
+    async ({ pool, base }) => {
+      const token = await newToken(pool, { uses: 10 });
+      const key = machineKey();
+      const first = await post(base, enrollBody({ token, name: 'pc-01', key }));
+      assert.equal(first.json.status, 'pending');
+      assert.equal((await machineRow(pool, 'pc-01')).status, 'pending');
+      await pool.query("UPDATE machines SET status = 'active'");
+      const moved = await post(base, enrollBody({ token, name: 'pc-01', key: machineKey(), currentKey: key }));
+      assert.equal(moved.json.status, 'pending');
+      assert.equal(moved.json.machineId, first.json.machineId);
+      assert.equal((await machineRow(pool, 'pc-01')).status, 'pending');
+    },
+    { RPA_CONTROL_APPROVE_NEW_MACHINES: '1' },
+  );
+});
+
+test('a revoked machine name is name_taken until released; a released name goes to the first valid token of its pool', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const finance = await newToken(pool, { poolName: 'finance', uses: 10 });
+    const hr = await newToken(pool, { poolName: 'hr', uses: 10 });
+    const first = await post(base, enrollBody({ token: finance, name: 'pc-01', key: machineKey() }));
+    await pool.query("UPDATE machines SET status = 'revoked'");
+    const whileRevoked = await post(base, enrollBody({ token: finance, name: 'pc-01', key: machineKey() }));
+    assert.equal(whileRevoked.status, 409);
+    assert.equal(whileRevoked.json.error, 'name_taken');
+    await pool.query("UPDATE machines SET status = 'released'");
+    const otherPool = await post(base, enrollBody({ token: hr, name: 'pc-01', key: machineKey() }));
+    assert.equal(otherPool.status, 409, 'a token of another pool does not take a released name');
+    assert.equal(otherPool.json.error, 'name_taken');
+    const fresh = machineKey();
+    const taken = await post(base, enrollBody({ token: finance, name: 'PC-01', key: fresh }));
+    assert.equal(taken.status, 200);
+    assert.notEqual(taken.json.machineId, first.json.machineId, 'a new machine gets a new id');
+    assert.equal(taken.json.name, 'PC-01');
+    assert.equal(taken.json.status, 'active');
+    const row = await machineRow(pool, 'pc-01');
+    assert.equal(row.public_key, fresh.publicKey);
+    assert.equal(row.status, 'active');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM machines')).rows[0].n, 1);
+  });
+});
+
+test('a revoked key is never accepted again: not for another name, not after its name was released', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const key = machineKey();
+    await post(base, enrollBody({ token, name: 'pc-01', key }));
+    // Revoking marks the row and lists the key (the admin API does both).
+    await pool.query("UPDATE machines SET status = 'revoked'");
+    await pool.query('INSERT INTO revoked_keys (public_key) VALUES ($1)', [key.publicKey]);
+    const elsewhere = await post(base, enrollBody({ token, name: 'pc-02', key }));
+    assert.equal(elsewhere.status, 410);
+    assert.equal(elsewhere.json.error, 'machine_revoked');
+    await pool.query("UPDATE machines SET status = 'released'");
+    for (const name of ['pc-01', 'pc-03']) {
+      const r = await post(base, enrollBody({ token, name, key }));
+      assert.equal(r.status, 410, name);
+      assert.equal(r.json.error, 'machine_revoked');
+    }
+    // Nor as the new key of an enrolled name.
+    const holder = machineKey();
+    await post(base, enrollBody({ token, name: 'pc-04', key: holder }));
+    const move = await post(base, enrollBody({ token, name: 'pc-04', key, currentKey: holder }));
+    assert.equal(move.status, 410);
+    assert.equal((await machineRow(pool, 'pc-04')).public_key, holder.publicKey);
+  });
+});
+
+test('every enrollment, a repeat and a move included, is an audit event with the alert flag, and never holds the token', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const key = machineKey();
+    const first = await post(base, enrollBody({ token, name: 'pc-01', key }));
+    await post(base, enrollBody({ token, name: 'pc-01', key }));
+    await post(base, enrollBody({ token, name: 'pc-01', key: machineKey(), currentKey: key }));
+    await post(base, enrollBody({ token, name: 'pc-01', key: machineKey() })); // refused: no event
+    const { rows } = await pool.query("SELECT source, event FROM audit_outbox ORDER BY seq");
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map((r) => r.event.outcome), ['new', 'repeat', 'new_key']);
+    for (const { source, event } of rows) {
+      assert.equal(source, 'rpa-control');
+      assert.equal(event.event, 'machine.enroll');
+      assert.equal(event.alert, true);
+      assert.equal(event.machine.id, first.json.machineId);
+      assert.equal(event.machine.name, 'pc-01');
+      assert.ok(!JSON.stringify(event).includes(token), 'no token in the event');
+      assert.ok(!JSON.stringify(event).includes(secretHash(token)), 'nor its hash');
+    }
+  });
+});
+
+test('a client key is looked up by its hash: id and scopes, nothing when unknown, revoked or expired', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    /** A client key created an hour ago, revoked or expiring at the given SQL times (null: never). */
+    const add = async (revokedAt = 'NULL', expiresAt = 'NULL') => {
+      const { secret, hash } = issueSecret('clientKey');
+      const { rows } = await pool.query(
+        `INSERT INTO client_keys (hash, name, pools, queues, created_by, created_at, revoked_at, expires_at)
+         VALUES ($1, 'n8n', ARRAY['Finance'], ARRAY['invoices'], 'test', now() - interval '1 hour', ${revokedAt}, ${expiresAt}) RETURNING id`,
+        [hash],
+      );
+      return { secret, id: rows[0].id };
+    };
+    const good = await add('NULL', "now() + interval '1 hour'");
+    assert.deepEqual(await lookupClientKey(pool, good.secret), { id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'] });
+    const revoked = await add('now()');
+    const expired = await add('NULL', "now() - interval '1 second'");
+    for (const key of [revoked.secret, expired.secret, issueSecret('clientKey').secret]) assert.equal(await lookupClientKey(pool, key), undefined);
+  });
+});

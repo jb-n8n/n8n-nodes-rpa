@@ -44,6 +44,7 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_TRUSTED_PROXIES:
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
+  RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
 });
 
 /**
@@ -354,6 +355,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     admin: Object.freeze(admin),
     trustedProxies: Object.freeze(trustedProxies(env)),
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
+    approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
     warnings: Object.freeze(warnings),
   });
 }
