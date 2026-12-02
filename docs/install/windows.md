@@ -441,6 +441,9 @@ powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<vers
 Then run `rpa connection -ShowTokens` and paste the new lines into the n8n credentials. Until n8n has them, runs fail
 with a refused token or a fingerprint mismatch.
 
+The installer writes tokens of 48 characters. A token you write into either file yourself must be at least 32
+characters long, with no spaces: the runner and the browser refuse to start with a shorter one.
+
 ## 11. When something fails
 
 Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\ProgramData\RPA Runner\logs`

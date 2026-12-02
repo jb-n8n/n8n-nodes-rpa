@@ -23,7 +23,7 @@ export const WORKFLOW_NODE_TYPES: Record<string, number> = {
   'n8n-nodes-base.stopAndError': 1,
   // Off until a person sets the time (ScheduleTrigger.node.ts at tag n8n@2.41.0 has versions 1 to 1.2 and later).
   'n8n-nodes-base.scheduleTrigger': 1.2,
-  // The run log's rows (Set at tag n8n@2.41.0 has version 3.4, as template 5's Settings).
+  // The run log's rows (Set at tag n8n@2.41.0 has version 3.4, as the import form's Settings).
   'n8n-nodes-base.set': 3.4,
 };
 
@@ -31,7 +31,7 @@ const SIGN_IN_STEPS: Step[] = [
   {
     intent: 'Sign in',
     signIn: {
-      username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
+      username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' },
       totp: { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } },
     },
   },
@@ -53,7 +53,7 @@ export function baselineScript(url: string, version = 1): Script {
     steps: [
       ...SIGN_IN_STEPS,
       { intent: 'Open Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' }, fallbacks: [{ css: '#nav-service' }] } },
-      { intent: 'Open Recalls & Stop-Sales', click: { role: 'link', name: 'Recalls & Stop-Sales' }, expect: { heading: 'Recalls & Stop-Sales' }, checkpoint: true },
+      { intent: 'Open Notices & Holds', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds' }, checkpoint: true },
       {
         intent: 'Read every page of notices',
         paginate: {

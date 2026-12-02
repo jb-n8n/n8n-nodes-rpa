@@ -38,7 +38,7 @@ const LOG_EXPRESSIONS = [LOG_RUN_ROW, LOG_FAILED_ROW, STOP_MESSAGE];
 const ITEM_EXPRESSION = /^=\{\{ \$json\.[A-Za-z0-9_]+ \}\}$/;
 const own = (v: string) => OWN_EXPRESSION.test(v) || LOG_EXPRESSIONS.includes(v) || FILE_EXPRESSION.test(v) || ITEM_EXPRESSION.test(v);
 const LOG_NODES = ['Create run log table', 'Log run', 'Write run row', 'Log failed run', 'Write failed run row', 'Stop and Error'];
-const REPAIR_NOTE = 'To let it repair itself when the site changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: 3 Approve steps, and its error output to Log failed run again.';
+const REPAIR_NOTE = 'To let it repair itself when the site changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.';
 
 // ---- the UiPath fixture project, imported through the engine ----
 const DIR = fileURLToPath(new URL('../../engine/test/fixtures/import/uipath-sap-report/', import.meta.url));
@@ -241,7 +241,8 @@ describe('buildWorkflow', () => {
     expect(targets(w, 'Notify the region')).toEqual([['Read Range']]);
     expect(targets(w, 'Read Range')).toEqual([]);
 
-    // Get active steps: the newest active row of the draft's name, as in template 2, one item even before approval.
+    // Get active steps: the newest active row of the draft's name, as in the scheduled bot example, one item even
+    // before approval.
     const get = byName(w, 'Get active steps (sap-report-1)');
     expect(get).toMatchObject({ alwaysOutputData: true, executeOnce: true });
     expect(get.parameters).toEqual({
@@ -772,7 +773,7 @@ describe('buildWorkflow', () => {
     // Nothing in the file asks for a credential or a workflow beyond what Set once names.
     const set = content(byName(w, 'Set once'));
     expect(set).toContain('- **RPA Browser**, **RPA Site Login** and **RPA Step Signing**');
-    expect(set).not.toMatch(/Chat model|choose \*\*RPA: 3/);
+    expect(set).not.toMatch(/Chat model|choose \*\*RPA: Approve by email/);
     expect(content(byName(w, 'About this import'))).toContain('- For self-repair when the site changes, see the browser guide, Part 2.');
   });
   it('an import that took its code from a workflow gives each Run steps the same One-Time Code Workflow, and Code Timeout when it was not the default', () => {
@@ -851,14 +852,14 @@ describe('buildWorkflow', () => {
     const build = (d: ReturnType<typeof desktop>) => buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [d], source: 'recording' });
     const none = build(desktop([], []));
     expect(none.nodes.some((n) => n.name.startsWith('Fill in the variables'))).toBe(false);
-    expect(byName(none, 'd').notes).toBe('Runs the signed desktop steps d on the desktop runner. Pick RPA Desktop Runner and RPA Step Signing here.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: 3 Approve steps, and its error output to Log failed run again.');
+    expect(byName(none, 'd').notes).toBe('Runs the signed desktop steps d on the desktop runner. Pick RPA Desktop Runner and RPA Step Signing here.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
     const about = content(byName(none, 'About this import'));
     // Two colours (the two notes): no legend. A desktop bot has no repair line.
     expect(about).not.toMatch(/Gold|Green:|repair/);
     const secretOnly = build(desktop(['password'], ['password']));
     expect(byName(secretOnly, 'd').notes).not.toContain('Fill in the Variables');
     expect(content(byName(secretOnly, 'Fill in the variables (d)'))).toBe(
-      '### Fill in the variables (gold)\nDesktop steps run only once approved: import the recording with **RPA: 5 Import a bot** and approve `d` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **d** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: App.exe\n```',
+      '### Fill in the variables (gold)\nDesktop steps run only once approved: import the recording with **RPA: Import and approve a bot** and approve `d` on its review page.\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **d** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: App.exe\n```',
     );
     // Handed over after approval (the import form approves before it hands the file over): the note does not ask to
     // import and approve the steps; Import Steps alone approves nothing, so by default it does.
@@ -867,13 +868,13 @@ describe('buildWorkflow', () => {
       '### Fill in the variables (gold)\nSecret: put these in an **RPA Secret Variables** credential. n8n selects the one named `RPA Secret Variables account` on **d** when exactly one has that name; otherwise make one, or add these to the one you have for this app, and pick it there. Copy these into it. Type the value there, never here.\n```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: App.exe\n```',
     );
     // Made by a Site Login's own form (IB-4): the notes name that form and its address, not the default form.
-    const formOpts = { name: 'RPA: 5 Import a bot (Sample *accounts*)', address: 'http://localhost:5720/form/rpa-import-sample-accounts' };
+    const formOpts = { name: 'RPA: Import and approve a bot (Sample *accounts*)', address: 'http://localhost:5720/form/rpa-import-sample-accounts' };
     const fromForm = buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [desktop(['password'], ['password'])], source: 'recording', importForm: formOpts });
-    expect(content(byName(fromForm, 'Fill in the variables (d)'))).toContain('import the recording with **RPA: 5 Import a bot (Sample \\*accounts\\*)** at `http://localhost:5720/form/rpa-import-sample-accounts` and approve `d`');
-    expect(content(byName(fromForm, 'About this import'))).toContain("- To change the steps or sign them again, use **RPA: 5 Import a bot (Sample \\*accounts\\*)** at `http://localhost:5720/form/rpa-import-sample-accounts` with the bot's name.");
+    expect(content(byName(fromForm, 'Fill in the variables (d)'))).toContain('import the recording with **RPA: Import and approve a bot (Sample \\*accounts\\*)** at `http://localhost:5720/form/rpa-import-sample-accounts` and approve `d`');
+    expect(content(byName(fromForm, 'About this import'))).toContain("- To change the steps or sign them again, use **RPA: Import and approve a bot (Sample \\*accounts\\*)** at `http://localhost:5720/form/rpa-import-sample-accounts` with the bot's name.");
     // An address that is not http(s) is left out; no name: the default form.
     const odd = buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [desktop(['password'], ['password'])], source: 'recording', importForm: { name: '', address: 'javascript:alert(1)' } });
-    expect(content(byName(odd, 'About this import'))).toContain("- To change the steps or sign them again, use **RPA: 5 Import a bot** with the bot's name.");
+    expect(content(byName(odd, 'About this import'))).toContain("- To change the steps or sign them again, use **RPA: Import and approve a bot** with the bot's name.");
     // A gold note: three colours, so the legend.
     expect(content(byName(secretOnly, 'About this import'))).toContain('- Gold: fill in. Green: set once. Grey: leave as is.');
     // A UiPath project with nothing left untranslated has no grey notes to explain.

@@ -29,7 +29,7 @@ const OTHER = { id: 'Site2bbbbbbbbbbb', name: 'Lakeside (code by email)' };
 function entry(): { id: string; name: string; nodes: Node[]; connections: Connections; settings: Record<string, unknown>; active: boolean } {
   const nodes = entryNodes(undefined, {
     header: { id: 'Hdr0000000000000', name: 'RPA agent entry header' }, signing: { id: 'Sig0000000000000', name: 'RPA Step Signing' },
-    browser: { id: 'Brw0000000000000', name: 'RPA Browser' }, siteLogin: SITE, approval: { id: 'Apr0000000000000', name: 'RPA: 3 Approve steps' },
+    browser: { id: 'Brw0000000000000', name: 'RPA Browser' }, siteLogin: SITE, approval: { id: 'Apr0000000000000', name: 'RPA: Approve by email' },
     facts: { emailApproval: true, approver: 'ops-lead@example.com', notifyApprovers: false, approvalSiteLoginId: SITE.id, approvalSiteLogin: SITE.name },
   }) as Node[];
   return { id: 'Ent0000000000000', name: TEMPLATE.name, nodes, connections: TEMPLATE.connections, settings: { executionOrder: 'v1', availableInMCP: true }, active: true };
@@ -54,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-const NAME = 'RPA: 7 Agent entry (Lakeside)';
+const NAME = 'RPA: Coding agent access (Lakeside)';
 const ARGS = ['--name', NAME, '--site-login-id', OTHER.id, '--site-login-name', OTHER.name];
 async function copied(input: unknown, args = ARGS) {
   const code = await runCli(['workflow', 'copy-entry', file(input), ...args, '--json']);
@@ -86,7 +86,7 @@ function n8nWouldFill(nodes: Node[]): string[] {
 const sortedKeys = (v: unknown): unknown => (Array.isArray(v) ? v.map(sortedKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortedKeys((v as Record<string, unknown>)[k])])) : v);
 
 describe('npx n8n-nodes-rpa workflow copy-entry', () => {
-  it('the copy has every node and connection of the shipped template 7, Import for approval\'s Repaired Steps branch included', async () => {
+  it('the copy has every node and connection of the shipped RPA: Coding agent access, Import for approval\'s Repaired Steps branch included', async () => {
     const source = entry();
     const r = await copied({ workflow: source });
     expect(r.code, out + err).toBe(EXIT.ok);
@@ -140,7 +140,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     expect(copy.nodes.find((x) => x.name === ENTRY_NODE.check)?.parameters.checkOnly).toBe(true);
   });
 
-  it('approve on the copy answers needsForm: it keeps the Site Login RPA: 3 Approve steps signs for, and imports with the other one', async () => {
+  it('approve on the copy answers needsForm: it keeps the Site Login RPA: Approve by email signs for, and imports with the other one', async () => {
     const r = await copied({ workflow: entry() });
     const copy = parseWorkflowCode(r.env.data.code) as unknown as { nodes: Node[]; connections: Connections };
     const node = (name: string) => copy.nodes.find((x) => x.name === name) as Node;
@@ -168,7 +168,7 @@ describe('npx n8n-nodes-rpa workflow copy-entry', () => {
     const scope = { $json: item, $: (name: string) => ({ first: () => ({ json: name === ENTRY_NODE.facts ? facts : {} }) }) };
     expect(evaluate(same, scope)).toBe(false);
     expect(copy.connections['Signs for this Site Login?'].main[1]?.[0]?.node).toBe('Other Site Login');
-    // The entry's own steps still go to RPA: 3 Approve steps.
+    // The entry's own steps still go to RPA: Approve by email.
     expect(evaluate(same, { ...scope, $json: { ...item, siteLogin: SITE } })).toBe(true);
     const entryFacts = Object.fromEntries((entry().nodes.find((x) => x.name === ENTRY_NODE.facts)!.parameters.assignments.assignments as { name: string; value: unknown }[]).map((a) => [a.name, a.value]));
     expect(entryFacts).toMatchObject({ importSiteLoginId: SITE.id, importSiteLogin: SITE.name });

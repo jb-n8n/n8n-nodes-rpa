@@ -27,9 +27,10 @@ export const SIGN_NEEDS_KEY = 'Sign Steps needs an RPA Step Signing credential';
 /**
  * The execution modes the approval paths run in (n8n 2.45), the only ones Sign Steps signs or records a decision in:
  * 'webhook', the import form's Form Trigger and its later pages (a resumed execution keeps its mode); 'integrated',
- * RPA: 3 Approve steps as a sub-workflow, also after its approval email resumes it. Every other mode is refused: a test
- * run ('manual': the editor, a form's test address, the MCP's test_workflow, where any node's output can be pinned), a
- * retry or an evaluation that replays earlier data, and any mode n8n adds later. Check Only still answers in every mode.
+ * RPA: Approve by email as a sub-workflow, also after its approval email resumes it. Every other mode is refused: a
+ * test run ('manual': the editor, a form's test address, the MCP's test_workflow, where any node's output can be
+ * pinned), a retry or an evaluation that replays earlier data, and any mode n8n adds later. Check Only still answers in
+ * every mode.
  */
 const SIGNING_MODES: readonly string[] = ['webhook', 'integrated'];
 /** Why Sign Steps does not sign in this execution, naming its mode. */
@@ -555,7 +556,8 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   if (!approverId && allowlist.length > 1) return refuse([APPROVER_NEEDED]);
   if (!approverId || !allowlist.includes(approverId.toLowerCase())) return refuse([APPROVER_NOT_ALLOWED]);
   if (!approved) {
-    // Template 3 marks the row with this hash rejected, so the hash must be the hash of these steps.
+    // The approval-by-email workflow marks the row with this hash rejected, so the hash must be the hash of these
+    // steps.
     if (!hashMatches(engine, p.steps, p.hash)) return refuse([engine.STEPS_HASH_MISMATCH]);
     return record(rejectedRecord({ name: p.name, version: p.version, hash: p.hash }, approverId, at));
   }
@@ -674,7 +676,8 @@ function signDesktop(
   const writeSteps = engine.parseWriteSteps(c.writeStepsText);
   if ('error' in writeSteps) return c.refuse([writeSteps.error]);
   if (malformedEvidence(p.evidence)) return c.refuse([EVIDENCE_MALFORMED]);
-  // A repair's base version is a number, as template 3 compares it: text such as "1" would read alike here and not there.
+  // A repair's base version is a number, as the approval-by-email workflow compares it: text such as "1" would read
+  // alike here and not there.
   const hasProof = isObject(p.evidence) && (p.evidence as unknown as { proof?: unknown }).proof !== undefined;
   if (hasProof && typeof c.rawBaseVersion !== 'number') return c.refuse([DESKTOP_REPAIR_BASE_NOT_NUMBER]);
   const proposal = {

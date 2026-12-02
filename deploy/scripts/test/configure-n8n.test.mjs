@@ -14,7 +14,7 @@ const TEMPLATES = fileURLToPath(new URL('../../../packages/n8n-nodes-rpa/templat
 const API_KEY = 'n8n-api-key-0123456789-abcdefghij';
 const TOKEN = 'rpa-browser-token-ZYXWVUTSRQPONMLKJIHGFEDCBA-0123456789';
 const ENDPOINT = 'ws://rpa-browser.n8n.svc.cluster.local:3000/';
-const EXPECTED = ['RPA: 0 Connection check', 'RPA: 2 Data feed', 'RPA: 3 Approve steps', 'RPA: Hello world'];
+const EXPECTED = ['RPA example: Connection check', 'RPA example: Scheduled bot with self-repair', 'RPA: Approve by email', 'RPA example: Hello world'];
 // The fields of the RPA Browser credential (credentials/PlaywrightBrowserApi.credentials.ts), as n8n 2.41's
 // GET /api/v1/credentials/schema/playwrightBrowserApi derives them (toJsonSchema: notices included, nothing required).
 const SCHEMA = {
@@ -117,7 +117,7 @@ test('creates the credential and imports the templates without echoing the token
       assert.deepEqual(Object.keys(w).sort(), ['connections', 'id', 'name', 'nodes', 'settings']);
       assert.ok(!JSON.stringify(w).includes('"credentials"'), `${w.name} carries no credential`);
     }
-    const file = readFileSync(join(TEMPLATES, '2-data-feed.json'), 'utf8');
+    const file = readFileSync(join(TEMPLATES, 'example-scheduled-bot.json'), 'utf8');
     assert.deepEqual(imported[1].nodes, JSON.parse(file).nodes);
 
     // Every request carried the key in the header, and no request put a secret in its URL.
@@ -149,6 +149,20 @@ test('is idempotent', async () => {
     assert.equal(n8n.state.credentials.length, 1);
     assert.equal(n8n.state.workflows.length, EXPECTED.length);
     for (const name of ['RPA Browser', ...EXPECTED]) assert.match(second.out, new RegExp(`exists.*${name.replace(/[()]/g, '\\$&')}`, 'i'));
+  } finally {
+    await n8n.close();
+  }
+});
+
+test('counts a workflow of its name up to 0.2.0 as there: no second copy beside it', async () => {
+  const n8n = await fakeN8n({ workflows: [{ id: 'w1', name: 'RPA: 2 Data feed' }, { id: 'w2', name: 'RPA: 3 Approve steps' }] });
+  try {
+    const { code, out } = await run(['--n8n-url', n8n.url, '--endpoint', ENDPOINT], ENV);
+    assert.equal(code, 0, out);
+    assert.deepEqual(n8n.state.workflows.map((w) => w.name).sort(),
+      ['RPA example: Connection check', 'RPA example: Hello world', 'RPA: 2 Data feed', 'RPA: 3 Approve steps'].sort());
+    assert.match(out, /exists {3}workflow "RPA: 2 Data feed": "RPA example: Scheduled bot with self-repair" under its name up to 0\.2\.0/);
+    assert.match(out, /exists {3}workflow "RPA: 3 Approve steps": "RPA: Approve by email" under its name up to 0\.2\.0/);
   } finally {
     await n8n.close();
   }
@@ -241,7 +255,7 @@ test('imports from --templates and refuses a directory without the five template
       const ok = await run(['--n8n-url', n8n.url, '--endpoint', ENDPOINT, '--templates', dir], ENV);
       assert.equal(ok.code, 0, ok.out);
       assert.deepEqual(n8n.state.workflows.map((w) => w.name), EXPECTED);
-      rmSync(join(dir, 'hello-world.json'));
+      rmSync(join(dir, 'example-hello-world.json'));
       const missing = await run(['--n8n-url', n8n.url, '--endpoint', ENDPOINT, '--templates', dir], ENV);
       assert.notEqual(missing.code, 0);
       assert.match(missing.out, /hello-world\.json/);
@@ -287,7 +301,7 @@ test('refuses a same-name credential of another type: exit 1, rename it', async 
 test('--project-id creates the credential and the workflows in that project, and checks names there', async () => {
   const n8n = await fakeN8n({
     credentials: [{ id: 'c9', name: 'RPA Browser', type: 'playwrightBrowserApi', shared: [{ id: 'personal' }] }],
-    workflows: [{ id: 'w9', name: 'RPA: 0 Connection check' }],
+    workflows: [{ id: 'w9', name: 'RPA example: Connection check' }],
   });
   try {
     const { code, out } = await run(['--n8n-url', n8n.url, '--endpoint', ENDPOINT, '--project-id', 'Prj4RPA0001'], ENV);

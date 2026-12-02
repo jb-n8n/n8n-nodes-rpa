@@ -1,16 +1,16 @@
-// `npx n8n-nodes-rpa setup`: sets an n8n up for importing a first bot, through n8n's public API. It creates the RPA Step
-// Signing credential and (with a Connection Line, asked for with --windows) the RPA Desktop Runner credential, imports
-// "RPA: 5 Import a bot" with those set and the approver on the allowlist, and publishes it. Without a line it picks the
-// project's RPA Desktop Runner when there is exactly one (or the one --desktop-runner names), by id and name only. The
-// Windows machine is tested by the node's own test: n8n runs it (POST /credentials/{id}/test, n8n 2.18+, scope
-// credential:read), or on n8n's command line way this command runs the installed node's test here (runner.mts). A line
-// for a machine the project has no credential for asks whether it is another machine or a new line (askMachine).
-// --sample-site makes the compose stack's sample Site Login. The form opens with n8n's own sign-in; with
+// `npx n8n-nodes-rpa setup`: sets an n8n up for importing a first bot, through n8n's public API. It creates the RPA
+// Step Signing credential and (with a Connection Line, asked for with --windows) the RPA Desktop Runner credential,
+// imports "RPA: Import and approve a bot" with those set and the approver on the allowlist, and publishes it. Without a
+// line it picks the project's RPA Desktop Runner when there is exactly one (or the one --desktop-runner names), by id
+// and name only. The Windows machine is tested by the node's own test: n8n runs it (POST /credentials/{id}/test, n8n
+// 2.18+, scope credential:read), or on n8n's command line way this command runs the installed node's test here
+// (runner.mts). A line for a machine the project has no credential for asks whether it is another machine or a new line
+// (askMachine). --sample-site makes the compose stack's sample Site Login. The form opens with n8n's own sign-in; with
 // --form-login basic it gets a Basic Auth login (a credential made here) instead. It prints what a person acts on, the
-// form's address last; --verbose prints every step (io.mts detail). Node 22+, no dependencies:
-// scripts/build-setup.mjs bundles this file, the modules beside it (io, options, ownership, runner, template, n8n-cli),
-// setup/n8n-api.mjs and the Connection Line parser of the node into dist/setup.mjs, the package's bin. This file keeps
-// what a run reads first (readInputs), the checks of n8n, and the run itself.
+// form's address last; --verbose prints every step (io.mts detail). Node 22+, no dependencies: scripts/build-setup.mjs
+// bundles this file, the modules beside it (io, options, ownership, runner, template, n8n-cli), setup/n8n-api.mjs and
+// the Connection Line parser of the node into dist/setup.mjs, the package's bin. This file keeps what a run reads first
+// (readInputs), the checks of n8n, and the run itself.
 //
 // Secrets: the API key and the Connection Line come from the environment or a prompt that does not echo, never from a
 // flag. Every line printed passes through the redactor, which knows every secret (also a server error that echoes a
@@ -40,7 +40,9 @@
 // workflow must match the template (node names and types, credentials of its project) before it is
 // published. Only a flag made for it changes one: --new-form-password (the form's login) and --replace-signing-key,
 // which also asks for the word REPLACE at a terminal, because every bot signed with the old key stops until it is
-// approved again. n8n's API never returns a secret, so a second run cannot show a password made earlier.
+// approved again. n8n's API never returns a secret, so a second run cannot show a password made earlier. One exception
+// is a name: a form still named as up to 0.2.0 (template.mts renamedForm) is found as its own and gets this version's
+// name, and the run says so in one line.
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -64,8 +66,8 @@ import { entryFailed, entryLine, setupEntry } from './entry.mjs';
 import { offerBrowser, removeBrowserTrial } from './browser.mjs';
 import {
   type Changes, codeWorkflowOn, codeWorkflowRef, codeWorkflowValue, credentialProblem, FORM_AUTH, FORM_PATH, formAuthentication, formPathOf, formPathTaken, handChanges010, isForm010,
-  formSettings, isOwnForm, loadTemplate, namesFor, NODE,
-  siteFormName, siteFormTitle, siteSlug, structuralDifference, templateChanges, templateNodes, updatedNodes, wire, wire010, WORKFLOW_NAMES,
+  formSettings, isOwnForm, loadTemplate, NODE, OLD_WORKFLOW_NAME, renamedForm,
+  siteFormName, siteFormNames, siteFormTitle, startsAsForm, siteSlug, structuralDifference, templateChanges, templateNodes, updatedNodes, wire, wire010, WORKFLOW_NAMES,
 } from './template.mjs';
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -75,7 +77,7 @@ const INSTALL_DOC = `${DOCS}/reference/operator.md#install-the-node`;
 const LOST_KEY_DOC = `${DOCS}/reference/security.md#if-the-signing-key-is-lost-or-changed`;
 
 /** How to reach the way without an API key, said when it is not possible. */
-const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (in the compose stack: docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup), or use an API key (--api-key).";
+const CLI_HOW = "Run this as n8n's user where n8n runs, with n8n's settings (with n8n in Docker: docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup), or use an API key (--api-key).";
 
 /**
  * Which way this run takes: n8n's own command line when no API key was given or asked for, the n8n command is here, and
@@ -220,7 +222,7 @@ async function checkN8n({ client, origin }: Inputs, types: { type: string; field
     if (schema.status === 404) {
       throw new Stop(`The RPA node is not installed in this n8n (it does not know the credential type ${type}). Install the package n8n-nodes-rpa (${INSTALL_DOC}), restart n8n, then run this again.`);
     }
-    if (schema.status !== 200) throw new Stop(`Could not read the ${type} credential schema (${client.reason(schema)}). This needs n8n 2.41 or later.`);
+    if (schema.status !== 200) throw new Stop(`Could not read the ${type} credential schema (${client.reason(schema)}). This needs n8n 2.45 or later.`);
     const known = Object.keys(schema.json?.properties ?? {});
     const missing = fields.filter((f) => !known.includes(f));
     if (missing.length) throw new Stop(`The installed RPA node is too old: its ${type} credential has no field ${missing.join(', ')}. Update n8n-nodes-rpa, then run this again.`);
@@ -264,7 +266,10 @@ interface Update { changes: Changes; made010?: { hand?: Changes; toN8nSignIn: bo
  */
 async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref): Promise<boolean> {
   const what = nameAndId(workflow);
-  say(made010 ? `The form ${what} was made by RPA 0.1.0, from its template "${WORKFLOW_NAME}", and differs from this version's template:`
+  // A name up to 0.2.0 becomes this version's (renamedForm): said here, as the update does it.
+  const newName = renamedForm(String(workflow.name ?? ''));
+  const nameKept = newName ? `the workflow's id (its name becomes "${newName}")` : "the workflow's name and id";
+  say(made010 ? `The form ${what} was made by RPA 0.1.0, from its template "${OLD_WORKFLOW_NAME}", and differs from this version's template:`
     : `The form ${what} was made by this command, and differs from this version's template:`);
   if (changes.added.length) say(`  Added in the template:     ${someNames(changes.added)}`);
   if (changes.removed.length) say(`  Not in the template:       ${someNames(changes.removed)}`);
@@ -281,12 +286,12 @@ async function askUpdate(workflow: any, { changes, made010 }: Update, key?: Ref)
     if (hand.connections) say('    Connected by hand:       the links between its nodes');
   }
   if (made010) {
-    say(`An update gives it this version's nodes and connections, with the new node "${NODE.signSteps}": imports are then approved and signed on this form, with ${key ? `your project's RPA Step Signing key, ${nameAndId(key)}` : 'a new RPA Step Signing key this run makes'}. It keeps the form's address and title, the credentials picked on its nodes (the Site Login on "${NODE.importSteps}" goes on "${NODE.signSteps}" too), Allow Private Network, the workflow picked on Approve steps and whether that node is on, and the workflow's name and id.${hand ? ' What was changed by hand is lost.' : ''}`);
+    say(`An update gives it this version's nodes and connections, with the new node "${NODE.signSteps}": imports are then approved and signed on this form, with ${key ? `your project's RPA Step Signing key, ${nameAndId(key)}` : 'a new RPA Step Signing key this run makes'}. It keeps the form's address and title, the credentials picked on its nodes (the Site Login on "${NODE.importSteps}" goes on "${NODE.signSteps}" too), Allow Private Network, the workflow picked on Approve steps and whether that node is on, and ${nameKept}.${hand ? ' What was changed by hand is lost.' : ''}`);
     say(made010.toN8nSignIn
       ? "  Its sign-in becomes n8n's sign-in, as this run sets up: people open the form with their n8n login, and its Basic Auth login is no longer used. To keep Basic Auth, answer n and run this again with --form-login basic."
       : `  It keeps its sign-in${formAuthentication(workflow) === FORM_AUTH.basic ? ', Basic Auth, with its login' : ", n8n's sign-in"}.`);
   } else {
-    say("An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and the workflow's name and id. Anything else changed by hand in this workflow is lost.");
+    say(`An update gives it this version's nodes and connections. It keeps the Approver Allowlist, the form's sign-in, address and title, the credentials picked on its nodes, Allow Private Network, the Settings node's values, the workflow picked on Approve steps and whether that node is on, and ${nameKept}. Anything else changed by hand in this workflow is lost.`);
   }
   if (changes.removed.length) say(`  Lost with it: the node${changes.removed.length > 1 ? 's' : ''} ${someNames(changes.removed)}, which the template does not have.`);
   if (!interactive()) {
@@ -486,8 +491,8 @@ interface Closing {
   newMachine?: boolean;
   /** The approver this run put on the allowlist (a form it made, or a 0.1.0 form it updated), else undefined. */
   approver?: string;
-  /** The agent entry, "RPA: 7 Agent entry", when this run made or kept it. */
-  entry?: { id: string };
+  /** The agent entry, "RPA: Coding agent access", when this run made or kept it. */
+  entry?: { id: string; name: string };
 }
 
 /** Names for one sentence: "a", "a and b", "a, b and c". */
@@ -605,11 +610,12 @@ async function run(inputs: Inputs): Promise<number> {
   const workflows = await client.listAll('/workflows');
   if (!workflows.ok) throw new Stop(`Could not list the workflows (${client.reason(workflows.response)}).`);
 
-  // The workflows of this run's names: the template's name (or the dated name). A Site Login's own form is found by its
-  // name, or by the Site Login's credential id on its node Import steps (the credential may have been renamed since).
-  const names = siteForm ? namesFor(baseName) : WORKFLOW_NAMES;
+  // The workflows of this run's names: the template's name (or the dated name), or the name up to 0.2.0. A Site Login's
+  // own form is found by its name, or by the Site Login's credential id on its node Import steps (the credential may
+  // have been renamed since).
+  const names = siteForm ? siteFormNames(options.siteLogin as string) : WORKFLOW_NAMES;
   const siteIds = new Set(siteForm ? list.items.filter((c) => c?.type === CREDENTIALS.siteLogin && c?.name === options.siteLogin).map((c) => String(c.id)) : []);
-  const carriesSite = (w: any) => String(w?.name ?? '').startsWith(WORKFLOW_NAME)
+  const carriesSite = (w: any) => startsAsForm(String(w?.name ?? ''))
     && siteIds.has(String(w?.nodes?.find((n: any) => n?.name === NODE.importSteps)?.credentials?.[CREDENTIALS.siteLogin]?.id));
   // An archived workflow is not counted: n8n's API and its command line both list it, with isArchived true.
   const named = workflows.items.filter((w) => w?.isArchived !== true && (names.test(String(w?.name ?? '')) || carriesSite(w)));
@@ -756,6 +762,14 @@ async function run(inputs: Inputs): Promise<number> {
     await closeUnchanged(workflow, inputs);
     return 0;
   }
+  // A form of its name up to 0.2.0 gets this version's name in the first write to it below, or in a write of its own:
+  // never when n8n lists another workflow of that name already (it would then show two).
+  let renameTo = workflow ? renamedForm(String(workflow.name ?? '')) : undefined;
+  if (workflow && renameTo && workflows.items.some((w) => w?.isArchived !== true && w?.name === renameTo && String(w?.id) !== String(workflow?.id))) {
+    detail(`not renamed workflow ${nameAndId(workflow)}: n8n has a workflow named "${renameTo}" already`);
+    renameTo = undefined;
+  }
+  const sayRenamed = (w: Record<string, any>) => say(`Renamed the form ${nameAndId(w)} to "${renameTo}", its name from this version on.`);
 
   // The approver is needed only for a workflow still to create, or a 0.1.0 form whose new Sign steps needs an Approver
   // Allowlist: the API key owner's address when n8n tells it, else asked, before anything is created.
@@ -778,8 +792,9 @@ async function run(inputs: Inputs): Promise<number> {
   let pathTaken: string | undefined;
   let workflowName = baseName;
   if (!workflow) {
-    if (differs || named.some((w) => w.name === baseName)) {
-      // --new-workflow, a set left alone, or another project's of that name: a dated name, so nobody confuses the two.
+    if (differs || named.some((w) => w.name === baseName || renamedForm(String(w.name ?? '')) === baseName)) {
+      // --new-workflow, a set left alone, or another project's of that name (or of its name up to 0.2.0): a dated name,
+      // so nobody confuses the two.
       const date = new Date().toISOString().slice(0, 10);
       const taken = new Set(workflows.items.map((w) => w?.name));
       workflowName = taken.has(`${baseName} (${date})`) ? `${baseName} (${date} ${new Date().toISOString().slice(11, 16).replace(':', '-')})` : `${baseName} (${date})`;
@@ -939,11 +954,12 @@ async function run(inputs: Inputs): Promise<number> {
     const old = workflow;
     // A form 0.1.0 made gets its new Sign steps wired: this run's signing key, the Site Login on Import steps, the approver.
     const updatedTo = made010 ? wire010(updatedNodes(old), signing.ref, approver as string, updating.made010?.toN8nSignIn === true, formRef) : updatedNodes(old);
-    const r = await putWorkflow(client, old, old.name, updatedTo, loadTemplate().connections);
+    const r = await putWorkflow(client, old, renameTo ?? old.name, updatedTo, loadTemplate().connections);
     if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not update the workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}) (${client.reason(r)}). ${old.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
     workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
     updated = true;
-    record.changed.push(`the form "${clean(old.name, old.id)}" (brought up to this version)`);
+    if (renameTo) sayRenamed(old);
+    record.changed.push(`the form "${clean(r.json.name, old.id)}" (brought up to this version)`);
     detail(`updated  workflow ${nameAndId(old)}: its nodes and connections are this version's template, with what you set kept`);
     if (made010) {
       const site = updatedTo.find((n) => n.name === NODE.signSteps)?.credentials?.[CREDENTIALS.siteLogin];
@@ -999,21 +1015,34 @@ async function run(inputs: Inputs): Promise<number> {
         if (codeTo && n.name === NODE.importSteps) out = { ...out, parameters: { ...out.parameters, options: { ...out.parameters?.options, codeWorkflowId: codeWorkflowValue(codeTo) } } };
         return out;
       });
-      const r = await putWorkflow(client, w, w.name, withSlots, w.connections);
+      const r = await putWorkflow(client, w, (!updated && renameTo) || w.name, withSlots, w.connections);
       if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not set ${[...set, ...(replaceCode ? [codeSaid] : [])].join('; ')} on the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
       workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
       filled = true;
+      if (!updated && renameTo) sayRenamed(w);
+      // Named as it is now (renamed or not).
+      const now = { id: w.id, name: r.json.name };
       // The runner alone, as before; anything more is said in one line.
       const runnerOnly = set.length === 1 && creds.get(NODE.importSteps)?.[RUNNER.type] !== undefined;
       if (!updated) {
-        record.changed.push(runnerOnly && !replaceCode ? `the form "${clean(w.name, w.id)}" (it now hands over "${clean((runnerRef as Ref).name, (runnerRef as Ref).id)}")`
-          : `the form "${clean(w.name, w.id)}" (${[set.length ? 'set where it was empty' : '', replaceCode ? 'its One-Time Code Workflow' : ''].filter(Boolean).join(', ')})`);
+        record.changed.push(runnerOnly && !replaceCode ? `the form "${clean(now.name, w.id)}" (it now hands over "${clean((runnerRef as Ref).name, (runnerRef as Ref).id)}")`
+          : `the form "${clean(now.name, w.id)}" (${[set.length ? 'set where it was empty' : '', replaceCode ? 'its One-Time Code Workflow' : ''].filter(Boolean).join(', ')})`);
       }
-      if (runnerOnly) detail(`set      the RPA Desktop Runner ${nameAndId(runnerRef)} on "${NODE.importSteps}" of workflow ${nameAndId(w)}: its slot was empty`);
+      if (runnerOnly) detail(`set      the RPA Desktop Runner ${nameAndId(runnerRef)} on "${NODE.importSteps}" of workflow ${nameAndId(now)}: its slot was empty`);
       // Each part may hold "and" itself: the last one follows ", and".
-      else if (set.length) say(`Set on the form ${nameAndId(w)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
-      if (replaceCode) say(`Replaced on the form ${nameAndId(w)}: Options → One-Time Code Workflow on "${NODE.importSteps}" is now "${clean(codeTo.name)}" (id ${clean(codeTo.id)}), instead of the workflow with id ${clean(codeWas)}.`);
+      else if (set.length) say(`Set on the form ${nameAndId(now)}, where it was empty: ${set.length < 2 ? set[0] : `${set.slice(0, -1).join(', ')}, and ${set.at(-1)}`}.`);
+      if (replaceCode) say(`Replaced on the form ${nameAndId(now)}: Options → One-Time Code Workflow on "${NODE.importSteps}" is now "${clean(codeTo.name)}" (id ${clean(codeTo.id)}), instead of the workflow with id ${clean(codeWas)}.`);
     }
+  }
+  // A form of its name up to 0.2.0 that no write above renamed: renamed alone, its nodes as they are.
+  let renamed = false;
+  if (workflow && renameTo && !updated && !filled) {
+    const w = workflow;
+    const r = await putWorkflow(client, w, renameTo, w.nodes, w.connections);
+    if (r.status !== 200 || !r.json?.id) throw new Stop(`Could not rename the workflow "${clean(w.name, w.id)}" (id ${clean(w.id)}) to "${renameTo}" (${client.reason(r)}). ${w.active ? 'n8n keeps its published version until another is published.' : ''}`.trim());
+    workflow = { ...r.json, active: inputs.cli ? false : r.json.active };
+    renamed = true;
+    sayRenamed(w);
   }
   if (workflow) {
     if (options.approver !== undefined && !made010) say(`Its Approver Allowlist was left as it is: change it on "${NODE.signSteps}" in n8n.`);
@@ -1057,7 +1086,7 @@ async function run(inputs: Inputs): Promise<number> {
   const usesKey = String(workflow.nodes?.find((n: any) => n.name === NODE.signSteps)?.credentials?.[SIGNING.type]?.id) === signing.ref.id;
   const showKey = signingKey !== undefined && usesKey && (options.showSigningKey || options.replaceSigningKey);
   let publishedNow = false;
-  if (!workflow.active || updated || filled) {
+  if (!workflow.active || updated || filled || renamed) {
     const made = workflow;
     // A form path held by a workflow this API key cannot see: n8n refuses to publish. The form then keeps the address
     // with its webhook id, and the run says why.
@@ -1090,7 +1119,7 @@ async function run(inputs: Inputs): Promise<number> {
   const ready = formUrl === undefined || answered?.ready === true;
   // Through n8n's command line, a form that already answered keeps answering with its old version until the running
   // n8n notices the publish (up to half a minute): its answer cannot show that the changes are live yet.
-  const changedLate = inputs.cli && (updated || filled);
+  const changedLate = inputs.cli && (updated || filled || renamed);
   const formSays = ready
     ? `The import form is ready${changedLate ? '; the changes to it reach the running n8n within about half a minute, so wait that long before you use it' : ''}`
     : 'The import form is published, but it did not answer at its address yet';
@@ -1104,7 +1133,7 @@ async function run(inputs: Inputs): Promise<number> {
 
   // The agent entry, beside the first import form (a Site Login's own form leaves it alone): made or brought up to date.
   // A problem with it never undoes the form, which is ready: the run says so and ends well.
-  let entry: { id: string } | undefined;
+  let entry: { id: string; name: string } | undefined;
   if (!siteForm) {
     try {
       const e = await setupEntry({
@@ -1112,6 +1141,7 @@ async function run(inputs: Inputs): Promise<number> {
         allowPrivateNetwork: options.allowPrivateNetwork, ...(code ? { codeWorkflow: code.ref } : {}),
       });
       entry = e;
+      if (e.renamedFrom) say(`Renamed the agent entry "${clean(e.renamedFrom)}" (id ${clean(e.id)}) to "${clean(e.name)}", its name from this version on.`);
       // What a person set on the entry and the rebuild kept, where it is looser than the template: one line each.
       for (const line of e.kept) say(line);
       // Several approval workflows fit and none was picked: which, and that the person picks one.

@@ -16,11 +16,11 @@ graph LR
   CLI[n8n-nodes-rpa command<br/>setup, steps check,<br/>explain, copy-entry]
   subgraph N8N [n8n, self-hosted]
     MCP[n8n MCP server]
-    T7[RPA: 7 Agent entry<br/>try, approve, status]
-    T5[RPA: 5 Import a bot<br/>form and review page]
-    BOT[Bot workflows<br/>RPA: 2 Data feed, patterns]
+    T7[RPA: Coding agent access<br/>try, approve, status]
+    T5[RPA: Import and approve a bot<br/>form and review page]
+    BOT[Bot workflows<br/>RPA example: Scheduled bot with self-repair, patterns]
     NODE[RPA node<br/>Run / Import / Sign Steps]
-    T3[RPA: 3 Approve steps<br/>email approval]
+    T3[RPA: Approve by email<br/>email approval]
     DT[(Data Tables<br/>playwright_steps<br/>playwright_runs)]
   end
   AP[Approver]
@@ -55,23 +55,24 @@ graph LR
   WIN --> APP
 ```
 
-- **RPA: 5 Import a bot** is the form where you upload a bot, review every step and approve it.
-- **RPA: 3 Approve steps** sends the review by email and signs the steps when the approver answers.
-- **RPA: 7 Agent entry** is what a coding agent calls: it tries steps with every write blocked and sends them for
+- **RPA: Import and approve a bot** is the form where you upload a bot, review every step and approve it.
+- **RPA: Approve by email** sends the review by email and signs the steps when the approver answers.
+- **RPA: Coding agent access** is what a coding agent calls: it tries steps with every write blocked and sends them for
   approval.
-- **RPA: 2 Data feed** and the workflows the form hands over run the approved steps on a schedule.
+- **RPA example: Scheduled bot with self-repair** and the workflows the form hands over run the approved steps on a
+  schedule.
 
-These workflows are **dependencies** of the node, not optional extras: a community node cannot add forms, emails that
-wait for a person, or schedules, so the package ships those parts as n8n workflows. The setup command installs **RPA:
-5 Import a bot** and **RPA: 7 Agent entry** and updates them when you run it again after an upgrade; **RPA: 3 Approve
-steps** is needed for approval by email, which self-repair and coding agents use. The node finds them by name, so keep
-those names.
+These workflows are **dependencies** of the node, not optional extras. Some parts can only be workflows: n8n lets only
+its own Data Table nodes write to Data Tables, passes a person's n8n sign-in only to its own form nodes, and shows
+agents only workflows through its MCP. The setup command installs **RPA: Import and approve a bot** and **RPA: Coding
+agent access** and updates them when you run it again after an upgrade; **RPA: Approve by email** is needed for
+approval by email, which self-repair and coding agents use. The node finds them by name, so keep those names.
 
 ## Browser bots
 
 The RPA node does not ship a browser. Its **RPA Browser** credential points at a browser service: here the
-`rpa-browser` image, a gate that checks a token and serves one session at a time, in front of Playwright's server
-and Chromium.
+`rpa-browser` image, a gate that checks a token and serves up to four sessions at a time (`BROWSER_GATE_MAX_SESSIONS`,
+1 to 64), in front of Playwright's server and Chromium.
 
 ```mermaid
 graph LR
@@ -83,11 +84,11 @@ graph LR
     MODEL[Chat model node]
     LOG[(playwright_runs)]
     STEPS[(playwright_steps)]
-    APPR[RPA: 3 Approve steps]
-    CODE[RPA: 6 One-time code]
+    APPR[RPA: Approve by email]
+    CODE[RPA: One-time sign-in code]
   end
   subgraph BRC [rpa-browser container]
-    GATE[Gate :3000<br/>token check, one session]
+    GATE[Gate :3000<br/>token check, up to 4 sessions]
     PWS[Playwright run-server<br/>loopback :3001]
     CHR[Chromium]
   end
@@ -132,9 +133,9 @@ graph LR
     VER[Signature check<br/>and declared writes]
     MODEL[Chat model node<br/>vision repair]
     STEPS[(playwright_steps)]
-    APPR[RPA: 3 Approve steps]
+    APPR[RPA: Approve by email]
     CRED[RPA Desktop Runner<br/>Connection Line]
-    FORM[RPA: 5 Import a bot<br/>form]
+    FORM[RPA: Import and approve a bot<br/>form]
   end
   subgraph WINM [Windows machine]
     SUP[RPA Supervisor<br/>Windows service, SYSTEM]
@@ -144,7 +145,7 @@ graph LR
     UIA[UI Automation<br/>FlaUI]
     APP[Windows app<br/>ERP, etc.]
     REC[RPA Recorder<br/>person records a bot]
-    INST[Get-Rpa.ps1 / Install-Rpa.ps1<br/>signed package, access rules]
+    INST[Get-Rpa.ps1 / Install-Rpa.ps1<br/>attested package, access rules]
   end
   LLM[Model provider<br/>Claude Sonnet 5.5]
 
@@ -173,6 +174,8 @@ graph LR
 - The runner's local policy limits which apps it may start and which controls count as writes.
 - When an app changed, the chat model sees a screenshot with typed values and secrets blacked out; clicks that could
   write are held back until a person approves the repaired steps.
+- The Windows package is not code-signed (no Authenticode signature). Each file of the release has a build
+  attestation and a SHA-256: check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
 
 Details: [Operator guide](reference/operator.md), [Windows guide](install/windows.md),
 [Security](reference/security.md).

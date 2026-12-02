@@ -157,7 +157,7 @@ beforeAll(async () => { portal = await startPortal(); });
 afterAll(async () => { await portal.close(); });
 beforeEach(() => { portal.reset(); proveCalls.length = 0; proveRewrite.next = undefined; onStopTrace.next = undefined; failNextSettle.on = false; failSubmitResolve.on = false; loopBudgets.length = 0; handoffs.on = false; handoffs.seen.length = 0; });
 
-const GOAL = 'Read every current recall and stop-sale notice.';
+const GOAL = 'Read every current notice and hold.';
 type Over = Partial<TaskInput> & {
   /** Turns AI repair on with the v1 node's settings: this Goal, rows delivered unconfirmed unless said otherwise. */
   model?: ChatModel; name?: string; agentBudget?: { maxActions?: number; maxTokens?: number };
@@ -180,7 +180,7 @@ const firstRun = (over: Over = {}) => task({ name: 'demo-sandbox', ...over, scri
 const NO_BROWSER: BrowserEndpoint = { mode: 'playwright', wsUrl: 'ws://127.0.0.1:1/' };
 const HEAL = () => [clickNamed('Field Actions'), use('extract'), done('found', 'all notices')];
 const SIGN_IN: FakeTurn = (t) => ({
-  name: 'sign_in', args: { username_ref: refByName(t, 'Dealer user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') },
+  name: 'sign_in', args: { username_ref: refByName(t, 'Partner user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') },
 });
 const secretsIn = (v: unknown) => JSON.stringify(v, (k, x) => (['trace', 'screenshot', 'before', 'after'].includes(k) ? undefined : x));
 const LEAK = /demo-password|summit-ops|JBSWY3DPEHPK3PXP|test-signing-key/;
@@ -188,7 +188,7 @@ const LEAK = /demo-password|summit-ops|JBSWY3DPEHPK3PXP|test-signing-key/;
 describe('runTask', () => {
   it('steps with a capture never reach the agent lane: repair is refused before the run', async () => {
     const base = baselineScript(portal.url);
-    const at = base.steps.findIndex((s) => s.intent === 'Open Recalls & Stop-Sales');
+    const at = base.steps.findIndex((s) => s.intent === 'Open Notices & Holds');
     const script: Script = { ...base, steps: [...base.steps.slice(0, at), { intent: 'Screenshot the menu', screenshot: { capture: 'viewport' } }, ...base.steps.slice(at)] };
     portal.setState({ label: 'Field Actions' });
     const model = fakeModel(HEAL());
@@ -220,12 +220,12 @@ describe('runTask', () => {
     expect(r.prove?.failureCode).toBeUndefined();
     expect(r.llmCalls).toBe(3);
     expect(r.agentLog.map((a) => a.tool)).toEqual(['click', 'extract', 'done']);
-    expect(model.texts[0]).toContain('The approved script stopped at the step "Open Recalls & Stop-Sales"');
+    expect(model.texts[0]).toContain('The approved script stopped at the step "Open Notices & Holds"');
     // The approved route after the failing step, as a hint.
     expect(model.texts[0]).toContain('The approved steps after it were: "Read every page of notices".');
     expect(r.proposal).toMatchObject({ baseVersion: 1, version: 2, safetyFlags: [] });
     expect(r.proposal?.changes[0]).toMatchObject({
-      was: 'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")', now: expect.stringMatching(/^Open Field Actions \(click role "link" name "Field Actions" exact/),
+      was: 'Open Notices & Holds (click role "link" name "Notices & Holds")', now: expect.stringMatching(/^Open Field Actions \(click role "link" name "Field Actions" exact/),
     });
     expect(r.proposal?.steps.steps[4]).toMatchObject({ intent: 'Open Field Actions', checkpoint: true, expect: { url: '/acme/service/field-actions' } });
     expect(r.proposal?.screenshots.before?.length).toBeGreaterThan(1000);
@@ -247,7 +247,7 @@ describe('runTask', () => {
     expect(p.checkFallbacksFrom).toBe(4);
   });
   it('a first run explores from the start page and proposes v1', async () => {
-    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')]);
+    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
     const r = await runTask(firstRun({ model }));
     if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
     expect(r.confirmed).toBe(true);
@@ -374,7 +374,7 @@ describe('runTask', () => {
     const detect = script.steps[2];
     if (!('detect' in detect)) throw new Error('fixture changed');
     detect.detect.checks.logged_in = { css: 'body[data-page=dashboard]' };
-    const model = fakeModel([clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')]);
+    const model = fakeModel([clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
     const r = await runTask(task({ model }, script));
     if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
     expect(r.rows).toHaveLength(7);
@@ -390,7 +390,7 @@ describe('runTask', () => {
   it('surfaces the full-replay prove failure code', async () => {
     const input = firstRun({ model: fakeModel([]) });
     const model = fakeModel([
-      SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'),
+      SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'),
       () => { input.secrets = { ...SECRETS, password: 'rotated-pass-456' }; return { name: 'done', args: { outcome: 'found', note: 'all seven' } }; },
     ]);
     input.repair = { ...input.repair!, model };
@@ -426,7 +426,7 @@ describe('runTask', () => {
   it('a blocked request during prove is policy_violation, with the prove session\'s violation', async () => {
     const input = firstRun({ model: fakeModel([]) });
     const model = fakeModel([
-      SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'),
+      SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'),
       // From here on (compile and prove) the login page is no longer declared, so prove's sign-in is a blocked submission.
       () => { input.policy = { ...input.policy, login: [] }; return { name: 'done', args: { outcome: 'found', note: 'all seven' } }; },
     ]);
@@ -441,7 +441,7 @@ describe('runTask', () => {
     expect(proveCalls[0]?.input.trace).toBe(true);
     const text = Object.values(unzipSync(r.trace as Buffer)).map((b) => strFromU8(b)).join('\n');
     expect(text).toContain('/acme/login');
-    expect(text).not.toContain('recalls'); // the healing session's pages are not in the prove trace
+    expect(text).not.toContain('notices-and-holds'); // the healing session's pages are not in the prove trace
     expect(text).not.toContain(SECRETS.password);
     expect(text).not.toContain(SECRETS.username);
   });
@@ -464,7 +464,7 @@ describe('runTask', () => {
   });
   it('cancelling during prove is incomplete / run cancelled', async () => {
     const ac = new AbortController();
-    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')]);
+    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
     // Prove's full replay is the second sign-in: abort as soon as it reaches the portal.
     const watch = setInterval(() => { if (portal.state().logins >= 2) ac.abort(); }, 10);
     try {
@@ -548,9 +548,9 @@ describe('runTask', () => {
       const model = fakeModel(HEAL());
       const base = await runTask(task({ model }, withFields()));
       if (base.ok) throw new Error('expected drift');
-      expect(base).toMatchObject({ code: 'drift_detected', lane: 'script', failure: { intent: 'Open Recalls & Stop-Sales' } });
+      expect(base).toMatchObject({ code: 'drift_detected', lane: 'script', failure: { intent: 'Open Notices & Holds' } });
       // The drift detail is kept, with the reason it was not healed after it (like the pending-proposal case).
-      expect(base.message).toMatch(/^Open Recalls & Stop-Sales\b.+ \(repair cannot record field extraction yet: update the steps by hand\)$/);
+      expect(base.message).toMatch(/^Open Notices & Holds\b.+ \(repair cannot record field extraction yet: update the steps by hand\)$/);
       expect(base.message.endsWith(` (${FIELDS_UNSUPPORTED})`)).toBe(true);
       expect(base.screenshot?.length).toBeGreaterThan(1000); // the script lane's failure context is kept
       expect(base.log.map((e) => e.intent)).toContain('Sign in');
@@ -598,7 +598,7 @@ describe('runTask', () => {
     it('with saveTrace never, prove is not traced and a prove violation carries no trace (minor 2)', async () => {
       const input = firstRun({ model: fakeModel([]), saveTrace: 'never' });
       const model = fakeModel([
-        SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'),
+        SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'),
         () => { input.policy = { ...input.policy, login: [] }; return { name: 'done', args: { outcome: 'found', note: 'all seven' } }; },
       ]);
       input.repair = { ...input.repair!, model };
@@ -634,12 +634,12 @@ describe('runTask', () => {
       const healed = await runTask(task({ model: fakeModel(HEAL()) }));
       if (!healed.ok || healed.lane !== 'agent') throw new Error(JSON.stringify(healed).slice(0, 500));
       expect(healed.log.slice(0, 5).map((e) => [e.intent, e.status])).toEqual([
-        ['Sign in', 'ok'], ['Skip the survey', 'skipped'], ['Check sign-in worked', 'ok'], ['Open Service', 'ok'], ['Open Recalls & Stop-Sales', 'failed'],
+        ['Sign in', 'ok'], ['Skip the survey', 'skipped'], ['Check sign-in worked', 'ok'], ['Open Service', 'ok'], ['Open Notices & Holds', 'failed'],
       ]);
       expect(healed.log.length).toBeGreaterThan(5); // then the agent's own steps
       const gaveUp = await runTask(task({ model: fakeModel([done('not_found', 'no notices here'), done('not_found', 'no notices anywhere')]) }));
       if (gaveUp.ok) throw new Error('expected failure');
-      expect(gaveUp).toMatchObject({ code: 'not_found', lane: 'agent', failure: { index: 4, intent: 'Open Recalls & Stop-Sales' } });
+      expect(gaveUp).toMatchObject({ code: 'not_found', lane: 'agent', failure: { index: 4, intent: 'Open Notices & Holds' } });
       expect(gaveUp.failure?.message.length).toBeGreaterThan(0);
       expect(gaveUp.log[0]).toMatchObject({ intent: 'Sign in', status: 'ok' });
       const first = await runTask(firstRun({ model: fakeModel([done('not_found', 'nothing')]) }));
@@ -938,7 +938,7 @@ describe('repair rules', () => {
   it('withheld rows keep a login failure from the proof replay, so the login breaker still trips', async () => {
     const input = firstRun({ model: fakeModel([]), deliverUnconfirmed: false });
     const model = fakeModel([
-      SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'),
+      SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'),
       () => { input.secrets = { ...SECRETS, password: 'rotated-pass-456' }; return { name: 'done', args: { outcome: 'found', note: 'all seven' } }; },
     ]);
     input.repair = { ...input.repair!, model };
@@ -1046,7 +1046,7 @@ describe('repair rules', () => {
     expect(repairPrecondition(undefined, output, { name: ' demo-sandbox ' })).toBeUndefined();
     expect(repairPrecondition(baselineScript(portal.url), output, {})).toBeUndefined();
     // A first run named with spaces around the name builds steps named without them.
-    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')]);
+    const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
     const r = await runTask(firstRun({ model, name: '  demo-sandbox  ' }));
     if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
     expect(r.proposal?.name).toBe('demo-sandbox');

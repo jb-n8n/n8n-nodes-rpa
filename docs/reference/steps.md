@@ -275,8 +275,8 @@ the code comes from somewhere else, such as an email or a desktop authenticator 
 by its ID, and n8n 2.x refuses one that is not published ("Workflow is not active and cannot be executed"). The run
 then fails `auth_blocked`. That workflow starts with an **Execute Workflow Trigger**, receives one item
 `{ requestedAt, account }` once the code field shows (`account` is the Site Login's user name, never a secret), and
-must return exactly one item whose `code` is 6 to 10 digits. Template **RPA: 6 One-time code** is such a workflow
-([Templates](templates.md#rpa-6-one-time-code)). The run
+must return exactly one item whose `code` is 6 to 10 digits. Template **RPA: One-time sign-in code** is such a workflow
+([Templates](templates.md#rpa-one-time-sign-in-code)). The run
 waits up to **Code Timeout (Seconds)** (120). The code is masked like every secret and never appears in the output,
 logs or errors. `requestedAt` is the moment the run made the site send the code: right before the password submit,
 or right before the first `via` click. If the site rejects the code, the run asks for a new one once: it clicks the last
@@ -460,7 +460,7 @@ screenshot of the app's windows too, and fixes the steps from there:
   repaired steps up to that first write-like step, and only finds that one. A step the repair changed must match on
   its first locator.
 - The result is version N+1 on **Repaired Steps**, with every step listed and no write marks: the approver ticks the
-  writes again (see [RPA: 3 Approve steps](templates.md#rpa-3-approve-steps)). Its evidence line says which steps
+  writes again (see [RPA: Approve by email](templates.md#rpa-approve-by-email)). Its evidence line says which steps
   ran in the proof, where it stopped and why, and which steps the repair retargeted or added. Data gets the run's
   values and file only when the proof ran every step. The Repaired Steps item always says what the repair used:
   `llmCalls`, `llmTokens` and `costLine` (`It used 4 chat model calls and 27,321 tokens.`, with screenshots

@@ -187,7 +187,7 @@ describe('adopting imported steps against the sandbox portal', () => {
   it('the UiPath project recorded against the light web GUI adopts as version 1, signs, and a follow-up run delivers the file with no model', async () => {
     const r = importSource('uipath', uipathZip(), { name: 'sap-export', hasSiteLogin: true, secrets: SECRETS, vars: SAP_VARS, download: ERP_DOWNLOAD });
     expect(r.report.items.filter((i) => i.kind === 'error' || i.kind === 'untranslated')).toEqual([]);
-    expect(r.report.items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Dealer user ID', 'Password', 'Authentication code']);
+    expect(r.report.items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Partner user ID', 'Password', 'Authentication code']);
     expect(r.flow?.nodes.filter((n) => n.kind === 'browser')).toHaveLength(1);
     expect(r.drafts).toHaveLength(1);
     const draft = r.drafts[0].script;
@@ -291,7 +291,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     expect(lane.rows).toHaveLength(r.proposal.evidence.count);
     // Each row is a notice a person can read: its ID and the table's columns, not the ID alone.
     expect(Object.keys(lane.rows[0]).sort()).toEqual(['Bulletin', 'Date', 'Models', 'Summary', 'Type', 'id']);
-    expect(lane.rows[0]).toMatchObject({ id: 'N26-0417', Bulletin: 'N26-0417', Type: 'Stop-Sale', Summary: expect.stringMatching(/^Rear seat belt buckle may not latch /) });
+    expect(lane.rows[0]).toMatchObject({ id: 'N26-0417', Bulletin: 'N26-0417', Type: 'Hold', Summary: expect.stringMatching(/^Lid latch may not close fully /) });
     expect(String(lane.rows[0].Date)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   }, 120_000);
 
@@ -300,7 +300,7 @@ describe('adopting imported steps against the sandbox portal', () => {
     const reportDraft = (download: Record<string, unknown>): Script => ({
       name: 'report-export', version: 1, startUrl: `${portal.url}/acme/login`,
       steps: [
-        { intent: 'Sign in', signIn: { username: { label: 'Dealer user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
+        { intent: 'Sign in', signIn: { username: { label: 'Partner user ID' }, password: { label: 'Password' }, submit: { role: 'button', name: 'Sign in' } } },
         { intent: 'Open Reports', click: { role: 'link', name: 'Reports', exact: true, within: { role: 'navigation' } } },
         { intent: 'Export the report', download: { trigger: { role: 'button', name: 'Export CSV' }, check: { name: '\\.csv$' }, ...download } as never },
       ],

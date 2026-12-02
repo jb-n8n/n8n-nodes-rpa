@@ -1,0 +1,38 @@
+name: Feature request
+description: Something RPA for n8n cannot do yet, or does in a way that gets in your way.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to automate or run, and where RPA for n8n stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you would like it to work. A sketch of the steps, the operation or the setting is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The workaround you use now, or the other tool you would use instead.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      options:
+        - Browser bots
+        - Windows desktop bots
+        - Importing bots from other tools
+        - Approval, signing and security
+        - Self-repair with AI
+        - Coding agents and the n8n MCP
+        - Running at scale (queue mode, Kubernetes, ECS, machine fleets)
+        - Something else
+    validations:
+      required: true

@@ -84,7 +84,7 @@
     "vitest": "5.0.5"
   },
   "peerDependencies": {
-    "n8n-workflow": "*"
+    "n8n-workflow": ">=2.45.0 <3.0.0"
   },
   "peerDependenciesMeta": {
     "n8n-workflow": {
