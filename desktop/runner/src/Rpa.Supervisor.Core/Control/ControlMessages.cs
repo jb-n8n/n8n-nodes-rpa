@@ -990,6 +990,8 @@ public static class ControlSignatures
     private static readonly Regex UrlParts = new(@"\A([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)(?:[/?#].*)?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
     private static readonly Regex Authority = new(@"\A([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?\z", RegexOptions.CultureInvariant);
     private static readonly Regex HostName = new(@"\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    /// <summary>A last label a URL parser reads as a number: decimal, or hex written 0x (0x alone included).</summary>
+    private static readonly Regex NumericLabel = new(@"\A(?:0[xX][0-9A-Fa-f]*|[0-9]+)\z", RegexOptions.CultureInvariant);
     private static readonly Regex DottedQuad = new(@"\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\z", RegexOptions.CultureInvariant);
 
     /// <summary>The audience a machine signs for RPA Control's public URL (from its connection settings, never from an
@@ -997,7 +999,8 @@ public static class ControlSignatures
     /// https and wss, 80 for http and ws when the URL has none). The scheme is https or wss; http and ws only for
     /// localhost and 127.0.0.1. Refused: an IPv6 literal, a user name or password, a backslash, white space or a control
     /// character, a URL without "//", a host with anything but letters, digits, hyphens and dots (an international name
-    /// in its punycode form), a numeric host that is not four decimal numbers, any other scheme. Read as text, not with
+    /// in its punycode form), a host whose last label is a number (decimal, or hex as 0x...) unless it is four decimal
+    /// numbers, any other scheme. Read as text, not with
     /// Uri, so every implementation derives the same audience.</summary>
     public static string AudienceOf(string url)
     {
@@ -1011,8 +1014,10 @@ public static class ControlSignatures
         var host = ControlMessages.AsciiLower(authority.Groups[1].Value);
         if (host.EndsWith('.')) host = host[..^1];
         if (!HostName.IsMatch(host)) throw Refuse();
+        // A URL parser reads a host whose last label is a number (decimal, or hex as 0x...) as an IPv4 address:
+        // 0x7f000001 connects to 127.0.0.1. The audience is signed, so it must be the host dialled.
         var last = host[(host.LastIndexOf('.') + 1)..];
-        if (last.All(char.IsAsciiDigit) && !DottedQuad.IsMatch(host)) throw Refuse();
+        if (NumericLabel.IsMatch(last) && !DottedQuad.IsMatch(host)) throw Refuse();
         var local = host is "localhost" or "127.0.0.1";
         if (!(scheme is "https" or "wss" || (local && scheme is "http" or "ws"))) throw Refuse();
         int port;

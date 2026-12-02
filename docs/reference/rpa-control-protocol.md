@@ -241,7 +241,12 @@ parser, so all implementations derive the same audience:
 
 - The scheme is `https` or `wss`; `http` and `ws` only for `localhost` and `127.0.0.1`.
 - The host is as written, in lower case, with one trailing dot removed: letters, digits, hyphens and dots (an
-  international name in its punycode form, `xn--…`), or an IPv4 address as four decimal numbers.
+  international name in its punycode form, `xn--…`), or an IPv4 address as four decimal numbers from 0 to 255
+  without leading zeros.
+- The audience is signed, so it must be the host the machine connects to. A URL parser reads a name whose last label
+  is a number as an IPv4 address (`0x7f000001` and `10.0.0.0x1` are addresses, `0x` alone is `0.0.0.0`), so such a
+  name is refused: a host that is not four decimal numbers and whose last label is all digits, or `0x` or `0X`
+  followed by nothing but hex digits. `host.0xg` is a name and is accepted.
 - The port is always written: the URL's port (no leading zero), else 443 for `https` and `wss` and 80 for `http` and
   `ws`. `https://RPA.Example.com/` gives `rpa.example.com:443`.
 - Refused, with a message that says to give RPA Control a host name: an IPv6 literal (`[2001:db8::1]`), a user name or

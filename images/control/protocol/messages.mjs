@@ -412,6 +412,8 @@ export function signedText(purpose, fields) {
 const AUDIENCE_HINT = 'give RPA Control a host name with https or wss, such as https://rpa.example.com';
 /** A host name: dot-separated labels of letters, digits and inner hyphens. */
 const HOST_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+/** A last label a URL parser reads as a number (the host is lower case here; 0X is listed for the rule as written). */
+const NUMERIC_LABEL = /^(?:0[xX][0-9A-Fa-f]*|[0-9]+)$/;
 const DOTTED_QUAD = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
 
 /**
@@ -420,7 +422,8 @@ const DOTTED_QUAD = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:2
  * wss, 80 for http and ws when the URL has none). The scheme is https or wss; http and ws only for localhost and
  * 127.0.0.1. Refused: an IPv6 literal, a user name or password, a backslash, white space or a control character, a
  * URL without "//", a host with anything but letters, digits, hyphens and dots (an international name is given in
- * its punycode form), a numeric host that is not four decimal numbers, any other scheme. The URL is read as text, not
+ * its punycode form), a host whose last label is a number (decimal, or hex as 0x...) unless it is four decimal
+ * numbers, any other scheme. The URL is read as text, not
  * with a URL parser, so every implementation derives the same audience. RPA Control compares it with its configured
  * public host names.
  */
@@ -435,7 +438,9 @@ export function audienceOf(url) {
   let host = asciiLower(authority[1]);
   if (host.endsWith('.')) host = host.slice(0, -1);
   if (!HOST_NAME.test(host)) throw refuse();
-  if (/^[0-9]+$/.test(host.slice(host.lastIndexOf('.') + 1)) && !DOTTED_QUAD.test(host)) throw refuse();
+  // A URL parser reads a host whose last label is a number (decimal, or hex as 0x...) as an IPv4 address: 0x7f000001
+  // connects to 127.0.0.1. The audience is signed, so it must be the host dialled: only a dotted quad may end in one.
+  if (NUMERIC_LABEL.test(host.slice(host.lastIndexOf('.') + 1)) && !DOTTED_QUAD.test(host)) throw refuse();
   const local = host === 'localhost' || host === '127.0.0.1';
   if (!(scheme === 'https' || scheme === 'wss' || (local && (scheme === 'http' || scheme === 'ws')))) throw refuse();
   const port = authority[2] === undefined ? (scheme === 'https' || scheme === 'wss' ? 443 : 80) : Number(authority[2]);

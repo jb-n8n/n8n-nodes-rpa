@@ -359,6 +359,73 @@
       }
     },
     {
+      "name": "a host a URL parser reads as a hex number (127.0.0.1)",
+      "url": "https://0x7f000001",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a host a URL parser reads as a hex number, upper case",
+      "url": "https://0X7F000001",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a hex number with a trailing dot",
+      "url": "https://0x7f000001./",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a last label in hex after three decimal numbers (10.0.0.1)",
+      "url": "https://10.0.0.0x1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a name whose last label is a hex number",
+      "url": "https://example.0x1",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a last label of 0x alone (a URL parser reads it as 0)",
+      "url": "https://0x",
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "audience"
+        }
+      }
+    },
+    {
+      "name": "a last label that starts with 0x but is not hex is a name",
+      "url": "https://host.0xg",
+      "expect": {
+        "value": "host.0xg:443"
+      }
+    },
+    {
       "name": "an international host not in punycode",
       "url": "https://bücher.example/",
       "expect": {

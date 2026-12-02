@@ -275,6 +275,15 @@ test('a connect request cannot ask to resume in this version', () => {
   assert.deepEqual(outcome(() => connectQuery({ pool: 'finance', resume: 'a'.repeat(32) })), { error: { code: 'invalid_message', field: 'resume' } });
 });
 
+test('the host of every accepted audience is the host a URL parser connects to', () => {
+  // The audience is signed, so it must name the host the client dials: a host the parser reads as a number (0x7f000001
+  // is 127.0.0.1) would sign one text and connect elsewhere. A trailing dot names the same host and is dropped.
+  for (const c of read('audience.json').cases.filter((x) => x.expect.value)) {
+    const host = c.expect.value.slice(0, c.expect.value.lastIndexOf(':'));
+    assert.equal(new URL(c.url).hostname.replace(/\.$/, ''), host, c.name);
+  }
+});
+
 test('a refused audience says to give a host name', () => {
   assert.throws(() => audienceOf('https://[2001:db8::1]/'), /host name/);
 });
