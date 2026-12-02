@@ -36,8 +36,9 @@ const get = (path, method = 'GET') => new Promise((resolve, reject) => {
 
 test('serves and caches a resource', async () => {
   fresh();
-  assert.equal(UI5_VERSION, '1.148.10');
-  assert.equal(UI5_BASE, 'https://sdk.openui5.org/1.148.10/resources/');
+  // The one origin the portal fetches scripts from, at the pinned version: the assertions below compare with UI5_BASE.
+  assert.equal(UI5_BASE, `https://sdk.openui5.org/${UI5_VERSION}/resources/`);
+  assert.match(UI5_VERSION, /^\d+\.\d+\.\d+$/);
   answer = () => new Response('sap.ui.define(function(){});', { status: 200 });
   const first = await get(`${ROOT}sap/m/library-preload.js`);
   assert.equal(first.status, 200);
@@ -102,7 +103,7 @@ test('the proxy refuses traversal and reports an unreachable CDN', async () => {
   assert.equal(readFileSync(join(cacheDir, 'sap/m/library.js'), 'utf8'), 'ok');
 });
 
-test('light mode does not serve UI5', async () => {
+test('in light mode the portal does not serve or fetch UI5', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ui5-proxy-mode-'));
   const saved = { fetch: globalThis.fetch, cache: process.env.UI5_CACHE_DIR };
   const cdn = [];

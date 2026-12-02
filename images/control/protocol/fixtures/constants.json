@@ -1,0 +1,780 @@
+{
+  "description": "The names, formats and limits of rpa-control/1. Every implementation compares its own constants with these, and runs each format's accept and refuse samples through its own check.",
+  "protocol": "rpa-control/1",
+  "headers": {
+    "policyHash": "X-RPA-Policy-Hash",
+    "run": "X-RPA-Run"
+  },
+  "paths": {
+    "machine": "/v1/machine",
+    "connect": "/v1/connect",
+    "data": "/v1/data/",
+    "enroll": "/v1/enroll",
+    "queues": "/v1/queues/"
+  },
+  "secretPrefixes": {
+    "enrollmentToken": "rpa_et_",
+    "clientKey": "rpa_ck_",
+    "adminKey": "rpa_ak_",
+    "sessionCookie": "rpa_cs_",
+    "channelSecret": "rpa_ch_"
+  },
+  "bytes": {
+    "nonce": 32,
+    "channel": 16,
+    "signature": 64,
+    "publicKey": 91,
+    "secret": 32
+  },
+  "limits": {
+    "authTimeoutMs": 10000,
+    "openTimeoutMs": 10000,
+    "maxUnauthenticatedPerAddress": 64,
+    "maxUnauthenticatedTotal": 4096,
+    "ipv6PrefixBits": 64,
+    "maxPreAuthMessageBytes": 4096,
+    "maxControlMessageBytes": 1048576,
+    "maxDataMessageBytes": 75497472,
+    "heartbeatIntervalMs": 20000,
+    "minHeartbeatGapMs": 1000,
+    "offlineAfterMs": 60000,
+    "pingIntervalMs": 20000,
+    "silenceTimeoutMs": 60000,
+    "duplicateProbeMs": 5000,
+    "maxMachineMessages": 30,
+    "machineMessageWindowMs": 20000,
+    "defaultWaitMs": 300000,
+    "maxWaitMs": 3600000,
+    "retryAfterSeconds": 1,
+    "maxRetryAfterSeconds": 3600,
+    "backoffInitialMs": 1000,
+    "backoffMaxMs": 60000,
+    "pendingRetryMs": 60000,
+    "stableAfterMs": 60000,
+    "maxRunHeaderChars": 4096,
+    "maxJsonDepth": 32,
+    "maxBotNameChars": 200,
+    "maxErrorMessageChars": 2000,
+    "maxRunVersion": 2147483647,
+    "maxFeatures": 32,
+    "maxFragments": 8192,
+    "minFragmentBytes": 16384,
+    "enrollmentTokenMaxUses": 500,
+    "enrollmentTokenMaxHours": 168
+  },
+  "formats": {
+    "hex64": {
+      "pattern": "^[0-9a-f]{64}$",
+      "accept": [
+        "abababababababababababababababababababababababababababababababab",
+        "0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "refuse": [
+        "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+        "bababababababababababababababababababababababababababababababab",
+        "abababababababababababababababababababababababababababababababab0",
+        "",
+        "babababababababababababababababababababababababababababababababg",
+        " abababababababababababababababababababababababababababababababab",
+        "abababababababababababababababababababababababababababababababab ",
+        "abababababababababababababababababababababababababababababababab\n",
+        "\nabababababababababababababababababababababababababababababababab",
+        "abababababababababababababababababababababababababababababababab\r\n"
+      ]
+    },
+    "channel": {
+      "pattern": "^[0-9a-f]{32}$",
+      "accept": [
+        "abababababababababababababababab"
+      ],
+      "refuse": [
+        "ABABABABABABABABABABABABABABABAB",
+        "bababababababababababababababab",
+        "abababababababababababababababab0",
+        "",
+        " abababababababababababababababab",
+        "abababababababababababababababab ",
+        "abababababababababababababababab\n",
+        "\nabababababababababababababababab",
+        "abababababababababababababababab\r\n"
+      ]
+    },
+    "machineId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "accept": [
+        "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "m",
+        "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "_x",
+        "AbC-_9"
+      ],
+      "refuse": [
+        "",
+        "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "a.b",
+        "a b",
+        "a/b",
+        "é",
+        " 0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1 ",
+        "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\n",
+        "\n0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1",
+        "0b7e3f52-6c1d-4f7a-9a43-2d8c51e0f6b1\r\n"
+      ]
+    },
+    "name": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+      "accept": [
+        "BOTPC-01",
+        "a",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "9.x_y-z"
+      ],
+      "refuse": [
+        "",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "_a",
+        ".a",
+        "-a",
+        "a b",
+        "a\\b",
+        "é",
+        " BOTPC-01",
+        "BOTPC-01 ",
+        "BOTPC-01\n",
+        "\nBOTPC-01",
+        "BOTPC-01\r\n"
+      ]
+    },
+    "n8nId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "accept": [
+        "Kd8fQ2xLm0aB7cZp",
+        "4711",
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+      ],
+      "refuse": [
+        "",
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "a/b",
+        "a.b",
+        " Kd8fQ2xLm0aB7cZp",
+        "Kd8fQ2xLm0aB7cZp ",
+        "Kd8fQ2xLm0aB7cZp\n",
+        "\nKd8fQ2xLm0aB7cZp",
+        "Kd8fQ2xLm0aB7cZp\r\n"
+      ]
+    },
+    "version": {
+      "pattern": "^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,40})?$",
+      "accept": [
+        "0.3.0",
+        "0.3.0-beta.1",
+        "123456789.0.0",
+        "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "refuse": [
+        "0.3",
+        "1234567890.0.0",
+        "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "1.2.3-",
+        "٠.3.0",
+        "v0.3.0",
+        "1.2.3+b",
+        " 0.3.0",
+        "0.3.0 ",
+        "0.3.0\n",
+        "\n0.3.0",
+        "0.3.0\r\n"
+      ]
+    },
+    "errorCode": {
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "accept": [
+        "no_free_machine",
+        "a",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "refuse": [
+        "",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "A",
+        "1a",
+        "_a",
+        "a-b",
+        " no_free_machine",
+        "no_free_machine ",
+        "no_free_machine\n",
+        "\nno_free_machine",
+        "no_free_machine\r\n"
+      ]
+    },
+    "waitMs": {
+      "pattern": "^(?:0|[1-9][0-9]{0,6})$",
+      "accept": [
+        "0",
+        "1",
+        "3600000",
+        "9999999"
+      ],
+      "refuse": [
+        "",
+        "00",
+        "01",
+        "10000000",
+        "-1",
+        "1e3",
+        "1.0",
+        "٣",
+        " 0",
+        "0 ",
+        "0\n",
+        "\n0",
+        "0\r\n"
+      ]
+    },
+    "audience": {
+      "pattern": "^[a-z0-9][a-z0-9.-]{0,252}:[1-9][0-9]{0,4}$",
+      "accept": [
+        "rpa.example.com:443",
+        "rpa.example.com:8443",
+        "10.0.0.7:8443",
+        "localhost:80",
+        "a............................................................................................................................................................................................................................................................:443"
+      ],
+      "refuse": [
+        "",
+        "rpa.example.com",
+        "rpa.example.com:",
+        "rpa.example.com:0443",
+        "rpa.example.com:123456",
+        "a.............................................................................................................................................................................................................................................................:443",
+        "RPA.example.com:443",
+        ".example.com:443",
+        "rpa.example.com:443/x",
+        "https://rpa.example.com:443",
+        "rpa_example.com:443",
+        "[::1]:8443",
+        "::1:8443",
+        " rpa.example.com:443",
+        "rpa.example.com:443 ",
+        "rpa.example.com:443\n",
+        "\nrpa.example.com:443",
+        "rpa.example.com:443\r\n"
+      ]
+    },
+    "feature": {
+      "pattern": "^[a-z0-9-]{1,32}$",
+      "accept": [
+        "resume",
+        "a",
+        "ffffffffffffffffffffffffffffffff",
+        "later-thing-2"
+      ],
+      "refuse": [
+        "",
+        "fffffffffffffffffffffffffffffffff",
+        "Resume",
+        "a_b",
+        "a.b",
+        " resume",
+        "resume ",
+        "resume\n",
+        "\nresume",
+        "resume\r\n"
+      ]
+    },
+    "enumValue": {
+      "pattern": "^[A-Za-z][A-Za-z0-9]{0,31}$",
+      "accept": [
+        "unattended",
+        "autoSignIn",
+        "a",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "refuse": [
+        "",
+        "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "1a",
+        "a-b",
+        "a_b",
+        "a b",
+        " unattended",
+        "unattended ",
+        "unattended\n",
+        "\nunattended",
+        "unattended\r\n"
+      ]
+    },
+    "base64url": {
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "accept": [
+        "",
+        "AZaz09-_"
+      ],
+      "refuse": [
+        "a=",
+        "a+b",
+        "a/b",
+        "a.b",
+        " ",
+        " ",
+        "\n",
+        "\n",
+        "\r\n"
+      ]
+    },
+    "bearer": {
+      "pattern": "^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$",
+      "accept": [
+        "Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      ],
+      "refuse": [
+        "bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Bearer  rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Bearer rpa_et_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        " Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ",
+        "Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n",
+        "\nBearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Bearer rpa_ck_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n"
+      ]
+    },
+    "signatureAuthorization": {
+      "pattern": "^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$",
+      "accept": [
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw"
+      ],
+      "refuse": [
+        "rpa-signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwA",
+        "RPA-Signature  m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        " RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw ",
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw\n",
+        "\nRPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw",
+        "RPA-Signature m1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAw\r\n"
+      ]
+    },
+    "dataPath": {
+      "pattern": "^/v1/data/([0-9a-f]{32})$",
+      "accept": [
+        "/v1/data/abababababababababababababababab"
+      ],
+      "refuse": [
+        "/v1/data/abababababababababababababababab/",
+        "/v1/data/abababababababababababababababab?x=1",
+        "/v1/data/ABABABABABABABABABABABABABABABAB",
+        "/v1/data/",
+        " /v1/data/abababababababababababababababab",
+        "/v1/data/abababababababababababababababab ",
+        "/v1/data/abababababababababababababababab\n",
+        "\n/v1/data/abababababababababababababababab",
+        "/v1/data/abababababababababababababababab\r\n"
+      ]
+    },
+    "queuePath": {
+      "pattern": "^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$",
+      "accept": [
+        "/v1/queues/invoices/next",
+        "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next"
+      ],
+      "refuse": [
+        "/v1/queues//next",
+        "/v1/queues/qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/next",
+        "/v1/queues/_q/next",
+        "/v1/queues/a%20b/next",
+        "/v1/queues/invoices/watch",
+        " /v1/queues/invoices/next",
+        "/v1/queues/invoices/next ",
+        "/v1/queues/invoices/next\n",
+        "\n/v1/queues/invoices/next",
+        "/v1/queues/invoices/next\r\n"
+      ]
+    },
+    "watcher": {
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+      "accept": [
+        "Kd8fQ2xLm0aB7cZp:node-7",
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "a.b_c-d:e"
+      ],
+      "refuse": [
+        "",
+        "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        "a/b",
+        "a b",
+        "a@b",
+        " Kd8fQ2xLm0aB7cZp:node-7",
+        "Kd8fQ2xLm0aB7cZp:node-7 ",
+        "Kd8fQ2xLm0aB7cZp:node-7\n",
+        "\nKd8fQ2xLm0aB7cZp:node-7",
+        "Kd8fQ2xLm0aB7cZp:node-7\r\n"
+      ]
+    },
+    "claimId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "accept": [
+        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b"
+      ],
+      "refuse": [
+        "6F1C2A9E-3B4D-4E5F-8A7B-9C0D1E2F3A4B",
+        "6f1c2a9e3b4d4e5f8a7b9c0d1e2f3a4b",
+        "{6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b}",
+        "",
+        " 6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b ",
+        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b\n",
+        "\n6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b\r\n"
+      ]
+    },
+    "queueItemId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "accept": [
+        "9001",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii"
+      ],
+      "refuse": [
+        "",
+        "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        "a.b",
+        " 9001",
+        "9001 ",
+        "9001\n",
+        "\n9001",
+        "9001\r\n"
+      ]
+    },
+    "lockToken": {
+      "pattern": "^[A-Za-z0-9_-]{1,128}$",
+      "accept": [
+        "lk_0123456789abcdef",
+        "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll"
+      ],
+      "refuse": [
+        "",
+        "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+        "a b",
+        "a=",
+        " lk_0123456789abcdef",
+        "lk_0123456789abcdef ",
+        "lk_0123456789abcdef\n",
+        "\nlk_0123456789abcdef",
+        "lk_0123456789abcdef\r\n"
+      ]
+    },
+    "time": {
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$",
+      "accept": [
+        "2026-12-02T10:05:00.000Z",
+        "1999-01-31T23:59:59.999Z",
+        "2028-02-29T00:00:00.000Z"
+      ],
+      "refuse": [
+        "2026-12-02T10:05:00Z",
+        "2026-12-02T10:05:00.000+01:00",
+        "2026-13-02T10:05:00.000Z",
+        "2026-02-31T00:00:00.000Z",
+        "2026-04-31T00:00:00.000Z",
+        "2026-02-29T00:00:00.000Z",
+        "2026-12-02T23:59:60.000Z",
+        "2026-12-02T24:00:00.000Z",
+        "2026-12-02 10:05:00.000Z",
+        "2026-12-02T10:05:00.000z",
+        "",
+        " 2026-12-02T10:05:00.000Z",
+        "2026-12-02T10:05:00.000Z ",
+        "2026-12-02T10:05:00.000Z\n",
+        "\n2026-12-02T10:05:00.000Z",
+        "2026-12-02T10:05:00.000Z\r\n"
+      ]
+    }
+  },
+  "botNameRefused": [
+    [
+      0,
+      31
+    ],
+    [
+      127,
+      159
+    ],
+    [
+      173,
+      173
+    ],
+    [
+      1564,
+      1564
+    ],
+    [
+      6158,
+      6158
+    ],
+    [
+      8203,
+      8207
+    ],
+    [
+      8232,
+      8238
+    ],
+    [
+      8288,
+      8303
+    ],
+    [
+      65279,
+      65279
+    ]
+  ],
+  "enums": {
+    "heartbeatMode": [
+      "unattended",
+      "autoSignIn",
+      "signedIn"
+    ],
+    "heartbeatSession": [
+      "active",
+      "disconnected",
+      "signedOut",
+      "other"
+    ],
+    "runMode": [
+      "run",
+      "repair",
+      "proof",
+      "import",
+      "try"
+    ],
+    "enrollStatus": [
+      "active",
+      "pending"
+    ]
+  },
+  "purposes": {
+    "machine": [
+      "audience",
+      "machineId",
+      "nonce"
+    ],
+    "data": [
+      "audience",
+      "machineId",
+      "channel",
+      "nonce"
+    ],
+    "enroll": [
+      "audience",
+      "name",
+      "publicKey",
+      "tokenHash"
+    ],
+    "enroll-current-key": [
+      "audience",
+      "name",
+      "publicKey",
+      "tokenHash"
+    ]
+  },
+  "errors": {
+    "invalid_message": {
+      "http": 400,
+      "close": 4400,
+      "sender": "any",
+      "machine": "retry",
+      "worker": "stop"
+    },
+    "unknown_type": {
+      "http": null,
+      "close": null,
+      "sender": null,
+      "machine": null,
+      "worker": null
+    },
+    "too_large": {
+      "http": 413,
+      "close": 1009,
+      "sender": "any",
+      "machine": "retry",
+      "worker": "stop"
+    },
+    "unauthorized": {
+      "http": 401,
+      "close": 4401,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "stop"
+    },
+    "forbidden": {
+      "http": 403,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "policy_invalid": {
+      "http": 403,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "token_invalid": {
+      "http": 403,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "proof_invalid": {
+      "http": 400,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "name_taken": {
+      "http": 409,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "no_free_machine": {
+      "http": 409,
+      "close": 4503,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "lock_lost": {
+      "http": 409,
+      "close": null,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "machine_revoked": {
+      "http": 410,
+      "close": 4410,
+      "sender": "service",
+      "machine": "stop",
+      "worker": "stop"
+    },
+    "machine_pending": {
+      "http": null,
+      "close": 4403,
+      "sender": "service",
+      "machine": "pending",
+      "worker": "stop"
+    },
+    "machine_released": {
+      "http": null,
+      "close": 4404,
+      "sender": "service",
+      "machine": "stop",
+      "worker": "stop"
+    },
+    "auth_timeout": {
+      "http": null,
+      "close": 4408,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    },
+    "machine_duplicate": {
+      "http": null,
+      "close": 4409,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    },
+    "runner_busy": {
+      "http": null,
+      "close": 4423,
+      "sender": "worker",
+      "machine": null,
+      "worker": "retry"
+    },
+    "too_many_connections": {
+      "http": 429,
+      "close": null,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    },
+    "rate_limited": {
+      "http": 429,
+      "close": 4429,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    },
+    "not_leader": {
+      "http": 503,
+      "close": 1012,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    },
+    "internal_error": {
+      "http": 500,
+      "close": 1011,
+      "sender": "service",
+      "machine": "retry",
+      "worker": "retry"
+    }
+  },
+  "queueItemStatuses": [
+    "new",
+    "deferred",
+    "in_progress",
+    "done",
+    "failed",
+    "review",
+    "abandoned"
+  ],
+  "failureKinds": [
+    "business",
+    "system"
+  ],
+  "queueNext": {
+    "maxItems": 50,
+    "maxWaitMs": 25000,
+    "minLockSeconds": 30,
+    "maxLockSeconds": 3600,
+    "maxLimit": 100
+  },
+  "queueLimits": {
+    "maxPayloadBytes": 262144,
+    "maxResultBytes": 262144,
+    "maxErrorChars": 8192,
+    "maxClaimAnswerBytes": 16777216
+  },
+  "auditLimits": {
+    "maxEventBytes": 65536
+  },
+  "machineSide": {
+    "description": "What the machine side (the RPA Supervisor) implements: every key above except these, which belong to the service and the workers.",
+    "without": [
+      "queueItemStatuses",
+      "failureKinds",
+      "queueNext",
+      "queueLimits",
+      "auditLimits",
+      "formats.queuePath",
+      "formats.watcher",
+      "formats.claimId",
+      "formats.queueItemId",
+      "formats.lockToken",
+      "formats.time",
+      "paths.queues"
+    ]
+  }
+}

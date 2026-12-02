@@ -384,7 +384,7 @@ test('a default the allow rule refuses stops the gate at start', () => {
   assert.doesNotThrow(start({ headless: false, timeout: 0, slowMo: 10 }));
 });
 
-test('with default launch options, a request the allow rule refuses is still refused as before', async (t) => {
+test('with default launch options, a request the allow rule refuses is refused', async (t) => {
   const withDefaults = await recordingGate(t, { defaultLaunchOptions: HEADED });
   const without = await recordingGate(t);
   const ok = encodeURIComponent('{"headless":true}');
