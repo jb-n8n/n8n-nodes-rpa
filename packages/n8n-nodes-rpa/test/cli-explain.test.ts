@@ -291,7 +291,7 @@ describe('npx n8n-nodes-rpa explain', () => {
     }
   });
 
-  it('the active steps row as the incoming item (J20): the bot\'s name and version stay; the backstop still hides the rest', async () => {
+  it('the active steps row as the incoming item: the bot\'s name and version stay; the backstop still hides the rest', async () => {
     // The documented pattern: Get active steps → Run steps, so Run steps' error item carries the row's fields.
     const row = {
       name: 'j20-line-items', version: 1, steps: '{"name":"j20-line-items","steps":[]}', hash: 'b'.repeat(64), signature: 'c'.repeat(64),

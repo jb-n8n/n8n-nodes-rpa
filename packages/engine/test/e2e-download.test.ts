@@ -72,7 +72,7 @@ describe('download healing on the report screen (fake model)', () => {
     leakFree(r);
   });
 
-  it('a renamed export heals, proves, signs, and the next run needs no model', async () => {
+  it("a renamed export heals, proves, signs, and the next run needs no model; the healed steps follow the run's variables", async () => {
     portal.setState({ erp: 'renamed' });
     const model = fakeModel([...renamedSelection(), download('Download spreadsheet'), done('found', 'the line-item CSV')]);
     const healed = await runTask(signed(erpScript(portal.url), { model }));
@@ -82,6 +82,11 @@ describe('download healing on the report screen (fake model)', () => {
     expect(healed.proposal.evidence.file?.fileName).toBe(septemberFile);
     expect(json(healed.proposal.changes)).toContain('checks: type text/csv; name /^LINEITEMS_1000_/');
     expect(healed.files.map((f) => f.fileName)).toEqual([septemberFile]);
+    const steps = json(healed.proposal.steps);
+    expect(steps).toContain('{{var.from}}');
+    expect(steps).toContain('{{var.to}}');
+    expect(steps).toContain('{{var.company}}');
+    expect(steps).not.toContain(SANDBOX.erp.from);
     leakFree(healed);
     const v2 = approve(healed);
     expect(v2).toMatchObject({ version: 2, status: 'active' });
@@ -95,6 +100,11 @@ describe('download healing on the report screen (fake model)', () => {
     const next = await runTask({ ...laneInput(v2), repair: { model: noModel, goal: GOAL, deliverUnconfirmed: true } });
     expect(next).toMatchObject({ ok: true, lane: 'script', version: 2 });
     leakFree(next);
+    // The signed v2 runs for another month with no change.
+    const october = await runScriptLane(laneInput(v2, OCTOBER));
+    if (!october.ok) throw new Error(json(october).slice(0, 800));
+    expect(october.files.map((f) => f.fileName)).toEqual(['LINEITEMS_1000_2026-10-01_2026-10-31.csv']);
+    leakFree(october);
   }, 120_000);
 
   it("the agent's restart opens the goto that starts the work, which stays in the proven steps", async () => {
@@ -254,24 +264,6 @@ describe('download healing on the report screen (fake model)', () => {
     expect(r).not.toHaveProperty('proposal');
     expect(r).not.toHaveProperty('files');
     leakFree(r);
-  }, 120_000);
-
-  it("the healed steps follow the run's variables", async () => {
-    portal.setState({ erp: 'renamed' });
-    const model = fakeModel([...renamedSelection(), download('Download spreadsheet'), done('found', 'the line-item CSV')]);
-    const healed = await runTask(signed(erpScript(portal.url), { model }));
-    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(json(healed).slice(0, 1500));
-    const steps = json(healed.proposal.steps);
-    expect(steps).toContain('{{var.from}}');
-    expect(steps).toContain('{{var.to}}');
-    expect(steps).toContain('{{var.company}}');
-    expect(steps).not.toContain(SANDBOX.erp.from);
-    leakFree(healed);
-    const v2 = approve(healed);
-    const october = await runScriptLane(laneInput(v2, OCTOBER));
-    if (!october.ok) throw new Error(json(october).slice(0, 800));
-    expect(october.files.map((f) => f.fileName)).toEqual(['LINEITEMS_1000_2026-10-01_2026-10-31.csv']);
-    leakFree(october);
   }, 120_000);
 
   it('a normal run that downloads the wrong report is drift', async () => {

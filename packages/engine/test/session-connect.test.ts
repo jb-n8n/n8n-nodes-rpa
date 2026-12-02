@@ -55,14 +55,15 @@ describe('waiting for a free browser session', () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
-      const t0 = Date.now();
-      setTimeout(() => { void held.close(); }, 2000);
-      const s = await openSession({ endpoint: endpoint(url), policy, masker });
-      const took = Date.now() - t0;
+      // The session is given back during the first backoff sleep (the sleep seam), not after a real wait.
+      const sleeps: number[] = [];
+      const s = await openSession({
+        endpoint: endpoint(url), policy, masker,
+        sessionWait: { sleep: async (ms: number) => { sleeps.push(ms); await held.close().catch(() => undefined); await new Promise((r) => setTimeout(r, 50)); } },
+      });
       try {
         expect(s.closed).toBe(false);
-        expect(took).toBeGreaterThanOrEqual(1900);
-        expect(took).toBeLessThan(bound(10_000, 60_000));
+        expect(sleeps.length).toBeGreaterThanOrEqual(1);
         expect(gate.stats().refused.capacity).toBeGreaterThanOrEqual(1);
         expect(gate.stats().sessionsTotal).toBe(2);
       } finally { await s.close(); }
@@ -73,11 +74,13 @@ describe('waiting for a free browser session', () => {
     const { gate, port } = await startGate();
     const held = await hold(`ws://127.0.0.1:${port}/`);
     try {
-      const t0 = Date.now();
+      // The 3 s wait runs on the seams' clock: the backoff sleeps 1 s and 2 s, then gives up.
+      let clock = Date.now();
+      const sleeps: number[] = [];
       const err = await openSession({
         endpoint: endpoint(`ws://someone:hunter22@127.0.0.1:${port}/pw?session=abc`, { sessionWaitMs: 3000 }), policy, masker,
+        sessionWait: { now: () => clock, random: () => 0.5, sleep: async (ms: number) => { sleeps.push(ms); clock += ms; } },
       }).catch((e: Error) => e);
-      const took = Date.now() - t0;
       expect(err).toBeInstanceOf(NoFreeSessionError);
       expect(err).toBeInstanceOf(BrowserUnavailableError);
       expect((err as Error).message).toBe(noFreeBrowserSession(`ws://127.0.0.1:${port}/pw`, 3));
@@ -85,8 +88,7 @@ describe('waiting for a free browser session', () => {
         `The browser service at ws://127.0.0.1:${port}/pw had no free browser session for 3 s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.`,
       );
       expect((err as Error).message).not.toMatch(/abc|someone|hunter22|g{32}/);
-      expect(took).toBeGreaterThanOrEqual(2900);
-      expect(took).toBeLessThan(bound(5000));
+      expect(sleeps).toEqual([1000, 2000]);
       expect(gate.stats().refused.capacity).toBeGreaterThanOrEqual(3);
     } finally { await held.close(); await closeGate(gate); }
   });
@@ -157,11 +159,15 @@ describe('waiting for a free browser session', () => {
     const { gate, url } = await startGate();
     const held = await hold(url);
     try {
-      const t0 = Date.now();
-      const err = await openSession({ endpoint: endpoint(url), policy, masker, deadlineMs: Date.now() + 1800 }).catch((e: Error) => e);
-      // 1.8 s of sleeps plus the connects around them.
-      expect((err as Error).message).toMatch(/ had no free browser session for [23] s\. /);
-      expect(Date.now() - t0).toBeLessThan(bound(3500));
+      // On the seams' clock: the deadline 1.8 s away cuts the second backoff sleep (2 s) to 0.8 s.
+      let clock = Date.now();
+      const sleeps: number[] = [];
+      const err = await openSession({
+        endpoint: endpoint(url), policy, masker, deadlineMs: clock + 1800,
+        sessionWait: { now: () => clock, random: () => 0.5, sleep: async (ms: number) => { sleeps.push(ms); clock += ms; } },
+      }).catch((e: Error) => e);
+      expect(sleeps).toEqual([1000, 800]);
+      expect((err as Error).message).toBe(noFreeBrowserSession(url, 2));
       // A run budget is the same deadline: the lane never waits past it.
       const t1 = Date.now();
       const lane = await openLaneRuntime({ endpoint: endpoint(url), policy, masker, budgetMs: 1000, trace: false }).catch((e: Error) => e);
@@ -414,7 +420,7 @@ describe('a wss:// browser server pinned by its certificate fingerprint', () => 
     expect(await refused(urls[0])).toBe(true);
   });
 
-  it('no fingerprint leaves wss:// connecting as before', async () => {
+  it('without a fingerprint, wss:// connects straight to the given address with no tunnel', async () => {
     const urls: string[] = [];
     const wsUrl = 'wss://browser.example:3000/pw?session=abc';
     const err = await openSession({

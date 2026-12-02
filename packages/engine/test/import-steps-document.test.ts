@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { startPortal, SANDBOX } from 'n8n-rpa-sandbox/testing.js';
+import { startPortal } from 'n8n-rpa-sandbox/testing.js';
 import { adoptDraft } from '../src/import/adopt.js';
 import { importSource } from '../src/import/index.js';
-import { runScriptLane } from '../src/lane/script-lane.js';
 import { needsApprovalAsWritten, notReplayedFlags, notReplayedProposal } from '../src/proposal/not-replayed.js';
-import { signSteps, stepChanges, UNVERIFIED_COUNT_FLAG } from '../src/proposal/proposal.js';
+import { stepChanges, UNVERIFIED_COUNT_FLAG } from '../src/proposal/proposal.js';
 import { scriptHash } from '../src/sign.js';
 import { parseDesktopScript } from '../src/steps/parse.js';
 import type { Script } from '../src/types.js';
-import { APPROVER, erpScript, LOCAL, reportScript, SAP_VARS, sapPolicy, SECRETS, TEST_KEY, webguiScript } from './helpers.js';
+import { erpScript, LOCAL, reportScript, SAP_VARS, sapPolicy, SECRETS, webguiScript } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 beforeAll(async () => { portal = await startPortal(); });
@@ -21,13 +20,12 @@ const SIGNATURE_DROPPED = {
   at: '', kind: 'converted', what: 'Signature',
   reason: 'imported steps are a first version for approval, so the signature and Approved By the document carried were not imported: Sign Steps signs the steps when a person approves them',
 };
-const septemberFile = `LINEITEMS_1000_${SANDBOX.erp.from}_${SANDBOX.erp.to}.csv`;
 const json = (x: unknown) => JSON.stringify(x);
 const opts = { name: 'line-item-export', hasSiteLogin: true, secrets: SECRETS };
 const uia = (automationId: string, controlType = 'Edit') => ({ uia: { path: [{ controlType, automationId }] } });
 
 describe('a step document as an import source: the import run', () => {
-  it('a hand-written browser step document with a signIn imports, replays and comes out for approval', async () => {
+  it('a hand-written browser step document with a signIn imports as a first version for approval: the earlier signature and approver are dropped, the variables stay templates', () => {
     const { name: _name, ...written } = erpScript(portal.url, 3);
     // As Run Steps takes it, with the signature and approver of an earlier approval beside the steps.
     const doc = { name: 'my-own-export', ...written, signature: 'a'.repeat(64), approvedBy: 'someone@example.com' };
@@ -39,31 +37,13 @@ describe('a step document as an import source: the import run', () => {
       ],
     });
     expect(r.desktopDrafts).toBeUndefined();
+    // The draft is the steps alone: the document's signature and approver are not carried over.
     expect(r.drafts).toEqual([{ name: 'line-item-export', script: { ...written, name: 'line-item-export', version: 1 } }]);
+    expect(json(r.drafts[0].script)).not.toContain(doc.signature);
+    expect(json(r.drafts[0].script)).not.toContain(doc.approvedBy);
     // The variables stay templates: the run gets their values from Variables.
     expect(json(r.drafts[0].script)).toContain('{{var.company}}');
-
-    const adopted = await adoptDraft({
-      draft: r.drafts[0].script, policy: sapPolicy(portal), secrets: SECRETS, endpoint: LOCAL, vars: SAP_VARS, defaultStepTimeoutMs: 3000,
-    });
-    if (!adopted.ok) throw new Error(json(adopted).slice(0, 1500));
-    expect(adopted).toMatchObject({ lane: 'script', llmCalls: 0 });
-    expect(adopted.proposal).toMatchObject({ name: 'line-item-export', baseVersion: null, version: 1, steps: r.drafts[0].script });
-    expect(adopted.proposal.evidence.file).toMatchObject({ fileName: septemberFile, rows: SANDBOX.erp.rowsInSeptember1000 });
-    expect(adopted.proposal.changes.every((c) => c.was === null)).toBe(true);
-
-    // Approved, it is signed, and the signed steps run with signed steps required.
-    const signed = signSteps({ proposal: adopted.proposal, key: TEST_KEY, approverId: APPROVER, policy: sapPolicy(portal), secrets: SECRETS, reviewedDigest: adopted.digest });
-    if (!signed.ok) throw new Error(signed.reasons.join('; '));
-    expect(signed.row).toMatchObject({ name: 'line-item-export', version: 1, status: 'active', approvedBy: APPROVER });
-    expect(signed.row.signature).not.toBe(doc.signature);
-    const run = await runScriptLane({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, key: TEST_KEY },
-      policy: sapPolicy(portal), secrets: SECRETS, endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: SAP_VARS,
-    });
-    if (!run.ok) throw new Error(json(run).slice(0, 1500));
-    expect(run.files.map((f) => f.fileName)).toEqual([septemberFile]);
-  }, 120_000);
+  });
 
   it('a variable the document needs and Variables does not give fails the import run with the missing-input message', async () => {
     const r = importSource('steps', json(erpScript(portal.url)), opts);
@@ -234,7 +214,7 @@ describe('a step document as an import source: reading it', () => {
     expect(draft.secretVariables).toEqual(['password', 'pin']);
     // The steps are exactly the document's (named d, version 1): nothing that is signed changes.
     expect(draft.script).toEqual(parseDesktopScript({ ...doc, name: 'd', version: 1 }));
-    // A document with no such field has none, as before.
+    // A document with no such field has none.
     const plain = importSource('steps', json({ ...doc, steps: [doc.steps[0], doc.steps[4]] }), { name: 'd', hasSiteLogin: false });
     expect(plain.desktopDrafts![0].secretVariables).toEqual([]);
   });

@@ -6,7 +6,7 @@ image:
 token:
   existingSecret: rpa-browser-token
 autoscaling:
-  min: 2
+  # min left at the chart's default (2), which assert.mjs checks.
   max: 12
   prometheus:
     serverAddress: http://prometheus-operated.monitoring.svc:9090

@@ -5,6 +5,6 @@
   "license": "MIT",
   "type": "module",
   "description": "Mock partner portal with release drift, for engine tests and evals. No dependencies.",
-  "exports": { "./testing.js": "./testing.js", "./server.js": "./server.js", "./xlsx.js": "./xlsx.js", "./sap-mode.js": "./sap-mode.js" },
+  "exports": { "./testing.js": "./testing.js", "./server.js": "./server.js", "./sap-mode.js": "./sap-mode.js" },
   "scripts": { "start": "node server.js", "test": "node --test \"test/**/*.test.js\"" }
 }

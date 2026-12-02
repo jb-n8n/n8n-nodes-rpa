@@ -31,7 +31,7 @@ afterEach(async () => {
 
 /**
  * The sample's v1 steps with sign-in by a click on Sign in instead of Enter in Password. The UiPath sample presses
- * Enter, which the review page flags as a possible write (a key that can press a default button), so under DR9 its proof
+ * Enter, which the review page flags as a possible write (a key that can press a default button), so its proof
  * stops at step 4 (tested below); this variant lets the proof go on to the repaired steps.
  */
 const CLICK_SIGN_IN: DesktopScript = (() => {
@@ -97,11 +97,11 @@ describe('desktop self-repair on the fake runner', () => {
       'Click Find', 'Read Result count as out_ResultCount', 'Read First document as out_FirstDocument', 'Click Reports', 'Click Export line items...',
       'Click Continue', 'Wait for the window Export line items',
     ]);
-    // DR6: no write flags at all; the approver marks writes again.
+    // No write flags at all; the approver marks writes again.
     expect(steps.filter((s: DesktopStep) => s.write !== undefined)).toEqual([]);
     expect(out.proposal).toMatchObject({ name: 'erp-1', baseVersion: 1, version: 2 });
     expect(out.digest).toBe(proposalDigest(out.proposal));
-    // DR9: Continue is held (write word in its id and title) and also looks like a write: the proof resolves it only.
+    // Continue is held (write word in its id and title) and also looks like a write: the proof resolves it only.
     expect(out.proof).toEqual({ replayed: 13, stoppedAt: 14, stoppedBecause: 'looks like a write', changedSteps: [9, 13], addedSteps: [12, 14] });
     expect(out.proposal.evidence.proof).toEqual(out.proof);
     // Continue and Save are flagged as candidate writes for the approver.
@@ -109,12 +109,12 @@ describe('desktop self-repair on the fake runner', () => {
       'candidate write: step 14 (Click Continue) may save, post or submit', 'candidate write: step 17 (Click Save) may save, post or submit',
     ]);
 
-    // DR3 and the runner floor: nothing was written and no unapproved control was acted on in step mode, in the repair
+    // The runner floor: nothing was written and no unapproved control was acted on in step mode, in the repair
     // or in the proof; Continue (id btnConfirmExport, in "Confirm export") was never clicked.
     assertNoWriteAndNoUnapprovedStepAct(fr);
     const acts = fr.requests.filter((q) => q.method === 'act');
     expect(acts.some((q) => JSON.stringify(q.params.target ?? {}).includes('btnConfirmExport'))).toBe(false);
-    // Repair mode: the session's expand of Reports, and the proof's replay of "Click Reports" as that expand (B6).
+    // Repair mode: the session's expand of Reports, and the proof's replay of "Click Reports" as that expand.
     expect(acts.filter((q) => q.params.mode === 'repair').map((q) => q.params.action)).toEqual(['expand', 'expand']);
     // The proof: the repair run ended with a reservation for the proof's run, which started the app again.
     expect(fr.reservations).toEqual([{ runId: expect.any(String), ms: PROOF_RESERVE_MS }, { runId: undefined, ms: undefined }]);
@@ -181,7 +181,7 @@ describe('desktop self-repair on the fake runner', () => {
     expect(runOnWaitMs([e('ok', 1200), e('ok', 4000), e('failed', 30000), e('skipped', 9000)])).toBe(8000);
   });
 
-  it('the repaired version signs like an import (writes ticked again) and the next run on v2 needs no model (DR11)', async () => {
+  it('the repaired version signs like an import (writes ticked again) and the next run on v2 needs no model', async () => {
     const { r } = await run(V2_TURNS);
     const out = repaired(r);
     const p = out.proposal as unknown as DesktopProposal;
@@ -226,7 +226,7 @@ describe('desktop self-repair on the fake runner', () => {
     expect(next.files.map((f) => f.fileName)).toEqual(['line-items.csv']);
   });
 
-  it('with the UiPath sample (sign-in by Enter in Password) the proof replays the sign-in and goes on (DR10)', async () => {
+  it('with the UiPath sample (sign-in by Enter in Password) the proof replays the sign-in and goes on', async () => {
     const { r, runner: fr } = await run(V2_TURNS, { script: EXPECTED });
     const out = repaired(r);
     expect(out.proof).toEqual({ replayed: 13, stoppedAt: 14, stoppedBecause: 'looks like a write', changedSteps: [9, 13], addedSteps: [12, 14] });
@@ -241,7 +241,7 @@ describe('desktop self-repair on the fake runner', () => {
     expect(out.note).toContain('the proof stopped at step 14 (looks like a write: found, not run)');
   });
 
-  it('a sign-in window that holds a write or destructive control: the Enter is found, not run, and the proof stops there (DR10b)', async () => {
+  it('a sign-in window that holds a write or destructive control: the Enter is found, not run, and the proof stops there', async () => {
     const { r, runner: fr } = await run(V2_TURNS, { script: EXPECTED, erpChanges: ['rename', 'menu', 'confirm', 'signInDiscard'] });
     const out = repaired(r);
     expect(out.proof).toMatchObject({ replayed: 3, stoppedAt: 4, stoppedBecause: 'looks like a write' });
@@ -250,9 +250,9 @@ describe('desktop self-repair on the fake runner', () => {
     expect(proofReqs.some((q) => q.method === 'act' && q.params.action === 'key')).toBe(false);
   });
 
-  it('without the secret variables named, the sign-in Enter still stops the proof (DR10 fails closed)', async () => {
+  it('without the secret variables named, the sign-in Enter still stops the proof', async () => {
     const { r } = await run(V2_TURNS, { script: EXPECTED, more: { secretVars: [] } });
-    // The password is no secret here, so nothing marks step 4 as a sign-in: DR9 stops the proof there.
+    // The password is no secret here, so nothing marks step 4 as a sign-in: the write check stops the proof there.
     const out = repaired(r);
     expect(out.proof.stoppedAt).toBe(4);
   });
@@ -299,7 +299,7 @@ describe('desktop self-repair on the fake runner', () => {
     expect(model.invocations).toHaveLength(0);
   });
 
-  it('a failed declared write step is never repaired (DR2)', async () => {
+  it('a failed declared write step is never repaired', async () => {
     // The owner marked Search a write: on v2 it fails, and the repair does not start.
     const model = fakeModel([]);
     const { r } = await run([], { writeSteps: [9, 16], more: { repair: { model } } });

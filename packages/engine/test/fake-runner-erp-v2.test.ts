@@ -226,7 +226,7 @@ describe('ERP Demo v2 in the fake runner', () => {
     expect(await failure(act(t(MAIN, { automationId: 'btnPost' }), 'click', { mode: 'repair' }))).toEqual({
       code: -32003, message: 'policy_refused: the target is a declared write control; repair mode never acts on it',
     });
-    // Repair mode never moves the focus (G3); a repair Escape needs an open drop-down of the window (G1).
+    // Repair mode never moves the focus; a repair Escape needs an open drop-down of the window.
     expect(await failure(act(t(MAIN, { automationId: 'txtDateFrom' }), 'focus', { mode: 'repair' }))).toEqual({ code: -32003, message: REPAIR_REFUSAL });
     expect(await failure(key('Escape', { mode: 'repair' }))).toEqual({ code: -32003, message: ESCAPE_REFUSAL });
 
@@ -300,9 +300,9 @@ describe('ERP Demo v2 in the fake runner', () => {
       ['Button', 'btnConfirmExport', 'Continue'],
       ['Button', 'btnCancelExport', 'Cancel'],
     ]);
-    // G1: no menu is open, so a repair Escape (Cancel) is refused even with no write control in the dialog.
+    // No menu is open, so a repair Escape (Cancel) is refused even with no write control in the dialog.
     expect(await failure(key('Escape', { mode: 'repair' }))).toEqual({ code: -32003, message: ESCAPE_REFUSAL });
-    // G4/G5: Continue's id, btnConfirmExport, and the title "Confirm export" have the write word "confirm".
+    // Continue's id, btnConfirmExport, and the title "Confirm export" have the write word "confirm".
     expect(await failure(act(t({ title: 'Confirm export' }, { controlType: 'Button', name: 'Continue' }), 'click', { mode: 'probe' }))).toEqual({
       code: -32003, message: `policy_refused: the target's name or automation id ${WRITE_LIKE}; probe mode never acts on it`,
     });

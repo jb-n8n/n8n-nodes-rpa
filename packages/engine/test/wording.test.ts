@@ -54,7 +54,7 @@ describe('generic wording', () => {
     expect(texts.length).toBeGreaterThanOrEqual(9);
     for (const [name, text] of texts) expect(text, name).not.toMatch(USE_CASE_WORDS);
   });
-  it('pins the reworded strings', () => {
+  it('the signing refusals and the agent sign-in texts keep their exact wording', () => {
     expect(messages.STEPS_HASH_MISMATCH).toBe('the steps do not match the hash that was reviewed');
     expect(messages.STEPS_NAME_MISMATCH).toBe('the steps have a different name than the repaired steps item');
     expect(messages.STEPS_VERSION_MISMATCH).toBe('the steps version does not match the repaired steps item');

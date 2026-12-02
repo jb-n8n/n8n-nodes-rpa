@@ -611,7 +611,7 @@ export class FakeRunner {
    * that is a Menu or a #32768, other than the window, that holds the foreground or is owned by the window).
    */
   private checkRepairEscape(run: Run, win: Win): void {
-    // G1: only while a popup menu of the window is open (then Escape only closes it).
+    // Only while a popup menu of the window is open (then Escape only closes it).
     const app = run.app;
     const ownedBy = (w: Win) => {
       let owner = w.owner;
@@ -991,7 +991,7 @@ export const ERP_CSV_HEADER = 'Document,Date,Company,Vendor,Amount,Currency,Stat
  * first in a Confirm export form, whose Continue opens the Save dialog. 'customSave' (not in the real app): the export
  * dialog is a WinForms form (#ExportForm) whose save button is Export (btnExportSave), not a Win32 Save dialog.
  * 'sharedNote' (not in the real app): an id-less Text "Note" under both grpSearch and pnlDetail.
- * 'signInDiscard' (not in the real app): a "Discard session" button on the sign-in window (DR10b's window check).
+ * 'signInDiscard' (not in the real app): a "Discard session" button on the sign-in window (the sign-in window check).
  */
 export type ErpChange = 'rename' | 'menu' | 'confirm' | 'customSave' | 'sharedNote' | 'signInDiscard';
 /** ERP Demo v2 (--ui v2): its changes. */

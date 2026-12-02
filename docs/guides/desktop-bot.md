@@ -265,3 +265,4 @@ change the Goal, or change **Options → AI Repair Reset Key**. Details: [Steps]
 - Change the company code you ticked: it is a run variable, so set it in the RPA node's **Options → Variables**, not
   on the import form's values page, which shows it without a field.
 - Who may hold the secret variables, and how approval works: [Security](../reference/security.md).
+- What works with your app's technology (WinForms, Win32, WPF, WebView2): [Desktop support](../reference/desktop-support.md).

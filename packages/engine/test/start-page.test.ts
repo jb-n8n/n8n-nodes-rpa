@@ -75,7 +75,7 @@ describe('startPageFailure', () => {
     expect(startPageFailure(runtime(null, seen), notFound)).toEqual({ code: 'drift_detected', message: 'HTTP 404 at the start page' });
     expect(seen).toEqual(['the start page']);
   });
-  it('a network error the browser names becomes a sentence that names the site, the browser\'s text after it (IB-10)', () => {
+  it('a network error the browser names becomes a sentence that names the site, the browser\'s text after it', () => {
     const say = (raw: string) => networkSentence(raw);
     expect(say('page.goto: net::ERR_NAME_NOT_RESOLVED at http://sandbox:8080/acme/login'))
       .toBe('The site sandbox:8080 could not be found: no site answers to that name. Check the address, and that the site is up. (browser: page.goto: net::ERR_NAME_NOT_RESOLVED at http://sandbox:8080/acme/login)');
