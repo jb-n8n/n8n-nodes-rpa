@@ -95,7 +95,9 @@ describe('screenshot', () => {
         if (!r.ok) throw new Error(r.failure.message);
         expect(shots.timeouts).toHaveLength(2);
         expect(shots.timeouts[0]).toBe(3000);
-        expect(shots.timeouts[1]).toBeLessThanOrEqual(3000 - NO_FRAME_WAIT_MS);
+        // A Node timer may fire up to 1 ms before its delay has passed on the wall clock the engine measures with.
+        expect(shots.timeouts[1]).toBeLessThanOrEqual(3000 - NO_FRAME_WAIT_MS + 1);
+        expect(shots.timeouts[1]).toBeGreaterThan(0);
         expect(r.state.outputs[0].binary?.data.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
       } finally { await session.close(); }
     });
