@@ -68,8 +68,9 @@ password="Ci-$(openssl rand -hex 12)-A1"
 body="$(EMAIL=owner@example.com PASSWORD="$password" node -e 'process.stdout.write(JSON.stringify({ email: process.env.EMAIL, firstName: "CI", lastName: "Owner", password: process.env.PASSWORD }))')"
 curl -fsS -o /dev/null -c "$jar" -H 'content-type: application/json' -H 'browser-id: n8n-compat' --data-binary @- "$base/rest/owner/setup" <<<"$body"
 unset password body
+# n8n builds these type files on first request after start, and the first download can end early (curl exit 18), so retry.
 for kind in nodes credentials; do
-  curl -fsS -b "$jar" -H 'browser-id: n8n-compat' -o "$tmp/$kind.json" "$base/types/$kind.json"
+  curl -fsS --retry 5 --retry-all-errors --retry-delay 3 -b "$jar" -H 'browser-id: n8n-compat' -o "$tmp/$kind.json" "$base/types/$kind.json"
 done
 node -e '
   const fs = require("node:fs");
