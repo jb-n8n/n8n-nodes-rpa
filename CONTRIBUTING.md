@@ -97,7 +97,7 @@ If a scan reports a finding:
    with a clean history (create it from `main`, apply the final changes as fresh commits, open a new pull request) and
    delete the old branch.
 4. If the finding is already on `main` (history is not rewritten, so every later scan of `main` reports it): revoke the
-   value, then add the finding's fingerprint, `<commit>:<file>:<rule>:<line>` (all four are in the scan's error line), to
+   value, then add the finding's fingerprint, `<commit>:<file>:<rule>:<line>` (the error line reads `rule <rule> at <file>:<line> in commit <commit>`), to
    `.gitleaksignore` with a comment above it that gives the date and the reason. That file is for revoked values on
    `main` only; `.gitleaks.toml` stays for exact fake values.
 
