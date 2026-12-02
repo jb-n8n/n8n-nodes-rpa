@@ -1,0 +1,196 @@
+# Instance policy
+
+For whoever runs n8n: a file that says which approval keys this n8n instance trusts and which services its bots may
+use. Workflow editors cannot change it, and it only makes the RPA node stricter.
+
+**Contents:** [What it does](#what-it-does) · [Where it goes](#where-it-goes) · [An example](#an-example) ·
+[The keys](#the-keys) · [How the node reads it](#how-the-node-reads-it) · [The policy hash](#the-policy-hash) ·
+[When the policy is not valid](#when-the-policy-is-not-valid) · [Refusals](#refusals)
+
+## What it does
+
+Without a policy, the RPA node trusts the credentials a workflow holds. Whoever can edit the workflow can then attach
+their own RPA Browser or RPA Desktop Runner credential that points at a service they run, and an approved bot would
+type its secrets there. They can also add a key pair of their own to the credential that checks approvals. The instance
+policy closes these doors for the whole n8n instance:
+
+- **Trusted keys**: only approvals signed with these keys run.
+- **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
+- **Direct desktop runners**: you can turn them off.
+
+The policy holds no secret: key fingerprints, public keys and addresses only. Never put a password or token in it.
+
+## Where it goes
+
+Set one of these two environment variables on **every** n8n process that runs workflows: the main instance, every
+worker and every webhook processor. A process without the variable runs with no policy.
+
+| Variable | Value |
+|---|---|
+| `RPA_POLICY_FILE` | The absolute path of the policy file, for example `/etc/rpa/policy.json`. |
+| `RPA_POLICY` | The policy itself, as JSON text. |
+
+Set only one of them. When neither is set, the node has no policy. Set to anything else (empty, a relative path, a file
+that is not there, both variables at once), the policy is not valid and no RPA operation runs.
+
+**Make the file read-only for n8n.** Workflow editors run code and file nodes as the user n8n runs as. If that user can
+write the policy file, or any directory on its path, an editor can rewrite the policy. Mount it read-only and let
+only an administrator change it. Setting the file's permissions is your job: the node does not check them.
+
+Docker Compose:
+
+```yaml
+services:
+  n8n:
+    environment:
+      RPA_POLICY_FILE: /etc/rpa/policy.json
+    volumes:
+      - ./rpa-policy.json:/etc/rpa/policy.json:ro
+```
+
+Kubernetes: put the file in a ConfigMap, mount it read-only (for example at `/etc/rpa`) in the n8n pods, and set
+`RPA_POLICY_FILE` to `/etc/rpa/policy.json`. The node follows the symbolic links Kubernetes uses for such mounts.
+
+## An example
+
+```json
+{
+  "version": 1,
+  "signing": {
+    "trustedKeys": [
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    ]
+  },
+  "services": {
+    "browser": [
+      { "url": "ws://browser:3000" },
+      {
+        "url": "wss://browser.example.com:3000",
+        "fingerprints": ["5E:0B:8D:21:4C:93:7A:F2:66:10:3E:9C:D4:85:2B:71:0A:C9:E7:53:18:6F:42:B0:9D:3C:57:E8:A1:26:F4:0D"]
+      }
+    ],
+    "control": [
+      { "url": "https://control.example.com" }
+    ]
+  },
+  "desktop": {
+    "direct": false
+  }
+}
+```
+
+This instance runs only approvals signed with the one listed key. Its bots use the browser service `browser` of the
+compose stack, or the one at `browser.example.com` when the credential pins its certificate. They reach desktop
+machines only through RPA Control at `control.example.com`, never through a direct runner.
+
+## The keys
+
+Every key is optional except `version`. A key that is left out leaves that part of the node as it is without a policy.
+A key this version of the node does not know makes the policy invalid, so a policy written for a newer version never
+runs looser on an older node.
+
+| Key | Value | What it does |
+|---|---|---|
+| `version` | `1` | The format of the file. Required. |
+| `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). At most 1,024. | Run Steps accepts only approvals signed with one of these keys. An empty list, or no list, accepts every key of the credential that checks approvals. |
+| `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). An empty list allows no browser. |
+| `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
+| `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
+
+**A trusted key** is either:
+
+- its fingerprint: 64 hexadecimal digits, the SHA-256 of the public key's DER form. For a key in `key.pem`:
+  `openssl pkey -pubin -in key.pem -outform DER | openssl dgst -sha256`;
+- or the Ed25519 public key itself as one PEM block, written as a JSON string with `\n` for each line end:
+  `"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA…\n-----END PUBLIC KEY-----\n"`. The node checks that it is a usable
+  Ed25519 key and keeps its fingerprint.
+
+A key ID is not a trusted key: anybody can give their key any ID.
+
+**A service** is an object:
+
+- `url` (required): only a scheme (`ws://`, `wss://`, `http://` or `https://`), a host and, when it is not the
+  scheme's default, a port. No path, no `?` query, no `#`, no user name or password. A credential matches when its
+  address has the same scheme, host and port; its path and query do not matter. `wss://browser.example.com:443` and
+  `wss://browser.example.com` are the same service, `ws://` and `wss://` are not.
+- `fingerprints` (optional): SHA-256 certificate fingerprints, 64 hexadecimal digits each, with or without a colon
+  between pairs. With them, the credential must pin one of them: for RPA Browser its **Certificate Fingerprint** (or
+  the fingerprint in its Connection Line), for RPA Control the CA certificate of its private chain. Without them, any
+  certificate the credential accepts will do.
+
+## How the node reads it
+
+- **When**: each time an RPA node runs, once, before its first item. Every item and every check of that run uses
+  what was read then.
+- **Changes**: an edited file counts from the next node run, without restarting n8n. A run already going keeps the
+  policy it started with. The node reads the file's bytes every time and does not go by its modification time.
+  Replace the file in one step (write a new file, then rename it over the old one, as Kubernetes does): a run that
+  reads a half-written file finds it not valid and runs nothing.
+- **Strict JSON**: UTF-8 without a byte order mark (some Windows editors add one: save as "UTF-8", not "UTF-8 with
+  BOM"); no comments; no trailing commas; no key twice in one object; nothing after the closing `}` but spaces and line
+  ends; nesting at most 16 deep.
+- **Size**: at most 262,144 bytes. It must be a regular file (a symbolic link to one is fine), not a directory or a
+  pipe.
+- **Logs**: the node writes no part of the policy to a log. Its messages name the variable, the file's path, a
+  position or a key's name, never a value from the file.
+
+## The policy hash
+
+The policy hash is the SHA-256, as 64 lowercase hexadecimal digits, of the exact bytes of the policy: the file as it is
+stored, or the text of `RPA_POLICY` in UTF-8. Any changed byte, a space or a line end included, changes the hash, so
+put the same file on every process to see the same hash everywhere (`sha256sum /etc/rpa/policy.json` prints it).
+
+With a valid policy, Run Steps' Data items carry it as `policyHash`, and every error item of the node carries it as
+`details.policyHash`. A worker that reports another hash runs another file. Items of other operations, which are rows,
+pages and records a workflow passes on, do not carry it. Without a policy, nothing carries it.
+
+## When the policy is not valid
+
+Then no RPA operation runs on that process, whatever the workflow. The node stops before its first item, and the
+execution fails with a message such as:
+
+```text
+policy_invalid: The instance policy in /etc/rpa/policy.json (RPA_POLICY_FILE) is not valid: the key "browser" appears twice in services (line 9, column 5). Nothing runs until it is fixed.
+```
+
+Under **Settings → On Error → Continue**, each input item gets an error item instead, with `details.code`
+`policy_invalid`, the same message and, when the file could be read, `details.policyHash` (the hash of the bytes it
+read, so you can tell which version of the file a worker saw).
+
+To fix it, read the part after `is not valid:`, correct the file, and run again: the next run reads the file again.
+The common causes:
+
+| The message says | Fix |
+|---|---|
+| `there is no file at that path` | The path in `RPA_POLICY_FILE` is wrong, or the file is not mounted into this container. |
+| `n8n may not read the file` | Let the user n8n runs as read it (and still not write it). |
+| `RPA_POLICY_FILE must be an absolute path` | Give the whole path, starting with `/`. |
+| `both RPA_POLICY_FILE and RPA_POLICY are set` | Remove one of them. |
+| `is set but empty`, `it is empty` | Set the variable to a policy, or remove it to run without one. |
+| `it starts with a byte order mark` | Save the file as UTF-8 without a BOM. |
+| `it is not valid JSON: … at line L, column C` | Correct the JSON at that place: a missing comma or quote, a comment, a trailing comma. |
+| `the key "…" appears twice` | Keep one of the two. |
+| `unknown key "…"` | Remove it, or check its spelling and where it sits; the message lists the keys allowed there. |
+| `"version" is missing`, `"version" must be the number 1` | Start the object with `"version": 1`. |
+| `… must be a list`, `… must be an object`, `… must be text`, `… must be true or false` | Give that key the kind of value [the keys](#the-keys) table says. |
+| `signing.trustedKeys[n] is not a usable public key` | Paste the whole public key again, or use its fingerprint. A key the node calls unusable could verify forged signatures. |
+| `signing.trustedKeys[n] is neither a key fingerprint …` | Use 64 hexadecimal digits or a `BEGIN PUBLIC KEY` block, not a key ID. |
+| `… names the same key as …`, `… names the same address as …`, `… repeats …` | Remove the second entry. |
+| `services.…url is not an address the node can use` | Keep only the scheme, host and port. |
+| `it is larger than 262,144 bytes` | Use fingerprints instead of public keys, or list fewer entries. |
+
+## Refusals
+
+A valid policy refuses what it does not allow before anything connects. The message starts with `instance policy:`
+and names the rule. It is a configuration error of that item (see [Errors](errors.md#errors-reference)): attach
+an allowed credential, or ask the n8n administrator to change the policy.
+
+```text
+instance policy: the RPA Browser credential's address wss://browser.other.example:3000 is not one of the services.browser addresses this n8n instance allows. Use an RPA Browser credential for an allowed address, or ask the n8n administrator.
+instance policy: the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.
+instance policy: the RPA Browser credential must pin one of the certificate fingerprints services.browser lists for wss://browser.example.com:3000, and it pins none.
+instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.
+```
+
+Credential tests (the **Test** button of a credential) are not checked against the policy: they use only the
+credential being tested.

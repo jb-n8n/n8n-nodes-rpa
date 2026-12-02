@@ -206,6 +206,9 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
 
 ## Other settings
 
+- **Instance policy**: `RPA_POLICY_FILE` (or `RPA_POLICY`) on every n8n process sets which approval keys the
+  instance trusts, which browsers and RPA Control services its bots may use, and whether direct desktop runners are
+  allowed. Workflows cannot loosen it ([Instance policy](instance-policy.md)).
 - **Hosts are exact.** Case and default ports do not matter, and wildcards are not allowed. With a Site Login, add
   every site the login redirects to under **Sites the Browser May Open**. If an allowed site loads a script, style or
   image from another CDN, add it under **Sites It May Load Files From**. List the sites an embedded widget loads from

@@ -34,6 +34,11 @@ true nor false is a configuration error too, with its own guidance: set it in **
 ([Optional groups](steps.md#optional-groups)). A Sign Steps refusal reads
 `Sign Steps refused: <reasons>`.
 
+The [instance policy](instance-policy.md) adds two: a refusal by the policy is a configuration error whose message starts
+with `instance policy:`, and a policy file that is set but not valid stops every RPA operation before its first item
+with `policy_invalid: <what is wrong>` (`details.code` `policy_invalid` on its error items). See
+[When the policy is not valid](instance-policy.md#when-the-policy-is-not-valid).
+
 ## Codes
 
 The same codes, with these fixes and who acts on each (`agent`, the coding agent that builds the bot, or `person`),
