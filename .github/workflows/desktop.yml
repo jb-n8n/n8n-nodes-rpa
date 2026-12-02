@@ -367,7 +367,7 @@ jobs:
               uiCulture      = (Get-UICulture).Name
               culture        = (Get-Culture).Name
               webview2       = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
-              dotnetRuntime  = (dotnet --list-runtimes | Where-Object { $_ -like 'Microsoft.WindowsDesktop.App*' } | Select-Object -Last 1)
+              dotnetRuntime  = ((dotnet --list-runtimes | Where-Object { $_ -like 'Microsoft.WindowsDesktop.App*' }) -join '; ')
               runnerVersion  = $hello.runner.version
               runnerOs       = $hello.runner.os
             } | ConvertTo-Json | Set-Content -Encoding utf8 "$env:OUT\samples\environment.json"

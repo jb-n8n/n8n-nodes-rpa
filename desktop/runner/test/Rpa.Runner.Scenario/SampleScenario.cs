@@ -28,7 +28,7 @@ internal sealed partial class Scenario
 
     private sealed record Sample(string Kind, string Tech, string LoginTitle, string MainTitle, string GridId, string DateId,
         string CountText, int MatchingRows, string FirstRowName, object FirstRow, object FarRow, string FarRowName,
-        string CompanyRowPath, int MinWidth, int MinHeight)
+        string CompanyRowPath, string CellType, int MinWidth, int MinHeight)
     {
         public bool Wpf => Kind == "wpf";
     }
@@ -95,10 +95,10 @@ internal sealed partial class Scenario
         {
             "wpf" => new Sample(kind, "WPF", "WPF Demo - Sign in", "WPF Demo - Customers", "gridCustomers", "dpRenewal", "100 customers", 100,
                 "Customer 0005", new { controlType = "DataItem", name = "Customer 0005" }, new { controlType = "DataItem", name = "Customer 0500" }, "Customer 0500",
-                "Text", 900, 640),
+                "Text", "Custom", 900, 640),
             "webview2" => new Sample(kind, "WebView2", "WebView2 Demo", "WebView2 Demo", "tblCustomers", "dtRenewal", "60 customers", 60,
                 "Customer 0005", new { automationId = "row5" }, new { automationId = "row300" }, "Customer 0300",
-                "DataItem", 960, 760),
+                "DataItem", "DataItem", 960, 760),
             _ => throw new ArgumentException("--sample is wpf or webview2"),
         };
         _runId = $"{kind}-" + Guid.NewGuid().ToString("N")[..8];
@@ -388,8 +388,8 @@ internal sealed partial class Scenario
         });
         await Probe(s, Probe_CompanyByPosition, async () =>
         {
-            // Id, Name, Company: the third cell, found without knowing its text.
-            var cell = await Read(TW(s.MainTitle, grid, s.FirstRow, new { controlType = s.CompanyRowPath, index = 2 }));
+            // Id, Name, Company: the third cell of the row (index counts the row's own children), found without knowing its text.
+            var cell = await Read(TW(s.MainTitle, grid, s.FirstRow, new { controlType = s.CellType, index = 2 }));
             Expect(cell == "Granite Tools", $"read \"{cell}\"");
             return $"read \"{cell}\"";
         });
