@@ -2,12 +2,13 @@
 -- and console sessions. Applied by src/db.mjs inside one transaction: no BEGIN, COMMIT or session SET in this file,
 -- and never edit it after release (the runner refuses to start on a changed file); add the next numbered file instead.
 -- Each migration must keep the previous release's code working (add first, remove one release later): there are no
--- down migrations, and an older build starts on a newer schema.
+-- down migrations, and an older build runs on a newer schema only when the operator turns the newer-schema switch on.
 --
 -- Database roles (PostgreSQL 13 or later; no extension is needed; tested on PostgreSQL 16 and 17). The service needs
 -- a database of its own and no right on anything else, including the database n8n uses. Production uses two roles:
 --   an owner role, which runs the migrations and owns the tables, the indexes and the triggers below;
---   a runtime role, which the service uses to run: SELECT, INSERT, UPDATE and DELETE on the tables, and nothing else.
+--   a runtime role, which the service uses to run: SELECT, INSERT, UPDATE and DELETE on the tables, and nothing else
+--   (the runner takes write rights on schema_migrations and its lock table away from every role but the owner).
 -- A compromised service then cannot drop or alter the triggers that protect the leader row and the audit outbox.
 -- A lab may use one role for both. Minimum setup, run by an administrator once:
 --   CREATE ROLE rpa_control_owner LOGIN PASSWORD '...' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;

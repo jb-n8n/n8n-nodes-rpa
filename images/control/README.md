@@ -15,9 +15,14 @@ transaction mode (no advisory locks, no `LISTEN`, only `SET LOCAL`).
 Rules for writing a migration:
 
 - There are no down migrations. Each migration must keep the previous release's code working: add first, remove one
-  release later. Replicas roll one at a time and an image can be rolled back one release.
-- A database that is ahead of the files (more versions applied than this build has, and every file matching) is not an
-  error: older code starts on the newer schema, logs one warning, and `migrate` returns the extra versions in `ahead`.
+  release later. During a rolling upgrade the old replica keeps running on the new schema, but it would refuse a
+  restart (see below), which is acceptable because the new replica is already up.
+- A database that is ahead of the files (more versions applied than this build has) is refused with code `ahead`:
+  start the newer build. For a rollback by one release, `migrate(pool, { allowAhead: true })` accepts it when every
+  file's version is applied with a matching checksum: it logs one warning naming the versions, applies nothing and
+  returns them in `ahead`. The service will map `RPA_CONTROL_ALLOW_NEWER_SCHEMA=1` to that option (this package reads no
+  environment variable). Use it only to run the previous release for a rollback, and turn it off again after you roll
+  forward. A gap, a renamed file or a checksum mismatch is refused in both modes.
 - Never edit a migration that has been released; add the next numbered file.
 - No `BEGIN`, `COMMIT`, `ROLLBACK`, session `SET` (use `SET LOCAL`), advisory lock or `LISTEN` at top level; the tests
   check this. They are allowed inside a dollar-quoted function body.
@@ -28,7 +33,8 @@ Rules for writing a migration:
 
 The service needs a database of its own and no right on anything else, including the database n8n uses. Production
 uses two roles: an **owner** role that runs the migrations and owns the tables and triggers, and a **runtime** role
-with `SELECT`, `INSERT`, `UPDATE` and `DELETE` only, so a compromised service cannot drop the triggers that protect the
+with `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the data tables only (and `SELECT` alone on `schema_migrations` and its
+lock table: the runner removes write rights on those two from every role but the owner), so a compromised service cannot drop the triggers that protect the
 leader row and the audit outbox. A lab may use one role for both. The exact statements are at the top of
 `migrations/0001_init.sql`. There is no code to switch roles: run the migration step with the owner's connection string
 and the service with the runtime role's.

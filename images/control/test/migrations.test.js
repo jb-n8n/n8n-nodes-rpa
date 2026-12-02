@@ -115,23 +115,47 @@ test('an edited migration refuses to start and changes nothing', { skip: dbSkip 
   });
 });
 
-test('a renamed migration refuses; a database ahead of the files does not', { skip: dbSkip }, async () => {
+test('a renamed migration refuses', { skip: dbSkip }, async () => {
   await withSchema(async (pool, schema) => {
     const two = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)' });
     await migrate(pool, { schema, dir: two });
     const renamed = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_other.sql': 'CREATE TABLE b (id int)' });
     await assert.rejects(migrate(pool, { schema, dir: renamed }), { code: 'checksum' });
-    // Older code on a newer schema: every file matches, so it starts, warns once and reports the extra versions.
+  });
+});
+
+test('a database ahead of the files is refused by default, with advice', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)' }) });
+    const behind = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)' });
+    await assert.rejects(migrate(pool, { schema, dir: behind }), (e) => {
+      assert.ok(e instanceof MigrationError);
+      assert.equal(e.code, 'ahead');
+      assert.match(e.message, /Start the newer build/);
+      assert.match(e.message, /newer-schema switch/);
+      return true;
+    });
+  });
+});
+
+test('allowAhead accepts it: one warning naming the versions, nothing applied', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)', '0002_b.sql': 'CREATE TABLE b (id int)', '0003_c.sql': 'CREATE TABLE c (id int)' }) });
     const behind = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int)' });
     const logs = [];
-    const r = await migrate(pool, { schema, dir: behind, log: (m) => logs.push(m) });
+    const r = await migrate(pool, { schema, dir: behind, allowAhead: true, log: (m) => logs.push(m) });
     assert.deepEqual(r.applied, []);
-    assert.deepEqual(r.ahead, [2]);
-    assert.equal(r.current, 2);
+    assert.deepEqual(r.ahead, [2, 3]);
+    assert.equal(r.current, 3);
     assert.equal(logs.length, 1);
-    // ... but an edited file below the extra versions still refuses.
+    assert.match(logs[0], /2, 3/);
+    const versions = await inSchema(pool, schema, (c) => c.query('SELECT version FROM schema_migrations ORDER BY 1'));
+    assert.deepEqual(versions.rows.map((x) => x.version), [1, 2, 3]);
+    // An edited file in the shared prefix is still refused, and so is a gap.
     const edited = await tempDir({ '0001_a.sql': 'CREATE TABLE a (id int, x int)' });
-    await assert.rejects(migrate(pool, { schema, dir: edited, log: () => {} }), { code: 'checksum' });
+    await assert.rejects(migrate(pool, { schema, dir: edited, allowAhead: true, log: () => {} }), { code: 'checksum' });
+    await inSchema(pool, schema, (c) => c.query('DELETE FROM schema_migrations WHERE version = 2'));
+    await assert.rejects(migrate(pool, { schema, dir: behind, allowAhead: true, log: () => {} }), { code: 'gap' });
   });
 });
 

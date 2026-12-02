@@ -359,6 +359,14 @@ test('the runtime role can work with rows but cannot change the schema or delete
       await assert.rejects(as('DROP TRIGGER leader_guard_update ON leader'), { code: '42501' });
       await assert.rejects(as('ALTER TABLE leader DISABLE TRIGGER ALL'), { code: '42501' });
       await assert.rejects(as('TRUNCATE leader'), { code: '42501' });
+      // The bookkeeping tables are read-only for the runtime role: only the owner role writes them.
+      assert.ok((await as('SELECT count(*) FROM schema_migrations')).rowCount === 1);
+      await as('SELECT id FROM schema_migrations_lock');
+      await assert.rejects(as("INSERT INTO schema_migrations (version, name, checksum) VALUES (99, 'x', $1)", [HEX]), { code: '42501' });
+      await assert.rejects(as("UPDATE schema_migrations SET name = 'x'"), { code: '42501' });
+      await assert.rejects(as('DELETE FROM schema_migrations'), { code: '42501' });
+      await assert.rejects(as('UPDATE schema_migrations_lock SET id = id'), { code: '42501' });
+      await assert.rejects(as('DELETE FROM schema_migrations_lock'), { code: '42501' });
 
       const seq = (await as(OUTBOX, ['s', I1, 1, '{"type":"t"}'])).rows[0].seq;
       await guarded(as, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /undelivered/);

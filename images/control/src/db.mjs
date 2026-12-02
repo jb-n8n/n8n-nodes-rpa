@@ -2,9 +2,11 @@
 //
 // Migrations are numbered SQL files (0001_name.sql, 0002_name.sql, ...) in ../migrations. Each runs in its own
 // transaction and is recorded in schema_migrations with the SHA-256 of its text. The runner refuses to start when
-// the numbers have a gap or when an applied file was edited or renamed. A database that is AHEAD of the files (more
-// versions applied than this build has, the first ones matching) is not refused: replicas roll one at a time and an
-// image can be rolled back one release, so older code starts on the newer schema (migrate reports it as `ahead`).
+// the numbers have a gap, when an applied file was edited or renamed, or when the database is AHEAD of the files (more
+// versions applied than this build has). Ahead is refused unless the caller passes allowAhead: an older build running
+// on a schema it does not know is a risk an operator chooses (a rollback by one release), not a default. With
+// allowAhead, and every file's version applied with a matching checksum, it warns once, applies nothing and returns
+// the extra versions as `ahead`. This module reads no environment variable; the service maps its switch to allowAhead.
 //
 // It works through a connection pooler in transaction mode: it keeps no session state (only SET LOCAL inside a
 // transaction), takes no advisory lock and uses no LISTEN. Two processes starting at once are serialised by a row
@@ -23,7 +25,7 @@ const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 const RACE_CODES = new Set(['23505', '42P07', '42P06', '42710']);
 
 export class MigrationError extends Error {
-  /** @param {'gap'|'name'|'checksum'|'lock'} code */
+  /** @param {'gap'|'name'|'checksum'|'ahead'|'lock'} code */
   constructor(code, message) {
     super(message);
     this.name = 'MigrationError';
@@ -116,7 +118,7 @@ async function bootstrap(pool, schema) {
 }
 
 /** Checks the recorded migrations against the files. Returns the versions the database has beyond the files. */
-function check(files, rows) {
+function check(files, rows, allowAhead) {
   rows.forEach((r, i) => {
     if (r.version !== i + 1) {
       throw new MigrationError('gap', `the database records migration ${r.version} where ${i + 1} was expected: a migration is missing from schema_migrations`);
@@ -128,8 +130,30 @@ function check(files, rows) {
       throw new MigrationError('checksum', `migration ${f.name} differs from what was applied (${r.name}): applied migrations must never be edited or renamed; add a new numbered file instead`);
     }
   });
-  return rows.slice(files.length).map((r) => r.version);
+  const ahead = rows.slice(files.length).map((r) => r.version);
+  if (ahead.length > 0 && !allowAhead) {
+    throw new MigrationError('ahead', `the database has migrations ${ahead.join(', ')} applied that this build does not have: it was migrated by a newer version. Start the newer build; to run this older build on the newer schema (a rollback by one release), start it with the newer-schema switch on and turn it off again after you roll forward`);
+  }
+  return ahead;
 }
+
+// The bookkeeping tables are written by the owner role alone: every other role (including PUBLIC) loses write rights
+// on them, whatever default privileges granted. Runs under the runner's lock row, so two runners do not race on it.
+const READ_ONLY_BOOKKEEPING = `DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT DISTINCT c.relname, a.grantee
+      FROM pg_class c, LATERAL aclexplode(c.relacl) a
+     WHERE c.oid IN (to_regclass('schema_migrations'), to_regclass('schema_migrations_lock'))
+       AND a.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')
+       AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON %I FROM %s', r.relname,
+      CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r.grantee)) END);
+  END LOOP;
+END
+$$`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -137,7 +161,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Applies pending migrations, one transaction each.
  * @param {{connect(): Promise<any>}} pool a pg Pool (or anything with connect())
  * @param {{dir?: string, schema?: string, lockTimeoutMs?: number, migrationLockTimeoutMs?: number,
- *   attempts?: number, retryPauseMs?: number, log?: (message: string) => void}} [options]
+ *   attempts?: number, retryPauseMs?: number, allowAhead?: boolean, log?: (message: string) => void}} [options]
+ *   allowAhead: accept a database that is ahead of the files (see the top of this file); default false.
  *   schema: keep everything in this schema (for tests and shared databases); it is created when missing and
  *   selected with SET LOCAL in each transaction.
  *   lockTimeoutMs: how long to wait for the runner's own lock row (another runner finishing its migration).
@@ -154,6 +179,7 @@ export async function migrate(pool, options = {}) {
     migrationLockTimeoutMs = 5000,
     attempts = 5,
     retryPauseMs = 200,
+    allowAhead = false,
     log = (m) => console.warn(m),
   } = options;
   if (schema !== undefined && !IDENT.test(schema)) throw new TypeError(`invalid schema name "${schema}"`);
@@ -170,11 +196,12 @@ export async function migrate(pool, options = {}) {
           await c.query(`SET LOCAL lock_timeout = '${Math.trunc(lockTimeoutMs)}ms'`);
           await c.query('SELECT id FROM schema_migrations_lock WHERE id FOR UPDATE');
           holdingLock = true;
+          await c.query(READ_ONLY_BOOKKEEPING);
           await c.query(`SET LOCAL lock_timeout = '${Math.trunc(migrationLockTimeoutMs)}ms'`);
           await c.query('SET LOCAL statement_timeout = 0');
           await c.query('SET LOCAL idle_in_transaction_session_timeout = 0');
           const { rows } = await c.query('SELECT version, name, checksum FROM schema_migrations ORDER BY version');
-          const ahead = check(files, rows);
+          const ahead = check(files, rows, allowAhead);
           const next = files[rows.length];
           if (!next) return { done: true, current: rows.length, ahead };
           name = next.name;
@@ -195,7 +222,7 @@ export async function migrate(pool, options = {}) {
     }
     if (step.done) {
       if (step.ahead.length > 0) {
-        log(`the database has migrations ${step.ahead.join(', ')} applied that this build does not have: it was migrated by a newer version; continuing`);
+        log(`the database has migrations ${step.ahead.join(', ')} applied that this build does not have: it was migrated by a newer version; continuing because the newer-schema switch is on`);
       }
       return { applied, current: step.current, ahead: step.ahead };
     }
