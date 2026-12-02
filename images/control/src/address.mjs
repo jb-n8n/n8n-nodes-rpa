@@ -8,12 +8,17 @@ import { isIP } from 'node:net';
  */
 export function ipv6Groups(ip) {
   if (typeof ip !== 'string') return undefined;
-  let text = ip.toLowerCase().replace(/%.*$/, '');
+  // String operations only (no regular expression), on text that may come from a request header.
+  let text = ip.toLowerCase();
+  const zone = text.indexOf('%');
+  if (zone !== -1) text = text.slice(0, zone);
   if (isIP(text) !== 6) return undefined;
-  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
-  if (v4) {
-    const [a, b, c, d] = v4[1].split('.').map(Number);
-    text = `${text.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  const lastColon = text.lastIndexOf(':');
+  const tailPart = text.slice(lastColon + 1);
+  if (tailPart.includes('.')) {
+    // A valid IPv6 address (checked above) ending in an IPv4 part: four decimal numbers.
+    const [a, b, c, d] = tailPart.split('.').map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
   const [head, tail] = text.split('::');
   const headParts = head === '' ? [] : head.split(':');
