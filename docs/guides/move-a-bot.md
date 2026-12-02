@@ -10,9 +10,9 @@ to n8n.
 
 ## The import form
 
-Template **RPA: 5 Import a bot** (`packages/n8n-nodes-rpa/templates/5-import-a-bot.json`) is a form in front of the
-node's **Import Steps** operation. Set it up once, with one command, run where n8n runs, as n8n's user. In the compose
-stack:
+Template **RPA: Import and approve a bot** (`packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json`) is a form
+in front of the node's **Import Steps** operation. Set it up once, with one command, run where n8n runs, as n8n's user.
+In the compose stack:
 
 ```sh
 docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup

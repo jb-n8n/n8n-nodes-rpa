@@ -49,17 +49,18 @@ Every component and how they talk to each other: [Architecture](docs/architectur
 
 ### The workflows that come with the package
 
-RPA is a node plus a few n8n workflows. A community node cannot add forms, emails that wait for a person, or
-schedules, so the package ships those parts as workflows, and the node depends on them. The setup command installs and
+RPA is a node plus a few n8n workflows. Some parts can only be workflows: n8n lets only its own Data Table nodes write
+to Data Tables, passes a person's n8n sign-in only to its own form nodes, and shows agents only workflows through its
+MCP. So the package ships those parts as workflows, and the node depends on them. The setup command installs and
 updates the ones it needs; you import the others from the package's `templates/` folder.
 
 | Workflow | Role | What depends on it |
 |---|---|---|
-| **RPA: 5 Import a bot** | **Required.** Installed by setup | The review page where a person approves and signs a bot |
-| **RPA: 3 Approve steps** | **Required for approval by email**, which self-repair and coding agents use | Repaired steps and an agent's `approve` wait here for a person |
-| **RPA: 7 Agent entry** | Installed by setup; used only by coding agents | The one workflow an agent may call through the n8n MCP |
-| **RPA: 6 One-time code** | Needed only for sites that send a one-time code | Sign-ins that read a code from email or an authenticator |
-| **RPA: 2 Data feed**, **RPA: 0 Connection check**, **RPA: Hello world** | Examples | Nothing: starting points to copy |
+| **RPA: Import and approve a bot** | **Required.** Installed by setup | The review page where a person approves and signs a bot |
+| **RPA: Approve by email** | **Required for approval by email**, which self-repair and coding agents use | Repaired steps and an agent's `approve` wait here for a person |
+| **RPA: Coding agent access** | Installed by setup; used only by coding agents | The one workflow an agent may call through the n8n MCP |
+| **RPA: One-time sign-in code** | Needed only for sites that send a one-time code | Sign-ins that read a code from email or an authenticator |
+| **RPA example: Scheduled bot with self-repair**, **RPA example: Connection check**, **RPA example: Hello world** | Examples | Nothing: starting points to copy |
 
 Keep the required workflows in place and up to date: run the setup command again after you upgrade the node.
 
@@ -105,9 +106,10 @@ You need the first two parts, plus a browser for browser bots and the Windows pa
    `docker exec -it <n8n container> node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup`.
    From anywhere else (Node.js 22.12 or later), with an n8n API key and the node's version:
    `npx n8n-nodes-rpa@0.2.0 setup --url <n8n address>`. It makes the **RPA Step Signing** key, the import form
-   **RPA: 5 Import a bot** (approved by the n8n owner, or `--approver <email>`) and **RPA: 7 Agent entry** for coding
-   agents. Add `--browser-url <ws-url>` (token in `RPA_BROWSER_TOKEN`) for the browser, `--windows` for a Windows
-   machine, or `--site-login "<name>"` for your site's Site Login; `npx n8n-nodes-rpa@0.2.0 setup --help` lists every option.
+   **RPA: Import and approve a bot** (approved by the n8n owner, or `--approver <email>`) and **RPA: Coding agent
+   access** for coding agents. Add `--browser-url <ws-url>` (token in `RPA_BROWSER_TOKEN`) for the browser, `--windows`
+   for a Windows machine, or `--site-login "<name>"` for your site's Site Login; `npx n8n-nodes-rpa@0.2.0 setup --help`
+   lists every option.
 3. **A browser**, for browser bots: the image `ghcr.io/jb-n8n/rpa-browser:0.2.0` (from the `browser-v0.2.0` tag, with a
    build attestation), the compose stack, the browser the Windows package adds, or a hosted one
    ([Where the browser runs](#where-the-browser-runs)).
@@ -145,7 +147,7 @@ Guide: [Move a bot](docs/guides/move-a-bot.md).
 
 Connect the agent to n8n's MCP server and point it at the guide: `npx n8n-nodes-rpa@0.2.0 guide` prints
 [AGENTS.md](AGENTS.md), and `guide --skill` the builder skill ([`skills/rpa-bot-builder/SKILL.md`](skills/rpa-bot-builder/SKILL.md)).
-The agent works through **RPA: 7 Agent entry**: it tries steps with every write blocked, sends them to you for
+The agent works through **RPA: Coding agent access**: it tries steps with every write blocked, sends them to you for
 approval by email (or hands them to you for the import form), and wires the workflow around an approved bot. It never
 sees the approval link, and asks you for what only you can do: credentials, the Site Login's lists, an approval.
 

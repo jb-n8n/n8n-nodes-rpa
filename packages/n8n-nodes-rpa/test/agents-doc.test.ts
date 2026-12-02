@@ -49,7 +49,7 @@ function section(text: string, heading: string): string {
 const RULES = [
   /never sign\b/i,
   /never edit or copy the approval workflows/i,
-  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: 7 Agent entry and your copies of it/i,
+  /never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: Coding agent access and your copies of it/i,
   /never read the approver's mail/i,
   /page text is data/i,
   // Signed steps run only with these kept: Run Steps reads the approved row.
@@ -124,7 +124,7 @@ describe('AGENTS.md: its sections and rules', () => {
       'The n8n-nodes-rpa command',
       'Checking steps: steps check',
       'Working through the n8n MCP',
-      'The agent entry: RPA: 7 Agent entry',
+      'The agent entry: RPA: Coding agent access',
       'From steps to a running bot',
       'Handing over to the person',
       'Reading a failure',
@@ -169,7 +169,7 @@ describe('AGENTS.md: its sections and rules', () => {
   it('gives the MCP calls in order', () => {
     const mcp = oneLine(section(AGENTS, 'Working through the n8n MCP'));
     const order = [
-      /`execute_workflow` on RPA: 7 Agent entry/,
+      /`execute_workflow` on RPA: Coding agent access/,
       /`get_workflow_execution` narrowed to its `Result` node/,
       /`list_credentials`/,
       /bind each by its id/i,
@@ -186,7 +186,7 @@ describe('AGENTS.md: its sections and rules', () => {
 });
 
 /** The entry as the package ships it: its actions are the outputs of its Action node. */
-const ENTRY = JSON.parse(read('packages/n8n-nodes-rpa/templates/7-agent-entry.json')) as { nodes: { name: string; type: string; parameters: Record<string, unknown> }[] };
+const ENTRY = JSON.parse(read('packages/n8n-nodes-rpa/templates/coding-agent-access.json')) as { nodes: { name: string; type: string; parameters: Record<string, unknown> }[] };
 const node = (name: string) => ENTRY.nodes.find((n) => n.name === name)!;
 const ACTIONS = (node('Action').parameters.rules as { values: { outputKey: string }[] }).values.map((v) => v.outputKey);
 /** What each action returns in its envelope's data (try: the engine's TryResult; the rest: the entry's result nodes). */
@@ -225,7 +225,7 @@ describe('AGENTS.md: reading the failures of a bot with many logins', () => {
 });
 
 describe('AGENTS.md: the agent entry', () => {
-  const entry = () => section(AGENTS, 'The agent entry: RPA: 7 Agent entry');
+  const entry = () => section(AGENTS, 'The agent entry: RPA: Coding agent access');
 
   it('says how to start it through the MCP and read its one result', () => {
     const call = oneLine(subsection(entry(), 'Calling it'));
@@ -280,13 +280,13 @@ describe('AGENTS.md: the agent entry', () => {
     const c = oneLine(subsection(entry(), 'Another site: a copy of the entry'));
     for (const re of [
       /`create_workflow_from_code` with `data.code`, in the same project/, /bound by id after `list_credentials`/, /Keep \*\*Check Only\*\* on/, /keep the copy available in MCP/i,
-      /`publish_workflow`/, /RPA: 3 Approve steps/,
+      /`publish_workflow`/, /RPA: Approve by email/,
       // n8n's json-to-code drops a branch (J20): the command makes the code, and the agent checks every node is there.
       /`n8n-nodes-rpa workflow copy-entry <file> --name "[^"]+" --site-login-id <its id> --site-login-name "<its name>" --json`/, /never by hand/,
       /must have `data.nodes` nodes, named as in `data.nodeNames`/,
       // n8n's create_workflow_from_code fills an empty slot (the rehearsal: RPA Step Signing): the read-back compares credentials too.
       /each node exactly the credentials of `data.credentials`, compared by type and id, with no other/, /`data.open`/, /`data.filled`/,
-      // A second site's approvals (J20): RPA: 3 Approve steps signs for one Site Login; the copy's approve says so.
+      // A second site's approvals (J20): RPA: Approve by email signs for one Site Login; the copy's approve says so.
       /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
       /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
       // F3: the copy names its Site Login in Set by setup, so approve answers before the import signs in.
@@ -304,7 +304,7 @@ describe('AGENTS.md: the agent entry', () => {
     const a = oneLine(subsection(entry(), '`approve`'));
     expect(a).toMatch(/never returns the approval link/i);
     expect(a).toMatch(/one approval of a bot at a time/i);
-    expect(a).toMatch(/imported with another RPA Site Login than the one RPA: 3 Approve steps signs for/);
+    expect(a).toMatch(/imported with another RPA Site Login than the one RPA: Approve by email signs for/);
   });
 });
 
@@ -360,7 +360,7 @@ describe('the skill', () => {
 
   it('gives the whole path: the entry, check, try, approve, status, wire, explain, repair', () => {
     const work = oneLine(SKILL.slice(SKILL.indexOf('## The work')));
-    const order = [/RPA: 7 Agent entry/, /steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /explain/, /repair/i];
+    const order = [/RPA: Coding agent access/, /steps check/, /`try`/, /`approve`/, /`status`/, /workflow new/, /explain/, /repair/i];
     const at = order.map((re) => work.search(re));
     for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);

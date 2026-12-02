@@ -6,7 +6,7 @@ import { afterEach } from 'vitest';
 
 export const CLI = fileURLToPath(new URL('../../dist/setup.mjs', import.meta.url));
 export const FAKE_TTY = fileURLToPath(new URL('./fake-tty.mjs', import.meta.url));
-export const TEMPLATE = fileURLToPath(new URL('../../templates/5-import-a-bot.json', import.meta.url));
+export const TEMPLATE = fileURLToPath(new URL('../../templates/import-and-approve-a-bot.json', import.meta.url));
 // n8n 2.x API keys are JWTs whose subject is the user (PublicApiKeyService). The fake's: the owner's, and a key of
 // another form (an older n8n's), which does not say whose it is.
 export const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');

@@ -453,7 +453,8 @@ describe('wording and guidance', () => {
     expect(siteLoginLockedOutBeforeUpgrade('example.com')).toBe('A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.');
     expect(LOCKED_BEFORE_UPGRADE_GUIDANCE).toBe('A login failure before the upgrade stopped every account of this Site Login: type a new value (any text) in Options → Login Breaker Reset Key. Correcting the username or password alone does not clear it.');
     expect(guidanceFor('locked_out', siteLoginLockedOutBeforeUpgrade('example.com'))).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
-    // L5: a code the site refused, and template 6's several-mails stop, each get guidance that fits; pinned to the engine's words.
+    // L5: a code the site refused, and the one-time sign-in code workflow's several-mails stop, each get guidance that
+    // fits; pinned to the engine's words.
     expect(CODE_REFUSED_WORDS).toEqual([CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE.split(';')[0]]);
     expect(CODE_WORKFLOW_SAME_CODE).toContain(CODE_REFUSED_WORDS[1]);
     for (const m of CODE_REFUSED_WORDS) expect(guidanceFor('auth_blocked', `Sign in: detected:mfa_code: ${m}`)).toBe(CODE_REFUSED_GUIDANCE);

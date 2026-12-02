@@ -6,7 +6,7 @@ export const SIGN_INPUT_NOTICE = 'Signs the incoming item, which must be a Repai
 
 /** What n8n's workflow builders read instead of the notice for people: only a person's approval path signs (AGENTS.md). */
 export const SIGN_STEPS_BUILDER_HINT =
-  `${SIGN_INPUT_NOTICE} A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: 7 Agent entry as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.`;
+  `${SIGN_INPUT_NOTICE} A coding agent never adds, edits or runs Sign Steps, nor binds RPA Step Signing to it, except that running RPA: Coding agent access as the setup command made it, or a copy of it, is expected: its Sign Steps node only checks (Check Only), and a copy keeps it as it is.`;
 
 export const signStepsProperties: INodeProperties[] = [
   { displayName: SIGN_INPUT_NOTICE, name: 'signInputNotice', type: 'notice', default: '', displayOptions: signSteps },
@@ -109,7 +109,7 @@ export const signStepsProperties: INodeProperties[] = [
     default: false,
     hint: 'On signs and records nothing',
     description:
-      "Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: 5 Import a bot does this before its review page.",
+      "Whether to only report what this node signs for: the name of its RPA Site Login, and whether the signature of an approved version on the input item (an active row of the steps table) verifies with this node's RPA Step Signing key and Site Login. RPA: Import and approve a bot does this before its review page.",
     displayOptions: signSteps,
   },
 ];

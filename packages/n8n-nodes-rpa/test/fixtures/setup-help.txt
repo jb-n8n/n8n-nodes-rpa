@@ -1,7 +1,7 @@
 Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]
 
 Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential,
-and the workflow "RPA: 5 Import a bot", published. Run it again at any time: it reuses what is there, fills only what is
+and the workflow "RPA: Import and approve a bot", published. Run it again at any time: it reuses what is there, fills only what is
 empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to
 bring a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.
 
@@ -42,7 +42,7 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
                          without a Connection Line, the only one your project has is picked. It is never read. With a
                          Connection Line, it asks at a terminal whether to replace that credential's line.
   --allow-private-network  turn on Allow Private Network on Import steps, for a site on this computer or your network.
-  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: 6 One-time
+  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: One-time sign-in
                          code"): a workflow of your project, picked by its name on Import steps → Options → One-Time Code
                          Workflow, so imports and the workflow the form hands over take the code from it, and on the agent
                          entry's Try steps and Import for approval. On a form or entry that has another one, it replaces
@@ -52,7 +52,7 @@ Anywhere else, or with --api-key, it uses n8n's public API and an API key.
   --reuse-project-credentials  in a shared project, use the credentials and the workflow of these names found there
                          without asking (anyone in the project could have made them).
   --verbose              print every step: what was found, reused, made, published and tested.
-  --new-workflow         leave a "RPA: 5 Import a bot" that differs from the template alone and make a fresh one, with the date in its name.
+  --new-workflow         leave a "RPA: Import and approve a bot" that differs from the template alone and make a fresh one, with the date in its name.
                          With --site-login: a second form for that Site Login (see --site-login).
 
 Secrets never go in flags. The command asks for them, or reads them from the environment:

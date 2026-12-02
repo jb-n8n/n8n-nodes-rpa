@@ -159,15 +159,16 @@ desktop steps. Its RPA nodes are version 2. Sign Steps and the quick operations 
 ## Sign Steps
 
 Signs a **Repaired steps** item once a person approved it (**Approved** on), or records a rejection (**Approved** off).
-No browser opens. Template **RPA: 5 Import a bot** and template **RPA: 3 Approve steps** use it for you.
+No browser opens. Template **RPA: Import and approve a bot** and template **RPA: Approve by email** use it for you.
 
 - **Approver Allowlist**: the addresses that may approve. Type it, not as an expression.
 - **Check Only**: signs and records nothing. It gives the name of the RPA Site Login on the node and whether an approved
-  version's signature fits the node's key and Site Login. Template **RPA: 5 Import a bot** runs it before its review page.
+  version's signature fits the node's key and Site Login. Template **RPA: Import and approve a bot** runs it before its
+  review page.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the
-  allowlist. Template 5 picks it from the form's **Authentication**.
+  allowlist. The import form picks it from the form's **Authentication**.
 - **Approved By**: who decided. It must be on the allowlist. Leave it empty when the allowlist holds exactly one
   address: that address is recorded. Not used when the approver is who signed in to n8n.
 - **Write Steps** (desktop steps only): the numbers of the steps that save, post or submit (`16`, or `7, 9`). Sign
@@ -191,7 +192,7 @@ with **Source** **Step Document (JSON)**.
 
 Turns a recording, code or a UiPath bot into steps for approval. It reads one file per input item, builds a draft step
 list, and puts what passed on the **Repaired Steps** output, the item Sign Steps takes. Nothing it imports runs on a
-schedule until a person approves it. Template **RPA: 5 Import a bot** puts a form in front of it
+schedule until a person approves it. Template **RPA: Import and approve a bot** puts a form in front of it
 ([Move a bot](../guides/move-a-bot.md)).
 
 **Fields**
@@ -210,15 +211,15 @@ schedule until a person approves it. Template **RPA: 5 Import a bot** puts a for
 - **Start URL**, **AI Repair**, **Goal**, **ID Pattern (Regex)** and **Expected File (First Version)** apply to browser
   steps. The Expected File's checks go onto the click that exports. Without an ID Pattern, a step document that reads
   rows is checked with the `idPattern` its steps state ([ID Pattern](steps.md#id-pattern)).
-- **Options**: **Variables**, **One-Time Code Workflow** and **Code Timeout (Seconds)** (120), as in Run Steps, and
-  the quick operations' options. **Version**: the version the steps get (1 for a new bot). **Approved Before
-  Hand-Over**: on when the workflow approves the steps before it hands the workflow file over, as the import form does;
-  the file's notes then do not ask to import and approve the steps. **Import Form Name** and **Import Form Address**:
-  the form the file's notes send the reader to, to change the steps or sign them again (empty: **RPA: 5 Import a
-  bot**, no address). The import form sets both to its own workflow's name and address. **Hand Over a Place for
-  Accounts**: the file puts **Get accounts** (a Data Table read, off, no table picked) before each browser Run Steps,
-  and reads a password change's new password from each account's item; a Site Login's own import form turns it on.
-  The workflow file and its RPA nodes are named after the Name, never after the recording or the file.
+- **Options**: **Variables**, **One-Time Code Workflow** and **Code Timeout (Seconds)** (120), as in Run Steps, and the
+  quick operations' options. **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
+  when the workflow approves the steps before it hands the workflow file over, as the import form does; the file's notes
+  then do not ask to import and approve the steps. **Import Form Name** and **Import Form Address**: the form the file's
+  notes send the reader to, to change the steps or sign them again (empty: **RPA: Import and approve a bot**, no
+  address). The import form sets both to its own workflow's name and address. **Hand Over a Place for Accounts**: the
+  file puts **Get accounts** (a Data Table read, off, no table picked) before each browser Run Steps, and reads a
+  password change's new password from each account's item; a Site Login's own import form turns it on. The workflow file
+  and its RPA nodes are named after the Name, never after the recording or the file.
 
 **What is never imported.** A value typed into a password, PIN, secret or code field, or a value equal to the Site
 Login's username or password, is never imported. A field counts as one when its type, label, name, ID or locator says

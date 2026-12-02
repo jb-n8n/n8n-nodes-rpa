@@ -1,6 +1,7 @@
 // Sign Steps signs only in the execution modes the approval paths run in: 'webhook' (the import form) and 'integrated'
-// (RPA: 3 Approve steps as a sub-workflow). A test run, the MCP's test_workflow with a pinned approval page, a retry, an
-// evaluation or any mode n8n adds later signs nothing and records no decision. Check Only still answers in every mode.
+// (RPA: Approve by email as a sub-workflow). A test run, the MCP's test_workflow with a pinned approval page, a retry,
+// an evaluation or any mode n8n adds later signs nothing and records no decision. Check Only still answers in every
+// mode.
 import { describe, expect, it } from 'vitest';
 import { NodeOperationError, type IDataObject, type WorkflowExecuteMode } from 'n8n-workflow';
 import { verifyScript, type Script } from 'n8n-rpa-engine';
@@ -71,9 +72,10 @@ describe('Sign Steps signs only in the approval paths\' execution modes', () => 
   });
 });
 
-// A workflow with Available in MCP on can be changed and run by an agent connected through the n8n MCP: RPA: 7 Agent
-// entry, and every workflow an agent builds and keeps visible. Sign Steps signs nothing there, in any mode; the approval
-// workflows (templates 2, 3 and 5) are hidden from the MCP and sign as before. Check Only still answers.
+// A workflow with Available in MCP on can be changed and run by an agent connected through the n8n MCP: RPA: Coding
+// agent access, and every workflow an agent builds and keeps visible. Sign Steps signs nothing there, in any mode; the
+// approval workflows (the scheduled bot example, the approval-by-email workflow and the import form) are hidden from
+// the MCP and sign as before. Check Only still answers.
 describe('Sign Steps never signs in a workflow the n8n MCP can see', () => {
   it.each(['webhook', 'integrated'])('a %s execution of a workflow with Available in MCP on signs nothing and records no decision', async (mode) => {
     for (const approved of [true, false]) {

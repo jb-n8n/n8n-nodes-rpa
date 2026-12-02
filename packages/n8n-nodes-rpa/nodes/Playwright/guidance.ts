@@ -49,7 +49,7 @@ export const TOTP_REFUSED_GUIDANCE =
 /** auth_blocked after the site refused a code from the One-Time Code Workflow: the breaker is open for this account now. */
 export const CODE_REFUSED_GUIDANCE =
   'The site refused the one-time code from the One-Time Code Workflow, so later runs skip this account (locked_out) until you type a new value (any text) in Options → Login Breaker Reset Key. First make the workflow return this login\'s newest code: for a code by email, check sender, subjectHas, mailFor and codePattern in its Settings, and let logins that share a mailbox sign in one after another.';
-/** Template 6's stop when several code mails fit one sign-in (its Find the code in the mail). */
+/** The one-time sign-in code workflow's stop when several code mails fit one sign-in (its Find the code in the mail). */
 export const SEVERAL_MAILS_WORDS = 'Several code mails arrived for this sign-in';
 export const SEVERAL_MAILS_GUIDANCE =
   'Several code mails fitted this sign-in, so the One-Time Code Workflow took none and no code was typed. In its Settings, check sender, subjectHas, mailFor and codePattern so that only this login\'s mail fits, and let logins that share a mailbox sign in one after another.';
@@ -140,7 +140,7 @@ export const CHECKED_NOT_RUN =
 /**
  * Who acts on a fix: `agent`, the coding agent that builds the bot (the steps, the workflow around them), or `person`, the
  * one it asks: a credential, a reset key, a setting that must be typed, the site, the browser service or the Windows
- * machine. The agent entry (template 7) and `explain` answer with it.
+ * machine. The agent entry (RPA: Coding agent access) and `explain` answer with it.
  */
 export type DecidedBy = 'agent' | 'person';
 /** Who acts on each code's guidance (GUIDANCE), when no cause of its own fits (CAUSES). */
@@ -191,7 +191,7 @@ const fixed = (text: string) => () => text;
 const says = (words: string) => (message: string) => message.includes(words);
 export const CAUSES: readonly Cause[] = [
   { code: 'auth_blocked', when: 'the site refused the code from the One-Time Code Workflow', is: (m) => codeRefused('auth_blocked', m), guidance: fixed(CODE_REFUSED_GUIDANCE), decidedBy: 'person' },
-  { code: 'auth_blocked', when: 'several code mails fitted the sign-in, so template 6 took none', is: says(SEVERAL_MAILS_WORDS), guidance: fixed(SEVERAL_MAILS_GUIDANCE), decidedBy: 'person' },
+  { code: 'auth_blocked', when: 'several code mails fitted the sign-in, so the one-time sign-in code workflow took none', is: says(SEVERAL_MAILS_WORDS), guidance: fixed(SEVERAL_MAILS_GUIDANCE), decidedBy: 'person' },
   { code: 'auth_blocked', when: 'the One-Time Code Workflow gave no code', is: says('one-time code workflow'), guidance: fixed(CODE_WORKFLOW_GUIDANCE), decidedBy: 'person' },
   { code: 'locked_out', when: 'an earlier run of this account typed a one-time code the site refused', is: says(LOCKED_AFTER_CODE_WORDS), guidance: fixed(LOCKED_AFTER_CODE_GUIDANCE), decidedBy: 'person' },
   { code: 'auth_blocked', when: 'the site refused the code made from the TOTP Secret', is: (m) => totpRefused('auth_blocked', m), guidance: fixed(TOTP_REFUSED_GUIDANCE), decidedBy: 'person' },
