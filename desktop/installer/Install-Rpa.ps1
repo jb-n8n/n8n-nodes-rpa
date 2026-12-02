@@ -83,7 +83,12 @@
 # browser's own files under browser\, Node.js and Chromium, which keep their makers' signatures) must carry a valid
 # signature of it, and release.json must say the same; otherwise the installer refuses and changes nothing. A
 # release.json that says signed: false cannot turn the check off when -Publisher is given or this script is signed.
-# Without any of them the package is not code-signed: the installer says so and installs it.
+# Every file of the package, in every folder and of every kind, the browser's included, must then also be one that
+# the package's lists name, with the SHA-256 they name: files.psd1 for the package's own files, browser\files.psd1
+# for the browser package's, each signed by the same publisher. A file that is changed, missing or in no list is
+# refused. Without a publisher the package is not code-signed: the installer still checks every file against the
+# lists, which shows that nothing was changed since they were written but not who wrote them, says that the package
+# is not code-signed, and installs it.
 #
 # Unpack the package on a local drive where only you or administrators can change it, for example under your own
 # profile or under C:\Program Files: when it starts, the installer finds the real location of the package and reads
@@ -303,14 +308,15 @@ $package = $check.Package
 # anything is loaded from the package, so it is in this file.
 
 # The programs and scripts below -Package that must be signed: every .exe, .dll, .ps1, .psd1 and .psm1 (any letter
-# case), except those below browser\, sorted. Full paths.
+# case), except those below browser\ and the list of files (files.psd1, which Get-RpaFilesRefusal checks), sorted.
+# Full paths.
 function Get-RpaCodeFiles([string]$Package) {
   $extensions = @('.exe', '.dll', '.ps1', '.psd1', '.psm1')
   $files = @(foreach ($entry in @(Get-ChildItem -LiteralPath $Package -Force)) {
       if ($entry.PSIsContainer) {
         if ($entry.Name -eq 'browser') { continue }
         Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force
-      } else { $entry }
+      } elseif ($entry.Name -ne 'files.psd1') { $entry }
     })
   $paths = [string[]]@($files | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | ForEach-Object { $_.FullName })
   [Array]::Sort($paths, [StringComparer]::Ordinal)
@@ -357,6 +363,8 @@ function Get-RpaSignatureCheck($Release, [string]$Publisher, $Self) {
     $result.Notice = @(
       'This package is not code-signed: no signature shows who made its programs and scripts. Install it only from a zip'
       'whose SHA-256 and build attestation were checked (Get-Rpa.ps1 checks them; docs/install/windows.md says how).'
+      'Its files are the ones its lists name, which shows that none was changed, added or removed since the lists were'
+      'written, but not who wrote them.'
     )
     return $result
   }
@@ -384,6 +392,84 @@ function Get-RpaSignatureRefusal([string[]]$Files, [string]$Expected, [scriptblo
   }
   $null
 }
+# Whether a file of the package (its path relative to the package, with /) belongs to the browser package: below
+# browser\, or the browser's start script.
+function Test-RpaBrowserPath([string]$Path) {
+  $Path.StartsWith('browser/', [StringComparison]::OrdinalIgnoreCase) -or $Path -eq 'scripts/start-browser.ps1'
+}
+
+# Every file below -Root, as its path relative to -Root with /, sorted (ordinal). Paths of any length; a link or
+# junction is not entered (the package check refuses one).
+function Get-RpaPackageFiles([string]$Root) {
+  $long = ''
+  if ([IO.Path]::DirectorySeparatorChar -eq '\' -and -not $Root.StartsWith('\\')) { $long = '\\?\' }
+  $start = (New-Object IO.DirectoryInfo ($long + $Root)).FullName.TrimEnd([IO.Path]::DirectorySeparatorChar)
+  $found = New-Object Collections.Generic.List[string]
+  $pending = New-Object Collections.Generic.Stack[IO.DirectoryInfo]
+  $pending.Push((New-Object IO.DirectoryInfo $start))
+  while ($pending.Count -gt 0) {
+    foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
+      if ($entry.Attributes -band [IO.FileAttributes]::Directory) {
+        if (-not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $pending.Push($entry) }
+      } else { $found.Add($entry.FullName.Substring($start.Length + 1).Replace([IO.Path]::DirectorySeparatorChar, '/')) }
+    }
+  }
+  $paths = $found.ToArray()
+  [Array]::Sort($paths, [StringComparer]::Ordinal)
+  $paths
+}
+
+# The SHA-256 of a file, in lower case. Paths of any length.
+function Get-RpaFileHash([string]$Path) {
+  $open = $Path.Replace('/', [IO.Path]::DirectorySeparatorChar)
+  if ([IO.Path]::DirectorySeparatorChar -eq '\' -and -not $open.StartsWith('\\')) { $open = '\\?\' + $open }
+  $stream = [IO.File]::Open($open, 'Open', 'Read', 'Read')
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try { (($sha256.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha256.Dispose(); $stream.Dispose() }
+}
+
+# Why the files of -Package are not the ones its lists name, or nothing. The lists: files.psd1 for the package's own
+# files and, when the package holds browser files, browser\files.psd1 for those; each a PowerShell data file whose
+# Files are '<sha-256>  <path relative to the package, with />' lines, every file of its part but itself. With
+# -Expected each list must carry a valid signature of that publisher (-Read gives a file's signature). Then every file
+# of the package, in every folder, must be in a list with the SHA-256 it names, and every file a list names must be
+# there.
+function Get-RpaFilesRefusal([string]$Package, [string]$Expected, [scriptblock]$Read) {
+  $again = 'Unpack the package again from its zip, after you check the zip (docs/install/windows.md).'
+  $files = @(Get-RpaPackageFiles $Package)
+  $lists = @(@{ Name = 'files.psd1'; Browser = $false })
+  if (@($files | Where-Object { Test-RpaBrowserPath $_ }).Count -gt 0) { $lists += @{ Name = 'browser/files.psd1'; Browser = $true } }
+  $listed = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($list in $lists) {
+    $path = Join-Path $Package $list.Name.Replace('/', [IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return ('{0} is missing: it lists the files of the package and their SHA-256. {1}' -f $path, $again) }
+    if ($Expected) {
+      $refusal = Get-RpaSignatureRefusal @($path) $Expected $Read
+      if ($refusal) { return $refusal }
+    }
+    $malformed = '{0} is not a list of the package''s files as the build writes one. {1}' -f $path, $again
+    try { $data = Import-PowerShellDataFile -LiteralPath $path } catch { return $malformed }
+    if (-not ($data -is [hashtable]) -or -not $data.ContainsKey('Files')) { return $malformed }
+    foreach ($line in @($data.Files)) {
+      if (-not ($line -is [string]) -or $line -cnotmatch '^([0-9a-f]{64})  ([^/\\:][^\\:]*)$') { return $malformed }
+      $hash = $Matches[1]
+      $name = $Matches[2]
+      if (@($name.Split('/') | Where-Object { $_ -eq '' -or $_ -eq '.' -or $_ -eq '..' }).Count -gt 0) { return $malformed }
+      if ((Test-RpaBrowserPath $name) -ne $list.Browser -or $listed.ContainsKey($name) -or $name -eq $list.Name) { return $malformed }
+      $listed[$name] = $hash
+    }
+  }
+  $own = @($lists | ForEach-Object { $_.Name })
+  foreach ($name in $files) {
+    if ($own -contains $name) { continue }
+    $path = Join-Path $Package $name.Replace('/', [IO.Path]::DirectorySeparatorChar)
+    if (-not $listed.ContainsKey($name)) { return ('{0} is in no list of the package''s files: it was added after the package was built. {1}' -f $path, $again) }
+    if ((Get-RpaFileHash $path) -ne $listed[$name]) { return ('{0} is not the file the package''s list names (its SHA-256 differs): it was changed after the package was built. {1}' -f $path, $again) }
+    [void]$listed.Remove($name)
+  }
+  foreach ($name in $listed.Keys) { return ('{0} is missing, and the package''s list names it: the package is not complete. {1}' -f (Join-Path $Package $name.Replace('/', [IO.Path]::DirectorySeparatorChar)), $again) }
+  $null
+}
 # ---- signature check: end ----
 function Stop-RpaUnsigned([string]$Refusal) {
   Write-Host $Refusal
@@ -408,7 +494,14 @@ if ($signing.Expected) {
   $codeFiles = @(Get-RpaCodeFiles $package)
   $refusal = Get-RpaSignatureRefusal $codeFiles $signing.Expected $readSignature
   if ($refusal) { Stop-RpaUnsigned $refusal }
-  Write-Host ('The {0} programs and scripts of the package are signed by {1}.' -f $codeFiles.Count, $signing.Expected)
+}
+# Every file, signed or not, against the lists (signed by the publisher when there is one).
+$refusal = Get-RpaFilesRefusal $package ([string]$signing.Expected) $readSignature
+if ($refusal) { Stop-RpaUnsigned $refusal }
+$lists = 'list of files'
+if (Test-Path -LiteralPath (Join-Path (Join-Path $package 'browser') 'files.psd1')) { $lists = '2 lists of files' }
+if ($signing.Expected) {
+  Write-Host ('The {0} programs and scripts of the package and its {1} are signed by {2}, and each of its {3} files is the one a list names.' -f $codeFiles.Count, $lists, $signing.Expected, @(Get-RpaPackageFiles $package).Count)
 } else {
   foreach ($line in $signing.Notice) { Write-Host $line }
 }

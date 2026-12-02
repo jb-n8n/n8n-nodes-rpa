@@ -5165,8 +5165,13 @@ Describe 'The installer scripts' {
         New-Item -ItemType Directory -Path $script:Package, (Join-Path $script:Package 'scripts'), (Join-Path $script:Area 'elsewhere') | Out-Null
         Copy-Item -LiteralPath (@('Install-Rpa.ps1') + $script:ModuleFiles | ForEach-Object { Join-Path $script:InstallerDir $_ }) -Destination $script:Package
         Copy-Item -LiteralPath (Join-Path (Join-Path $script:InstallerDir 'scripts') 'start-loop.ps1') -Destination (Join-Path $script:Package 'scripts')
-        # An unsigned package, as Stage.ps1 describes one.
+        # An unsigned package, as Stage.ps1 describes one: release.json, and the list of its files.
         [IO.File]::WriteAllText((Join-Path $script:Package 'release.json'), '{"version":"0.3.0","signed":false,"publisher":null}')
+        foreach ($from in @(@{ File = 'build\Stage.ps1'; Names = @('Get-ReleaseManifest') }, @{ File = 'Install-Rpa.ps1'; Names = @('Get-RpaPackageFiles', 'Get-RpaFileHash') })) {
+          $fileAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir $from.File), [ref]$null, [ref]$null)
+          foreach ($name in $from.Names) { . ([scriptblock]::Create(@($fileAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))[0].Extent.Text)) }
+        }
+        [IO.File]::WriteAllText((Join-Path $script:Package 'files.psd1'), (Get-ReleaseManifest $script:Package '0.3.0' { param($Path) $Path -ne 'files.psd1' }), [Text.Encoding]::ASCII)
         $script:Users = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
       }
     }
@@ -5270,10 +5275,21 @@ Describe 'The signature check' {
   BeforeAll {
     $script:Installer = Join-Path $script:InstallerDir 'Install-Rpa.ps1'
     $ast = [Management.Automation.Language.Parser]::ParseFile($script:Installer, [ref]$null, [ref]$null)
-    foreach ($name in 'Get-RpaCodeFiles', 'Read-RpaRelease', 'Get-RpaSignatureCheck', 'Get-RpaSignatureRefusal') {
+    foreach ($name in 'Get-RpaCodeFiles', 'Read-RpaRelease', 'Get-RpaSignatureCheck', 'Get-RpaSignatureRefusal', 'Test-RpaBrowserPath', 'Get-RpaPackageFiles', 'Get-RpaFileHash', 'Get-RpaFilesRefusal') {
       $function = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))
       if ($function.Count -ne 1) { throw "Install-Rpa.ps1 defines no function $name" }
       . ([scriptblock]::Create($function[0].Extent.Text))
+    }
+    # Stage.ps1 writes the lists of files the installer checks.
+    $stageAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $script:InstallerDir 'build') 'Stage.ps1'), [ref]$null, [ref]$null)
+    . ([scriptblock]::Create(@($stageAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ReleaseManifest' }, $false))[0].Extent.Text))
+    # The lists of a package folder as Stage.ps1 writes them: files.psd1 for the package's own files, and, when the
+    # browser is there, browser\files.psd1 for the browser package's.
+    function Write-TestLists([string]$Package) {
+      [IO.File]::WriteAllText((Join-Path $Package 'files.psd1'), (Get-ReleaseManifest $Package '0.3.0' { param($Path) -not (Test-RpaBrowserPath $Path) -and $Path -ne 'files.psd1' }), [Text.Encoding]::ASCII)
+      if (Test-Path -LiteralPath (Join-Path $Package 'browser')) {
+        [IO.File]::WriteAllText((Join-Path (Join-Path $Package 'browser') 'files.psd1'), (Get-ReleaseManifest $Package '0.3.0' { param($Path) (Test-RpaBrowserPath $Path) -and $Path -ne 'browser/files.psd1' }), [Text.Encoding]::ASCII)
+      }
     }
     $script:SigRoot = Join-Path ([IO.Path]::GetTempPath()) ('rpa-sig-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:SigRoot | Out-Null
@@ -5285,7 +5301,7 @@ Describe 'The signature check' {
   }
   AfterAll { Remove-Item -LiteralPath $script:SigRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
-  It 'checks the programs and scripts of the package: every .exe, .dll, .ps1, .psd1 and .psm1, in any letter case, except the browser''s own files' {
+  It 'checks the programs and scripts of the package: every .exe, .dll, .ps1, .psd1 and .psm1, in any letter case, except the browser''s own files and the list of files' {
     $package = Join-Path $script:SigRoot 'files'
     foreach ($file in 'Install-Rpa.ps1', 'RpaInstall.psd1', 'rpa.cmd', 'VERSION', 'release.json', 'runner/RpaRunner.EXE', 'runner/native.dll', 'runner/policy.example.json',
       'scripts/start-browser.ps1', 'scripts/x.psm1', 'erp-demo/v1/ErpDemo.exe', 'licenses/a-1.0/LICENSE.txt', 'browser/node.exe', 'browser/host/host.mjs', 'browser/ms-playwright/chromium-1/chrome.exe') {
@@ -5293,6 +5309,7 @@ Describe 'The signature check' {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
       [IO.File]::WriteAllText($path, 'x')
     }
+    [IO.File]::WriteAllText((Join-Path $package 'files.psd1'), 'x')
     $found = @(Get-RpaCodeFiles $package | ForEach-Object { $_.Substring($package.Length + 1).Replace('\', '/') })
     $found | Should -BeExactly @('Install-Rpa.ps1', 'RpaInstall.psd1', 'erp-demo/v1/ErpDemo.exe', 'runner/RpaRunner.EXE', 'runner/native.dll', 'scripts/start-browser.ps1', 'scripts/x.psm1')
   }
@@ -5400,19 +5417,123 @@ Describe 'The signature check' {
     }
   }
 
+
+  # Every file of the package, the browser's included, against the lists Stage.ps1 (and Sign-Package.ps1, for a signed
+  # package) wrote: nothing added, changed or missing, whatever its folder or extension.
+  Context 'the lists of the package''s files' {
+    BeforeAll {
+      # A package with the browser: its own files, and the browser package's unpacked into it.
+      function New-ListedPackage {
+        $package = Join-Path $script:SigRoot ('listed-' + [guid]::NewGuid().ToString('N'))
+        foreach ($file in 'Install-Rpa.ps1', 'RpaInstall.psd1', 'rpa.cmd', 'VERSION', 'release.json', "it's.txt", 'runner/RpaRunner.exe', 'runner/native.dll', 'scripts/rpa.ps1',
+          'scripts/start-browser.ps1', 'browser/VERSION', 'browser/node.exe', 'browser/host/host.mjs', 'browser/node_modules/playwright/index.js', 'browser/ms-playwright/chromium-1/chrome.exe') {
+          $path = Join-Path $package $file
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+          [IO.File]::WriteAllText($path, ('content of ' + $file))
+        }
+        Write-TestLists $package
+        $package
+      }
+      $script:AnyReader = { param($Path) @{ Status = 'Valid'; Subject = $script:Maker } }
+      # A file of the package as the installer names it: its path relative to the package, with this system's separator.
+      function Get-TestPath([string]$Package, [string]$Name) { Join-Path $Package $Name.Replace('/', [IO.Path]::DirectorySeparatorChar) }
+    }
+
+    It 'lists every file of each part with its SHA-256, relative to the package, and nothing of the other part' {
+      $package = New-ListedPackage
+      $listed = (Import-PowerShellDataFile -LiteralPath (Get-TestPath $package 'files.psd1')).Files
+      $listed | Should -Contain ('{0}  runner/native.dll' -f (Get-RpaFileHash (Get-TestPath $package 'runner/native.dll')))
+      @($listed | ForEach-Object { $_.Substring(66) }) | Should -BeExactly @('Install-Rpa.ps1', 'RpaInstall.psd1', 'VERSION', "it's.txt", 'release.json', 'rpa.cmd', 'runner/RpaRunner.exe', 'runner/native.dll', 'scripts/rpa.ps1')
+      $browser = (Import-PowerShellDataFile -LiteralPath (Get-TestPath $package 'browser/files.psd1')).Files
+      @($browser | ForEach-Object { $_.Substring(66) }) | Should -BeExactly @('browser/VERSION', 'browser/host/host.mjs', 'browser/ms-playwright/chromium-1/chrome.exe', 'browser/node.exe', 'browser/node_modules/playwright/index.js', 'scripts/start-browser.ps1')
+    }
+
+    It 'accepts a package whose files are those its lists name' {
+      $package = New-ListedPackage
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeNullOrEmpty
+      Get-RpaFilesRefusal $package $script:Maker $script:AnyReader | Should -BeNullOrEmpty
+      # Without the browser: the browser's list is not needed.
+      $plain = Join-Path $script:SigRoot ('plain-' + [guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Path (Join-Path $plain 'runner') | Out-Null
+      [IO.File]::WriteAllText((Join-Path $plain 'runner/RpaRunner.exe'), 'x')
+      Write-TestLists $plain
+      Get-RpaFilesRefusal $plain '' $script:AnyReader | Should -BeNullOrEmpty
+    }
+
+    It 'refuses a browser file that was changed' {
+      $package = New-ListedPackage
+      $file = Get-TestPath $package 'browser/host/host.mjs'
+      [IO.File]::WriteAllText($file, 'changed')
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ('{0} is not the file the package''s list names (its SHA-256 differs): it was changed after the package was built. {1}' -f $file, $script:Again)
+    }
+
+    It 'refuses a file that no list names, in any folder and of any kind' {
+      foreach ($added in 'browser/ms-playwright/chromium-1/version.dll', 'runner/extra.txt', 'browser/files2.psd1') {
+        $package = New-ListedPackage
+        $file = Get-TestPath $package $added
+        [IO.File]::WriteAllText($file, 'planted')
+        Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ('{0} is in no list of the package''s files: it was added after the package was built. {1}' -f $file, $script:Again)
+      }
+    }
+
+    It 'refuses a package without a file its list names' {
+      $package = New-ListedPackage
+      Remove-Item -LiteralPath (Get-TestPath $package 'browser/node.exe')
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ('{0} is missing, and the package''s list names it: the package is not complete. {1}' -f (Get-TestPath $package 'browser/node.exe'), $script:Again)
+    }
+
+    It 'refuses a package without its lists, a browser without its own, and a list that names a file of the other part' {
+      $package = New-ListedPackage
+      Remove-Item -LiteralPath (Get-TestPath $package 'browser/files.psd1')
+      $missing = '{0} is missing: it lists the files of the package and their SHA-256. {1}'
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ($missing -f (Get-TestPath $package 'browser/files.psd1'), $script:Again)
+      Remove-Item -LiteralPath (Get-TestPath $package 'files.psd1')
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ($missing -f (Get-TestPath $package 'files.psd1'), $script:Again)
+
+      $package = New-ListedPackage
+      $list = Get-TestPath $package 'files.psd1'
+      [IO.File]::WriteAllText($list, ([IO.File]::ReadAllText($list).Replace("  Files = @(", ("  Files = @(`r`n    '{0}  browser/node.exe'" -f ('ab' * 32)))))
+      Get-RpaFilesRefusal $package '' $script:AnyReader | Should -BeExactly ('{0} is not a list of the package''s files as the build writes one. {1}' -f $list, $script:Again)
+    }
+
+    It 'refuses a list whose signature is not valid or is another publisher''s, when the package must be signed' {
+      $package = New-ListedPackage
+      $list = Get-TestPath $package 'browser/files.psd1'
+      $maker = $script:Maker
+      $reader = { param($Path) if ($Path -eq $list) { @{ Status = 'Valid'; Subject = 'CN=Someone Else' } } else { @{ Status = 'Valid'; Subject = $maker } } }.GetNewClosure()
+      Get-RpaFilesRefusal $package $script:Maker $reader | Should -BeExactly ('{0} is signed by CN=Someone Else, not by {1}. {2}' -f $list, $script:Maker, $script:Again)
+      $reader = { param($Path) if ($Path -eq $list) { @{ Status = 'HashMismatch'; Subject = $maker } } else { @{ Status = 'Valid'; Subject = $maker } } }.GetNewClosure()
+      Get-RpaFilesRefusal $package $script:Maker $reader | Should -Match ([regex]::Escape('browser') + '.files\.psd1 has a signature that is not valid \(HashMismatch\)')
+      # Not signed at all, and the package must be: refused; a package that need not be signed is not asked.
+      $unsigned = { param($Path) @{ Status = 'NotSigned'; Subject = $null } }
+      Get-RpaFilesRefusal $package $script:Maker $unsigned | Should -Match 'files\.psd1 is not code-signed'
+      Get-RpaFilesRefusal $package '' $unsigned | Should -BeNullOrEmpty
+    }
+  }
+
   It 'Install-Rpa.ps1 checks the signatures after the package check and before it loads anything from the package' {
     $ast = [Management.Automation.Language.Parser]::ParseFile($script:Installer, [ref]$null, [ref]$null)
-    $at = { param($Name) @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq $Name }, $true)) }
+    # The calls of the script itself, not those inside its functions.
+    $at = {
+      param($Name)
+      @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq $Name }, $true) | Where-Object {
+          $parent = $_.Parent
+          while ($parent -and -not ($parent -is [Management.Automation.Language.FunctionDefinitionAst])) { $parent = $parent.Parent }
+          -not $parent
+        })
+    }
     $package = & $at 'Test-Package'
     $release = & $at 'Read-RpaRelease'
     $check = & $at 'Get-RpaSignatureCheck'
     $files = & $at 'Get-RpaSignatureRefusal'
+    $lists = & $at 'Get-RpaFilesRefusal'
     $load = & $at 'Import-Module'
-    foreach ($call in $release, $check, $files) { $call.Count | Should -Be 1 }
+    foreach ($call in $release, $check, $files, $lists) { $call.Count | Should -Be 1 }
     $release[0].Extent.StartOffset | Should -BeGreaterThan $package[0].Extent.StartOffset
     $check[0].Extent.StartOffset | Should -BeGreaterThan $release[0].Extent.StartOffset
     $files[0].Extent.StartOffset | Should -BeGreaterThan $check[0].Extent.StartOffset
-    $load[0].Extent.StartOffset | Should -BeGreaterThan $files[0].Extent.StartOffset
+    $lists[0].Extent.StartOffset | Should -BeGreaterThan $files[0].Extent.StartOffset
+    $load[0].Extent.StartOffset | Should -BeGreaterThan $lists[0].Extent.StartOffset
     # What decides is the running installer's own signature, read from the file that is running.
     $source = Get-Content -Raw -LiteralPath $script:Installer
     $source | Should -Match ([regex]::Escape('$self = & $readSignature $PSCommandPath'))
@@ -5469,14 +5590,22 @@ Describe 'The signature check' {
         Copy-Item -LiteralPath (@('Install-Rpa.ps1') + $script:ModuleFiles | ForEach-Object { Join-Path $script:InstallerDir $_ }) -Destination $package
         Copy-Item -LiteralPath (Join-Path (Join-Path $script:InstallerDir 'scripts') 'start-loop.ps1') -Destination (Join-Path $package 'scripts')
         Copy-Item -LiteralPath $script:Program -Destination (Join-Path $package 'runner')
+        # The browser's part: files that carry no signature of ours, which only the list covers.
+        New-Item -ItemType Directory -Path (Join-Path $package 'browser\host') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $package 'browser\host\host.mjs'), 'export {}')
+        Copy-Item -LiteralPath $script:Program -Destination (Join-Path $package 'browser\node.exe')
+        [IO.File]::WriteAllText((Join-Path $package 'scripts\start-browser.ps1'), "'start'")
         [IO.File]::WriteAllText((Join-Path $package 'release.json'), $Release)
-        if ($Cert) {
-          foreach ($file in Get-RpaCodeFiles $package) {
-            $signature = Set-AuthenticodeSignature -LiteralPath $file -Certificate $Cert -HashAlgorithm SHA256
-            if ($Cert -ne $script:CertC -and $signature.Status -ne 'Valid') { throw "$file was not signed: $($signature.Status) $($signature.StatusMessage)" }
-          }
-        }
+        if ($Cert) { Set-TestSignatures (Get-RpaCodeFiles $package) $Cert }
+        Write-TestLists $package
+        if ($Cert) { Set-TestSignatures @((Join-Path $package 'files.psd1'), (Join-Path $package 'browser\files.psd1')) $Cert }
         $package
+      }
+      function Set-TestSignatures([string[]]$Files, $Cert) {
+        foreach ($file in $Files) {
+          $signature = Set-AuthenticodeSignature -LiteralPath $file -Certificate $Cert -HashAlgorithm SHA256
+          if ($Cert -ne $script:CertC -and $signature.Status -ne 'Valid') { throw "$file was not signed: $($signature.Status) $($signature.StatusMessage)" }
+        }
       }
       function Get-SignedRelease($Cert) { '{{"version":"0.3.0","signed":true,"publisher":"{0}"}}' -f $Cert.Subject }
       function Invoke-SignedInstaller([string]$Package, [string[]]$More = @()) {
@@ -5499,7 +5628,7 @@ Describe 'The signature check' {
       $package = New-SignedPackage $script:CertA (Get-SignedRelease $script:CertA)
       $run = Invoke-SignedInstaller $package @('-Publisher', $script:CertA.Subject)
       $run.Text | Should -Not -Match 'not code-signed'
-      $run.Output | Should -Contain ('The 7 programs and scripts of the package are signed by {0}.' -f $script:CertA.Subject)
+      $run.Output | Should -Contain ('The 8 programs and scripts of the package and its 2 lists of files are signed by {0}, and each of its 13 files is the one a list names.' -f $script:CertA.Subject)
       $run.Output | Should -Contain $script:RanToThePlan
       # Without -Publisher: the installer's own signature names the publisher.
       (Invoke-SignedInstaller $package).Output | Should -Contain $script:RanToThePlan
@@ -5522,6 +5651,30 @@ Describe 'The signature check' {
       $run.Text | Should -Match ([regex]::Escape(('Tool.exe is not code-signed, and every program and script of this package must be signed by {0}.' -f $script:CertA.Subject)))
       $run.Output | Should -Not -Contain $script:RanToThePlan
       $run.ExitCode | Should -Be 1
+    }
+
+    It 'refuses a signed package with a browser file changed, a file added to the browser, or a listed file missing' -Skip:(-not $script:CanSign) {
+      $package = New-SignedPackage $script:CertA (Get-SignedRelease $script:CertA)
+      [IO.File]::WriteAllText((Join-Path $package 'browser\host\host.mjs'), 'export const changed = 1')
+      (Invoke-SignedInstaller $package).Text | Should -Match ([regex]::Escape("host.mjs is not the file the package's list names (its SHA-256 differs)"))
+      $package = New-SignedPackage $script:CertA (Get-SignedRelease $script:CertA)
+      Copy-Item -LiteralPath $script:Program -Destination (Join-Path $package 'browser\version.dll')
+      $run = Invoke-SignedInstaller $package
+      $run.Text | Should -Match ([regex]::Escape("version.dll is in no list of the package's files: it was added after the package was built."))
+      $run.ExitCode | Should -Be 1
+      $package = New-SignedPackage $script:CertA (Get-SignedRelease $script:CertA)
+      Remove-Item -LiteralPath (Join-Path $package 'browser\host\host.mjs')
+      (Invoke-SignedInstaller $package).Text | Should -Match ([regex]::Escape("host.mjs is missing, and the package's list names it"))
+    }
+
+    It 'refuses a signed package whose list of files was changed, or signed by another publisher' -Skip:(-not $script:CanSign) {
+      $package = New-SignedPackage $script:CertA (Get-SignedRelease $script:CertA)
+      $list = Join-Path $package 'browser\files.psd1'
+      $text = [IO.File]::ReadAllText($list)
+      [IO.File]::WriteAllText($list, $text.Replace('  Version =', "  # changed`r`n  Version ="))
+      (Invoke-SignedInstaller $package).Text | Should -Match ([regex]::Escape('files.psd1 has a signature that is not valid (HashMismatch)'))
+      Set-TestSignatures @($list) $script:CertB
+      (Invoke-SignedInstaller $package).Text | Should -Match ([regex]::Escape(('files.psd1 is signed by {0}, not by {1}.' -f $script:CertB.Subject, $script:CertA.Subject)))
     }
 
     It 'refuses a signed package whose release.json was changed to say it is not signed' -Skip:(-not $script:CanSign) {
@@ -5550,6 +5703,9 @@ Describe 'The signature check' {
       $run = Invoke-SignedInstaller $package
       $run.Text | Should -Match 'This package is not code-signed'
       $run.Output | Should -Contain $script:RanToThePlan
+      # Its lists are checked all the same.
+      [IO.File]::WriteAllText((Join-Path $package 'browser\node.exe'), 'changed')
+      (Invoke-SignedInstaller $package).Text | Should -Match ([regex]::Escape("node.exe is not the file the package's list names"))
     }
   }
 }
@@ -6656,16 +6812,21 @@ Describe 'Sign-Package.ps1' {
   BeforeAll {
     $script:SignScript = Join-Path (Join-Path $script:InstallerDir 'build') 'Sign-Package.ps1'
     $stageAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path $script:InstallerDir 'build') 'Stage.ps1'), [ref]$null, [ref]$null)
-    foreach ($name in 'Get-ReleaseGetRpa', 'Get-ReleaseInfo') {
+    foreach ($name in 'Get-ReleaseGetRpa', 'Get-ReleaseInfo', 'Get-ReleaseManifest') {
       . ([scriptblock]::Create(@($stageAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))[0].Extent.Text))
+    }
+    $installAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null)
+    foreach ($name in 'Test-RpaBrowserPath', 'Get-RpaPackageFiles', 'Get-RpaFileHash') {
+      . ([scriptblock]::Create(@($installAst.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $false))[0].Extent.Text))
     }
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $script:SignRoot = Join-Path ([IO.Path]::GetTempPath()) ('rpa-sign-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:SignRoot | Out-Null
 
     # What the stage step leaves, made up: the two zips laid out as Stage.ps1 lays them out, their .sha256 files and
-    # Get-Rpa.ps1 written for them. -Change runs on the two unpacked folders before they are zipped.
-    function New-StagedPackage([scriptblock]$Change = {}) {
+    # Get-Rpa.ps1 written for them, each zip with its list of files as Stage.ps1 writes it. -Change runs on the two
+    # unpacked folders before the lists are written, -AfterLists after, both before they are zipped.
+    function New-StagedPackage([scriptblock]$Change = {}, [scriptblock]$AfterLists = {}) {
       $root = Join-Path $script:SignRoot ('staged-' + [guid]::NewGuid().ToString('N'))
       $package = Join-Path $root 'rpa-windows-x64'
       $browser = Join-Path $root 'rpa-browser-windows-x64'
@@ -6683,6 +6844,9 @@ Describe 'Sign-Package.ps1' {
         [IO.File]::WriteAllText($path, 'x')
       }
       & $Change $package $browser
+      [IO.File]::WriteAllText((Join-Path $package 'files.psd1'), (Get-ReleaseManifest $package '0.3.0' { param($Path) $Path -ne 'files.psd1' }), [Text.Encoding]::ASCII)
+      [IO.File]::WriteAllText((Join-Path (Join-Path $browser 'browser') 'files.psd1'), (Get-ReleaseManifest $browser '0.3.0' { param($Path) $Path -ne 'browser/files.psd1' }), [Text.Encoding]::ASCII)
+      & $AfterLists $package $browser
       New-Item -ItemType Directory -Path $in | Out-Null
       $zip = Join-Path $in 'rpa-windows-x64.zip'
       $browserZip = Join-Path $in 'rpa-browser-windows-x64.zip'
@@ -6699,13 +6863,21 @@ Describe 'Sign-Package.ps1' {
   }
   AfterAll { Remove-Item -LiteralPath $script:SignRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
-  It 'unpacks a staged package and lists its programs and scripts to sign, not the browser''s own files' {
+  It 'unpacks both zips into one package folder and lists its programs and scripts to sign, not the browser''s own files nor the lists' {
     $staged = New-StagedPackage
     & $script:SignScript -Prepare -In $staged.In -Work $staged.Work -PackageSha256 $staged.Hash -BrowserPackageSha256 $staged.BrowserHash 6>$null
     $listed = @([IO.File]::ReadAllLines((Join-Path $staged.Work 'files.txt')) | ForEach-Object { $_.Replace('\', '/') })
-    $listed | Should -BeExactly @('package/rpa-windows-x64/Install-Rpa.ps1', 'package/rpa-windows-x64/RpaInstall.psd1', 'package/rpa-windows-x64/runner/RpaRunner.exe', 'package/rpa-windows-x64/runner/native.dll', 'package/rpa-windows-x64/scripts/rpa.ps1', 'browser-package/scripts/start-browser.ps1')
+    $listed | Should -BeExactly @('package/rpa-windows-x64/Install-Rpa.ps1', 'package/rpa-windows-x64/RpaInstall.psd1', 'package/rpa-windows-x64/runner/RpaRunner.exe', 'package/rpa-windows-x64/runner/native.dll', 'package/rpa-windows-x64/scripts/rpa.ps1', 'package/rpa-windows-x64/scripts/start-browser.ps1')
     Join-Path $staged.Work 'package/rpa-windows-x64/rpa.cmd' | Should -Exist
-    Join-Path $staged.Work 'browser-package/browser/node.exe' | Should -Exist
+    Join-Path $staged.Work 'package/rpa-windows-x64/browser/node.exe' | Should -Exist
+    Join-Path $staged.Work 'package/rpa-windows-x64/browser/files.psd1' | Should -Exist
+  }
+
+  It 'refuses a staged package whose files are not those its lists name' {
+    $staged = New-StagedPackage -AfterLists { param($Package, $Browser) [IO.File]::WriteAllText((Join-Path $Browser 'browser/host/host.mjs'), 'changed') }
+    { & $script:SignScript -Prepare -In $staged.In -Work $staged.Work -PackageSha256 $staged.Hash -BrowserPackageSha256 $staged.BrowserHash 6>$null } | Should -Throw -ExpectedMessage '*not what its lists of files say*host.mjs is not the file the package''s list names*'
+    $staged = New-StagedPackage -AfterLists { param($Package) [IO.File]::WriteAllText((Join-Path $Package 'runner/added.txt'), 'x') }
+    { & $script:SignScript -Prepare -In $staged.In -Work $staged.Work -PackageSha256 $staged.Hash -BrowserPackageSha256 $staged.BrowserHash 6>$null } | Should -Throw -ExpectedMessage '*added.txt is in no list of the package''s files*'
   }
 
   It 'refuses a zip of another SHA-256, a Get-Rpa.ps1 that is not this checkout''s, a package that says it is signed, and more files' {
@@ -6729,6 +6901,11 @@ Describe 'Sign-Package.ps1' {
   It 'on Windows: packs nothing when a listed file is not signed' -Skip:($env:OS -ne 'Windows_NT') {
     $staged = New-StagedPackage
     & $script:SignScript -Prepare -In $staged.In -Work $staged.Work -PackageSha256 $staged.Hash -BrowserPackageSha256 $staged.BrowserHash 6>$null
+    $release = Join-Path $staged.Work 'package\rpa-windows-x64\release.json'
+    $before = [IO.File]::ReadAllText($release)
+    { & $script:SignScript -Seal -Work $staged.Work -Publisher 'CN=Example' 6>$null } | Should -Throw -ExpectedMessage '*Install-Rpa.ps1 is not code-signed, and every program and script of this package must be signed by CN=Example.*'
+    [IO.File]::ReadAllText($release) | Should -BeExactly $before
+    Join-Path $staged.Work 'lists.txt' | Should -Not -Exist
     { & $script:SignScript -Pack -Work $staged.Work -Out $staged.Out -Publisher 'CN=Example' 6>$null } | Should -Throw -ExpectedMessage '*Install-Rpa.ps1 is not code-signed, and every program and script of this package must be signed by CN=Example.*'
     Test-Path -LiteralPath $staged.Out | Should -BeFalse
   }
