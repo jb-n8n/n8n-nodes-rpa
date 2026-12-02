@@ -2,14 +2,28 @@
 // caller already secured. Node's built-in WebSocket offers no hook to check the server certificate before the upgrade
 // request (with its Authorization header) is sent, and the desktop runner client must pin the certificate first; this
 // keeps that in our hands without a new dependency. Binary messages and extensions are not used by the protocol.
-// RPA Control's test double has its own copy with the rpa-control/1 frame rules (fragment count, empty fragments, a
-// control frame's length checked on its header): images/control/protocol/ws.mjs.
+// The reader keeps the frame rules of rpa-control/1 (docs/reference/rpa-control-protocol.md), on the direct connection
+// to a runner too: every size limit is checked on a frame's declared length when its header arrives, before the payload
+// is buffered; a control frame over 125 bytes or fragmented closes with 1002 at its header; a message has at most
+// MAX_FRAGMENTS frames (more: 1009) and no empty fragment but the last (1002). RPA Control's test double has its own
+// copy of these rules: images/control/protocol/ws.mjs.
 
 import { createHash, randomBytes } from 'node:crypto';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 export const OPCODE = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, ping: 0x9, pong: 0xa } as const;
+/** The close codes a peer's breach of the frame rules ends the connection with. */
+export const WS_CLOSE = { protocolError: 1002, invalidData: 1007, tooBig: 1009 } as const;
+/**
+ * Frames of one fragmented message, at most (rpa-control/1's maxFragments; the engine's control-protocol.ts has the same
+ * value, and test/desktop-control.test.ts keeps the two equal: this file cannot import that one, which imports client.ts).
+ */
+export const MAX_FRAGMENTS = 8192;
+
+/** A close code a peer may send (RFC 6455 section 7.4): 1000 to 1003, 1007 to 1014, 3000 to 4999. Any other: answer 1002. */
+export const isValidCloseCode = (code: number): boolean =>
+  Number.isInteger(code) && ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999));
 
 /** The Sec-WebSocket-Accept value for a Sec-WebSocket-Key. */
 export function acceptKey(key: string): string {
@@ -42,8 +56,9 @@ export function encodeFrame(opcode: number, payload: Buffer, mask: boolean): Buf
 
 export interface Frame { fin: boolean; opcode: number; payload: Buffer }
 
+/** The peer broke the frame rules; `closeCode` is what the connection is closed with (1002, or 1009 for a size). */
 export class WsProtocolError extends Error {
-  constructor(message: string) {
+  constructor(message: string, public readonly closeCode: number = WS_CLOSE.protocolError) {
     super(message);
     this.name = 'WsProtocolError';
   }
@@ -51,7 +66,8 @@ export class WsProtocolError extends Error {
 
 /**
  * Splits a byte stream into frames and joins fragmented messages. `expectMasked`: whether the peer must mask (a server
- * reading a client). Messages over `maxMessageBytes` are a protocol error, so a peer cannot make us hold unbounded data.
+ * reading a client). Messages over `maxMessageBytes` or with more than `maxFragments` frames are a protocol error
+ * (closeCode 1009), so a peer cannot make us hold unbounded data; both are checked when a frame's header arrives.
  */
 export class FrameReader {
   /** Bytes not yet consumed, as received: joined only once they hold a whole frame (no quadratic copying). */
@@ -64,10 +80,13 @@ export class FrameReader {
   private partsBytes = 0;
   private partOpcode = 0;
 
-  constructor(private readonly expectMasked: boolean, private readonly maxMessageBytes: number) {}
+  constructor(private readonly expectMasked: boolean, private readonly maxMessageBytes: number, private readonly maxFragments: number = MAX_FRAGMENTS) {}
 
-  /** Feeds bytes; returns complete messages (text/binary joined) and control frames, in order. */
-  push(chunk: Buffer): Frame[] {
+  /**
+   * Feeds bytes; returns complete messages (text/binary joined) and control frames, in order. With `stopAfter`, reading
+   * stops after the first frame for which it returns true: the bytes after it stay here for drain().
+   */
+  push(chunk: Buffer, stopAfter?: (frame: Frame) => boolean): Frame[] {
     this.chunks.push(chunk);
     this.pending += chunk.length;
     const out: Frame[] = [];
@@ -75,17 +94,17 @@ export class FrameReader {
     this.buf = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.pending);
     this.chunks = [];
     this.pending = 0;
+    const keep = () => {
+      if (this.buf.length) { this.chunks = [this.buf]; this.pending = this.buf.length; }
+      this.buf = Buffer.alloc(0);
+      return out;
+    };
     for (;;) {
       const frame = this.next();
-      if (!frame) {
-        if (this.buf.length) { this.chunks = [this.buf]; this.pending = this.buf.length; }
-        this.buf = Buffer.alloc(0);
-        return out;
-      }
-      const control = frame.opcode >= 0x8;
-      if (control) {
-        if (!frame.fin || frame.payload.length > 125) throw new WsProtocolError('invalid control frame');
+      if (!frame) return keep();
+      if (frame.opcode >= 0x8) {
         out.push(frame);
+        if (stopAfter?.(frame)) return keep();
         continue;
       }
       if (frame.opcode === OPCODE.continuation) {
@@ -94,16 +113,28 @@ export class FrameReader {
         if (this.partOpcode) throw new WsProtocolError('new message inside a fragmented one');
         this.partOpcode = frame.opcode;
       }
+      if (!frame.fin && frame.payload.length === 0) throw new WsProtocolError('empty fragment');
+      if (this.parts.length >= this.maxFragments) throw new WsProtocolError(`more than ${this.maxFragments} fragments`, WS_CLOSE.tooBig);
       this.partsBytes += frame.payload.length;
-      if (this.partsBytes > this.maxMessageBytes) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`);
       this.parts.push(frame.payload);
       if (frame.fin) {
-        out.push({ fin: true, opcode: this.partOpcode, payload: Buffer.concat(this.parts) });
+        const message: Frame = { fin: true, opcode: this.partOpcode, payload: this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts) };
+        out.push(message);
         this.parts = [];
         this.partsBytes = 0;
         this.partOpcode = 0;
+        if (stopAfter?.(message)) return keep();
       }
     }
+  }
+
+  /** The bytes received but not read yet (after a push that stopped), taken out of the reader. */
+  drain(): Buffer {
+    const rest = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.pending);
+    this.chunks = [];
+    this.pending = 0;
+    this.need = 0;
+    return rest;
   }
 
   private next(): Frame | undefined {
@@ -115,6 +146,13 @@ export class FrameReader {
     const opcode = b[0] & 0x0f;
     const masked = (b[1] & 0x80) !== 0;
     if (masked !== this.expectMasked) throw new WsProtocolError(masked ? 'server frames must not be masked' : 'client frames must be masked');
+    if (opcode >= 0x8) {
+      // A control frame: checked on its header, so a long one is never buffered.
+      if (opcode !== OPCODE.close && opcode !== OPCODE.ping && opcode !== OPCODE.pong) throw new WsProtocolError('unknown opcode');
+      if (!fin || (b[1] & 0x7f) > 125) throw new WsProtocolError('invalid control frame');
+    } else if (opcode !== OPCODE.continuation && opcode !== OPCODE.text && opcode !== OPCODE.binary) {
+      throw new WsProtocolError('unknown opcode');
+    }
     let len = b[1] & 0x7f;
     let at = 2;
     if (len === 126) {
@@ -124,11 +162,12 @@ export class FrameReader {
     } else if (len === 127) {
       if (b.length < 10) return undefined;
       const big = b.readBigUInt64BE(2);
-      if (big > BigInt(this.maxMessageBytes)) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`);
+      if (big > BigInt(this.maxMessageBytes)) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`, WS_CLOSE.tooBig);
       len = Number(big);
       at = 10;
     }
-    if (len > this.maxMessageBytes) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`);
+    // The whole message so far, checked before the payload is buffered.
+    if (opcode < 0x8 && this.partsBytes + len > this.maxMessageBytes) throw new WsProtocolError(`message larger than ${this.maxMessageBytes} bytes`, WS_CLOSE.tooBig);
     const keyAt = at;
     if (masked) at += 4;
     if (b.length < at + len) { this.need = at + len; return undefined; }

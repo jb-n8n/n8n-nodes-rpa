@@ -27,6 +27,9 @@ import { sleep } from '../steps/poll.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
 import type { DesktopScript, DownloadedFile, ErrorCode, PortalPolicy, RunState, Script, Step, StepLogEntry, StepOutput } from '../types.js';
 import { connectRunner, RUNNER_CONNECT_TIMEOUT_MS, type Lease, type RunnerClient, type RunnerEndpoint } from './client.js';
+import { CONTROL_OUTCOME_UNKNOWN, ControlConnectError, ControlTransport, type ControlClock, type ControlEndpoint } from './control-client.js';
+import { CONTROL_LIMITS } from './control-protocol.js';
+import { peerText } from './peer-text.js';
 import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError, PROTOCOL_VERSION,
   RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
@@ -43,8 +46,12 @@ export interface DesktopTaskInput {
   /** The raw step document (`surface: "desktop"`). */
   script: unknown;
   trust: TrustInput;
-  /** The RPA Desktop Runner credential. */
-  runner: RunnerEndpoint;
+  /** The RPA Desktop Runner credential: the direct connection. Exactly one of runner and control. */
+  runner?: RunnerEndpoint;
+  /** Through RPA Control: its credential and the run's machine or pool. Exactly one of runner and control. */
+  control?: ControlEndpoint;
+  /** Tests: the clock, timers and random source of the RPA Control transport. */
+  controlClock?: Partial<ControlClock>;
   vars?: Record<string, string>;
   /**
    * The names in `vars` whose values are secrets (in n8n, the RPA Secret Variables credential): masked from the run start
@@ -62,11 +69,12 @@ export interface DesktopTaskInput {
   defaultStepTimeoutMs?: number;
   signal?: AbortSignal;
   /**
-   * How long run.begin retries a busy runner (default: the lease plus 15 s, defaultBusyWaitMs; never past the budget).
-   * 0: fail at the first refusal.
+   * Direct connection: how long run.begin retries a busy runner (default: the lease plus 15 s, defaultBusyWaitMs; never
+   * past the budget). 0: fail at the first refusal. Through RPA Control a busy runner is not waited for: the connection
+   * closes with runner_busy and RPA Control is asked again, within the control's waitMs.
    */
   busyWaitMs?: number;
-  /** The run's lease on the runner, renewed every third of it (5000..600000; default 30 s). */
+  /** The run's lease on the runner, renewed every third of it (5000..600000; default 30 s, through RPA Control 60 s). */
   leaseMs?: number;
   /** AI repair: present only when repair is on and a chat model is connected. */
   repair?: DesktopRepairInput;
@@ -130,7 +138,12 @@ export interface DesktopRepairSuccess {
   note: string;
   submitted: false;
 }
-export type DesktopTaskResult = LaneSuccess | DesktopRepairSuccess | TaskFailure;
+/**
+ * Through RPA Control: the machine the run reached (its name from RPA Control's `ready`) and the channel (the id in RPA
+ * Control's audit record of the run); on a refusal, RPA Control's error code (no_free_machine, machine_revoked, ...).
+ */
+export interface DesktopControlFacts { machine?: string; channel?: string; controlError?: string }
+export type DesktopTaskResult = (LaneSuccess | DesktopRepairSuccess | TaskFailure) & DesktopControlFacts;
 
 /** Why a desktop repair is not attempted (appended to the drift message). */
 export const DESKTOP_REPAIR_NEEDS_SIGNED = 'AI repair of desktop steps needs signed steps';
@@ -143,6 +156,13 @@ export const DESKTOP_REPAIR_WITHHELD = 'repaired steps withheld: the proof in a 
 export const PROOF_RESERVE_MS = 30_000;
 
 export const DEFAULT_LEASE_MS = 30_000;
+/**
+ * The lease through RPA Control: longer than a direct one, because a connection through a service and a load balancer
+ * can stall for longer before it is given up.
+ */
+export const DEFAULT_CONTROL_LEASE_MS = 60_000;
+/** Refused before anything connects: the run names both ways to a runner, or neither. */
+export const DESKTOP_ONE_CONNECTION = 'A desktop run needs exactly one way to its runner: the RPA Desktop Runner credential (direct) or RPA Control.';
 /** How much longer than a lease a busy runner is waited for by default. */
 const BUSY_WAIT_MARGIN_MS = 15_000;
 /**
@@ -315,18 +335,38 @@ export function repairableCause(err: unknown, message: string): FailureClass {
   return element ? { repair: true } : { repair: false, code };
 }
 
+/** The step set's name and version as run metadata declares them, when they have the protocol's format (else left out). */
+function declared(script: DesktopScript): { bot?: string; version?: number } {
+  const bot = script.name;
+  const okBot = typeof bot === 'string' && bot.length >= 1 && bot.length <= CONTROL_LIMITS.maxBotNameChars && peerText(bot, CONTROL_LIMITS.maxBotNameChars) === bot;
+  const v = script.version;
+  const okVersion = typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= CONTROL_LIMITS.maxRunVersion;
+  return { ...(okBot ? { bot } : {}), ...(okVersion ? { version: v } : {}) };
+}
+
 /**
- * Runs a desktop step set: trust gate, shape check, connect (certificate pinned before the token is sent), hello,
- * run.begin (a busy runner is retried for busyWaitMs), app.launch, the steps on the desktop surface, and run.end on
- * every path once the run began. One budget and one cancel signal cover everything. Never throws. Messages, log notes
- * and read outputs are masked for secrets and typed variable values; file names are masked for secrets.
+ * Runs a desktop step set: trust gate, shape check, connect (directly: certificate pinned before the token is sent;
+ * through RPA Control: its certificate verified before the client key is sent, then the wait for a machine), hello,
+ * run.begin (directly, a busy runner is retried for busyWaitMs; through RPA Control, the connection closes with
+ * runner_busy and another machine is asked for), app.launch, the steps on the desktop surface, and run.end on every
+ * path once the run began. One budget and one cancel signal cover everything. Never throws. Messages, log notes and
+ * read outputs are masked for secrets and typed variable values; file names are masked for secrets. Through RPA
+ * Control the result names the machine and the channel; a connection that RPA Control closes after the machine was
+ * ready is never connected again, and the failure says the outcome is unknown.
  */
 export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTaskResult> {
+  const via: DesktopControlFacts = {};
+  const result = await runDesktop(input, via);
+  return { ...result, ...via };
+}
+
+async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
   const t0 = Date.now();
   const vars = input.vars ?? {};
-  // The step context's masker: the token, the key and the secret variables, which only a signed fill of exactly one of
-  // them may type (registerSecretVars). Every other masker of the run is built from `secrets`, which holds them all.
-  const stepMasker = createMasker([input.runner?.token, input.trust.key]);
+  // The step context's masker: the token, the client key, the signing key and the secret variables, which only a signed
+  // fill of exactly one of them may type (registerSecretVars). Every other masker of the run is built from `secrets`,
+  // which holds them all.
+  const stepMasker = createMasker([input.runner?.token, input.control?.clientKey, input.trust.key]);
   registerSecretVars(input.secretVars, vars, stepMasker);
   /** A variable whose value is a secret: listed as one, or its value is held by the step masker (a token, the key). */
   const isSecretVar = (name: string): boolean => {
@@ -335,11 +375,18 @@ export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTa
   };
   const secrets: (string | undefined)[] = [...stepMasker.secrets];
   let surface: DesktopSurface | undefined;
-  /** A failure. `message` is masked for secrets here; a message that can carry runner text is masked for typed values first. */
+  /** Through RPA Control, once connected: the connection ended and this end did not end it. */
+  let endedByPeer = (): boolean => false;
+  /**
+   * A failure. `message` is masked for secrets here; a message that can carry runner text is masked for typed values
+   * first. Through RPA Control, a connection the service closed after `ready` makes the outcome unknown: said here.
+   */
   const fail = (code: ErrorCode, message: string, extra: Partial<TaskFailure> = {}): TaskFailure => {
     const m = createMasker(secrets);
-    return { ...laneFailure(t0, m, code, m.mask(message), extra), lane: 'script' };
+    const unknown = endedByPeer() ? ` (${CONTROL_OUTCOME_UNKNOWN})` : '';
+    return { ...laneFailure(t0, m, code, m.mask(`${message}${unknown}`), extra), lane: 'script' };
   };
+  if (!input.runner === !input.control) return fail('runner_unavailable', DESKTOP_ONE_CONNECTION, { configError: true });
   const gate = checkDesktopTrust(input.script, input.trust);
   if (!gate.ok) return fail(gate.code, gate.message);
   let script: DesktopScript;
@@ -360,15 +407,46 @@ export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTa
 
   const budget = clampBudget(input.budgetMs);
   const deadline = t0 + budget;
-  let client: RunnerClient;
-  try {
-    client = await connectRunner(input.runner, { timeoutMs: Math.max(1, Math.min(RUNNER_CONNECT_TIMEOUT_MS, deadline - Date.now())), ...(input.signal ? { signal: input.signal } : {}) });
-  } catch (err) {
+  let transport: ControlTransport | undefined;
+  if (input.control) {
+    try {
+      transport = new ControlTransport(input.control, { hash, ...declared(script) }, input.controlClock);
+    } catch (err) {
+      return fail('runner_unavailable', (err as Error).message, { ...ids, configError: true });
+    }
+  }
+  const signalOpt = input.signal ? { signal: input.signal } : {};
+  // Directly, the connect has its own limit (a runner that signs a user in first); through RPA Control the wait for a
+  // machine is the control's waitMs, within the run's budget.
+  const connect = () => (transport
+    ? connectRunner(transport, { timeoutMs: Math.max(1, deadline - Date.now()), ...signalOpt })
+    : connectRunner(input.runner!, { timeoutMs: Math.max(1, Math.min(RUNNER_CONNECT_TIMEOUT_MS, deadline - Date.now())), ...signalOpt }));
+  const connectFailure = (err: unknown): TaskFailure => {
     if (input.signal?.aborted) return fail('incomplete', CANCELLED, ids);
+    if (err instanceof ControlConnectError) {
+      if (err.code !== undefined) via.controlError = err.code;
+      // No free machine, or only busy ones: the run waited as long as it was asked to, as a busy direct runner does.
+      const busy = err.code === 'no_free_machine' || err.code === 'runner_busy';
+      return fail(busy ? 'busy' : 'runner_unavailable', err.message, { ...ids, ...(err.detail.config ? { configError: true } : {}) });
+    }
     // A malformed URL, token or fingerprint (plain Error) is the credential's configuration.
     const config = !(err instanceof RunnerConnectError);
     return fail('runner_unavailable', (err as Error).message, { ...ids, ...(config ? { configError: true } : {}) });
+  };
+  /** Records the machine RPA Control made ready, and makes a close from its side mean "outcome unknown". */
+  const connected = (c: RunnerClient) => {
+    if (!transport?.ready) return;
+    via.machine = transport.ready.machine;
+    via.channel = transport.ready.channel;
+    endedByPeer = () => c.endedByPeer !== undefined;
+  };
+  let client: RunnerClient;
+  try {
+    client = await connect();
+  } catch (err) {
+    return connectFailure(err);
   }
+  connected(client);
 
   let timedOut = false;
   let cancelled = false;
@@ -392,21 +470,35 @@ export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTa
   let lease: Lease | undefined;
   let state: RunState | undefined;
   try {
-    const hello = await client.hello();
-    if (hello.protocol !== PROTOCOL_VERSION) return fail('runner_unavailable', `the desktop runner speaks protocol ${String(hello.protocol)}; this node needs ${PROTOCOL_VERSION}`, ids);
-    const session = hello.runner?.session;
-    if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
-
-    const leaseMs = Math.min(Math.max(input.leaseMs ?? DEFAULT_LEASE_MS, 5_000), 600_000);
+    const leaseMs = Math.min(Math.max(input.leaseMs ?? (transport ? DEFAULT_CONTROL_LEASE_MS : DEFAULT_LEASE_MS), 5_000), 600_000);
     const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
     const id = randomUUID();
-    try {
-      // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
-      // lease (leaseMs) frees it.
-      await beginRun(client, id, leaseMs, busyUntil);
-    } catch (err) {
-      if (err instanceof RunnerBusyError) return fail('busy', RUNNER_BUSY, ids);
-      throw err;
+    for (;;) {
+      const hello = await client.hello();
+      // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
+      if (hello.protocol !== PROTOCOL_VERSION) return fail('runner_unavailable', `the desktop runner speaks protocol ${peerText(String(hello.protocol), 20)}; this node needs ${PROTOCOL_VERSION}`, ids);
+      const session = hello.runner?.session;
+      if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
+      try {
+        // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
+        // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection.
+        await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
+        break;
+      } catch (err) {
+        if (!(err instanceof RunnerBusyError)) throw err;
+        if (!transport) return fail('busy', RUNNER_BUSY, ids);
+        // No step was sent: close with runner_busy and ask RPA Control again (it skips that machine until its next
+        // heartbeat).
+        await transport.busy(client);
+        delete via.machine;
+        delete via.channel;
+        try {
+          client = await connect();
+        } catch (e) {
+          return connectFailure(e);
+        }
+        connected(client);
+      }
     }
     runId = id;
     lease = client.startLease(runId, leaseMs);
@@ -509,7 +601,7 @@ export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTa
       runId = undefined;
       const proof = await proveDesktopRepair({
         client, runId: proofId, doc: end.doc, changed: end.changed, added: end.added, marks: end.marks, stop: end.stop, vars, isSecretVar,
-        stepMasker: (() => { const pm = createMasker([input.runner?.token, input.trust.key]); registerSecretVars(input.secretVars, vars, pm); return pm; })(),
+        stepMasker: (() => { const pm = createMasker([input.runner?.token, input.control?.clientKey, input.trust.key]); registerSecretVars(input.secretVars, vars, pm); return pm; })(),
         mask: (ps) => createMasker([...sessionMask().secrets, ...(ps ? outputMasker([], ps).secrets : [])]),
         leaseMs, busyUntil: Math.min(Date.now() + PROOF_RESERVE_MS + 5_000, deadline), defaultStepTimeoutMs: ctx.defaultTimeoutMs, signed: gate.signed,
         began: (pid) => { runId = pid; }, begin: beginRun, launch: (ps) => launchApp(ps, script.app),
