@@ -576,15 +576,22 @@ Then run the dry run once on `main`.
 
 The repository variable `RPA_SIGNING` decides whether a release is code-signed (Authenticode):
 
+Either way, each zip holds a list of its files with the SHA-256 of every one (`files.psd1` in the package,
+`browser\files.psd1` in the browser package, Node.js and Chromium included), and the installer refuses a package
+folder with a file that differs from its list, is missing, or is in no list.
+
 - `none`, or not set: the package is not code-signed. Its `release.json` says `"signed": false`, the release notes say
-  "Not code-signed", and the installer says `This package is not code-signed` and installs it.
+  "Not code-signed", and the installer says `This package is not code-signed` and installs it. The lists are checked
+  too, but nothing shows who wrote them: they show that the files are those the lists name, not who made either.
 - `artifact-signing`: the `desktop` workflow's job `sign` signs the staged package with Microsoft Artifact Signing
-  (the service earlier named Trusted Signing): every `.exe`, `.dll`, `.ps1`, `.psd1` and `.psm1` of the package, the
-  browser package's start script, and `Get-Rpa.ps1`, each with SHA-256 and an RFC 3161 timestamp. Node.js and
-  Chromium in the browser package keep their makers' signatures. `release.json` then says `"signed": true` and the
-  publisher, `Get-Rpa.ps1` names the publisher and passes it to the installer as `-Publisher`, and the installer
-  refuses a package with a program or script that this publisher did not sign (`docs/install/windows.md`, section 2).
-  The job `signed-check` then runs the signed `Get-Rpa.ps1` on a clean machine as far as the installer's plan.
+  (the service earlier named Trusted Signing), each file with SHA-256 and an RFC 3161 timestamp, in three calls:
+  every `.exe`, `.dll`, `.ps1`, `.psd1` and `.psm1` of the package and the browser package's start script; then the
+  two lists, which `build\Sign-Package.ps1 -Seal` writes again after the signing; then `Get-Rpa.ps1`. Node.js and
+  Chromium in the browser package keep their makers' signatures, and the signed list covers them. `release.json` then
+  says `"signed": true` and the publisher, `Get-Rpa.ps1` names the publisher and passes it to the installer as
+  `-Publisher`, and the installer refuses a package with a program, script or list that this publisher did not sign
+  (`docs/install/windows.md`, section 2). The job `signed-check` then runs the signed `Get-Rpa.ps1` on a clean machine
+  as far as the installer's plan.
 
 The signing job is a job of its own: the job that builds and tests the package runs third-party code (npm, Playwright's
 browser installer, the .NET build), and never holds a signing right. It signs in to Azure with OIDC federation, so no

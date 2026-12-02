@@ -74,6 +74,16 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
 ```
 
+Every package also holds lists of its files: `files.psd1` for the package's own files and `browser\files.psd1` for the
+browser's, each with the SHA-256 of every file, the browser's Node.js and Chromium included. The installer refuses the
+package when a file differs from its list, when a listed file is missing, or when a file is in no list. Node.js and
+Chromium keep the signatures of their makers; the lists cover them. In a code-signed release the lists are signed by
+the publisher too, so they show who made every file. In a release that is not code-signed the lists are written and
+checked all the same, but they show only that nothing was changed, added or removed since they were written, not who
+wrote them: whoever could change a file could write the list again. The installer then says so, in the lines that
+start with `This package is not code-signed`. Only the hash `Get-Rpa.ps1` holds and the attestation (section 12) show
+that such a package is the release's.
+
 The first line of the download above keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
 the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
 `desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes from the script itself, so it says
@@ -493,6 +503,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
 | The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process RemoteSigned -Force` in that window first for a code-signed release, `Set-ExecutionPolicy -Scope Process Bypass -Force` for one that is not (section 2). |
 | `... is not code-signed, and every program and script of this package must be signed by ...`, `... has a signature that is not valid ...`, `... is signed by ..., not by ...` or `release.json says this package is not code-signed, but ...` | A file of the package is not what the release signed: the package was changed after it was built, or it is not that release's. The installer changed nothing. | Do not install it. Download the zip again from the release and check it (section 12). |
+| `... is in no list of the package's files ...`, `... is not the file the package's list names ...`, `... is missing, and the package's list names it ...` or `...files.psd1 is missing ...` | A file was added to the package folder, changed or removed after the package was built (for example, by unpacking a zip of another version into the same folder). The installer changed nothing. | Unpack the zips again into an empty folder, or run `Get-Rpa.ps1` again, after you check them (section 12). |
 
 Every error code a run can fail with is in [Errors](../reference/errors.md). Report a problem on
 [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues) without tokens, passwords or host names, and security

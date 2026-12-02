@@ -487,6 +487,7 @@ jobs:
           $outside = @($entries['rpa-browser-windows-x64'] | Where-Object { $_ -notlike 'browser/*' -and $_ -ne 'scripts/start-browser.ps1' })
           if ($outside.Count -gt 0) { throw "rpa-browser-windows-x64.zip holds more than browser\ and its start script: $(($outside | Select-Object -First 5) -join ', ')" }
           if (@($entries['rpa-browser-windows-x64']) -notcontains 'browser/VERSION') { throw 'rpa-browser-windows-x64.zip holds no browser\VERSION' }
+          if (@($entries['rpa-windows-x64']) -notcontains 'rpa-windows-x64/files.psd1' -or @($entries['rpa-browser-windows-x64']) -notcontains 'browser/files.psd1') { throw 'a zip holds no list of its files (files.psd1, browser\files.psd1)' }
           "rpa-windows-x64.zip: $($entries['rpa-windows-x64'].Count) entries, none of the browser; rpa-browser-windows-x64.zip: $($entries['rpa-browser-windows-x64'].Count) entries"
           # The package's third-party notices: THIRD-PARTY-NOTICES.md at its top, a folder in licenses\ for each
           # component it lists at its end, and nothing of the browser, whose notices come with the browser package.
@@ -1235,11 +1236,13 @@ jobs:
   # artifact-signing): the package the job windows staged, installed and drove, code-signed with Microsoft Artifact
   # Signing. Only this job can get the OIDC token that Azure trusts (its federated credential names the environment
   # desktop-signing, whose deployment rules admit only desktop-v* tags and main), and it runs nothing but this
-  # repository's build\Sign-Package.ps1 at the same commit and the two Azure actions: -Prepare unpacks the zips and lists
-  # the programs and scripts, Artifact Signing signs them (SHA-256, RFC 3161 timestamp), -Pack checks each signature
-  # against RPA_PUBLISHER with the installer's own check and writes release.json (signed: true), the zips and
-  # Get-Rpa.ps1 again, and Artifact Signing signs Get-Rpa.ps1. The signed package is the workflow's output. Setting it
-  # up: desktop/README.md, "Code signing".
+  # repository's build\Sign-Package.ps1 at the same commit and the two Azure actions: -Prepare unpacks the zips into one
+  # folder, checks every file against the staged lists and lists the programs and scripts, Artifact Signing signs them
+  # (SHA-256, RFC 3161 timestamp), -Seal checks each signature against RPA_PUBLISHER and writes release.json (signed:
+  # true) and the lists of files (files.psd1, browser\files.psd1, every file with its SHA-256) again, Artifact Signing
+  # signs the lists, -Pack checks the whole package with the installer's own check and writes the zips and Get-Rpa.ps1
+  # again, and Artifact Signing signs Get-Rpa.ps1. The signed package is the workflow's output. Setting it up:
+  # desktop/README.md, "Code signing".
   sign:
     needs: windows
     if: ${{ inputs.signing == 'artifact-signing' }}
@@ -1320,7 +1323,31 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
-      - name: Check every signature and pack the signed package
+      - name: Check every signature, write release.json and the lists of the package's files
+        run: |
+          & desktop\installer\build\Sign-Package.ps1 -Seal -Work C:\rpa-sign\work -Publisher $env:RPA_PUBLISHER
+      - name: Sign the lists of the package's files (Artifact Signing)
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-catalog: C:\rpa-sign\work\lists.txt
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Check every signature and every file, and pack the signed package
         id: pack
         run: |
           & desktop\installer\build\Sign-Package.ps1 -Pack -Work C:\rpa-sign\work -Out C:\rpa-sign\out -Publisher $env:RPA_PUBLISHER
@@ -1414,26 +1441,35 @@ jobs:
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($said -contains "This release is code-signed by ${publisher}: the installer refuses any program or script of it that this publisher did not sign.") 'Get-Rpa.ps1 names the publisher of its release'
-          Assert (@($said | Where-Object { $_ -match ('^The \d+ programs and scripts of the package are signed by ' + [regex]::Escape($publisher) + '\.$') }).Count -eq 1) 'the installer checked the signature of every program and script'
+          Assert (@($said | Where-Object { $_ -match ('^The \d+ programs and scripts of the package and its list of files are signed by ' + [regex]::Escape($publisher) + ', and each of its \d+ files is the one a list names\.$') }).Count -eq 1) 'the installer checked the signature of every program and script, and every file against the signed list'
           Assert ($code -eq 1 -and $said -contains '-AllowFrom 0.0.0.0/0 means every address. Use -AllowFromAnyAddress for that.' -and $said -contains 'Nothing was changed.') "the installer ran as far as its plan, which refused -AllowFrom 0.0.0.0/0 (exit code $code)"
           Assert (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'RPA Runner'))) 'nothing was installed'
           # The downgrade: whoever can change the package can write signed: false into its release.json. The installer
           # is signed, so it still requires the signatures.
           $package = @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'RPA package') -Directory | ForEach-Object { Join-Path $_.FullName 'rpa-windows-x64' })
           Assert ($package.Count -eq 1) 'Get-Rpa.ps1 unpacked one package'
+          $releaseBytes = [IO.File]::ReadAllBytes("$($package[0])\release.json")
           [IO.File]::WriteAllText("$($package[0])\release.json", '{"version":"0.0.0","signed":false,"publisher":null}')
           $global:LASTEXITCODE = 0
           $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$($package[0])\Install-Rpa.ps1" -AllowFrom 0.0.0.0/0 -Force)
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $said -contains "release.json says this package is not code-signed, but Install-Rpa.ps1 is signed by ${publisher}: the package was changed after it was built. $again") 'the signed installer refuses its package once release.json says signed: false'
+          # A file that is in no list: a program or script would also need a signature, but a data file needs only the list.
+          [IO.File]::WriteAllBytes("$($package[0])\release.json", $releaseBytes)
+          [IO.File]::WriteAllText("$($package[0])\runner\added.json", '{}')
+          $global:LASTEXITCODE = 0
+          $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$($package[0])\Install-Rpa.ps1" -AllowFrom 0.0.0.0/0 -Force)
+          $code = $LASTEXITCODE
+          $said | ForEach-Object { Write-Host "  | $_" }
+          Assert ($code -eq 1 -and $said -contains "$($package[0])\runner\added.json is in no list of the package's files: it was added after the package was built. $again") 'the installer refuses a file that no signed list names'
 
   # The signing path without a signing account, for pull requests and pushes of this workflow only: never in a run of
   # desktop-release.yml (which passes the input signing, so inputs.signing is not empty there) and never for a tag. It
   # makes a code-signing certificate on this runner, trusts it here (the machine's Root and Trusted Publishers stores)
   # and does what the job sign does with Set-AuthenticodeSignature in place of Artifact Signing: Sign-Package.ps1
-  # -Prepare, every listed .exe, .dll, .ps1 and .psd1 signed and checked Valid, -Pack, Get-Rpa.ps1 signed; then the
-  # same check as signed-check. It uploads nothing, and removes the certificate at the end.
+  # -Prepare, every listed .exe, .dll, .ps1 and .psd1 signed and checked Valid, -Seal, the two lists signed, -Pack,
+  # Get-Rpa.ps1 signed; then the same check as signed-check. It uploads nothing, and removes the certificate at the end.
   signing-test:
     needs: windows
     if: ${{ inputs.signing == '' && !startsWith(github.ref, 'refs/tags/') }}
@@ -1484,7 +1520,19 @@ jobs:
           $kinds = @($files | ForEach-Object { [IO.Path]::GetExtension($_).ToLowerInvariant() } | Group-Object | ForEach-Object { '{0} {1}' -f $_.Count, $_.Name })
           "$($files.Count) files signed with $($cert.Subject) and each Valid: $($kinds -join ', ')"
           foreach ($kind in '.exe', '.dll', '.ps1', '.psd1') { if (-not ($files | Where-Object { $_.EndsWith($kind, [StringComparison]::OrdinalIgnoreCase) })) { throw "files.txt lists no $kind file" } }
-      - name: Check every signature and pack the signed package
+      - name: Check every signature, write release.json and the lists of the package's files
+        run: |
+          & desktop\installer\build\Sign-Package.ps1 -Seal -Work C:\rpa-sign\work -Publisher $env:RPA_TEST_PUBLISHER
+      - name: Sign the lists of the package's files with the test certificate
+        run: |
+          $cert = Get-Item "Cert:\CurrentUser\My\$($env:RPA_TEST_CERT)"
+          $files = @([IO.File]::ReadAllLines('C:\rpa-sign\work\lists.txt') | Where-Object { $_ })
+          if ($files.Count -ne 2) { throw "lists.txt names $($files.Count) files, not 2" }
+          foreach ($file in $files) {
+            $signature = Set-AuthenticodeSignature -LiteralPath (Join-Path 'C:\rpa-sign\work' $file) -Certificate $cert -HashAlgorithm SHA256
+            if ($signature.Status -ne 'Valid') { throw "${file}: $($signature.Status) $($signature.StatusMessage)" }
+          }
+      - name: Check every signature and every file, and pack the signed package
         id: pack
         run: |
           & desktop\installer\build\Sign-Package.ps1 -Pack -Work C:\rpa-sign\work -Out C:\rpa-sign\out -Publisher $env:RPA_TEST_PUBLISHER
@@ -1510,19 +1558,28 @@ jobs:
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($said -contains "This release is code-signed by ${publisher}: the installer refuses any program or script of it that this publisher did not sign.") 'Get-Rpa.ps1 names the publisher of its release'
-          Assert (@($said | Where-Object { $_ -match ('^The \d+ programs and scripts of the package are signed by ' + [regex]::Escape($publisher) + '\.$') }).Count -eq 1) 'the installer checked the signature of every program and script'
+          Assert (@($said | Where-Object { $_ -match ('^The \d+ programs and scripts of the package and its list of files are signed by ' + [regex]::Escape($publisher) + ', and each of its \d+ files is the one a list names\.$') }).Count -eq 1) 'the installer checked the signature of every program and script, and every file against the signed list'
           Assert ($code -eq 1 -and $said -contains '-AllowFrom 0.0.0.0/0 means every address. Use -AllowFromAnyAddress for that.' -and $said -contains 'Nothing was changed.') "the installer ran as far as its plan, which refused -AllowFrom 0.0.0.0/0 (exit code $code)"
           Assert (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'RPA Runner'))) 'nothing was installed'
           # The downgrade: whoever can change the package can write signed: false into its release.json. The installer
           # is signed, so it still requires the signatures.
           $package = @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'RPA package') -Directory | ForEach-Object { Join-Path $_.FullName 'rpa-windows-x64' })
           Assert ($package.Count -eq 1) 'Get-Rpa.ps1 unpacked one package'
+          $releaseBytes = [IO.File]::ReadAllBytes("$($package[0])\release.json")
           [IO.File]::WriteAllText("$($package[0])\release.json", '{"version":"0.0.0","signed":false,"publisher":null}')
           $global:LASTEXITCODE = 0
           $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$($package[0])\Install-Rpa.ps1" -AllowFrom 0.0.0.0/0 -Force)
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $said -contains "release.json says this package is not code-signed, but Install-Rpa.ps1 is signed by ${publisher}: the package was changed after it was built. $again") 'the signed installer refuses its package once release.json says signed: false'
+          # A file that is in no list: a program or script would also need a signature, but a data file needs only the list.
+          [IO.File]::WriteAllBytes("$($package[0])\release.json", $releaseBytes)
+          [IO.File]::WriteAllText("$($package[0])\runner\added.json", '{}')
+          $global:LASTEXITCODE = 0
+          $said = @(& (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File "$($package[0])\Install-Rpa.ps1" -AllowFrom 0.0.0.0/0 -Force)
+          $code = $LASTEXITCODE
+          $said | ForEach-Object { Write-Host "  | $_" }
+          Assert ($code -eq 1 -and $said -contains "$($package[0])\runner\added.json is in no list of the package's files: it was added after the package was built. $again") 'the installer refuses a file that no signed list names'
       - name: Remove the test certificate
         if: always()
         run: |
