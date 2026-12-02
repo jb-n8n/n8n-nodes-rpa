@@ -873,11 +873,12 @@ describe('portableHash', () => {
     it.each(SAMPLES)('%s', (name) => {
       const source = readFileSync(new URL(`../../../docs/samples/${name}.steps.json`, import.meta.url), 'utf8');
       expect(source).toContain('http://sandbox:8080');
-      const moved = JSON.parse(source.replaceAll('http://sandbox:8080', 'http://erp.example.com'));
+      // split/join: a literal replacement that no reader mistakes for a URL pattern.
+      const moved = JSON.parse(source.split('http://sandbox:8080').join('http://erp.example.com'));
       expect(portableHash(moved)).toBe(portableHash(JSON.parse(source)));
       expect(scriptHash(moved)).not.toBe(scriptHash(JSON.parse(source)));
       // To https: the scheme is part of what was approved.
-      const toHttps = JSON.parse(source.replaceAll('http://sandbox:8080', 'https://erp.example.com'));
+      const toHttps = JSON.parse(source.split('http://sandbox:8080').join('https://erp.example.com'));
       expect(portableHash(toHttps)).not.toBe(portableHash(JSON.parse(source)));
     });
   });
@@ -1113,8 +1114,17 @@ describe('portableHash', () => {
     const YP = 'https://erp.example.com:8443';
     const YI = 'http://erp.example.com:8080';
     const H = 'erp-test.example.com';
-    /** A sample from each range of code points the host parser ignores, the tag-adjacent plane 14 included. */
-    const IGNORED = [0xad, 0x34f, 0x115f, 0x17b4, 0x180b, 0x200b, 0x2060, 0x206a, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0x1bca0, 0x1d173, 0xe0100];
+    /** A sample from each range of code points every supported Node's host parser ignores, plane 14 included. */
+    const IGNORED = [0xad, 0x34f, 0x180b, 0x200b, 0x2060, 0xfe00, 0xfe0f, 0xfeff, 0x1bca0, 0xe0100];
+    /** Code points that newer Unicode data (Node 26) ignores in a host and older data (Node 22) refuses. */
+    const IGNORED_BY_NEWER_DATA = [0x115f, 0x17b4, 0x206a, 0x3164, 0xffa0, 0x1d173];
+    const ignoredHere = (cp: number) => {
+      try {
+        return new URL(`http://a${String.fromCodePoint(cp)}b.example/`).hostname === 'ab.example';
+      } catch {
+        return false;
+      }
+    };
     const insert = (s: string, i: number, c: string) => s.slice(0, i) + c + s.slice(i);
     const pct = (s: string) => [...Buffer.from(s, 'utf8')].map((b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`).join('');
     const fullWidth = (s: string) => s.replace(/[!-~]/g, (c) => String.fromCodePoint(c.charCodeAt(0) + 0xfee0));
@@ -1199,7 +1209,7 @@ describe('portableHash', () => {
     const bare = (h: string) => (h.endsWith('.') ? h.slice(0, -1) : h);
     const namesOf = (a: URL) => (/^\d+\.\d+\.\d+\.\d+$/.test(a.hostname) ? [a.hostname, new URL(`http://[::ffff:${a.hostname}]/`).hostname] : [bare(a.hostname)]);
 
-    it.each(ROWS)('%s', (_name, from, to, spelling) => {
+    const everyCaseBinds = (from: string, to: string, spelling: string) => {
       const a = new URL(from);
       const b = new URL(to);
       const names = namesOf(a);
@@ -1227,6 +1237,13 @@ describe('portableHash', () => {
       }
       expect(movedAway).toBeLessThanOrEqual(POSITIONS.length);
       expect(checked + movedAway).toBe(WRAPPERS.length * POSITIONS.length);
+    };
+    it.each(ROWS)('%s', (_name, from, to, spelling) => everyCaseBinds(from, to, spelling));
+    const hexName = (cp: number) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+    it.each(IGNORED_BY_NEWER_DATA.map((cp): [string, number] => [hexName(cp), cp]))('%s binds where the host parser ignores it, and the parser refuses the host where it does not', (_name, cp) => {
+      const spelling = insert(H, 6, String.fromCodePoint(cp));
+      if (ignoredHere(cp)) everyCaseBinds(X, Y, spelling);
+      else expect(() => new URL(`https://${spelling}/`)).toThrow();
     });
 
     it('binds every document whose start host holds a token stop (a quote), which the token rule could never see whole', () => {
@@ -1257,7 +1274,7 @@ describe('portableHash', () => {
       }
       // U+FEFF is white space to JavaScript, but the host parser ignores it: it does not split.
       expect(new URL('http://a﻿b.example/').hostname).toBe('ab.example');
-      expect(IGNORED.every((cp) => new URL(`http://a${String.fromCodePoint(cp)}b.example/`).hostname === 'ab.example')).toBe(true);
+      expect(IGNORED.every(ignoredHere)).toBe(true);
     });
 
     it('the fast path for plain ASCII candidates gives the parser\'s answer', () => {
