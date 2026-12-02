@@ -252,7 +252,9 @@ describe('the desktop bot guide and the Windows guide', () => {
   it('keeps the section numbers the installer, the credentials and the licensing note name', () => {
     const headings = doc.windows.match(/^## .+$/gm) ?? [];
     for (const h of ['## 4. Signing in', '## 6. Connect n8n', '## 10. Changing the tokens and the certificates']) expect(headings).toContain(h);
-    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(500); // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines
+    // 0.2.0: the script check (supply chain) and the system32 note (getting started) both added lines; 0.3.0: the
+    // signature check of a code-signed package and the table of the package check's refusals.
+    expect(doc.windows.split('\n').length).toBeLessThanOrEqual(640);
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
@@ -568,7 +570,7 @@ describe('the templates reference', () => {
 });
 
 describe('the architecture page', () => {
-  it("says what the code does: the gate's default session limit, and a Windows package that is attested, not code-signed", () => {
+  it("says what the code does: the gate's default session limit, and a Windows package that is code-signed only when its release notes say so", () => {
     const architecture = read('docs/architecture.md');
     const gate = read('images/browser/gate/gate.mjs');
     const sessions = /intEnv\('BROWSER_GATE_MAX_SESSIONS', (\d+),/.exec(gate)?.[1];
@@ -576,6 +578,6 @@ describe('the architecture page', () => {
     expect(architecture).toContain('serves up to four sessions at a time (`BROWSER_GATE_MAX_SESSIONS`');
     expect(architecture).toContain(`token check, up to ${sessions} sessions`);
     expect(architecture).not.toMatch(/one session at a time|signed package/);
-    expect(architecture).toContain('The Windows package is not code-signed');
+    expect(architecture).toContain('The Windows package is code-signed (Authenticode, Microsoft Artifact Signing) when its release notes say so');
   });
 });

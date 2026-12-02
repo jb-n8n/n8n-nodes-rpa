@@ -517,12 +517,17 @@ hashes. In CI the restore runs in locked mode and fails when a project's package
 change a `PackageReference`, run `dotnet restore desktop/Rpa.Desktop.sln --force-evaluate` and commit the lock files
 it changes with the project.
 The UI parts run only on Windows: the `desktop` workflow builds and publishes everything on `windows-latest` (Windows
-Server 2025 in November 2026), starts
-
-the runner and drives the ERP Demo through it with the scenario client, records the same flow with `RpaRecorder.exe`, then builds the Windows package, installs it
-without the browser and drives it, adds the browser with `-WithBrowser` and drives that, upgrades and uninstalls it, and installs it again with `-Unattended` (without the browser) and drives it through the RPA Supervisor. Its artifact `rpa-windows-package` holds the two zips, `rpa-windows-x64.zip` and `rpa-browser-windows-x64.zip`, with their SHA-256 and `Get-Rpa.ps1` (see
-"Releasing the Windows package"); the artifacts `rpa-desktop-runner` and `erp-demo` are the self-contained win-x64
-builds of the runner and the demo app (no .NET install needed).
+Server 2025 in November 2026), starts the runner and drives the ERP Demo through it with the scenario client, records
+the same flow with `RpaRecorder.exe`, then builds the Windows package, installs it without the browser and drives it,
+adds the browser with `-WithBrowser` and drives that, upgrades and uninstalls it, and installs it again with
+`-Unattended` (without the browser) and drives it through the RPA Supervisor. Its job `signing-test` then signs the
+package with certificates it makes, as a release signs it (see "Code signing"), and checks what the installer accepts
+and refuses. The artifact `rpa-windows-package` holds the two zips, `rpa-windows-x64.zip` and
+`rpa-browser-windows-x64.zip`, not code-signed, with their SHA-256 and `Get-Rpa.ps1` (see "Releasing the Windows
+package"); the artifacts `rpa-desktop-runner` and `erp-demo` are the self-contained win-x64 builds of the runner and
+the demo app (no .NET install needed). The installer's Pester tests (`desktop/installer/test`) run with
+`Invoke-Pester desktop/installer/test`; on Windows as an administrator every test runs, and the workflow fails when a
+test other than those `skips-on-windows.txt` names is skipped.
 
 ## Releasing the Windows package
 
@@ -537,13 +542,17 @@ from the `Desktop release` workflow
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
 2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it.
+   With `RPA_SIGNING=artifact-signing` (see "Code signing"), after a reviewer of the `desktop-signing` environment
+   approves it, the job `sign` code-signs that package and `signed-check` runs it on a clean machine; the job
+   `package` then names the package the next steps use: the signed one, or the staged one without signing.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares
    each zip's SHA-256 with the hash the `desktop` workflow computed when it staged the zip (not with the `.sha256` file
    in the artifact), checks that each `.sha256` file holds that same hash, that the `VERSION` file in the package's zip
-   and `browser/VERSION` in the browser's zip are the tag's version, and that `Get-Rpa.ps1` names the version and both
-   hashes.
+   and `browser/VERSION` in the browser's zip are the tag's version, that `release.json` says the signing step 1
+   decided (with the publisher's subject, root and identity for a signed package), and that `Get-Rpa.ps1` names the
+   version, both hashes and the publisher's three values (empty for a package that is not signed).
 4. It waits until a required reviewer of the `desktop-release` environment approves the release (see "Before the
    first release" for what that approval covers). Then it downloads and checks the package again in the same way,
    downloads the notes by the id from step 1 (not by name) and compares them with the SHA-256 from step 1, checks
@@ -554,7 +563,7 @@ from the `Desktop release` workflow
    only then publishes it, so it works with immutable releases (below).
 
 A manual run (Actions, `Desktop release`, Run workflow, on `main`) is a dry run: it does steps 1 to 3 with the
-version of `desktop/Directory.Build.props` in place of a tag, and never attests or publishes anything.
+version of `desktop/Directory.Build.props` in place of a tag, never signs, and never attests or publishes anything.
 
 **Before the first release**, in the repository settings:
 
@@ -574,48 +583,86 @@ Then run the dry run once on `main`.
 
 ### Code signing
 
-The repository variable `RPA_SIGNING` decides whether a release is code-signed (Authenticode):
-
-Either way, each zip holds a list of its files with the SHA-256 of every one (`files.psd1` in the package,
-`browser\files.psd1` in the browser package, Node.js and Chromium included), and the installer refuses a package
-folder with a file that differs from its list, is missing, or is in no list.
+The repository variable `RPA_SIGNING` decides whether a release is code-signed (Authenticode). Either way, each zip
+holds a list of its files with the SHA-256 of every one (`files.psd1` in the package, `browser\files.psd1` in the
+browser package, Node.js and Chromium included), and the installer copies the package into a folder only
+administrators can change and refuses it when a file differs from its list, is missing, is in no list, or is a link.
 
 - `none`, or not set: the package is not code-signed. Its `release.json` says `"signed": false`, the release notes say
   "Not code-signed", and the installer says `This package is not code-signed` and installs it. The lists are checked
   too, but nothing shows who wrote them: they show that the files are those the lists name, not who made either.
-- `artifact-signing`: the `desktop` workflow's job `sign` signs the staged package with Microsoft Artifact Signing
-  (the service earlier named Trusted Signing), each file with SHA-256 and an RFC 3161 timestamp, in three calls:
-  every `.exe`, `.dll`, `.ps1`, `.psd1` and `.psm1` of the package and the browser package's start script; then the
-  two lists, which `build\Sign-Package.ps1 -Seal` writes again after the signing; then `Get-Rpa.ps1`. Node.js and
-  Chromium in the browser package keep their makers' signatures, and the signed list covers them. `release.json` then
-  says `"signed": true` and the publisher, `Get-Rpa.ps1` names the publisher and passes it to the installer as
-  `-Publisher`, and the installer refuses a package with a program, script or list that this publisher did not sign
+- `artifact-signing`: the job `sign` of `desktop-release.yml` signs the staged package with Microsoft Artifact Signing,
+  each file with SHA-256 and an RFC 3161 timestamp: every `.exe`, `.dll`, `.ps1`, `.psd1` and `.psm1` of the package
+  and the browser package's start script; then the two lists, which `build\Sign-Package.ps1 -Seal` writes again after
+  that signing; then `Get-Rpa.ps1`. `-Seal` takes only the files `-Prepare` saw, each unchanged unless it was signed.
+  The publisher is three values: the certificate's subject (`RPA_PUBLISHER`), the SHA-256 of the root certificate it
+  chains to (Microsoft Identity Verification Root Certificate Authority 2020, named in `Install-Rpa.ps1`), and the
+  certificate profile's Artifact Signing identity (the extended key usage `1.3.6.1.4.1.311.97.<...>` its certificates
+  carry, read from the signatures). `release.json` records them, `Get-Rpa.ps1` names them and passes them to the
+  installer, and the installer refuses a package with a program, script or list they do not describe
   (`docs/install/windows.md`, section 2). The job `signed-check` then runs the signed `Get-Rpa.ps1` on a clean machine
-  as far as the installer's plan.
+  as far as the installer's plan, and the job `package` hands the signed package to `verify` and `release`.
 
-The signing job is a job of its own: the job that builds and tests the package runs third-party code (npm, Playwright's
-browser installer, the .NET build), and never holds a signing right. It signs in to Azure with OIDC federation, so no
-secret is stored. To turn signing on, once the Artifact Signing account has an identity validation and a certificate
-profile:
+What the signatures show: that each program, script and list is what the publisher signed, and, through the signed
+lists, that every other file is what the build made. What they do not show: that the source code was reviewed, or that
+the build ran no third-party code (it runs npm packages, Playwright's browser installer and the .NET build); Chromium
+is not signed by its maker, and `node.exe` keeps the Node.js project's signature, so both are vouched for by the lists
+only.
+
+The signing job is the only job that can sign, and it runs no code from the package: this repository's scripts at the
+same commit, `signtool.exe` of the runner's Windows SDK (at least 10.0.22621.755), the Azure CLI, and Microsoft's
+Artifact Signing dlib from the NuGet package `Microsoft.ArtifactSigning.Client`, pinned by version and SHA-512 in
+`build\Get-SigningTools.ps1`, which checks it before it unpacks it. The job requests its own OIDC token, signs in with
+`az login --federated-token`, and the dlib uses that login only (`build\Sign-Files.ps1` excludes every other credential
+in its `metadata.json`). No secret is stored. This job cannot run without an Artifact Signing account; the desktop
+workflow's job `signing-test` runs the same scripts on every pull request, with certificates it makes and a made-up
+identity, and checks the result and the installer's refusals (another publisher, no signature, an untrusted
+certificate, another `-Publisher`, a changed browser file, a browser list signed by another publisher). What only a
+release with the account shows: the sign-in, the dlib's signing, and the real certificate's root and identity.
+
+To turn signing on, once the Artifact Signing account has an identity validation and a certificate profile:
 
 1. In Microsoft Entra ID, register an application and give it the role **Artifact Signing Certificate Profile Signer**
-   on the certificate profile (or the account). Add a federated credential to it: GitHub Actions, organization
-   `jb-n8n`, repository `n8n-nodes-rpa`, entity **Environment**, name `desktop-signing` (subject
-   `repo:jb-n8n/n8n-nodes-rpa:environment:desktop-signing`).
-2. In the repository settings, Environments: create `desktop-signing` with the deployment rules tag `desktop-v*` and
-   branch `main` (for the dry run). Only a job in that environment gets a token the federated credential accepts, so
-   these rules decide which refs can sign; the `environment-check` job refuses to build while they are missing.
+   on the certificate profile (or the account). Add a federated credential to it (Certificates & secrets, Federated
+   credentials, scenario **Other issuer**): issuer `https://token.actions.githubusercontent.com`, audience
+   `api://AzureADTokenExchange`, and subject
+   `repo:jb-n8n@290073995/n8n-nodes-rpa@1434994377:environment:desktop-signing`. This repository's OIDC tokens name
+   the owner and repository with their IDs, which do not change when either is renamed;
+   `gh api repos/jb-n8n/n8n-nodes-rpa/actions/oidc/customization/sub` shows the form (`use_immutable_subject`), and a
+   token's subject is exactly the one above. Remove any federated credential with the name-based subject
+   `repo:jb-n8n/n8n-nodes-rpa:...`: it matches no token of this repository, and would match one of a repository that
+   later takes the name.
+2. In the repository settings, Environments: create `desktop-signing` with required reviewers, **Allow administrators
+   to bypass configured protection rules** turned off, and **Deployment branches and tags**: Selected branches and
+   tags, with exactly one rule, the tag rule `desktop-v*`. Only a job in that environment gets a token the federated
+   credential accepts, so these rules decide which runs can sign: a dry run is never signed. The `environment-check`
+   job reads them and stops the release, saying what it found, unless they are exactly these.
 3. Repository variables (Settings, Secrets and variables, Actions, Variables; none is a secret):
-   `ARTIFACT_SIGNING_ENDPOINT` (the account's region endpoint, `https://<region>.codesigning.azure.net/`),
-   `ARTIFACT_SIGNING_ACCOUNT`, `ARTIFACT_SIGNING_PROFILE`, `ARTIFACT_SIGNING_TENANT_ID` and
-   `ARTIFACT_SIGNING_CLIENT_ID` (the Entra tenant and the application of step 1), `RPA_PUBLISHER` (the subject of
-   the signing certificate exactly as Windows shows it, for example `CN=Example, O=Example, L=City, S=State, C=US`:
-   `(Get-AuthenticodeSignature <a signed file>).SignerCertificate.Subject`), and last `RPA_SIGNING=artifact-signing`.
-4. Run the dry run on `main`. It signs, checks every signature against `RPA_PUBLISHER`, and runs the signed package's
-   installer, without publishing anything.
+   - `ARTIFACT_SIGNING_ENDPOINT`: the account's endpoint, `https://<region>.codesigning.azure.net/`, from the
+     account's Overview page in the Azure portal.
+   - `ARTIFACT_SIGNING_ACCOUNT` and `ARTIFACT_SIGNING_PROFILE`: the names of the account and its certificate profile.
+   - `ARTIFACT_SIGNING_TENANT_ID`: the **Directory (tenant) ID**, and `ARTIFACT_SIGNING_CLIENT_ID`: the
+     **Application (client) ID**, both from the application's Overview page in Entra ID.
+   - `RPA_PUBLISHER`: the subject of the profile's certificates exactly as Windows shows it, for example
+     `CN=Example, O=Example, L=City, S=State, C=US`. The identity validation decides it, and the certificate profile
+     shows it in the Azure portal; on a file signed with the profile,
+     `(Get-AuthenticodeSignature <file>).SignerCertificate.Subject` prints it.
+   - Last, `RPA_SIGNING=artifact-signing`.
 
-On pull requests the job `signing-test` runs the same signing script with a certificate it makes on its runner, never
-in a release run.
+   What a wrong value does: the `check` job names a malformed variable (each its own message) before anything is
+   built. A wrong tenant, client or federated credential fails the step "Sign in to Azure with the job's OIDC token";
+   a wrong endpoint, account or profile fails the first `signtool` call (403 for an endpoint of another region); a wrong
+   `RPA_PUBLISHER` stops `-Seal` with `... is signed by <the real subject> (...), not by <RPA_PUBLISHER> (...)`, which
+   names the value to set. Nothing is published in any of these cases.
+4. Run the dry run on `main`. It checks the variables and the environment, builds and verifies the package unsigned.
+   The first signed run is the first `desktop-v*` tag: before you approve its release, read the job `sign`'s log
+   ("Get-Rpa.ps1 is signed by the publisher", which shows the three values), and after it, check the published
+   files: `release.json` in `rpa-windows-x64.zip` says `"signed":true` with those three values, and `Get-Rpa.ps1`
+   names them in its lines `$ReleasePublisher`, `$ReleasePublisherRoot` and `$ReleasePublisherIdentity` and carries a
+   valid signature (`docs/install/windows.md`, section 2).
+
+The identity changes when the certificate profile is made again; an install of the old identity then refuses the new
+package unless `-AllowPublisherChange` is given (`docs/install/windows.md`, section 2).
 
 ### Checking a download
 

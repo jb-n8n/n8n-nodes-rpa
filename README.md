@@ -196,7 +196,9 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
   text recognition have no equivalent.
 - **n8n connects to the Windows machine** on the runner's port; the machine never dials out. Where n8n cannot reach
   it, use a private network or tunnel ([When n8n cannot reach this machine](docs/install/windows.md#when-n8n-cannot-reach-this-machine)).
-- **The Windows package is not code-signed.** Check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
+- **The Windows package is code-signed only when its release notes say so** (Microsoft Artifact Signing; Chromium is
+  not signed by its maker). Check `Get-Rpa.ps1` with `gh attestation verify`, and its signature for a signed release,
+  before it runs ([Windows guide](docs/install/windows.md#2-install)).
 - **Desktop steps** have no loops, right-click, scroll or drag ([Steps](docs/reference/steps.md#desktop-steps)).
 - **An agent connected to the MCP as the n8n owner can sign.** Guards make a self-approval harder and visible; for
   approval an agent cannot get around, connect the MCP as another n8n member

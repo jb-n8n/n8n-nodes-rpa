@@ -174,8 +174,11 @@ graph LR
 - The runner's local policy limits which apps it may start and which controls count as writes.
 - When an app changed, the chat model sees a screenshot with typed values and secrets blacked out; clicks that could
   write are held back until a person approves the repaired steps.
-- The Windows package is not code-signed (no Authenticode signature). Each file of the release has a build
-  attestation and a SHA-256: check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
+- The Windows package is code-signed (Authenticode, Microsoft Artifact Signing) when its release notes say so: its
+  programs, scripts and its two lists of files carry the publisher's signature, and the lists name every other file
+  with its SHA-256. The installer checks a copy of the package, in a folder only administrators can change, against
+  both before it loads anything. Each file of the release has a build attestation and a SHA-256: check `Get-Rpa.ps1`
+  with `gh attestation verify`, and its signature, before it runs.
 
 Details: [Operator guide](reference/operator.md), [Windows guide](install/windows.md),
 [Security](reference/security.md).

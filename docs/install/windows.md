@@ -51,41 +51,54 @@ gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow 
 Run the script only when `gh` says the verification succeeded: it runs as administrator, and it holds the hash of each
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
 
-The release notes say whether the release is **code-signed**, and by which publisher. For a code-signed release,
-Windows checks the signature of `Get-Rpa.ps1` itself, so the execution policy is not bypassed:
+The release notes say whether the release is **code-signed**, and by which publisher: the subject of its certificate,
+the SHA-256 of the root certificate it chains to, and its Artifact Signing identity. For a code-signed release, check
+the signature of `Get-Rpa.ps1` before you run it:
 
 ```powershell
-Set-ExecutionPolicy -Scope Process RemoteSigned -Force
-.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+$s = Get-AuthenticodeSignature .\Get-Rpa.ps1; $s.Status; $s.SignerCertificate.Subject
 ```
 
-PowerShell may ask `Do you want to run software from this untrusted publisher?` and name the publisher. Answer `R`
-(Run once) only when it is the publisher the release notes name. `A` (Always run) would trust only the certificate of
-this one release, because Artifact Signing issues a new certificate every few days; to trust the publisher for good,
-use an AppLocker or WDAC publisher rule. Do not run `Unblock-File` on `Get-Rpa.ps1`: Windows then no longer checks its
-signature. `Get-Rpa.ps1` passes the publisher on to the installer, which refuses the package unless every program and
-script in it carries a valid signature of that publisher.
-
-For a release that is **not code-signed**, nothing shows who made the script, so the execution policy is bypassed for
-this window only, and the installer says `This package is not code-signed`:
+Go on only when it prints `Valid` and the subject the release notes name. For a release that is not code-signed,
+nothing shows who made the script but the attestation above. Then, for either:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 .\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
 ```
 
-Every package also holds lists of its files: `files.psd1` for the package's own files and `browser\files.psd1` for the
-browser's, each with the SHA-256 of every file, the browser's Node.js and Chromium included. The installer refuses the
-package when a file differs from its list, when a listed file is missing, or when a file is in no list. Node.js and
-Chromium keep the signatures of their makers; the lists cover them. In a code-signed release the lists are signed by
-the publisher too, so they show who made every file. In a release that is not code-signed the lists are written and
-checked all the same, but they show only that nothing was changed, added or removed since they were written, not who
-wrote them: whoever could change a file could write the list again. The installer then says so, in the lines that
-start with `This package is not code-signed`. Only the hash `Get-Rpa.ps1` holds and the attestation (section 12) show
-that such a package is the release's.
+The execution policy does not check the script for you: a file that `Invoke-WebRequest` or `gh` saved carries no mark
+of the internet, so `RemoteSigned` runs it unchecked, and `AllSigned` has not been tested with the package. A changed
+`Get-Rpa.ps1` or `Install-Rpa.ps1` cannot check itself either: the check above, or the attestation, is what shows
+that the script is the release's. The `Get-Rpa.ps1` of a code-signed release passes its publisher on to the installer
+(`-Publisher`, `-PublisherRoot`, `-PublisherIdentity`), which refuses the package unless every program, script and list
+of files in it carries a valid signature of that publisher. Trusting the publisher at PowerShell's prompt with `A`
+(Always run) would last a few days only, because Artifact Signing issues a new certificate every day; to allow only this
+publisher's programs and scripts on a machine, use an AppLocker or Windows Defender Application Control (WDAC)
+publisher rule.
 
-The first line of the download above keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
-the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
+Every package also holds lists of its files: `files.psd1` for the package's own files and `browser\files.psd1` for the
+browser's, each with the SHA-256 of every file. The installer copies the package into a new folder below
+`C:\Program Files\RPA package check`, which only administrators can change, checks the copy, installs from it, and
+removes it, also when it refuses. It refuses the package when a file differs from its list, when a listed file is
+missing, when a file or a folder is in no list, or when the package holds a link or junction. In a code-signed release
+the programs and scripts (`.exe`, `.dll`, `.ps1`, `.psd1`, `.psm1`) and both lists carry the publisher's signature. The
+other files cannot carry one, and are checked against the signed lists only: `rpa.cmd`, the `.json`, `.js` and `.mjs`
+files, and every file below `browser\`. Of the browser's programs, `node.exe` carries the signature of the Node.js
+project, and Chromium's (`chrome.exe`, `chrome-headless-shell.exe`) carry none: Chromium is not signed by its maker.
+In a release that is not code-signed the lists are written and checked all the same, but they show only that nothing
+was changed, added or removed since they were written, not who wrote them: whoever could change a file could write the
+list again. The installer then says so, in the lines that start with `This package is not code-signed`. Only the hash
+`Get-Rpa.ps1` holds and the attestation (section 12) show that such a package is the release's.
+
+The installer records the version and the publisher of what it installs in `C:\Program Files\RPA Runner\install.json`.
+Over an install of a code-signed package, it refuses a package that is not code-signed or is signed by another
+publisher unless you give `-AllowPublisherChange`, and it refuses an older version than the one installed unless you
+give `-AllowDowngrade`. An install made before 0.3.0 recorded no publisher, and takes any package. This is a check of
+the installer you run: the installer of an older release does not make it.
+
+The first line of the download above keeps the script out of `C:\Windows\system32`, where an administrator PowerShell
+starts. `<version>` is the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
 `desktop-v<version>`). `Get-Rpa.ps1` prints its own SHA-256 first. That value comes from the script itself, so it says
 nothing about a copy you did not check first with `gh attestation verify`. It then downloads `rpa-windows-x64.zip` and
 its `.sha256` from the release, compares the zip's SHA-256 with that file and with the one the script names, and checks
@@ -128,7 +141,10 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 | `-RunnerPort`, `-BrowserPort` | Other ports than 8765 and 3000. |
 | `-WithBrowser` | Add the browser (see [Who can reach the ports](#who-can-reach-the-ports)). It needs the browser zip. |
 | `-NoBrowser` | No browser, which is the default. On an install that has the browser, it removes the browser. |
-| `-Publisher '<publisher>'` | Require that every program and script of the package is code-signed by this publisher (as the release notes write it), whatever the package says about itself. The `Get-Rpa.ps1` of a code-signed release gives it by itself; give it to `Install-Rpa.ps1` when you run that from a package you unpacked. |
+| `-Publisher '<subject>'` | Require that every program, script and list of the package is code-signed by this publisher (the subject the release notes write), whatever the package says about itself. The `Get-Rpa.ps1` of a code-signed release gives it by itself; give it to `Install-Rpa.ps1` when you run that from a package you unpacked ([section 12](#12-download-and-check-by-hand)). |
+| `-PublisherRoot <SHA-256>`, `-PublisherIdentity <OID>` | With `-Publisher`: the root certificate the signatures must chain to (Artifact Signing's by default) and the Artifact Signing identity they must carry (by default the one the package's `release.json` names), as the release notes write them. |
+| `-AllowDowngrade` | Install a package of an older version than the installed one. |
+| `-AllowPublisherChange` | Install a package that is not code-signed, or is signed by another publisher, over an install of a code-signed one. |
 | `-Force` | Do not ask, and upgrade even while a run is going on. |
 
 **When n8n cannot reach this machine** (a NAT, a home or office network, another cloud): install with `-NoFirewall`
@@ -429,7 +445,9 @@ rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the pac
 folder as it is and stops. When the folder holds the same build, it says to run the `Install-Rpa.ps1` in it (only
 `-WithBrowser` adds to that folder: the browser, when it has none yet). When it holds another build of that version (one
 you built before the release, say), or has no record of its zip (you unpacked it by hand, say), it says so, also with
-`-WithBrowser`: remove that folder, then run it again.
+`-WithBrowser`: remove that folder, then run it again. The installer checks the new package against its lists of files,
+and its signatures for a code-signed release, as for a first install; it refuses an older version, or another
+publisher than the installed one's, unless you say so (section 2).
 
 **Another bot user.** Uninstall with `-RemoveData`, then install for the new user. That is a first install: a new
 policy, new tokens and certificates, and new Connection Lines in n8n.
@@ -446,7 +464,9 @@ for that user, run `Install-Rpa.ps1` from `C:\Program Files\RPA package\<version
 that version stops, because the folder is there). After an unattended install it stops and says the ways out (section
 11). To remove the data too, sign the bot user out (`quser`, then `logoff <ID>`), and run it again from the package:
 `powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<version>\rpa-windows-x64\Uninstall-Rpa.ps1" -RemoveData`.
-Remove the user with `Remove-LocalUser rpa-runner` when you no longer need it.
+Run from a package folder, the uninstaller checks that package as the installer does (its lists of files, and its
+signatures for a code-signed release) before it loads anything from it. Remove the user with
+`Remove-LocalUser rpa-runner` when you no longer need it.
 
 ## 10. Changing the tokens and the certificates
 
@@ -501,9 +521,60 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | `... holds another build of version ...` or `... holds a package of version ... with no record of the zip it was unpacked from ...` | The package folder of that version was unpacked from another zip, or by hand. `Get-Rpa.ps1` changed nothing. | Remove that folder, then run `Get-Rpa.ps1` again. |
 | `rpa-runner was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it ...` | An install with no sign-in mode, for the bot user an unattended install had, after `Uninstall-Rpa.ps1` without `-RemoveData`. Nobody knows the password the installer made. | Set a new password and add `-Unattended -UserPassword <it>`, then change the runner's certificate (section 10). Or uninstall with `-RemoveData`, remove the user and install again (new tokens and Connection Lines). Or add `-Unattended:$false` to have a person sign the user in. |
 | `... can be changed by <account>. Unpack the package in a folder only you or administrators can change, and run it from there.` | The package folder is not protected. | Use `Get-Rpa.ps1`, which unpacks under `C:\Program Files`. |
-| The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Run `Set-ExecutionPolicy -Scope Process RemoteSigned -Force` in that window first for a code-signed release, `Set-ExecutionPolicy -Scope Process Bypass -Force` for one that is not (section 2). |
-| `... is not code-signed, and every program and script of this package must be signed by ...`, `... has a signature that is not valid ...`, `... is signed by ..., not by ...` or `release.json says this package is not code-signed, but ...` | A file of the package is not what the release signed: the package was changed after it was built, or it is not that release's. The installer changed nothing. | Do not install it. Download the zip again from the release and check it (section 12). |
-| `... is in no list of the package's files ...`, `... is not the file the package's list names ...`, `... is missing, and the package's list names it ...` or `...files.psd1 is missing ...` | A file was added to the package folder, changed or removed after the package was built (for example, by unpacking a zip of another version into the same folder). The installer changed nothing. | Unpack the zips again into an empty folder, or run `Get-Rpa.ps1` again, after you check them (section 12). |
+| The script `cannot be loaded because running scripts is disabled on this system` | The execution policy. | Check the script (section 2), then run `Set-ExecutionPolicy -Scope Process Bypass -Force` in that window. |
+| `-Publisher names ..., and this Get-Rpa.ps1 is for a release signed by ...` (or `-PublisherRoot is ...`, `-PublisherIdentity is ...`) | `Get-Rpa.ps1` was given another publisher than its release's. Nothing was downloaded. | Leave the parameter out, or use the `Get-Rpa.ps1` of the release you mean. |
+| `Run Install-Rpa.ps1 from the unpacked package, not from the install directory.` | The installer was started from `C:\Program Files\RPA Runner`. | Run it from the package folder. |
+
+### The package check
+
+Before it loads anything from a package, the installer (and the uninstaller run from a package) checks the package's
+`release.json`, its signatures and its lists of files, and says why it refuses; it then changes nothing. In the texts
+below, `<1>`, `<2>` and `<3>` stand for the file, publisher or version each names, `{again}` for the text of `Again`,
+and `{guide}` for this guide's address. Only `Changed` means that a signed file was changed after it was signed.
+
+| Text | What you see | What it means | What to do |
+|---|---|---|---|
+| `NotSigned` | <1> is not code-signed, and every program, script and list of files of this package must carry a signature of <2>. {again} | A program, script or list of a code-signed package has no signature: it was replaced or added. | Do not install it. Get the zip again and check it. |
+| `OtherPublisher` | <1> is signed by <2>, not by <3>. {again} | A file is signed by another publisher than the release's. Both are named. | Do not install it. Get the zip again and check it. |
+| `Changed` | <1> is not what was signed (its content does not match its signature): it was changed after it was signed. {again} | A signed file's content does not match its signature: it was changed after it was signed. | Do not install it. Get the zip again and check it. |
+| `Untrusted` | The signature of <1> cannot be traced to a root certificate this machine trusts (<2>). A machine without internet access needs the root certificate of the publisher in its Trusted Root Certification Authorities ({guide}#code-signing-on-a-machine-without-internet-access). Then run the installer again. | Windows cannot trace the signature to a trusted root certificate: often a machine without internet access, which cannot update its roots. | Import the root certificate ([below](#code-signing-on-a-machine-without-internet-access)) and run the installer again. |
+| `Unreadable` | <1> could not be read (<2>). Another program, often an antivirus scanner, may hold it open: wait a moment and run the installer again. | A file could not be opened, often because an antivirus scanner holds it. | Wait a moment and run the installer again. |
+| `NoTimestamp` | <1> is signed without a timestamp: its signature would stop being valid when the signing certificate expires (Artifact Signing's last three days). | A signature has no timestamp (the build's own check; a release has none such). | Sign again with a timestamp. |
+| `HashDiffers` | <1> is not the file the package's list names (its SHA-256 differs): it was changed after the package was built. {again} | A file is not the one the list names: changed after the build. For a file that cannot carry a signature (`rpa.cmd`, `.json`, `.js`, `.mjs`, everything below `browser\`) this is its only check. | Do not install it. Get the zip again and check it. |
+| `Unlisted` | <1> is in no list of the package's files: it was added after the package was built. {again} | A file was added to the package folder after the build. | Unpack the zip again into an empty folder. |
+| `FolderUnlisted` | <1> is a folder no list of the package's files names a file in: it was added after the package was built. {again} | A folder was added to the package folder after the build. | Unpack the zip again into an empty folder. |
+| `ListedMissing` | <1> is missing, and the package's list names it: the package is not complete. {again} | A file the list names is missing. | Unpack the zip again into an empty folder. |
+| `Link` | <1> is a link or junction, and a package holds none. {again} | The package holds a link or junction. | Unpack the zip again into an empty folder. |
+| `ListMissing` | <1> is missing. A package of version 0.2.0 or earlier has no lists of its files: install it with the Install-Rpa.ps1 that came in its own zip. Otherwise the list was removed after the package was built. {again} | A list of the package's files is missing: a package of 0.2.0 or earlier, or a list removed. | Use the `Install-Rpa.ps1` of the package's own zip; otherwise get the zip again. |
+| `ListBad` | <1> is not a list of the package's files in the form the build writes. {again} | A list is not in the form the build writes, or names a file of the other part or itself. | Get the zip again and check it. |
+| `ListVersion` | <1> is the list of version <2>, and the package is version <3>: its files come from another release. Unpack the zip of the same release into the package folder. | The browser zip of another release was unpacked into the package folder. | Unpack the browser zip of the same release. |
+| `ReleaseMissing` | <1> is missing. A package of version 0.2.0 or earlier has none: install it with the Install-Rpa.ps1 that came in its own zip. Otherwise the file was removed after the package was built. {again} | The package has no `release.json`: it is of 0.2.0 or earlier, or the file was removed. | Use the `Install-Rpa.ps1` of the package's own zip; otherwise get the zip again. |
+| `ReleaseBad` | <1> does not say whether the package is code-signed in the form the build writes (version, signed, and for a signed package its publisher). {again} | `release.json` is not in the form the build writes. | Get the zip again and check it. |
+| `ReleaseVersion` | <1> is the record of version <2>, and the package's VERSION says <3>: the two come from different builds. {again} | `release.json` and `VERSION` come from different builds. | Get the zip again and check it. |
+| `ReleaseOther` | release.json says the package is signed by <1>, and <2> names <3>. Use the Get-Rpa.ps1, or the -Publisher, of the release you install. If they are that release's, release.json was changed after the build. {again} | `release.json` names another publisher than `-Publisher`, `Get-Rpa.ps1` or the installer's own signature. | Use the `Get-Rpa.ps1` or `-Publisher` of the release you install; otherwise get the zip again. |
+| `UnsignedGiven` | -Publisher names <1>, and release.json says this package is not code-signed. Most often the release is one that is not code-signed: run the installer without -Publisher. If its release notes say it is code-signed, release.json was changed after the build. {again} | `-Publisher` was given for a package that is not code-signed. | For a release that is not code-signed, run without `-Publisher`. If its notes say it is signed, get the zip again. |
+| `UnsignedSelf` | <1> is signed by <2>, and release.json says this package is not code-signed. Most often a script of a signed release is run on a package of another release: run the one that came in the package's own zip. Otherwise release.json was changed after the build. {again} | A signed script runs on a package whose `release.json` says it is not code-signed: often the script of another release. | Run the script that came in the package's own zip; otherwise get the zip again. |
+| `SelfOther` | <1> is signed by <2>, and -Publisher names <3>. Run the installer of the release that -Publisher names, or leave -Publisher out. | The installer is signed by another publisher than `-Publisher` (or `-PublisherRoot`, `-PublisherIdentity`) names. | Run the installer of the release you mean, or leave `-Publisher` out. |
+| `RootBad` | -PublisherRoot is <1>, not the SHA-256 of a certificate (64 hexadecimal digits). | `-PublisherRoot` is not a SHA-256. | Give the root certificate's SHA-256 as the release notes write it, or leave it out. |
+| `IdentityBad` | -PublisherIdentity is <1>, not an Artifact Signing identity (an OID that starts with 1.3.6.1.4.1.311.97.). | `-PublisherIdentity` is not an Artifact Signing identity. | Give the identity as the release notes write it, or leave it out. |
+| `Downgrade` | RPA <1> is installed, and this package is version <2>: installing it goes back to an older version. To do that on purpose, run the installer again with -AllowDowngrade. | The package is older than the installed version. | Install the newer release, or give `-AllowDowngrade` to go back on purpose. |
+| `PublisherChange` | The installed RPA <1> is signed by <2>, and this package <3>. To install it all the same, run the installer again with -AllowPublisherChange. | The installed version came from a code-signed package, and this one is not signed or is another publisher's. | Install a package of the same publisher, or give `-AllowPublisherChange` when you mean to change. |
+| `Again` | Unpack the package again from its zip, after you check the zip ({guide}#12-download-and-check-by-hand). | Not a refusal: the end of the refusals that `{again}` stands for. `{guide}` stands for this guide's address. | Unpack the zip again into an empty folder, after you check it (section 12), or run `Get-Rpa.ps1` again. |
+
+### Code signing on a machine without internet access
+
+Windows downloads the root certificates it trusts when it first needs them. A machine that cannot reach Windows Update
+may lack the root of Artifact Signing's certificates, and then refuses every signature (`Untrusted`). Import it from a
+machine with internet access: download
+[Microsoft Identity Verification Root Certificate Authority 2020](https://www.microsoft.com/pkiops/certs/microsoft%20identity%20verification%20root%20certificate%20authority%202020.crt)
+(from [Microsoft's PKI repository](https://www.microsoft.com/pkiops/docs/repository.htm)), check that its SHA-256 is
+`5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270` (the root certificate the release notes name), copy
+it to the machine, and import it in an administrator PowerShell:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 '.\microsoft identity verification root certificate authority 2020.crt').Hash
+Import-Certificate -FilePath '.\microsoft identity verification root certificate authority 2020.crt' -CertStoreLocation Cert:\LocalMachine\Root
+```
 
 Every error code a run can fail with is in [Errors](../reference/errors.md). Report a problem on
 [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues) without tokens, passwords or host names, and security
@@ -522,9 +593,16 @@ foreach ($f in 'Get-Rpa.ps1', 'rpa-windows-x64.zip') { gh attestation verify $f 
 ```
 
 `Get-Rpa.ps1` names the zip's SHA-256 and prints its own when it starts: compare that with `Get-FileHash Get-Rpa.ps1`
-here. For a code-signed release, `Get-AuthenticodeSignature .\Get-Rpa.ps1` on Windows also shows `Valid` and the
-publisher the release notes name. The attestation shows which workflow, tag and commit built each file. It does not show that the commit was
-reviewed. Copy `rpa-windows-x64.zip`, `rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run
-`.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For the
+here. For a code-signed release, check its signature on Windows as section 2 says. The attestation shows which
+workflow, tag and commit built each file. It does not show that the commit was reviewed. Copy `rpa-windows-x64.zip`,
+`rpa-windows-x64.zip.sha256` and `Get-Rpa.ps1` to the Windows machine, then run `.\Get-Rpa.ps1 -Zip .\rpa-windows-x64.zip -AllowFrom <n8n's IP address>`: it checks the hash again and installs. For the
 browser, download `rpa-browser-windows-x64.zip*` too, check it with the same `gh attestation verify` command, copy it
 and its `.sha256` as well, and add `-WithBrowser -BrowserZip .\rpa-browser-windows-x64.zip`.
+
+To run `Install-Rpa.ps1` from a zip you unpacked by hand (into a folder only administrators can change), check its
+signature first, for a code-signed release, and give the publisher the release notes name:
+
+```powershell
+$s = Get-AuthenticodeSignature .\Install-Rpa.ps1; $s.Status; $s.SignerCertificate.Subject
+.\Install-Rpa.ps1 -Publisher '<subject>' -AllowFrom <n8n's IP address>
+```

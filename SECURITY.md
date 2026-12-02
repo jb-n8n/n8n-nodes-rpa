@@ -32,7 +32,7 @@ In scope:
 - The `rpa-browser` image (`images/browser`): the token gate in front of the browser server, its supervisor and its Dockerfile.
 - The compose stack and images: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.queue.yml`, `docker/`.
 - The deployment files in `deploy/`: the Helm chart, the Terraform modules and `deploy/scripts/configure-n8n.mjs`.
-- The Windows package (`desktop/`, and the browser host `images/browser/host`), as released in `rpa-windows-x64.zip` and `rpa-browser-windows-x64.zip`: the download script `Get-Rpa.ps1`, the installer and uninstaller scripts, the `rpa` command, the desktop runner `RpaRunner.exe`, the RPA Supervisor service `RpaSupervisor.exe`, the policy tool `RpaPolicy.exe`, the RPA Recorder `RpaRecorder.exe`, and the browser host.
+- The Windows package (`desktop/`, and the browser host `images/browser/host`), as released in `rpa-windows-x64.zip` and `rpa-browser-windows-x64.zip`: the download script `Get-Rpa.ps1`, the installer and uninstaller scripts, the `rpa` command, the desktop runner `RpaRunner.exe`, the RPA Supervisor service `RpaSupervisor.exe`, the policy tool `RpaPolicy.exe`, the RPA Recorder `RpaRecorder.exe`, and the browser host. A code-signed release (its notes say so) carries Microsoft Artifact Signing signatures on its programs, scripts and lists of files; the installer refuses a package whose files are not those the publisher signed or listed. What the signatures show and do not show: [The Windows package](docs/reference/security.md#the-windows-package).
 
 Out of scope:
 - The sandbox site (`sandbox/portal`). It is a deliberately weak mock site with attack pages for tests; its synthetic passwords, TOTP secrets and missing protections are intended.

@@ -506,6 +506,25 @@ the gated keys and the export folder. n8n cannot switch it off.
   can cause a sign-in and keep the session open for a while, but cannot run anything without the token. The firewall
   rule's `-AllowFrom` addresses are the only limit on who can do that. Give it only n8n's address.
 
+### The Windows package
+
+A code-signed release (its notes say so) is signed with Microsoft Artifact Signing by one publisher: a certificate
+subject, the root certificate it chains to, and an Artifact Signing identity. Its programs and scripts carry that
+signature with a timestamp, and so do its two lists of files (`files.psd1`, `browser\files.psd1`), which name every
+file of the package with its SHA-256. Before it loads anything from a package, the installer (and the uninstaller run
+from a package) copies it into a folder only administrators can change and refuses it unless each program, script and
+list is signed by that publisher and every file is the one a list names, with no file, folder or link added. It
+refuses a downgrade, or another publisher (or none) over a signed install, unless told to.
+
+What this shows: that the files are those the publisher's release job signed or listed. What it does not show: that
+the source was reviewed, or what the build ran (npm packages, Playwright's browser installer and the .NET build run
+before the signing, in a job without the right to sign). The browser's files are vouched for by the signed list only:
+Chromium (`chrome.exe`, `chrome-headless-shell.exe`) is not signed by its maker, and `node.exe` carries the Node.js
+project's signature. A changed `Get-Rpa.ps1` or `Install-Rpa.ps1` cannot check itself: check its signature, or its
+attestation, before you run it ([Windows guide](../install/windows.md#2-install)). A release that is not code-signed
+has the same lists, which show only that nothing changed since they were written, not who wrote them. The installer of
+an older release does not make these checks.
+
 ## Accepted risks
 
 - **One shared signing key.** Whoever can verify signed steps holds the key and could sign. Share the Step Signing
