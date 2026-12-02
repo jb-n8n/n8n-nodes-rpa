@@ -196,7 +196,7 @@ const OUTPUT: Record<string, string[]> = {
   status: ['state', 'version', 'signatureFits', 'waitingVersion'],
   list: ['name', 'version', 'state'],
   steps: ['steps'],
-  doctor: ['item', 'ok', 'fix', 'decidedBy'],
+  doctor: ['item', 'ok', 'fix', 'decidedBy', 'version'],
 };
 /** Every error code the entry answers with: its result nodes', and Try steps' refusals (Import Steps' Try Only). */
 const ENTRY_CODES = [
@@ -320,6 +320,24 @@ describe('AGENTS.md: the recipe after the entry', () => {
     const at = order.map((re) => r.search(re));
     for (const [i, n] of at.entries()) expect(n, String(order[i])).toBeGreaterThan(-1);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
+  });
+
+  it('finds the node\'s version: the entry\'s doctor returns it, else the person says it', () => {
+    const command = oneLine(section(AGENTS, 'The n8n-nodes-rpa command'));
+    expect(command).toMatch(/the entry's `doctor` returns it as `version`/);
+    expect(command).toMatch(/Settings → Community nodes/);
+    expect(command).toMatch(/node older than 0\.3 has no `version`/);
+    expect(oneLine(subsection(section(AGENTS, 'The agent entry: RPA: Coding agent access'), '`doctor`'))).toMatch(/the item `RPA node version`, whose `version` is the package version of the RPA node that runs the steps/);
+  });
+
+  it('desktop repairs arrive by email like browser ones, and a repair does not need expectFile on a step that saves a file', () => {
+    const d = oneLine(section(AGENTS, 'Desktop bots'));
+    expect(d).toMatch(/a desktop repair does arrive for approval by email\. A desktop bot's \*\*Repaired Steps\*\* go to \*\*RPA: Approve by email\*\*/);
+    expect(d).toMatch(/the approver ticks the writes again/);
+    expect(d).toMatch(/A step that saves a file needs no `expectFile` for a repair/);
+    expect(d).toMatch(/the repair never runs the save/);
+    expect(d).toMatch(/`expectFile` step after it is what returns the file on a later run/);
+    expect(oneLine(section(AGENTS, 'Repairs'))).toMatch(/Desktop bots repair the same way and arrive by email too \(\[Desktop bots\]/);
   });
 
   it('repairs go through a new version a person approves', () => {

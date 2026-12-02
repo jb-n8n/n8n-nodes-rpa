@@ -196,8 +196,11 @@ words, shown in logs, errors and on the review page) and one verb. The full refe
 
 ## The n8n-nodes-rpa command
 
-Run the command at the version of the RPA node in the person's n8n: `npx n8n-nodes-rpa@<version> <command>`. Ask the
-person for the version (n8n shows it under **Settings → Community nodes** when the node was installed there). Never
+Run the command at the version of the RPA node in the person's n8n: `npx n8n-nodes-rpa@<version> <command>`. The n8n
+MCP does not show the version of a community package, so read it where the node says it: the entry's `doctor` returns it
+as `version` in its `RPA node version` item ([`doctor`](#doctor)). A node older than 0.3 has no `version` there: ask the
+person for it (n8n shows it under **Settings → Community nodes** when the node was installed there), or to upgrade the
+node. Never
 run a bare `npx n8n-nodes-rpa` of the latest version: its checks, patterns and error catalogue may not match the node
 that runs the steps. The n8n-nodes-rpa command exists from version 0.2.0: with an older node, ask the person to upgrade
 it.
@@ -433,10 +436,11 @@ active version (its `steps` and the rest), only when its signature fits. Start a
 
 ### `doctor`
 
-Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy }`: the n8n MCP connection,
-the browser service, the Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the
-approvers for every signed version. The browser, the Site Login and the One-Time Code Workflow it reads from **Try
-steps** (by name, never a credential's values); the rest are what the setup command found when it last ran. Give the person the `fix` of each item that is
+Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy }`: the n8n MCP connection, the
+item `RPA node version`, whose `version` is the package version of the RPA node that runs the steps (the version for
+`npx n8n-nodes-rpa@<version>`), the browser service, the Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the
+approvers for every signed version. The version, the browser, the Site Login and the One-Time Code Workflow it reads from **Try
+steps** (the credentials by name, never their values); the rest are what the setup command found when it last ran. Give the person the `fix` of each item that is
 not `ok`, in the order of [What the person sets up](#what-the-person-sets-up).
 
 ### Another site: a copy of the entry
@@ -558,7 +562,7 @@ AI repair repairs a download only in steps with exactly one download step, outsi
 (`steps check` warns otherwise). Steps with several downloads still run with AI Repair on, but without repair: each
 result says why in `repairOff`, and a drift fails `drift_detected` with that reason. For such a bot, use
 `one-bot-schedule`, or split it into one bot per file before you choose `bot-with-repair`; tell the person either way.
-Desktop bots repair the same way ([When the app changes](docs/guides/desktop-bot.md#when-the-app-changes)).
+Desktop bots repair the same way and arrive by email too ([Desktop bots](#desktop-bots), [When the app changes](docs/guides/desktop-bot.md#when-the-app-changes)).
 
 ## Desktop bots
 
@@ -578,6 +582,18 @@ for the import form, where they are not run before approval and the approver tic
 submit. A password the bot types is a variable an **RPA Secret Variables** credential holds, with the app in its **May
 Be Typed Into**. Then `n8n-nodes-rpa workflow new --pattern desktop-bot --bot <name> --json`, with the **RPA Desktop
 Runner** credential bound by id.
+
+**Desktop repairs by email.** `try` and `approve` take browser steps only, but a desktop repair does arrive for approval
+by email. A desktop bot's **Repaired Steps** go to **RPA: Approve by email**, as a browser bot's do: it mails the approver
+every step of the repaired version, says which ones the repair changed or added and which ones it proved, and the
+approver ticks the writes again (the ticks start from the approved version on the steps the repair did not change). You wire it; you never answer the approval. It needs the same setup as any approval by
+email ([What the person sets up](#what-the-person-sets-up), item 4); the first version of a desktop bot is still approved
+on the import form.
+
+**A step that saves a file.** A step that saves a file needs no `expectFile` for a repair to work: the repair never runs
+the save (the proof stops before the first step that is a declared write or looks like one), so it returns no file, and
+the approver ticks the save as a write. An `expectFile` step after it is what returns the file on a later run, once the
+repaired version is approved; keep it in the steps if the bot should return the file.
 
 ## Workflow patterns
 

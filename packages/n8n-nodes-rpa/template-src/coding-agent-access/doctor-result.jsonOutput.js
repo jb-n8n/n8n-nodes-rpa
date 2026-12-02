@@ -3,7 +3,7 @@
 // Parameter: jsonOutput
 //
 // What is set up and what is missing, each with the fix and who makes it. The browser, the Site Login and the One-Time
-// Code Workflow are what Try steps has (by name, never their values); approval by email, its approver and the mail to
+// Code Workflow are what Try steps has (by name, never their values), and so is the package version of the RPA node; approval by email, its approver and the mail to
 // the approvers for every signed version are what the setup command found when it last ran (Set by setup).
 
 ={{
@@ -11,6 +11,13 @@
     (s, f, wf) => ({
       envelope: ENVELOPE_OK('doctor', [
         { item: 'n8n MCP connection', ok: true, fix: '', decidedBy: 'person' },
+        {
+          item: 'RPA node version',
+          ok: typeof s.version === 'string' && s.version !== '',
+          fix: typeof s.version === 'string' && s.version !== '' ? '' : 'This RPA node is older than 0.3 and does not say its version. Ask the person for it (n8n: Settings → Community nodes), or to upgrade the node: the n8n-nodes-rpa command needs the version of the node that runs the steps.',
+          decidedBy: 'person',
+          version: typeof s.version === 'string' ? s.version : ''
+        },
         {
           item: 'browser service',
           ok: Boolean(s.browser),

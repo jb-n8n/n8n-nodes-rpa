@@ -321,15 +321,16 @@ describe('list and doctor', () => {
   it('doctor: a missing Site Login, email approval, code workflow and browser service, each with its fix for the person', () => {
     const items = envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false } }, { 'Set by setup': [{ emailApproval: false, approver: '', notifyApprovers: false }] }).data as IDataObject[];
     const missing = items.filter((i) => i.ok === false).map((i) => i.item);
-    expect(missing).toEqual(['browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
+    expect(missing).toEqual(['RPA node version', 'browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
     for (const i of items.filter((x) => x.ok === false)) {
       expect(i.decidedBy).toBe('person');
       expect(String(i.fix)).not.toBe('');
     }
     const restore = withTemplate3();
     try {
-      const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
+      const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
       expect(all.every((i) => i.ok === true && i.fix === '')).toBe(true);
+      expect(all.find((i) => i.item === 'RPA node version')).toMatchObject({ ok: true, version: '0.3.0' });
     } finally {
       restore();
     }
