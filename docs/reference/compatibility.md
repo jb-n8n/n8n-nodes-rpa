@@ -22,7 +22,7 @@ release is tested the night it is published. The job is `.github/workflows/n8n-c
 1. It builds `docker/n8n.Dockerfile` on `n8nio/n8n:<version>`, with the package packed from the checkout and installed
    in n8n's nodes folder, where **Settings → Community nodes** installs it.
 2. It starts the compose stack (`docker-compose.yml`) on that image, with the browser service and the sample site, and
-   checks that n8n itself loaded the RPA node and its six credentials.
+   checks that n8n itself loaded the RPA node and every credential the package lists.
 3. It runs the setup command inside n8n's container, with no API key.
 4. It imports every other workflow the package ships and runs the Hello world example: a screenshot of example.com
    and the sample site's table through the browser service.

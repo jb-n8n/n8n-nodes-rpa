@@ -1,8 +1,9 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
-import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
+import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, siteLoginConfig, type CredentialData } from './config.js';
 import type { Engine } from './engine.js';
 import { pingRedis } from './redis-store.js';
+import { stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
 const PROBE_POLICY: PortalPolicy = { startUrl: 'about:blank', navHosts: [], subresourceHosts: [], login: [], allowedSubmits: [] };
@@ -21,10 +22,35 @@ export function urlCarriesToken(wsUrl: string): boolean {
   return [...url.searchParams.keys()].some((k) => k.toLowerCase() === 'token');
 }
 
-export function scriptSigningResult(data: CredentialData): INodeCredentialTestResult {
+/**
+ * RPA Step Signing: an HMAC (0.2) key is accepted as before; an Ed25519 key shows its public key and fingerprint (never
+ * the private key), for RPA Step Verification and the instance policy.
+ */
+export function scriptSigningResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
   try {
-    signingKey(data);
-    return { status: 'OK', message: 'Signing key accepted' };
+    const signing = stepSigningConfig(data, engine);
+    if (signing.keyType === 'hmac') return { status: 'OK', message: 'Signing key accepted' };
+    const { key, kid } = signing;
+    return {
+      status: 'OK',
+      message: `Ed25519 private key accepted. In RPA Step Verification, add Key ID ${kid} with this public key: ${key.publicKeyPem.replace(/\n/g, '')} Its fingerprint, for the instance policy: ${key.fingerprint}`,
+    };
+  } catch (error) {
+    return { status: 'Error', message: reason(error) };
+  }
+}
+
+/** RPA Step Verification: each key with its use and fingerprint, the revoked bots, and whether a Legacy HMAC Key is set. */
+export function stepVerifyResult(data: CredentialData, engine: StepKeyEngine): INodeCredentialTestResult {
+  try {
+    const v = stepVerifyConfig(data, engine);
+    const keys = v.keys.map((k) => `${k.kid} (${k.use === 'instance' ? 'this instance' : 're-bind source'}) ${k.fingerprint}`);
+    const parts = [
+      `${v.keys.length} public key(s)${keys.length ? `: ${keys.join('; ')}` : ''}`,
+      `${v.revokedBelow.size} bot(s) with revoked versions`,
+      v.legacyHmacKey ? 'a Legacy HMAC Key for HMAC (0.2) approvals' : 'no Legacy HMAC Key',
+    ];
+    return { status: 'OK', message: `Valid: ${parts.join(', ')}` };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }
