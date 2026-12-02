@@ -6,8 +6,12 @@
 #   directory passed as the build context rpa-release; that directory must hold exactly one n8n-nodes-rpa-*.tgz.
 #     docker build -f docker/n8n.Dockerfile --build-arg RPA_PACKAGE=release --build-context rpa-release=<dir> -t <image> .
 # Base images are pinned by digest (the tag is kept for readability); Dependabot proposes digest updates.
+# - another n8n: --build-arg N8N_IMAGE=n8nio/n8n:<version> builds on that n8n instead of the pinned one below (the n8n
+#   compatibility job, .github/workflows/n8n-compat.yml, builds on the oldest supported n8n, the stable one and the beta).
+#     docker build -f docker/n8n.Dockerfile --build-arg N8N_IMAGE=n8nio/n8n:2.49.9 -t <image> .
 
 ARG RPA_PACKAGE=source
+ARG N8N_IMAGE=n8n-pinned
 
 FROM node:26-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f80497af48797 AS base
 
@@ -48,7 +52,10 @@ COPY --from=package /packs /packs
 RUN npm init -y >/dev/null \
  && npm install --ignore-scripts --omit=dev --omit=peer --no-audit --no-fund /packs/n8n-nodes-rpa-*.tgz
 
-FROM n8nio/n8n:2.45.3@sha256:bf88c3783fc4b2a90a007bb99b04ad2f6a9627f41499baf72ca67559c51c7f4c
+# The n8n the image is built on: this pinned one unless N8N_IMAGE names another (the stage is then never pulled).
+FROM n8nio/n8n:2.45.3@sha256:bf88c3783fc4b2a90a007bb99b04ad2f6a9627f41499baf72ca67559c51c7f4c AS n8n-pinned
+
+FROM ${N8N_IMAGE}
 USER root
 COPY --from=install /opt/n8n-rpa/node_modules /opt/n8n-rpa/node_modules
 # Also in the nodes folder itself, where n8n loads it from, for containers that skip the entrypoint below: n8n's Helm

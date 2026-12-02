@@ -35,6 +35,8 @@ describe('the published package', () => {
   it('has the setup command as its bin, and an optional n8n-workflow peer, so npx does not install n8n-workflow', () => {
     expect(pkg.bin).toEqual({ 'n8n-nodes-rpa': 'dist/setup.mjs' });
     expect(pkg.peerDependenciesMeta).toEqual({ 'n8n-workflow': { optional: true } });
+    // The range n8n-compat.yml tests (readme.test.ts holds it to the minimum the docs state).
+    expect((pkg.peerDependencies as Record<string, string>)['n8n-workflow']).toMatch(/^>=2\.\d+\.0 <3\.0\.0$/);
   });
   it('lists every credential the package builds', () => {
     const creds = (pkg.n8n as { credentials: string[] }).credentials;

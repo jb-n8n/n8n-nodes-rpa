@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# The node on one n8n version, end to end, with the compose stack (docker-compose.yml): builds docker/n8n.Dockerfile on
+# n8nio/n8n:<version> (the package packed from this checkout, installed in n8n's nodes folder as a community package
+# is), starts it with the stack's browser and sample site, and checks that
+#   1. n8n itself loaded the RPA node and every credential the package lists (n8n's own node and credential types);
+#   2. the setup command, run where n8n runs, makes the signing key, the browser credential, the sample site's login,
+#      the import form and the agent entry;
+#   3. every other shipped workflow imports, and the Hello world example runs: a screenshot of example.com and the
+#      sample site's table (docker/test/n8n-compat-run.mjs, inside the container).
+# Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
+# Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
+# COMPAT_SANDBOX_PORT and COMPAT_MAILPIT_PORT, the ports published on 127.0.0.1 (default 51078, 51080, 51025);
+# COMPAT_KEEP=1 leaves the stack running. Secrets (the browser token, the encryption key, the owner's password) are
+# made here, kept in a temporary env file and never printed. Needs docker with compose, node, curl and openssl.
+set -euo pipefail
+
+version="${1:?usage: $0 <n8n version, such as 2.49.9>}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not an n8n version: $version" >&2; exit 2; }
+project="${COMPAT_PROJECT:-rpacompat}"
+port="${COMPAT_N8N_PORT:-51078}"
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+tmp="$(mktemp -d)"
+env_file="$tmp/env"
+jar="$tmp/cookies"
+compose() { docker compose --project-directory "$root" -f docker-compose.yml --env-file "$env_file" -p "$project" "$@"; }
+
+finish() {
+  status=$?
+  if [ "$status" -ne 0 ] && [ -s "$env_file" ]; then
+    echo "--- n8n's log (last 80 lines) ---" >&2
+    compose logs --no-color --tail 80 n8n >&2 || true
+  fi
+  if [ "${COMPAT_KEEP:-}" != 1 ] && [ -s "$env_file" ]; then compose down -v --remove-orphans >/dev/null 2>&1 || true; fi
+  rm -f "$env_file" "$jar"
+  rmdir "$tmp" 2>/dev/null || true
+  exit "$status"
+}
+trap finish EXIT
+trap 'echo "n8n-compat: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+(
+  umask 077
+  printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\nCOMPOSE_PROJECT_NAME=%s\nRPA_N8N_PORT=%s\nRPA_SANDBOX_PORT=%s\nRPA_MAILPIT_PORT=%s\nRPA_EXPORTS_DIR=%s\n' \
+    "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$project" "$port" "${COMPAT_SANDBOX_PORT:-51080}" \
+    "${COMPAT_MAILPIT_PORT:-51025}" "$tmp/exports" >"$env_file"
+)
+mkdir -p "$tmp/exports"
+
+echo "== n8n $version: build"
+docker build -q -f docker/n8n.Dockerfile --build-arg "N8N_IMAGE=n8nio/n8n:$version" -t "$project/n8n:local" . >/dev/null
+compose build -q browser sandbox
+compose up -d --no-build --quiet-pull
+
+base="http://127.0.0.1:$port"
+for _ in $(seq 1 90); do
+  curl -fsS "$base/healthz/readiness" >/dev/null 2>&1 && break
+  sleep 2
+done
+curl -fsS "$base/healthz/readiness" >/dev/null || { echo "n8n did not get ready on $base" >&2; exit 1; }
+running="$(compose exec -T n8n n8n --version | tail -n 1 | tr -d '\r')"
+[ "$running" = "$version" ] || { echo "the container runs n8n $running, not $version" >&2; exit 1; }
+
+echo "== n8n $version: n8n loads the node and its credentials"
+# The owner account, through n8n's own sign-up; its session cookie reads n8n's node and credential types.
+password="Ci-$(openssl rand -hex 12)-A1"
+body="$(EMAIL=owner@example.com PASSWORD="$password" node -e 'process.stdout.write(JSON.stringify({ email: process.env.EMAIL, firstName: "CI", lastName: "Owner", password: process.env.PASSWORD }))')"
+curl -fsS -o /dev/null -c "$jar" -H 'content-type: application/json' -H 'browser-id: n8n-compat' --data-binary @- "$base/rest/owner/setup" <<<"$body"
+unset password body
+for kind in nodes credentials; do
+  curl -fsS -b "$jar" -H 'browser-id: n8n-compat' -o "$tmp/$kind.json" "$base/types/$kind.json"
+done
+node -e '
+  const fs = require("node:fs");
+  const [dir, pkgFile] = process.argv.slice(1);
+  const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+  const nodes = JSON.parse(fs.readFileSync(dir + "/nodes.json", "utf8")).map((n) => n.name);
+  const credentials = JSON.parse(fs.readFileSync(dir + "/credentials.json", "utf8")).map((c) => c.name);
+  // The names n8n gives them: <package>.<node name>, and each credential class name with a lower-case first letter.
+  const wanted = pkg.n8n.nodes.map((f) => pkg.name + "." + f.split("/").pop().replace(/\.node\.js$/, "").replace(/^./, (c) => c.toLowerCase()));
+  const wantedCredentials = pkg.n8n.credentials.map((f) => f.split("/").pop().replace(/\.credentials\.js$/, "").replace(/^./, (c) => c.toLowerCase()));
+  const missing = [...wanted.filter((n) => !nodes.includes(n)), ...wantedCredentials.filter((c) => !credentials.includes(c))];
+  if (missing.length) { console.error("n8n did not load: " + missing.join(", ")); process.exit(1); }
+  console.log(`n8n loaded ${wanted.join(", ")} and ${wantedCredentials.length} credentials`);
+' "$tmp" packages/n8n-nodes-rpa/package.json
+rm -f "$tmp/nodes.json" "$tmp/credentials.json"
+
+echo "== n8n $version: the setup command"
+token="$(sed -n 's/^BROWSER_TOKEN=//p' "$env_file")"
+RPA_BROWSER_TOKEN="$token" compose exec -T -e RPA_BROWSER_TOKEN n8n \
+  node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site --no-api-key
+unset token
+
+echo "== n8n $version: the shipped workflows and Hello world"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-run.mjs
+
+echo "== n8n $version: passed"

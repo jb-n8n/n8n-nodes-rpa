@@ -1,0 +1,107 @@
+# The node on the n8n versions it supports, end to end (docs/reference/compatibility.md): the oldest supported n8n, n8n's
+# current stable release and its current beta, the last two read from n8n's npm dist-tags when the run starts. For each,
+# docker/test/n8n-compat.sh builds docker/n8n.Dockerfile on that n8n, starts the compose stack, checks that n8n loaded the
+# node and its credentials, runs the setup command, imports the shipped workflows and runs the Hello world example
+# against the sample site. Oldest and stable must pass; beta may fail, and the run's summary and a warning say so.
+# Runs on pull requests, on pushes to main, nightly (a new n8n release is tested the night it is published) and on
+# demand. Uses no repository secrets: the script makes its own tokens. Actions are pinned by full commit SHA.
+name: n8n compatibility
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: n8n-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The oldest n8n the node supports. readme.test.ts holds the docs, the peer range and this line to one minimum.
+  N8N_OLDEST: 2.45.3
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - id: resolve
+        run: |
+          set -euo pipefail
+          tags="$(npm view n8n dist-tags --json)"
+          stable="$(jq -r .stable <<<"$tags")"
+          beta="$(jq -r .beta <<<"$tags")"
+          for v in "$N8N_OLDEST" "$stable" "$beta"; do
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not an n8n version: '$v' (dist-tags: $tags)"; exit 1; }
+          done
+          # Each version once: right after a release, beta can be the stable version, and stable the oldest.
+          matrix="$(jq -cn --arg oldest "$N8N_OLDEST" --arg stable "$stable" --arg beta "$beta" '
+            [{channel: "oldest", version: $oldest}, {channel: "stable", version: $stable}, {channel: "beta", version: $beta}]
+            | unique_by(.version) | sort_by(.channel == "beta") | {include: .}')"
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+          {
+            echo "### n8n versions"
+            echo "| Channel | n8n |"
+            echo "|---|---|"
+            jq -r '.include[] | "| \(.channel) | \(.version) |"' <<<"$matrix"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  n8n:
+    needs: versions
+    name: n8n ${{ matrix.channel }} (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The node on n8n ${{ matrix.version }}
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          set +e
+          docker/test/n8n-compat.sh "$VERSION" 2>&1 | tee "$RUNNER_TEMP/n8n-compat.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -eq 0 ]; then result="passed"
+          elif [ "$CHANNEL" = beta ]; then result="**failed** (beta: allowed to fail)"
+          else result="**failed**"
+          fi
+          {
+            echo "### n8n $VERSION ($CHANNEL): $result"
+            echo '```'
+            grep -E '^(== |n8n loaded|imported:|Hello world:|FAIL|n8n-compat:|n8n did not|the container runs)' "$RUNNER_TEMP/n8n-compat.log" || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ] && [ "$CHANNEL" = beta ]; then
+            echo "::warning title=n8n beta $VERSION::the node fails on n8n's beta $VERSION (allowed: beta is not supported yet). Read this job's log before n8n makes it stable."
+            exit 0
+          fi
+          exit "$status"
+
+  # One check of a fixed name for branch protection: the jobs above are named after versions that change.
+  result:
+    name: n8n compatibility
+    needs: n8n
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.n8n.result }}
+        run: |
+          echo "the oldest supported and the stable n8n: $RESULT"
+          test "$RESULT" = success

@@ -10,6 +10,9 @@ const rules = {
   // usableAsTool is omitted on purpose: tool conversion drops the model input and the
   // extra outputs, and n8n-workflow only allows `usableAsTool: true`, so it cannot be set to false.
   '@n8n/community-nodes/node-usable-as-tool': 'off',
+  // The n8n-workflow peer names the n8n versions the node supports (docs/reference/compatibility.md, tested by
+  // .github/workflows/n8n-compat.yml) instead of "*". It is optional, so npm never installs it: n8n's own copy is used.
+  '@n8n/community-nodes/valid-peer-dependencies': 'off',
 };
 
 export default [

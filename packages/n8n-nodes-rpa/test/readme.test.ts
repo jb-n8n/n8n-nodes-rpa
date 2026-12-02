@@ -28,6 +28,7 @@ const PAGES = {
   errors: 'docs/reference/errors.md',
   security: 'docs/reference/security.md',
   operator: 'docs/reference/operator.md',
+  compatibility: 'docs/reference/compatibility.md',
   templates: 'docs/reference/templates.md',
   npm: 'packages/n8n-nodes-rpa/README.md',
 } as const;
@@ -453,6 +454,48 @@ describe('the security reference', () => {
       'an inline error on the same page times out as drift (and AI repair is not attempted once the username was typed)']) expect(runbook, text).toContain(text);
     expect(runbook).not.toContain('the username may have been rejected');
     expect(read('docker-compose.dev.yml')).toContain('IDP_KMSI: ${IDP_KMSI:-on}');
+  });
+});
+
+describe('the compatibility page', () => {
+  it('states one minimum n8n everywhere: the docs, the peer range, the CI job and the deploy example', () => {
+    const minimum = /^\*\*n8n (\d+\.\d+) or later, in the 2\.x line\*\*/m.exec(doc.compatibility)?.[1] ?? '';
+    expect(minimum, 'the compatibility page states the minimum').toMatch(/^2\.\d+$/);
+    // The CI job tests the oldest supported n8n, a release of that minor version, and the page's table names it.
+    const oldest = /^ {2}N8N_OLDEST: (\d+\.\d+\.\d+)$/m.exec(read('.github/workflows/n8n-compat.yml'))?.[1];
+    expect(oldest?.startsWith(`${minimum}.`), `N8N_OLDEST ${oldest}`).toBe(true);
+    expect(doc.compatibility).toContain(`| ${oldest} | Oldest supported |`);
+    const pkg = JSON.parse(read('packages/n8n-nodes-rpa/package.json'));
+    expect(pkg.peerDependencies).toEqual({ 'n8n-workflow': `>=${minimum}.0 <3.0.0` });
+    expect(section(doc.readme, '## Requirements')).toContain(`n8n** ${minimum} or later ([Compatibility](docs/reference/compatibility.md))`);
+    expect(section(doc.readme, '## Limitations')).toContain(`n8n ${minimum} or later`);
+    // The npm README links the repository only at the version's tag (error-catalogue.test.ts), so it names no new page.
+    expect(doc.npm).toContain(`n8n** ${minimum} or later, in the 2.x line,`);
+    for (const runbook of ['docs/deploy/kubernetes.md', 'docs/deploy/aws-ecs.md']) {
+      const text = read(runbook);
+      expect(text, runbook).toContain(`**n8n ${minimum} or later ([Compatibility](../reference/compatibility.md))`);
+      expect(text, runbook).toContain(`Keep n8n at ${minimum} or later`);
+    }
+    expect(read('deploy/terraform/examples/eks-managed-terraform-aws-n8n/variables.tf')).toMatch(new RegExp(`default {5}= "${minimum.replace('.', '\\.')}\\.\\d+"`));
+    // No page, runbook or message states another minimum.
+    const files = ['README.md', 'AGENTS.md', 'packages/n8n-nodes-rpa/README.md', 'deploy/terraform/examples/eks-managed-terraform-aws-n8n/README.md',
+      'deploy/scripts/configure-n8n.mjs', 'packages/n8n-nodes-rpa/setup/setup.mts',
+      ...['docs', 'docs/guides', 'docs/reference', 'docs/install', 'docs/deploy']
+        .flatMap((d) => readdirSync(new URL(`${d}/`, root)).filter((f) => f.endsWith('.md')).map((f) => `${d}/${f}`))];
+    for (const file of files) {
+      for (const m of read(file).matchAll(/\bn8n\**:? (\d+\.\d+)(?:\.\d+)? or later/g)) expect(m[1], `${file}: ${m[0]}`).toBe(minimum);
+    }
+  });
+
+  it('names the browser image, its Playwright and the runner protocol the code has', () => {
+    const node = JSON.parse(read('packages/n8n-nodes-rpa/package.json'));
+    const version = node.version;
+    expect(doc.compatibility).toContain(`| ${version} | \`ghcr.io/jb-n8n/rpa-browser:${version}\` (tag \`browser-v${version}\`) | ${node.dependencies['playwright-core']} |`);
+    const protocol = /export const PROTOCOL_VERSION = (\d+);/.exec(read('packages/engine/src/desktop/protocol.ts'))?.[1];
+    expect(read('desktop/runner/src/Rpa.Runner.Core/RunnerService.cs')).toContain(`public const int Protocol = ${protocol};`);
+    expect(doc.compatibility).toContain(`| ${version} | \`desktop-v${version}\` | ${protocol} |`);
+    expect(doc.compatibility).toContain('Node.js 22.12 or later');
+    expect(node.engines.node).toBe('>=22.12');
   });
 });
 

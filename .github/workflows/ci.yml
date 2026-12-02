@@ -149,8 +149,9 @@ jobs:
 
   # The n8n image with the node baked in (docker/n8n.Dockerfile, build context: the repository root): build it for
   # linux/amd64 (never pushed), then check that n8n's own Node loads the node and every credential from the nodes folder,
-  # resolving n8n-workflow from n8n's install as n8n does. Nothing else builds this image: a base-image bump that broke it
-  # (Node 26 has no corepack) went unnoticed until it was built by hand.
+  # resolving n8n-workflow from n8n's install as n8n does. Nothing else builds this image on its pinned n8n: a base-image
+  # bump that broke it (Node 26 has no corepack) went unnoticed until it was built by hand. n8n-compat.yml builds it on
+  # the oldest supported, the stable and the beta n8n, and runs the node end to end there.
   n8n-image:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Configures an n8n for the RPA browser service through n8n's public API (n8n 2.41 or later): creates the RPA Browser
+// Configures an n8n for the RPA browser service through n8n's public API (n8n 2.45 or later): creates the RPA Browser
 // credential (Browser Server mode) and imports the templates. Node 22+, no dependencies.
 //
 //   read -rs N8N_API_KEY && export N8N_API_KEY      # paste the key, then Enter
@@ -110,7 +110,7 @@ async function configureCredential(cfg) {
     return { fatal: `n8n does not know the credential type ${CREDENTIAL_TYPE}: install the ${NODE_PACKAGE} community package on the main instance and every worker, restart n8n, then run this again.` };
   }
   if (schema.status === 401) return { fatal: `n8n refused the API key (${cfg.reason(schema)}). Check N8N_API_KEY.` };
-  if (schema.status !== 200) return { fatal: `Could not read the ${CREDENTIAL_TYPE} credential schema (${cfg.reason(schema)}). Is this n8n 2.41 or later with the public API on?` };
+  if (schema.status !== 200) return { fatal: `Could not read the ${CREDENTIAL_TYPE} credential schema (${cfg.reason(schema)}). Is this n8n 2.45 or later with the public API on?` };
   const data = browserCredentialData(cfg.endpoint, cfg.token);
   const known = Object.keys(schema.json?.properties ?? {});
   const unknown = Object.keys(data).filter((k) => !known.includes(k));

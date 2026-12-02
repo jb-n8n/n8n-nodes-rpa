@@ -220,7 +220,7 @@ async function checkN8n({ client, origin }: Inputs, types: { type: string; field
     if (schema.status === 404) {
       throw new Stop(`The RPA node is not installed in this n8n (it does not know the credential type ${type}). Install the package n8n-nodes-rpa (${INSTALL_DOC}), restart n8n, then run this again.`);
     }
-    if (schema.status !== 200) throw new Stop(`Could not read the ${type} credential schema (${client.reason(schema)}). This needs n8n 2.41 or later.`);
+    if (schema.status !== 200) throw new Stop(`Could not read the ${type} credential schema (${client.reason(schema)}). This needs n8n 2.45 or later.`);
     const known = Object.keys(schema.json?.properties ?? {});
     const missing = fields.filter((f) => !known.includes(f));
     if (missing.length) throw new Stop(`The installed RPA node is too old: its ${type} credential has no field ${missing.join(', ')}. Update n8n-nodes-rpa, then run this again.`);
