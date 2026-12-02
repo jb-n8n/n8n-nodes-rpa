@@ -50,6 +50,46 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
   /** The line Compared with the approved version gives the review page for the box submitted as `text`. */
   const compare = (ran: Record<string, INodeExecutionData[][]>, text: string | null): string => compared(ran, text).compared;
 
+  it('Compared with the approved version: a step put in is added, not a run of changed steps (the leftovers of a gap are lined up by what they do, not by position)', () => {
+    const click = (name: string, intent = `Click ${name}`) => ({ intent, click: { role: 'button', name } }) as IDataObject;
+    const names = ['Home', 'Menu', 'Orders', 'Items', 'Stock', 'Prices', 'Tools', 'File', 'Export', 'Print', 'Send', 'Done'];
+    const doc = { startUrl: `${SITE.url}/a`, name: 'feed', version: 1, steps: names.map((n) => click(n)) as IDataObject[] };
+    const { ran, bot } = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(doc), status: 'active' }]);
+    const edit = (f: (d: typeof doc & IDataObject) => void) => {
+      const d = JSON.parse(String(bot.steps)) as typeof doc & IDataObject;
+      f(d);
+      return JSON.stringify(d, null, 2);
+    };
+    const head = 'feed: changed from the approved version 4: ';
+    // The issue: steps put in at 8 and 11, and the step that was 8 (File) also reworded: it is step 9 now and changed there;
+    // the put-in step 8 is not "File → Reports".
+    expect(compare(ran, edit((d) => {
+      d.steps.splice(7, 0, click('Reports'));
+      d.steps.splice(10, 0, click('Archive'));
+      d.steps[8] = click('File', 'Open the File menu');
+    }))).toBe(head + 'added: steps 8, 11; step 8 (now step 9): description "Click File" → "Open the File menu". 14 steps now, 12 in the approved version.');
+    // A step put in at the start, beside a step that changed.
+    expect(compare(ran, edit((d) => { d.steps.unshift(click('Login')); d.steps[1] = click('Home', 'Go home'); })))
+      .toBe(head + 'added: step 1; step 1 (now step 2): description "Click Home" → "Go home". 13 steps now, 12 in the approved version.');
+    // A step taken out of the middle, beside a step that changed.
+    expect(compare(ran, edit((d) => { d.steps[4] = click('Stock', 'Count stock'); d.steps.splice(5, 1); })))
+      .toBe(head + 'removed: step 6 ("Click Prices"); step 5: description "Click Stock" → "Count stock". 11 steps now, 12 in the approved version.');
+    // A step moved, with one put in at the old place.
+    expect(compare(ran, edit((d) => { const [x] = d.steps.splice(2, 1); d.steps.splice(8, 0, x); })))
+      .toBe(head + 'moved: step 3 ("Click Orders") is now step 9.');
+    // Two identical steps with a third put in: one of the three is added, the other two stay as they were.
+    const twins = { ...doc, steps: [click('A'), click('Same'), click('Same'), click('B')] as IDataObject[] };
+    const twinRan = changePath('feed', [{ id: 1, name: 'feed', version: 4, steps: JSON.stringify(twins), status: 'active' }]).ran;
+    expect(compare(twinRan, JSON.stringify({ ...twins, steps: [click('A'), click('Same'), click('Same'), click('Same'), click('B')] })))
+      .toBe(head + 'added: step 4. 5 steps now, 4 in the approved version.');
+    // A put-in step of another kind is added; the step beside it that changed stays one change.
+    expect(compare(ran, edit((d) => { d.steps.splice(3, 0, { intent: 'Open the list', goto: '/list' } as IDataObject); d.steps[4] = click('Items', 'Click Item list'); })))
+      .toBe(head + 'added: step 4; step 4 (now step 5): description "Click Items" → "Click Item list". 13 steps now, 12 in the approved version.');
+    // A real change next to a step put in: the put-in step does not take the change's place.
+    expect(compare(ran, edit((d) => { d.steps.splice(7, 0, click('Reports')); d.steps[8] = click('Files', 'Click File'); })))
+      .toBe(head + 'added: step 8; step 8 (now step 9): control name "File" → "Files". 13 steps now, 12 in the approved version.');
+  });
+
   it('Compared with the approved version: unchanged, each changed step (at most three) with its values old → new, added and missing steps, the other signed fields, or no comparison', () => {
     const doc = {
       startUrl: `${SITE.url}/a`, name: 'feed', version: 1,

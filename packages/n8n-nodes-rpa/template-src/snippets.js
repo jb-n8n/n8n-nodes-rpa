@@ -251,6 +251,27 @@ const COMPARE_STEPS =
         if (s !== undefined && gapOfNow[s] !== gapOfWas[r]) pair(r, s);
       }
     );
+    const verbs = [
+      'goto', 'signIn', 'click', 'fill', 'select', 'check', 'clickAll', 'waitFor', 'paginate', 'extract', 'submit',
+      'download', 'popup', 'detect', 'screenshot', 'pdf', 'read', 'extractTable', 'press', 'hover'
+    ];
+    const kindOf = (st) => (
+      st !== null && typeof st === 'object' ? Object.keys(st).filter((k) => verbs.includes(k)) : []
+    );
+    // The same kind of step: a verb in common (waitFor can also ride along on another step), or no verb on either.
+    const alike = (k, l) => (k.length === 0 && l.length === 0) || k.some((v) => l.includes(v));
+    const leafOf = new Map();
+    const leafSet = (st, key) => {
+      if (!leafOf.has(key)) leafOf.set(key, leaves(st, [], { }));
+      return leafOf.get(key);
+    };
+    // -1: not the same kind of step; else how many fields (by path and value) the two share.
+    const likeness = (r, s) => {
+      if (!alike(kindOf(was.steps[r]), kindOf(now.steps[s]))) return -1;
+      const p = leafSet(was.steps[r], 'w' + r);
+      const q = leafSet(now.steps[s], 'n' + s);
+      return Object.keys(p).filter((k) => k in q && canon(p[k]) === canon(q[k])).length;
+    };
     const changed = [];
     const gone = [];
     const added = [];
@@ -258,10 +279,27 @@ const COMPARE_STEPS =
       (g) => {
         const w = g[0].filter((r) => !usedWas.has(r));
         const v = g[1].filter((s) => !usedNow.has(s));
-        const k = Math.min(w.length, v.length);
-        for (let x = 0; x < k; x++) changed.push([w[x], v[x]]);
-        w.slice(k).forEach((r) => gone.push(r));
-        v.slice(k).forEach((s) => added.push(s));
+        // The leftovers of one gap are lined up by what they do, not by position: a step is paired with another only
+        // when both do the same kind of thing (the same verb), and the pairs, in order, are those that share the most
+        // fields. A step put in beside a changed one is then added, not a change of its neighbour.
+        const M = [];
+        for (let x = w.length; x >= 0; x--) {
+          M[x] = [];
+          for (let y = v.length; y >= 0; y--) {
+            M[x][y] = x === w.length || y === v.length
+              ? 0
+              : Math.max(M[x + 1][y], M[x][y + 1], likeness(w[x], v[y]) < 0 ? 0 : M[x + 1][y + 1] + 1 + likeness(w[x], v[y]));
+          }
+        }
+        let x = 0;
+        let y = 0;
+        while (x < w.length || y < v.length) {
+          if (x < w.length && y < v.length && likeness(w[x], v[y]) >= 0 && M[x][y] === M[x + 1][y + 1] + 1 + likeness(w[x], v[y])) {
+            changed.push([w[x], v[y]]); x++; y++;
+          } else if (y >= v.length || (x < w.length && M[x][y] === M[x + 1][y])) { gone.push(w[x]); x++; } else {
+            added.push(v[y]); y++;
+          }
+        }
       }
     );
     const moved = [];
