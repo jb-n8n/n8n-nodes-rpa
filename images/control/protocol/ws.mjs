@@ -14,10 +14,10 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { CONTROL_LIMITS } from './limits.mjs';
 
-/** An answer other than 101 is read up to this many bytes. */
-export const MAX_REFUSAL_BODY_BYTES = 64 * 1024;
-/** The handshake must be answered within this long. */
-export const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** An answer other than 101 is read up to this many bytes (a longer one is not an error body of the protocol). */
+export const MAX_REFUSAL_BODY_BYTES = CONTROL_LIMITS.maxRefusalBodyBytes;
+/** The handshake must be answered within this long (the protocol's connect timeout). */
+export const HANDSHAKE_TIMEOUT_MS = CONTROL_LIMITS.connectTimeoutMs;
 /** Pongs (and other frames) waiting for a peer that does not read; more closes the connection. */
 const MAX_QUEUED_FRAMES = 256;
 
@@ -185,6 +185,7 @@ export class WsConnection extends EventEmitter {
   #reader;
   #closed = false;
   #closing = false;
+  #initiatedClose = false;
   #closeInfo = { code: 1006, reason: '' };
   #head;
   #started = false;
@@ -228,6 +229,20 @@ export class WsConnection extends EventEmitter {
 
   get closed() {
     return this.#closed;
+  }
+
+  /** Whether this end sent the first close frame (its own close, not an answer to the peer's). */
+  get initiatedClose() {
+    return this.#initiatedClose;
+  }
+
+  /** The largest message this end reads from now on (for example 4 KiB before authentication, more after it). */
+  get maxMessageBytes() {
+    return this.#reader.maxMessageBytes;
+  }
+
+  set maxMessageBytes(bytes) {
+    this.#reader.maxMessageBytes = bytes;
   }
 
   /** Bytes written to the socket and not yet sent, plus those waiting here for it to drain. */
@@ -328,6 +343,7 @@ export class WsConnection extends EventEmitter {
   /** Sends a close frame with the code and reason (at most 123 bytes of UTF-8), and ends the socket. */
   close(code = 1000, reason = '') {
     if (this.#closed || this.#closing) return;
+    this.#initiatedClose = true;
     this.#closeInfo = { code, reason };
     const r = Buffer.from(reason, 'utf8').subarray(0, 123);
     const payload = Buffer.alloc(2 + r.length);
@@ -375,22 +391,33 @@ export function refuseUpgrade(socket, status, body = '', headers = {}) {
   socket.end(`HTTP/1.1 ${status} Refused\r\n${extra}Content-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text}`);
 }
 
-/** An answer other than 101: the status, the headers, and the body when there is one (the protocol's JSON error). */
+/**
+ * An answer other than 101: the status, the headers, the body when there is one (the protocol's JSON error), and the
+ * raw header lines as [name, value, name, value, ...], where a header given twice appears twice.
+ */
 export class UpgradeRefusedError extends Error {
-  constructor(status, body, headers = {}) {
+  constructor(status, body, headers = {}, rawHeaders = []) {
     super(`the upgrade was refused with HTTP ${status}`);
     this.name = 'UpgradeRefusedError';
     this.status = status;
     this.body = body;
     this.headers = headers;
+    this.rawHeaders = rawHeaders;
+  }
+
+  /** The values of every header with this name (compared without ASCII case), in order. */
+  headerValues(name) {
+    const wanted = name.toLowerCase();
+    return this.rawHeaders.filter((_, i) => i % 2 === 1 && this.rawHeaders[i - 1].toLowerCase() === wanted);
   }
 }
 
 /**
  * The client side: opens `url` (ws:, wss:, http: or https:) as a WebSocket with `headers`. `tls` is passed to the TLS
  * connection (ca, servername). Resolves with the connection, paused (attach listeners, then call start()), and the
- * 101's headers; rejects with UpgradeRefusedError (its body read up to MAX_REFUSAL_BODY_BYTES), or when no answer
- * came within handshakeTimeoutMs.
+ * 101's headers; rejects with UpgradeRefusedError (its body read up to MAX_REFUSAL_BODY_BYTES), when no answer came
+ * within handshakeTimeoutMs, or when the 101 is not a valid answer: a wrong Sec-WebSocket-Accept, or a sub-protocol or
+ * an extension, which this client never offers (RFC 6455 section 4.1: the client then fails the connection).
  */
 export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS } = {}) {
   const u = new URL(url);
@@ -412,13 +439,18 @@ export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes, ha
         reject(new Error('the answer is not a valid WebSocket upgrade'));
         return;
       }
+      if (res.headers['sec-websocket-protocol'] !== undefined || res.headers['sec-websocket-extensions'] !== undefined) {
+        socket.destroy();
+        reject(new Error('the answer names a sub-protocol or an extension the client did not offer'));
+        return;
+      }
       resolve({ conn: new WsConnection(socket, { client: true, head, maxMessageBytes, paused: true }), headers: res.headers });
     });
     req.on('response', (res) => {
       clearTimeout(timer);
       const chunks = [];
       let bytes = 0;
-      const done = () => reject(new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers));
+      const done = () => reject(new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers, res.rawHeaders));
       res.on('data', (c) => {
         const room = MAX_REFUSAL_BODY_BYTES - bytes;
         chunks.push(c.subarray(0, room));

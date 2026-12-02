@@ -6,7 +6,8 @@ import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { createServer, request } from 'node:http';
 import {
-  acceptUpgrade, CLOSE, encodeFrame, FrameReader, MAX_REFUSAL_BODY_BYTES, OPCODE, openWebSocket, refuseUpgrade, UpgradeRefusedError, WsConnection,
+  acceptUpgrade, CLOSE, encodeFrame, FrameReader, HANDSHAKE_TIMEOUT_MS, MAX_REFUSAL_BODY_BYTES, OPCODE, openWebSocket, refuseUpgrade,
+  UpgradeRefusedError, WsConnection,
 } from '../protocol/ws.mjs';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 
@@ -302,13 +303,52 @@ test('a refusal body is read up to 64 KiB', async () => {
   });
   await assert.rejects(openWebSocket(`${url}/x`), (e) => e instanceof UpgradeRefusedError && e.status === 502 && e.body.length === MAX_REFUSAL_BODY_BYTES);
   assert.equal(MAX_REFUSAL_BODY_BYTES, 64 * 1024);
+  assert.equal(MAX_REFUSAL_BODY_BYTES, CONTROL_LIMITS.maxRefusalBodyBytes);
 });
 
-test('a handshake that gets no answer fails after the timeout', async () => {
+test('a refusal keeps every header line, so a header given twice is seen twice', async () => {
+  const url = await serve((_req, socket) => refuseUpgrade(socket, 503, { error: 'not_leader', message: '' }, { 'Retry-After': '7', 'retry-after': '9' }));
+  const e = await openWebSocket(`${url}/x`).catch((x) => x);
+  assert.ok(e instanceof UpgradeRefusedError);
+  assert.deepEqual(e.headerValues('Retry-After'), ['7', '9']);
+  assert.deepEqual(e.headerValues('X-Other'), []);
+});
+
+test('a handshake that gets no answer fails after the timeout, by default the protocol\'s connect timeout', async () => {
+  assert.equal(HANDSHAKE_TIMEOUT_MS, CONTROL_LIMITS.connectTimeoutMs);
   const url = await serve(() => undefined);
   const started = Date.now();
   await assert.rejects(openWebSocket(`${url}/x`, { handshakeTimeoutMs: 100 }), /no answer to the WebSocket handshake/);
   assert.ok(Date.now() - started < 2000);
+});
+
+test('a 101 that names a sub-protocol or an extension the client did not offer is refused', async () => {
+  for (const headers of [{ 'Sec-WebSocket-Protocol': 'rpa-control' }, { 'Sec-WebSocket-Extensions': 'permessage-deflate' }]) {
+    const url = await serve((req, socket, head) => acceptUpgrade(req, socket, head, { headers }));
+    await assert.rejects(openWebSocket(`${url}/x`), /sub-protocol or an extension/, JSON.stringify(headers));
+  }
+  const url = await serve((req, socket, head) => acceptUpgrade(req, socket, head));
+  const { conn } = await openWebSocket(`${url}/x`);
+  conn.destroy();
+});
+
+test('the message limit can be raised on an open connection (4 KiB before authentication, more after it)', async () => {
+  const { client, server } = await pair();
+  client.maxMessageBytes = 4096;
+  const closed = once(client, 'close');
+  const got = [];
+  client.on('text', (t) => got.push(t.length));
+  server.sendText('a'.repeat(4096));
+  await once(client, 'text');
+  client.maxMessageBytes = 8192;
+  assert.equal(client.maxMessageBytes, 8192);
+  server.sendText('b'.repeat(8192));
+  await once(client, 'text');
+  server.sendText('c'.repeat(8193));
+  const [info] = await closed;
+  assert.equal(info.code, CLOSE.tooBig);
+  assert.equal(client.initiatedClose, true);
+  assert.deepEqual(got, [4096, 8192]);
 });
 
 test('a close reason that is not UTF-8 is answered with 1007, a 1-byte close payload with 1002', async () => {
