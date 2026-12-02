@@ -67,6 +67,8 @@ export {
   type Lease, type RunnerAddress, type RunnerEndpoint,
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
+// RPA Control (rpa-control/1): the worker leg's request and answer, the protocol's codes, limits and parsers.
+export * from './desktop/control-protocol.js';
 // Browser steps that go to approval without a replay (a step document that writes or types a secret).
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
 export * from './proposal/choices.js';

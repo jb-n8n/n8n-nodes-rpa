@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import {
-  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, QUEUE_ITEM_STATUSES,
+  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_PATHS, CONTROL_PROTOCOL, CONTROL_SECRET_PREFIXES, FAILURE_KINDS, QUEUE_ITEM_STATUSES, QUEUE_LIMITS, QUEUE_NEXT, AUDIT_LIMITS,
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
 import {
@@ -73,6 +73,9 @@ test('the constants are the ones constants.json fixes', () => {
   assert.deepEqual(CONTROL_SECRET_PREFIXES, k.secretPrefixes);
   assert.deepEqual(QUEUE_ITEM_STATUSES, k.queueItemStatuses);
   assert.deepEqual(FAILURE_KINDS, k.failureKinds);
+  assert.deepEqual(QUEUE_NEXT, k.queueNext);
+  assert.deepEqual(QUEUE_LIMITS, k.queueLimits);
+  assert.deepEqual(AUDIT_LIMITS, k.auditLimits);
   assert.deepEqual(Object.values(ERROR_CODES).sort(), Object.keys(k.errors).sort());
 });
 

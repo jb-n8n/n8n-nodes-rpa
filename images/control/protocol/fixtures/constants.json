@@ -125,5 +125,20 @@
   "failureKinds": [
     "business",
     "system"
-  ]
+  ],
+  "queueNext": {
+    "maxItems": 50,
+    "maxWaitMs": 25000,
+    "minLockSeconds": 30,
+    "maxLockSeconds": 3600,
+    "maxLimit": 100
+  },
+  "queueLimits": {
+    "maxPayloadBytes": 262144,
+    "maxResultBytes": 262144,
+    "maxErrorChars": 8192
+  },
+  "auditLimits": {
+    "maxEventBytes": 65536
+  }
 }

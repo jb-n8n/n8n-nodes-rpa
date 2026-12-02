@@ -101,3 +101,10 @@ for (const v of Object.values(CONTROL_ERRORS)) Object.freeze(v);
 export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned']);
 /** What a failed item's failureKind says: a business rule refused it, or something broke. */
 export const FAILURE_KINDS = Object.freeze(['business', 'system']);
+
+/** POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit 1..maxLimit. */
+export const QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
+/** A queue item's payload and result as JSON text (bytes of UTF-8), its error text (UTF-16 code units). Over: 413 too_large. */
+export const QUEUE_LIMITS = Object.freeze({ maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192 });
+/** One audit event as JSON text, in bytes of UTF-8. */
+export const AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536 });
