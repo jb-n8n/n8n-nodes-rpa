@@ -22,9 +22,9 @@ import { runParameters } from './n8n-harness.js';
 const d = new Playwright().description;
 const base = JSON.parse(readFileSync(new URL('fixtures/node-v1-description.json', import.meta.url), 'utf8')) as Pick<INodeTypeDescription, 'version' | 'credentials' | 'properties'>;
 /** The node as a version 1 workflow was made with it (feat/simplify f5aae44, the commit before version 2). */
+const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.credentials, properties: base.properties };
 /** Credential slots added after the description BEFORE holds. */
 const ADDED_SLOTS = ['RPA Step Verification'];
-const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.credentials, properties: base.properties };
 const OPERATIONS = Object.keys(DISPATCH);
 const TYPES = Object.values(CREDENTIALS);
 /** Fields only version 2 has. */
@@ -162,7 +162,7 @@ describe('a stored version 1 node shows, keeps and runs what it did before versi
 describe('version 2: a new node shows less', () => {
   const passOn = (n: string) => `${n} (only passed on to the workflow file)`;
 
-  it('Run Steps shows four slots, A Windows desktop app three; RPA Redis only with the switch on', () => {
+  it('Run Steps shows five slots, A Windows desktop app four; RPA Redis only with the switch on', () => {
     const run = (p: INodeParameters = {}) => slots({ operation: 'runSteps', ...p }, 2);
     expect(run()).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);
     expect(run({ runsOn: 'browser' })).toEqual(run());

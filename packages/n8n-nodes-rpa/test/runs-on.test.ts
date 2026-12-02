@@ -226,7 +226,7 @@ describe('the workflows the import generates', () => {
     expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 
-  it('a generated desktop node keeps its three, a generated browser node its four, and RPA Redis with the switch on', () => {
+  it('a generated desktop node keeps its three credentials, a generated browser node its four and shows five slots, and RPA Redis with the switch on', () => {
     // As generated, plus the credentials a person adds there (Secret Variables; Redis on a browser node).
     expect(w.nodes.filter((n) => n.type === RPA_NODE_TYPE).map((n) => n.typeVersion)).toEqual([2, 2]);
     const desk = asNode('g-2', [CREDENTIALS.secretVariables]);
