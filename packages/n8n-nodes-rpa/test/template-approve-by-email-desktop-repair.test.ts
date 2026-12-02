@@ -45,6 +45,13 @@ const scope = (item: IDataObject, fits: boolean | 'none', inUse: number[] = [1],
 const stepLine = (message: string, n: number) => message.split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
 
 describe('the approval-by-email workflow: a desktop AI repair', () => {
+  it('says where the repair stopped and what to change when the item carries a stop line, and nothing when it does not', () => {
+    const line = "The repair stopped at step 9 because the policy of ErpDemo.exe lists no write control, so no command of the app is clicked before approval; add the app's write controls (the buttons that save, post or submit) to its policy entry (in the recorder: Allow this app...), then run the repair again to fix the rest.";
+    const stopped = render(String(ask.message), scope({ ...repairItem(), stopReason: 'no_write_control', stoppedAtStep: 9, stopLine: line }, true));
+    expect(stopped).toContain(`Where the repair stopped (as reported by the run): ${line}`);
+    expect(render(String(ask.message), scope(repairItem(), true))).not.toContain('Where the repair stopped');
+  });
+
   it('lists every step with its change mark and proof status, compares with the verified version 1 and starts its write ticked', () => {
     const item = repairItem();
     const message = render(String(ask.message), scope(item, true));

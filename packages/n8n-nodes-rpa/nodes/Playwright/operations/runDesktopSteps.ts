@@ -28,6 +28,16 @@ export function repairCost(engine: Engine, llmCalls: number, tokens: number, pic
   return { llmCalls, llmTokens: tokens, costLine: engine.costSentence(llmCalls, tokens, pictures) };
 }
 
+/**
+ * Why a desktop repair stopped before the end of the steps, on its Repaired Steps item: a closed `stopReason` (for a
+ * workflow to branch on), the `stoppedAtStep` and one plain sentence `stopLine` that says what to change. Shown only,
+ * like the cost: neither the digest nor the signature covers them, and Sign Steps reads none of them. Nothing when the
+ * repair did not stop.
+ */
+export function repairStopFields(r: { stopReason: string | null; stoppedAtStep: number | null; stopLine: string }): IDataObject {
+  return r.stopReason === null ? {} : { stopReason: r.stopReason, stoppedAtStep: r.stoppedAtStep, stopLine: r.stopLine };
+}
+
 export const DESKTOP_NO_ROW_CHECKS = 'Row checks (ID Pattern, Stated Total Pattern, Required Fields, Text That Means No Results) do not apply to desktop steps: clear them.';
 
 /**
@@ -115,7 +125,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     // used is on the item either way (shown only: outside the digest, and Sign Steps never reads it).
     try {
       const repaired: INodeExecutionData = {
-        json: { ...desktopRepairedStepsJson(engine, r.proposal, undefined, p.secretVars), ...repairCost(engine, r.llmCalls, r.tokens, r.pictures) }, pairedItem: paired,
+        json: { ...desktopRepairedStepsJson(engine, r.proposal, undefined, p.secretVars), ...repairCost(engine, r.llmCalls, r.tokens, r.pictures), ...repairStopFields(r) }, pairedItem: paired,
       };
       if (!r.completed) return { kind: 'ok', repaired };
       const files = r.files;

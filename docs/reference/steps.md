@@ -465,8 +465,13 @@ screenshot of the app's windows too, and fixes the steps from there:
   values and file only when the proof ran every step. The Repaired Steps item always says what the repair used:
   `llmCalls`, `llmTokens` and `costLine` (`It used 4 chat model calls and 27,321 tokens.`, with screenshots
   `It used 4 chat model calls and 31,040 tokens, about 5,464 of them for 4 screenshots.`: the provider counts
-  pictures inside its input tokens, so their share is an estimate from their size). These are shown only:
-  Sign Steps does not read them, and the signature does not cover them.
+  pictures inside its input tokens, so their share is an estimate from their size). When the repair stopped before
+  the last step, the item also says why: `stopReason` (one of `declared_write`, `looks_like_write`,
+  `held_for_approval`, `no_write_control`), `stoppedAtStep` and `stopLine`, one sentence that says what to change; the
+  approval email repeats it. `no_write_control` means the runner's policy lists no write control of the app, so a
+  changed command could not be clicked before approval and the repair stopped there instead of fixing later changes:
+  list the app's write controls in its policy entry (in the recorder, Allow this app...) and run the repair again.
+  These are shown only: Sign Steps does not read them, and the signature does not cover them.
 - Not tried: a run that failed after a write step ran, a control that was found but did not respond, a file whose
   checks failed, unsigned steps. Once per execution, the cost sentence, the hold after a failed repair and **AI Repair
   Reset Key** work as for browser steps. **Deliver Unconfirmed Rows** is refused for desktop steps.

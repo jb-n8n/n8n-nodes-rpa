@@ -36,7 +36,7 @@ import './handlers.js';
 import { unrepairable, type FailedPart } from './repair/patch.js';
 import { proveDesktopRepair, type DesktopProofEvidence } from './repair/prove.js';
 import { desktopRepairProposal, type DesktopRepairProposal } from './repair/proposal.js';
-import { runDesktopRepairSession, type FailureClass } from './repair/session.js';
+import { repairStopSentence, runDesktopRepairSession, type FailureClass, type RepairStopReason } from './repair/session.js';
 
 /** One desktop run. Apart from the abort signal, everything is JSON-serialisable. */
 export interface DesktopTaskInput {
@@ -128,6 +128,12 @@ export interface DesktopRepairSuccess {
   durationMs: number;
   /** What the repair did, one sentence (masked). */
   note: string;
+  /** Why the repair stopped before the end of the steps (null: it did not), one value of REPAIR_STOP_REASONS. */
+  stopReason: RepairStopReason | null;
+  /** The step (1-based) the repair stopped at, or null. */
+  stoppedAtStep: number | null;
+  /** One plain sentence: where and why the repair stopped and what to change (masked); empty when it did not stop. */
+  stopLine: string;
   submitted: false;
 }
 export type DesktopTaskResult = LaneSuccess | DesktopRepairSuccess | TaskFailure;
@@ -523,13 +529,15 @@ export async function runDesktopTask(input: DesktopTaskInput): Promise<DesktopTa
       const completed = end.stop === null && proof.evidence.stoppedAt === null;
       const ev = proof.evidence;
       const stopNote = ev.stoppedAt !== null ? `; the proof stopped at step ${ev.stoppedAt} (${ev.stoppedBecause}: found, not run)` : '';
-      const repairNote = end.stop ? `; the repair stopped at step ${end.stop.index + 1}: ${end.stop.why}` : '';
+      const stopLine = end.stop ? pm.mask(repairStopSentence(end.stop, script.app.exe)) : '';
+      const repairNote = end.stop ? `. ${stopLine}` : '';
       return {
         ok: true, lane: 'agent', surface: 'desktop', name: script.name ?? null, version: version ?? null, hash, completed,
         files: completed ? proof.files : [], outputs: completed ? maskedOutputs(proof.outputs, end.doc, secrets, proof.surface) : [],
         proposal, digest, proof: proof.evidence, agentLog, log: [...repairLog(), ...maskedLog(proof.log, pm)], tokens, llmCalls, transcript: loop.transcript,
         ...pictureExtra,
-        durationMs: Date.now() - t0, note: pm.mask(`repaired ${end.fixes} step${end.fixes === 1 ? '' : 's'} and replayed the steps in a fresh start of the app${stopNote}${repairNote}${loop.pictureNote ? `; ${loop.pictureNote}` : ''}`).slice(0, 500),
+        durationMs: Date.now() - t0, note: pm.mask(`repaired ${end.fixes} step${end.fixes === 1 ? '' : 's'} and replayed the steps in a fresh start of the app${stopNote}${repairNote}${loop.pictureNote ? `; ${loop.pictureNote}` : ''}`).slice(0, 700),
+        stopReason: end.stop?.reason ?? null, stoppedAtStep: end.stop ? end.stop.index + 1 : null, stopLine,
         submitted: false,
       };
     }

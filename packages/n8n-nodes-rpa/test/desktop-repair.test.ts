@@ -47,6 +47,16 @@ const run = async (row: { steps: unknown; signature: string }, model: unknown, o
 };
 
 describe('AI Repair of desktop steps through the node', () => {
+  it('a policy that lists no write control: the Repaired Steps item says why the repair stopped and which policy entry to add', async () => {
+    runner = await FakeRunner.start({ app: 'erp', policy: { ...ERP_POLICY, writeControls: [] }, erpUi: 'v2' });
+    const { out } = await run(signedV1(), fakeModel(V2_TURNS));
+    const item = (out as [INodeExecutionData[], INodeExecutionData[]])[1][0]!.json;
+    expect(item).toMatchObject({ stopReason: 'no_write_control', stoppedAtStep: 9 });
+    expect(item.stopLine).toBe(
+      "The repair stopped at step 9 because the policy of ErpDemo.exe lists no write control, so no command of the app is clicked before approval; add the app's write controls (the buttons that save, post or submit) to its policy entry (in the recorder: Allow this app...), then run the repair again to fix the rest.",
+    );
+  });
+
   it('repairs v1 on ERP Demo v2, the approver signs version 2 with its writes, and the next run uses it without the model', async () => {
     runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
     const v1 = signedV1();
@@ -67,6 +77,9 @@ describe('AI Repair of desktop steps through the node', () => {
     expect(item.secretVariables).toEqual(['password']);
     expect(JSON.stringify(out)).not.toContain(ERP_PASSWORD);
     // No Data item, so what the repair used is on this item: the Data item's names and the cost sentence.
+    // Why the repair stopped, for a workflow and for the mail: here at the added Continue, which waits for approval.
+    expect(item).toMatchObject({ stopReason: 'held_for_approval', stoppedAtStep: 14 });
+    expect(String(item.stopLine)).toMatch(/^The repair stopped at step 14 because /);
     expect(item.llmCalls).toBe(4);
     expect(item.llmTokens).toBe(4 * 110);
     // Show the Model Screenshots is on by default: the cost sentence says the share of the screenshots (an estimate,
@@ -75,7 +88,7 @@ describe('AI Repair of desktop steps through the node', () => {
     // The pictures went to the model only: never into an output.
     expect(model.invocations.flat().some((m) => Array.isArray(m.content))).toBe(true);
     expect(JSON.stringify(out)).not.toContain('iVBORw0KGgo');
-    expect(Object.keys(item).slice(-4)).toEqual(['attachmentNames', 'llmCalls', 'llmTokens', 'costLine']);
+    expect(Object.keys(item).slice(-7)).toEqual(['attachmentNames', 'llmCalls', 'llmTokens', 'costLine', 'stopReason', 'stoppedAtStep', 'stopLine']);
 
     // Sign Steps: Continue (14) and Save (17) ticked as writes.
     const signP = { operation: 'signSteps', approved: true, approverId: APPROVER, approverAllowlist: APPROVER, writeSteps: '14, 17' };

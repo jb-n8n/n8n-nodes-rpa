@@ -22,6 +22,9 @@
       proof
         ? [
           'Repaired by AI (as reported by the run): ' + e($('Repaired steps received').item.json.evidenceLine),
+          $('Repaired steps received').item.json.stopLine
+            ? 'Where the repair stopped (as reported by the run): ' + e($('Repaired steps received').item.json.stopLine)
+            : '',
           (
             (inUse) => (
               inUse !== $('Repaired steps received').item.json.baseVersion

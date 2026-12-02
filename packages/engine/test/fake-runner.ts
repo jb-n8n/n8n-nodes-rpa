@@ -652,8 +652,22 @@ export class FakeRunner {
       throw new RpcError(E.policy_refused, `policy_refused: probe mode may click only buttons, menu items, links, tabs, list items and tree items, not a ${e.controlType}`);
     }
     if (this.inComboBox(win, e)) throw new RpcError(E.policy_refused, 'policy_refused: probe mode never chooses an item of a combo box');
+    this.checkProbeCommand(win, e);
     if (hasWriteWord(win.title) || descendants(win.root).some((t) => t.controlType === 'Text' && t.visible && hasWriteWord(t.name))) {
       throw new RpcError(E.policy_refused, `policy_refused: the window's title or text ${WRITE_LIKE}, so probe mode clicks nothing in it`);
+    }
+  }
+
+  /**
+   * RunnerService.CheckProbe's command rule while the policy lists no write control of the app (the fake takes a menu
+   * item with children, or a label ending in an ellipsis, as opening something). The runner's own words, in full.
+   */
+  private checkProbeCommand(win: Win, e: El): void {
+    const label = e.name.split('\t')[0]!.trimEnd();
+    const opens = (e.controlType === 'MenuItem' || e.controlType === 'Button') && (e.children.length > 0 || /(\.\.\.|\u2026)$/.test(label));
+    const command = ['Button', 'SplitButton', 'Hyperlink', 'MenuItem'].includes(e.controlType) && !opens;
+    if (command && !this.policy.writeControls.some((w) => w.exe.toLowerCase() === win.exe.toLowerCase())) {
+      throw new RpcError(E.policy_refused, `policy_refused: the policy lists no write control of ${win.exe}, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy`);
     }
   }
 
