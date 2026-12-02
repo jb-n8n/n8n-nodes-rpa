@@ -71,8 +71,13 @@ const typed = () => harness({
   params: signedParams(), credentials: { playwrightBrowserApi: BROWSER, playwrightSiteLoginApi: LITERALS, playwrightScriptSigningApi: { secretKey: KEY } }, credentialIds: IDS,
 });
 
+// n8n's vm engine runs in isolated-vm 7, which has no build for Node 22 (it needs Node 24 or later), so its block is
+// skipped below Node 24; legacy and quickjs run on every Node. CI's packages job runs on Node 22 and on Node 24.
+const nodeMajor = Number(process.versions.node.split('.')[0]);
+const noIsolatedVmBuild = (engine: string) => engine === 'vm' && nodeMajor < 24;
+
 for (const engineName of ENGINES) {
-  describe(`RPA Site Login with $secrets, n8n's ${engineName} expression engine: Run Steps`, () => {
+  describe.skipIf(noIsolatedVmBuild(engineName))(`RPA Site Login with $secrets, n8n's ${engineName} expression engine: Run Steps`, () => {
     beforeAll(async () => await useEngine(engineName));
     afterAll(async () => await useEngine('legacy'));
 

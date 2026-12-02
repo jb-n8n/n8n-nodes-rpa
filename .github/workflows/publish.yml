@@ -66,8 +66,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      # No dependency cache in a release run. Node 24: the node's tests run n8n's vm expression engine, whose
-      # isolated-vm 7 needs Node 24 or later (as the CI packages job).
+      # No dependency cache in a release run. Node 24, so that the tests of n8n's vm expression engine run too: its
+      # isolated-vm 7 has no build for Node 22. CI's packages job runs the same commit on Node 22 and 24.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
