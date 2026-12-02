@@ -147,21 +147,22 @@ describe('try mode', () => {
     const never = await tryIt(doc, { saveTrace: 'never' });
     expect(never.ok && never.traceFile).toBeUndefined();
     portal.reset();
-    // On failure (the default): none on a try that passed, one on a try that stopped.
+    // On failure (the default): none on a try that passed. A try that stopped keeps one: 'AI repair is off…' below.
     const passed = await tryIt(doc);
     expect(passed.ok && passed.traceFile).toBeUndefined();
-    portal.reset();
-    const stopped = await tryIt({ ...doc, steps: [...SIGN_IN_STEPS, { intent: 'Open the inbox', click: { role: 'link', name: 'Inbox of messages' } }] });
-    if (!stopped.ok) throw new Error(stopped.message);
-    expect(stopped.result.stopped?.code).toBe('drift_detected');
-    expect(stopped.traceFile?.length).toBeGreaterThan(1000);
   });
 
-  it("a try's trace holds no downloaded file and no write's response, though Debug Trace is Always", async () => {
+  it("a checked download runs and is listed by name and size, without its bytes; the try's trace holds no downloaded file and no write's response, though Debug Trace is Always", async () => {
     const doc = erpScript(portal.url);
     const o = await tryIt(doc, { policy: sapPolicy(portal), vars: SAP_VARS, saveTrace: 'always' });
     if (!o.ok) throw new Error(o.message);
-    expect(o.result.files).toHaveLength(1);
+    const r = o.result;
+    expect(r.stopped).toBeUndefined();
+    expect(r.upTo).toBe(doc.steps.length);
+    expect(r.files).toHaveLength(1);
+    expect(r.files[0]).toEqual({ name: expect.stringMatching(/^LINEITEMS_1000_.*\.csv$/), size: expect.any(Number) });
+    expect(r.files[0].size).toBeGreaterThan(0);
+    expect(Object.keys(r.files[0]).sort()).toEqual(['name', 'size']);
     const files = unzipSync(new Uint8Array(o.traceFile as Buffer));
     const text = Object.values(files).map((b) => strFromU8(b)).join('\n');
     let downloads = 0;
@@ -203,7 +204,7 @@ describe('try mode', () => {
     expect(text).toContain('<h1>Notes</h1>');
   });
 
-  it('AI repair is off even when the caller passes a model: a mismatch comes back as data', async () => {
+  it('AI repair is off even when the caller passes a model: a mismatch comes back as data, with a trace under the default Debug Trace', async () => {
     let called = 0;
     const model: ChatModel = { bindTools: () => ({ invoke: async () => { called++; throw new Error('the model must not be called'); } }) };
     const doc: Script = {
@@ -211,7 +212,11 @@ describe('try mode', () => {
       steps: [...SIGN_IN_STEPS, { intent: 'Open the inbox', click: { role: 'link', name: 'Inbox of messages' } }],
     };
     const input = { ...({ repair: { model, goal: 'Open the inbox' } } as object) } as Partial<TryInput>;
-    const r = result(await tryIt(doc, input));
+    const o = await tryIt(doc, input);
+    // On failure (the default Debug Trace): a try that stopped keeps its trace, beside the result.
+    if (!o.ok) throw new Error(o.message);
+    expect(o.traceFile?.length).toBeGreaterThan(1000);
+    const r = o.result;
     expect(called).toBe(0);
     expect(r.stopped?.code).toBe('drift_detected');
     expect(r.mismatch?.step).toBe(4);
@@ -290,17 +295,6 @@ describe('try mode', () => {
     expect(r.siteLoginNeeds?.forms).toEqual([`POST ${portal.host}/public/api/search`]);
     // The click sent it in the run: seen, not only declared.
     expect(r.siteLoginNeeds?.labels).toEqual({ [`POST ${portal.host}/public/api/search`]: 'seen' });
-  });
-
-  it('a checked download runs and is listed by name and size, without its bytes', async () => {
-    const doc = erpScript(portal.url);
-    const r = result(await tryIt(doc, { policy: sapPolicy(portal), vars: SAP_VARS }));
-    expect(r.stopped).toBeUndefined();
-    expect(r.upTo).toBe(doc.steps.length);
-    expect(r.files).toHaveLength(1);
-    expect(r.files[0]).toEqual({ name: expect.stringMatching(/^LINEITEMS_1000_.*\.csv$/), size: expect.any(Number) });
-    expect(r.files[0].size).toBeGreaterThan(0);
-    expect(Object.keys(r.files[0]).sort()).toEqual(['name', 'size']);
   });
 
   it('a try that stops early lists the steps it did not reach in notTried, with why, before those after upTo', async () => {

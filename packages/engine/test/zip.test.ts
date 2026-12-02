@@ -62,20 +62,21 @@ describe('readZipEntries', () => {
 
   it('refuses duplicates, encryption and bombs', () => {
     const ok = deflateRawSync(Buffer.from('<row/>'));
-    const quick = (z: Buffer, expected: 'too-large' | 'unreadable', detail: RegExp) => {
+    const quick = (z: Buffer, expected: 'too-large' | 'unreadable', detail: RegExp, limitMs = 2000) => {
       const { out, ms } = timed(() => readZipEntries(z, all, CAPS));
       expect(out).toEqual({ error: expected, detail: expect.stringMatching(detail) });
-      expect(ms).toBeLessThan(bound(2000));
+      expect(ms).toBeLessThan(bound(limitMs));
     };
     quick(zip([{ name: 'a', raw: ok, usize: 6 }, { name: 'a', raw: ok, usize: 6 }]), 'unreadable', /twice/);
     quick(zip([{ name: 'a', raw: ok, usize: 6, flags: 1 }]), 'unreadable', /encrypted/);
     quick(zip([{ name: 'a', raw: ok, usize: 6, method: 12 }]), 'unreadable', /compression method 12/);
     quick(zip([{ name: 'a', raw: Buffer.alloc(0), usize: 6 }]), 'unreadable', /no compressed data/);
     quick(zip([{ name: 'a', raw: Buffer.alloc(40, 0xff), usize: 6 }]), 'unreadable', /inflate/);
-    // A real bomb that declares 100 bytes, the same with a data descriptor, and a declared-huge entry.
+    // A real bomb that declares 100 bytes (refused within a second, as an import's zip must be), the same with a data
+    // descriptor, and a declared-huge entry.
     const raw = zeros(256);
     expect(raw.length).toBeLessThan(MiB);
-    quick(zip([{ name: 'a', raw, usize: 100 }]), 'too-large', /larger than 4194304 bytes/);
+    quick(zip([{ name: 'a', raw, usize: 100 }]), 'too-large', /larger than 4194304 bytes/, 1000);
     quick(zip([{ name: 'a', raw, usize: 100, flags: 8 }]), 'too-large', /larger than 4194304 bytes/);
     quick(zip([{ name: 'a', raw: ok, usize: 0xfffffff0 }]), 'too-large', /declares/);
     // 1,000 copies of the same name: refused as duplicates before anything is inflated.

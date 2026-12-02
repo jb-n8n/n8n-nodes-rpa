@@ -27,7 +27,7 @@ describe('locator resolution', () => {
     const r = await resolveUnique(page, { role: 'link', name: 'Service', within: { role: 'navigation' } }, 1000);
     expect(await r.locator.getAttribute('href')).toBe('#s');
   });
-  it('falls back when the primary is ambiguous', async () => {
+  it('a unique fallback wins over a primary that matches more than one element', async () => {
     const r = await resolveUnique(page, { role: 'link', name: 'Service', fallbacks: [{ css: 'main a[href="#s2"]' }] }, 1000);
     expect(r.candidate).toBe(1);
   });
@@ -116,10 +116,6 @@ describe('golden locator messages', () => {
     await expect(resolveUnique(p, { text: 'Submit' }, 300)).rejects.toThrow(
       'Visible Text "Submit" matches 3 elements. Use a more specific locator; it must match exactly one.',
     );
-  });
-  it('a working fallback still wins over a not-unique primary', async () => {
-    const r = await resolveUnique(p, { text: 'Submit', fallbacks: [{ role: 'link', name: 'Account' }] }, 1000);
-    expect(r.candidate).toBe(1);
   });
   it('describes each Find by type the way the node UI names it', () => {
     expect(describeForUser({ text: 'x' })).toBe('Visible Text "x"');

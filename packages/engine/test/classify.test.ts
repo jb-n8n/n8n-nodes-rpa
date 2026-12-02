@@ -14,9 +14,6 @@ describe('classifyFailure', () => {
     expect(classifyFailure({ violations: [], failure: fail('limit: x') })).toBe('incomplete');
     expect(classifyFailure({ violations: [], failure: fail(PDF_NEEDS_HEADLESS) })).toBe('incomplete');
   });
-  it('limit: failures are incomplete', () => {
-    expect(classifyFailure({ violations: [], failure: fail('limit: more than 10000 rows') })).toBe('incomplete');
-  });
   it("start status in 'report' mode: 404/410 are not_found, 5xx and errors site_down", () => {
     expect(classifyFailure({ violations: [], startStatus: 404, startStatusMode: 'report' })).toBe('not_found');
     expect(classifyFailure({ violations: [], startStatus: 410, startStatusMode: 'report' })).toBe('not_found');
