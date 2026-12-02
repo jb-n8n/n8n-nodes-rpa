@@ -79,10 +79,60 @@ export interface DesktopRepairHandoff {
 }
 
 /**
- * Why the repaired steps stop where they stop: a declared write, a step the review page flags as looking like a write
- * (DR9: an owner who left it unticked must not get it run twice), or a changed step held for approval.
+ * Why the repaired steps stop where they stop, as one closed set (the result's stopReason): a declared write; a step the
+ * review page flags as looking like a write (DR9: an owner who left it unticked must not get it run twice); a changed
+ * step held for approval (it is not safe to click before a person approves it); or, in particular, a changed command the
+ * runner would not click because the policy lists no write control of the app (the one cause an owner can remove).
  */
-export interface RepairStop { index: number; reason: 'write' | 'flagged' | 'held'; why: string }
+export const REPAIR_STOP_REASONS = ['declared_write', 'looks_like_write', 'held_for_approval', 'no_write_control'] as const;
+export type RepairStopReason = (typeof REPAIR_STOP_REASONS)[number];
+/** `exe` is the app's exe, set for a no_write_control stop (already masked). */
+export interface RepairStop { index: number; reason: RepairStopReason; why: string; exe?: string }
+
+/**
+ * The runner's refusal of a probe click on a command while the policy lists no write control of the app
+ * (RunnerService.CheckProbe; a test reads the runner's source for the words): `policy_refused: ` first, then the app's
+ * exe, which may hold spaces and parentheses, or "this app" when the runner does not know it.
+ */
+export const NO_WRITE_CONTROL_REFUSAL = /^(?:policy_refused: )?the policy lists no write control of (.+?), so probe mode /;
+
+/**
+ * The stop a runner's refusal of a probe click makes: no_write_control for that refusal, else held for approval.
+ * `didNot` is what the runner did not do ("run" a retargeted step, "click" an added one, which was never clicked).
+ */
+export function refusedStop(index: number, message: string, o: { mask: (t: string) => string; appExe: string; didNot: 'run' | 'click' }): RepairStop {
+  const m = NO_WRITE_CONTROL_REFUSAL.exec(message);
+  if (m) {
+    const exe = o.mask(m[1] === 'this app' ? o.appExe : m[1]!);
+    return { index, reason: 'no_write_control', why: `the policy of ${exe} lists no write control, so the runner does not click a command of the app before approval`, exe };
+  }
+  return { index, reason: 'held_for_approval', why: `the runner did not ${o.didNot} it before approval (${o.mask(message).slice(0, 200)})` };
+}
+
+const WAITS = 'the steps after it are repaired once this version is approved and the bot runs again.';
+
+/**
+ * The stop as one plain sentence for the person (the approval mail and the node's output): where the repair stopped and
+ * why. For no_write_control it says, in this order, why; that listing the app's write controls in the machine policy
+ * lets the repair go further; that the list must hold every control that changes data (once one is listed the repair
+ * may click any unlisted command before approval); and where to do it.
+ */
+export function repairStopSentence(stop: RepairStop): string {
+  const head = `The repair stopped at step ${stop.index + 1} because `;
+  switch (stop.reason) {
+    case 'no_write_control':
+      return `${head}the policy of ${stop.exe ?? 'the app'} lists no write control, so the runner clicks no command of the app before approval. `
+        + "To let the repair go further, list the app's write controls in the runner's machine policy. "
+        + 'List EVERY control that changes data, whatever its label, including those the recording never clicked: once one is listed, AI repair may click any unlisted command before approval. '
+        + 'Do it with a writeControls change file applied with rpa policy apply (Allow this app... in the recorder adds only the buttons it recorded).';
+    case 'declared_write':
+      return `${head}it is a declared write step, which was found and not run; ${WAITS}`;
+    case 'looks_like_write':
+      return `${head}it looks like a write (the review page flags it), so it was found and not run; ${WAITS}`;
+    case 'held_for_approval':
+      return `${head}${stop.why}; ${WAITS}`;
+  }
+}
 
 export type DesktopSessionEnd =
   | { kind: 'repaired'; doc: DesktopScript; changed: number[]; added: number[]; marks: Map<number, ChangedStep>; stop: RepairStop | null; fixes: number }
@@ -522,7 +572,7 @@ export class DesktopRepairSession {
     const hold = this.holdReason(step, ref);
     if (hold) {
       this.commit(p);
-      this.finish({ index: p.retargetedIndex, reason: 'held', why: hold });
+      this.finish({ index: p.retargetedIndex, reason: 'held_for_approval', why: hold });
       return `Step ${p.retargetedIndex + 1} now targets ${ref}; ${hold}. The repair stops here.`;
     }
     const res = await this.runRange(p.retargetedIndex, p.retargetedIndex + 1, p.marks, p.doc);
@@ -531,7 +581,7 @@ export class DesktopRepairSession {
       if (cause instanceof PolicyRefusedError) {
         // The runner's own probe rule held it: the step waits for approval.
         this.commit(p);
-        this.finish({ index: p.retargetedIndex, reason: 'held', why: `the runner did not run it before approval (${this.masker.mask(cause.message).slice(0, 200)})` });
+        this.finish(refusedStop(p.retargetedIndex, cause.message, { mask: (t) => this.masker.mask(t), appExe: this.h.base.app.exe, didNot: 'run' }));
         return `Step ${p.retargetedIndex + 1} now targets ${ref}; the runner holds it for approval. The repair stops here.`;
       }
       throw new ToolError(`the step still failed on that control: ${this.masker.mask(res.failure.message).slice(0, 300)}; look again and choose another control, or give_up`);
@@ -556,19 +606,20 @@ export class DesktopRepairSession {
     const block = probeBlock(node, roots, this.windowTitle);
     // Compiled before anything is clicked: a fix over its cap is refused without a click.
     const withRec = this.patch({ recorded: [...this.recorded, rec] });
-    const hold = (why: string) => {
+    const hold = (why: string | RepairStop) => {
       const p = withRec;
       this.added++;
       this.commit(p);
       const at = p.retargetedIndex - 1;
-      this.finish({ index: at, reason: 'held', why });
-      return `Added step ${at + 1} (a click on ${ref}) without clicking it: ${why}. The repair stops here.`;
+      const stop: RepairStop = typeof why === 'string' ? { index: at, reason: 'held_for_approval', why } : { ...why, index: at };
+      this.finish(stop);
+      return `Added step ${at + 1} (a click on ${ref}) without clicking it: ${stop.why}. The repair stops here.`;
     };
     if (block) return hold(`${block}, so AI repair does not click it before approval`);
     try {
       await this.surface.client.callWithin('act', { runId: this.surface.runId, target: runnerTarget(loc), action: 'click', mode: 'probe', timeoutMs: this.timeout });
     } catch (err) {
-      if (err instanceof PolicyRefusedError) return hold(`the runner did not click it before approval (${this.masker.mask(err.message).slice(0, 200)})`);
+      if (err instanceof PolicyRefusedError) return hold(refusedStop(0, err.message, { mask: (t) => this.masker.mask(t), appExe: this.h.base.app.exe, didNot: 'click' }));
       throw err;
     }
     this.added++;
@@ -642,7 +693,7 @@ export class DesktopRepairSession {
         this.end = { kind: 'gave_up', note: `step ${stopAt + 1} (${write.intent}) is ${what} and no longer finds its control; AI repair does not run or change such a step: update it by hand` };
         return 'Stopped.';
       }
-      this.finish({ index: stopAt, reason: declared ? 'write' : 'flagged', why: `it is ${what}: its control was found, and it was not run` });
+      this.finish({ index: stopAt, reason: declared ? 'declared_write' : 'looks_like_write', why: `it is ${what}: its control was found, and it was not run` });
       return `${done} The steps ran up to step ${stopAt + 1}, ${what}, which was found and not run.`;
     }
     this.finish(null);

@@ -19,6 +19,7 @@ import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, WindowSel } from '../src/types.js';
+import { noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
 
 export const RUNNER_TOKEN = 'tok-5d8e3a71';
@@ -354,6 +355,8 @@ export class FakeRunner {
   foregroundElsewhere = false;
   /** Answers every request of a method with this error (a test's copy of a text the real runner sends). */
   errorFor: Record<string, { code: number; message: string } | undefined> = {};
+  /** The exe the no-write-control refusal names (null: the runner's "this app" fallback); default the window's own. */
+  refusalExe: string | null | undefined;
   readonly erpUi: 'v1' | 'v2';
   readonly erpChanges: ErpChange[];
   readonly noWindowsMethod: boolean;
@@ -652,8 +655,22 @@ export class FakeRunner {
       throw new RpcError(E.policy_refused, `policy_refused: probe mode may click only buttons, menu items, links, tabs, list items and tree items, not a ${e.controlType}`);
     }
     if (this.inComboBox(win, e)) throw new RpcError(E.policy_refused, 'policy_refused: probe mode never chooses an item of a combo box');
+    this.checkProbeCommand(win, e);
     if (hasWriteWord(win.title) || descendants(win.root).some((t) => t.controlType === 'Text' && t.visible && hasWriteWord(t.name))) {
       throw new RpcError(E.policy_refused, `policy_refused: the window's title or text ${WRITE_LIKE}, so probe mode clicks nothing in it`);
+    }
+  }
+
+  /**
+   * RunnerService.CheckProbe's command rule while the policy lists no write control of the app (the fake takes a menu
+   * item with children, or a label ending in an ellipsis, as opening something). The runner's own words, in full.
+   */
+  private checkProbeCommand(win: Win, e: El): void {
+    const label = e.name.split('\t')[0]!.trimEnd();
+    const opens = (e.controlType === 'MenuItem' || e.controlType === 'Button') && (e.children.length > 0 || /(\.\.\.|\u2026)$/.test(label));
+    const command = ['Button', 'SplitButton', 'Hyperlink', 'MenuItem'].includes(e.controlType) && !opens;
+    if (command && !this.policy.writeControls.some((w) => w.exe.toLowerCase() === win.exe.toLowerCase())) {
+      throw new RpcError(E.policy_refused, noWriteControlRefusal(this.refusalExe === undefined ? win.exe : this.refusalExe));
     }
   }
 

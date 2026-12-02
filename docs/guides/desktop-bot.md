@@ -255,6 +255,13 @@ submit again. Ticks start from your approved version on the steps it did not cha
 uses the new version without the model. A repair that fails is not tried again until you approve a new version,
 change the Goal, or change **Options → AI Repair Reset Key**. Details: [Steps](../reference/steps.md#ai-repair).
 
+The repair clicks a new command before you approve it only when the runner's policy lists write controls of the app,
+and then it may click any command the policy does not list. So an administrator lists every control of the app that
+changes data, whatever its label, including ones you never clicked while recording, with `rpa policy apply`
+([Windows guide](../install/windows.md#8-allow-your-own-app)); **Allow this app…** adds only the buttons you
+recorded, and a partial list is not enough. While the policy lists none, the repair stops at the first changed command
+and the approval email and the **Repaired Steps** item say so (`stopReason` `no_write_control`).
+
 ## Next
 
 - Your own app: install it for all users, record it the same way, and allow it with **Allow this app…**, which also
