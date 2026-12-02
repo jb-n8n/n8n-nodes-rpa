@@ -1,0 +1,251 @@
+{
+  "description": "Machine side of a channel: GET /v1/data/<channel>. parseDataRequest(path, headers).",
+  "cases": [
+    {
+      "name": "a data channel",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "value": {
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+        }
+      }
+    },
+    {
+      "name": "the header name in any case",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "AUTHORIZATION": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "value": {
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "machineId": "i8AdfsWD1_s4V5Rk6lEhRg",
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+        }
+      }
+    },
+    {
+      "name": "a slash after the channel",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918/",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "a query after the channel",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918?x=1",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "a channel in uppercase",
+      "path": "/v1/data/8AB10DA91324E43D5EB22C2E78E3B918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "another path",
+      "path": "/v1/machine",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "text before the path",
+      "path": "x/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "channel"
+        }
+      }
+    },
+    {
+      "name": "no Authorization",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {},
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a Bearer key",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "Bearer rpa_ck_IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a DER signature",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg MEYCIQD9bK2Lf-TIza5kW9da1t4dIe_8BwlD_DHhw0k_iFheywIhALAf6oZK1dQQi0BzVvCgIHU6PevpXYgTVkOOWCQ1yb67"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a signature whose unused bits are not zero",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqR"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a signature of 85 characters",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXq"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a signature of 87 characters",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQA"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a machine id of 64 characters",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "value": {
+          "channel": "8ab10da91324e43d5eb22c2e78e3b918",
+          "machineId": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+          "signature": "Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+        }
+      }
+    },
+    {
+      "name": "a machine id of 65 characters",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "the scheme in another case",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "rpa-signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "a line break after the signature",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature i8AdfsWD1_s4V5Rk6lEhRg Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ\n"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "no machine id",
+      "path": "/v1/data/8ab10da91324e43d5eb22c2e78e3b918",
+      "headers": {
+        "authorization": "RPA-Signature Zdr-g0Ha4dbl2-XM-b_l6p0pYwCaukw2TpnEGUnPV3ly68-ROGGuzEXSFTIOoTKxLaVui6q3SQo1ZoqVk_jXqQ"
+      },
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    },
+    {
+      "name": "the Authorization header is checked first",
+      "path": "/v1/data/x",
+      "headers": {},
+      "expect": {
+        "error": {
+          "code": "unauthorized",
+          "field": "authorization"
+        }
+      }
+    }
+  ]
+}

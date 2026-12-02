@@ -58,6 +58,10 @@ on:
       - "packages/engine/src/policy/destructive.ts"
       - "packages/engine/test/fixtures/denylist-normalization.json"
       - "packages/engine/src/import/*.ts"
+      # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
+      - "images/control/protocol/fixtures/**"
+      # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
+      - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
   push:
     branches: [main]
@@ -88,6 +92,10 @@ on:
       - "packages/engine/src/policy/destructive.ts"
       - "packages/engine/test/fixtures/denylist-normalization.json"
       - "packages/engine/src/import/*.ts"
+      # The rpa-control/1 cases the RPA Supervisor's ControlMessages tests read in place.
+      - "images/control/protocol/fixtures/**"
+      # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
+      - "docs/install/windows.md"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
   # For a workflow that needs the package. Any job of the calling run can upload an artifact of the same name, with a
