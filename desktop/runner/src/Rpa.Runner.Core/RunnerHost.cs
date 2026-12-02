@@ -11,7 +11,8 @@ namespace Rpa.Runner.Core;
 public sealed record RunnerOptions
 {
     public const int DefaultPort = 8765;
-    public const int MinTokenLength = 16;
+    /// <summary>As the browser gate's (images/browser/gate/gate.mjs); the installer writes 48 characters.</summary>
+    public const int MinTokenLength = 32;
 
     public int Port { get; init; } = DefaultPort;
     public IPAddress Bind { get; init; } = IPAddress.Any;
@@ -28,7 +29,7 @@ public sealed record RunnerOptions
           --port <n>            Port to listen on (env RPA_RUNNER_PORT, default 8765)
           --bind <address>      Address to listen on (env RPA_RUNNER_BIND, default 0.0.0.0)
           --token-file <path>   File holding the bearer token (env RPA_RUNNER_TOKEN_FILE)
-                                or set the token itself in env RPA_RUNNER_TOKEN (at least 16 characters)
+                                or set the token itself in env RPA_RUNNER_TOKEN (at least 32 characters)
           --data-dir <path>     Certificate, logs and export directories (env RPA_RUNNER_DATA_DIR,
                                 default %ProgramData%\RPA Runner)
           --policy <path>       Policy file (env RPA_RUNNER_POLICY_FILE or RPA_RUNNER_POLICY,

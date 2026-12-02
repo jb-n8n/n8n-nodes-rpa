@@ -24,12 +24,15 @@
 #   for that artifact at upload, when there is one, and fails the step on a difference. Then it checks the package:
 #   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), each
 #   .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
-#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each.
+#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. Then it writes a CycloneDX
+#   SBOM of each zip (rpa-windows-x64.cdx.json, rpa-browser-windows-x64.cdx.json) with syft, pinned by version and
+#   SHA-256, over the unpacked files, and uploads the two as an artifact with each file's SHA-256 as an output.
 # - release (needs all four; only for a pushed desktop-v tag; environment desktop-release, so it waits for a reviewer;
 #   contents/id-token/attestations write): no checkout, no repository code, nothing run from the artifact. It downloads
 #   the package by the same id and the notes by the id the check job reports (not by name), checks the package again
 #   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
-#   run's commit and has no release (a draft included), attests the zip and Get-Rpa.ps1 and creates the release
+#   run's commit and has no release (a draft included), checks the two SBOMs against the verify job's hashes, attests
+#   the zips, Get-Rpa.ps1 and the SBOMs and creates the release
 #   desktop-v<version>, neither a draft nor a prerelease, and not marked latest (the repository's latest release stays
 #   the npm package's). Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
 #   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
@@ -149,8 +152,16 @@ jobs:
   verify:
     needs: [check, desktop]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions: {}
+    outputs:
+      sbom-artifact-id: ${{ steps.sbom-upload.outputs.artifact-id }}
+      sbom-sha256: ${{ steps.sbom.outputs.sha256 }}
+      browser-sbom-sha256: ${{ steps.sbom.outputs.browser-sha256 }}
+    env:
+      # The linux_amd64 entry of the release's published syft_<version>_checksums.txt.
+      SYFT_VERSION: 1.57.2
+      SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
     steps:
       # Before the download: with an empty artifact-ids input (and no name) the download action would take every
       # artifact of the run. Keep identical to the release job's step of the same name.
@@ -212,6 +223,48 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$PackageSha256 = '${PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the zip's SHA-256 ${PACKAGE_SHA256} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
           echo "rpa-windows-x64.zip and rpa-browser-windows-x64.zip ${VERSION}, SHA-256 ${PACKAGE_SHA256} and ${BROWSER_PACKAGE_SHA256}"
+      # A CycloneDX SBOM of each zip, from its unpacked files: the .NET runtime packs and NuGet packages (deps.json), the
+      # programs' version resources, and in the browser zip Node.js and Chromium. syft only reads the files; nothing from
+      # the artifact runs, and this job has no permissions. The path given to syft is absolute: syft 1.57 reads a
+      # relative dir: path's parent folders too. unzip exits 1 with a warning for the zips' backslashes, which it turns
+      # into folders.
+      - name: SBOMs (CycloneDX)
+        id: sbom
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/syft-bin"
+          mkdir -p "$bin" "$RUNNER_TEMP/sbom"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/syft.tar.gz" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  $RUNNER_TEMP/syft.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$bin" syft
+          export SYFT_CHECK_FOR_APP_UPDATE=false
+          for name in rpa-windows-x64 rpa-browser-windows-x64; do
+            dir="$RUNNER_TEMP/unpacked/$name"
+            mkdir -p "$dir"
+            status=0
+            unzip -q "$RUNNER_TEMP/package/$name.zip" -d "$dir" || status=$?
+            [ "$status" -le 1 ] || { echo "::error::unzip of $name.zip failed ($status)"; exit 1; }
+            sbom="$RUNNER_TEMP/sbom/$name.cdx.json"
+            "$bin/syft" scan "dir:$dir" --source-name "$name" --source-version "$VERSION" -o "cyclonedx-json=$sbom" -q
+            jq -e --arg n "$name" --arg v "$VERSION" '.bomFormat == "CycloneDX" and .metadata.component.name == $n and .metadata.component.version == $v and (.components | length) > 0' "$sbom" >/dev/null \
+              || { echo "::error::the SBOM of $name.zip does not describe $name ${VERSION}"; exit 1; }
+            echo "$name.cdx.json: $(jq -r '[.components[] | select(.type != "file") | .name + "@" + .version] | unique | join(", ")' "$sbom")"
+          done
+          jq -e 'any(.components[]; .name == "RpaRunner") and any(.components[]; .name == "FlaUI.Core")' "$RUNNER_TEMP/sbom/rpa-windows-x64.cdx.json" >/dev/null \
+            || { echo "::error::the SBOM of rpa-windows-x64.zip lists no RpaRunner or FlaUI.Core"; exit 1; }
+          jq -e 'any(.components[]; .name == "Node.js")' "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" >/dev/null \
+            || { echo "::error::the SBOM of rpa-browser-windows-x64.zip lists no Node.js"; exit 1; }
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          echo "browser-sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: sbom-upload
+        with:
+          name: rpa-windows-sbom
+          path: ${{ runner.temp }}/sbom/*.cdx.json
+          if-no-files-found: error
+          retention-days: 7
 
   release:
     needs: [environment-check, check, desktop, verify]
@@ -316,6 +369,43 @@ jobs:
             echo "sha256=${PACKAGE_SHA256}"
             echo "browser-sha256=${BROWSER_PACKAGE_SHA256}"
           } >> "$GITHUB_OUTPUT"
+      # The SBOMs by the id the verify job reported, each compared with the hash the verify job computed, then put beside
+      # the package for the attestation and the release.
+      - name: The outputs name the SBOMs
+        env:
+          SBOM_ID: ${{ needs.verify.outputs.sbom-artifact-id }}
+          SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
+          BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SBOM_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the verify job's sbom-artifact-id is '${SBOM_ID}', not an artifact id"; exit 1; }
+          [[ "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's sbom-sha256 is '${SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          [[ "$BROWSER_SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's browser-sbom-sha256 is '${BROWSER_SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.sbom-artifact-id }}
+          path: ${{ runner.temp }}/sbom
+          digest-mismatch: error
+      - name: Check the SBOMs
+        working-directory: ${{ runner.temp }}/sbom
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
+          BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          files=(*)
+          test "${#files[@]}" -eq 2 || { echo "::error::expected two files in the SBOM artifact, found ${#files[@]}"; exit 1; }
+          for sbom in "rpa-windows-x64:$SBOM_SHA256:sbom-sha256" "rpa-browser-windows-x64:$BROWSER_SBOM_SHA256:browser-sbom-sha256"; do
+            IFS=: read -r name expected output <<<"$sbom"
+            [ -f "$name.cdx.json" ] && [ ! -L "$name.cdx.json" ] || { echo "::error::the SBOM artifact holds no regular file $name.cdx.json"; exit 1; }
+            actual="$(sha256sum "$name.cdx.json" | cut -d' ' -f1)"
+            test "$actual" = "$expected" || { echo "::error::$name.cdx.json has the SHA-256 $actual, not $expected, the hash the verify job computed ($output)"; exit 1; }
+            jq -e --arg n "$name" --arg v "$VERSION" '.bomFormat == "CycloneDX" and .metadata.component.name == $n and .metadata.component.version == $v' "$name.cdx.json" >/dev/null \
+              || { echo "::error::$name.cdx.json does not describe $name ${VERSION}"; exit 1; }
+            cp "$name.cdx.json" "$RUNNER_TEMP/release/$name.cdx.json"
+          done
       # Before anything is attested. The tag may have been moved while the job waited for approval or before a re-run:
       # it must still name the commit this run built. A release for the tag, published or draft (a failed run can leave
       # a draft), is never replaced; an API error fails the step rather than reading as "no release".
@@ -340,6 +430,8 @@ jobs:
             ${{ runner.temp }}/release/rpa-windows-x64.zip
             ${{ runner.temp }}/release/rpa-browser-windows-x64.zip
             ${{ runner.temp }}/release/Get-Rpa.ps1
+            ${{ runner.temp }}/release/rpa-windows-x64.cdx.json
+            ${{ runner.temp }}/release/rpa-browser-windows-x64.cdx.json
           create-storage-record: false
       # Not a draft, not a prerelease, and --latest=false: the npm package's release stays the repository's latest.
       - name: Create the GitHub Release
@@ -379,9 +471,12 @@ jobs:
             echo
             echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n's IP address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. Check ${tick}Get-Rpa.ps1${tick} itself before you run it, with the command above run on ${tick}Get-Rpa.ps1${tick}: it runs as administrator, and it names the SHA-256 of each zip, so that check covers the zips too."
             echo
+            echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. Each has a build attestation too."
+            echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"
           gh release create "$tag" rpa-windows-x64.zip rpa-windows-x64.zip.sha256 \
             rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1 \
+            rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "RPA Windows package ${VERSION}" --notes-file "$RUNNER_TEMP/notes/notes.md"

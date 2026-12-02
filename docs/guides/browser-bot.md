@@ -75,7 +75,7 @@ runs inside the n8n container, where the package is installed already, and works
 needs no API key. In the repository folder, run it. The first part of the line hands it the browser token from `.env`:
 
 ```bash
-RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --browser-url ws://browser:3000/ --sample-site
+RPA_BROWSER_TOKEN="$(sed -n 's/^BROWSER_TOKEN=//p' .env)" docker compose exec -e RPA_BROWSER_TOKEN n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --browser-url ws://browser:3000/ --sample-site
 ```
 
 It waits until the form answers, which takes a few seconds, and then prints:
