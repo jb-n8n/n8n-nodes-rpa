@@ -36,7 +36,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(targets(t, 'Approved bots')).toEqual([['The bot to change']]);
     expect(targets(t, 'The bot to change')).toEqual([['Approved bot found?']]);
     // An approved bot found: Sign steps checks it before the change page. One that does not fit this form asks the
-    // person why before any step is shown (IB-4).
+    // person why before any step is shown.
     expect(targets(t, 'Approved bot found?')).toEqual([['The approved version'], ['No approved bot']]);
     expect(targets(t, 'Change page next?')).toEqual([['Fits this form?'], [REVIEW]]);
     expect(targets(t, 'Fits this form?')).toEqual([['Change or sign again'], ['Approved on another form?']]);
@@ -84,7 +84,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(targets(t, 'Checked?')).toEqual([['Change page next?'], ['Signed?']]);
     // v1 order runs the topmost child's branch to its end first: every step list is signed and saved before the last page.
     // Once the review page is answered, the steps table is read again, and only if no other approval or rejection of a
-    // name on the page came first do Step lists (to sign) and the last pages follow (IB-5).
+    // name on the page came first do Step lists (to sign) and the last pages follow.
     expect(targets(t, REVIEW)).toEqual([['Versions now']]);
     expect(targets(t, 'Versions now')).toEqual([['Still the next version?']]);
     expect(targets(t, 'Still the next version?')).toEqual([['Step lists', 'Workflow file?'], ['Approved meanwhile']]);
@@ -210,7 +210,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       { keyName: 'name', condition: 'eq', keyValue: '={{ $json.name }}' },
       { keyName: 'status', condition: 'eq', keyValue: 'active' },
       { keyName: 'version', condition: 'lte', keyValue: "={{ $('Step lists to sign').item.json.baseVersion === null ? 2147483647 : $('Step lists to sign').item.json.version }}" },
-      // Older: saved before this row. Of two approvals saved at the same moment, the one saved last stays active (IB-5).
+      // Older: saved before this row. Of two approvals saved at the same moment, the one saved last stays active.
       { keyName: 'id', condition: 'lt', keyValue: '={{ $json.id }}' },
     ]);
   });
@@ -481,7 +481,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
       + [
         added('Wait for the window ERP Demo - Sign in'), 'Type &quot;clerk&quot; into User name', 'Type into Password <em>· secret variable password</em>', 'Press Enter in Password',
         added('Wait for the window ERP Demo - Line items'), 'Choose &quot;2000&quot; in Company code', 'Type &quot;2026-01-20&quot; into Date from', 'Type &quot;2026-11-30&quot; into Date to',
-        // The recorder's bar marks Vendor Row 1 (found by its row); the page says so in the same quiet style (IW-6).
+        // The recorder's bar marks Vendor Row 1 (found by its row); the page says so in the same quiet style.
         'Click Search', 'Click Vendor Row 1 <em>· found by its row: at each run it acts on whatever is in that row</em>', 'Click File', added('Wait for the next window of erpdemo.exe'), 'Click Export...', added('Wait for the window Export line items'),
         'Save line-items.csv into the run&#39;s export folder', 'Click Save', added('Return the exported file line-items.csv <em>· returns a file</em>'),
       ].map((l) => `<li>${l}</li>`).join('') + `</ol>${POINTER}`);
@@ -598,8 +598,8 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(['Import a bot', 'Import a bot for Sample accounts', ''].map((formTitle) => evaluate(option, { $: (n: string) => ({ params: n === 'Import a bot' ? { formTitle } : {} }) }))).toEqual([false, true, false]);
   });
 
-  it('a description with the same kind of action is grey even when it names another control (RF4-3)', () => {
-    // Accepted (RF4-3): the mark judges the kind of action and the values a description states, not which control it
+  it('a description with the same kind of action is grey even when it names another control', () => {
+    // Accepted: the mark judges the kind of action and the values a description states, not which control it
     // names. "Close the banner" on a click of Delete is shown grey, as the author's words, and the step's own sentence,
     // "Click Delete", leads. Changing this is a ruling, not a side effect.
     const steps = [{ intent: 'Close the banner', click: { role: 'button', name: 'Delete' } }];
@@ -825,7 +825,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     ]);
   });
 
-  it('a description that states another value than the step holds is a warning: a quoted text, an ISO date, a number of three or more digits (IB-6)', () => {
+  it('a description that states another value than the step holds is a warning: a quoted text, an ISO date, a number of three or more digits', () => {
     const one = (step: IDataObject, startUrl?: string) => reviewSteps([step], { desktop: false, shownUrl, ...(startUrl ? { startUrl } : {}) })[0];
     const to = (value: string) => ({ fill: { field: { label: 'To' }, value } });
     // The live case: the value changed, the description kept the old one. It was quiet; now it is a warning.
@@ -1147,7 +1147,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     }
   });
 
-  it('a description that quotes the old value is red on the review page, and Sign steps rebuilds it the same and signs (IB-6)', async () => {
+  it('a description that quotes the old value is red on the review page, and Sign steps rebuilds it the same and signs', async () => {
     const save = (company: string) => ({ intent: 'Click "Save" for company 2000', click: { uia: { path: [{ name: `Save ${company}` }] } } });
     const doc = { surface: 'desktop', name: 'erp', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [save('2000')] };
     const fixed = { ...doc, steps: [save('3000')] };

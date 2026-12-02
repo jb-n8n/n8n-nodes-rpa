@@ -3,7 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import { parseXml, unescapeXml, type XmlNode } from '../src/import/xml.js';
 import { readZipEntries } from '../src/steps/zip.js';
 import { bound } from './timing.js';
-import { timed, zeros, zip } from './zip-fixtures.js';
+import { timed } from './zip-fixtures.js';
 
 const node = (r: ReturnType<typeof parseXml>): XmlNode => {
   if ('error' in r) throw new Error(r.error);
@@ -146,8 +146,8 @@ describe('parseXml', () => {
 });
 
 describe('unescapeXml', () => {
-  /** The decoder file-check used before the move; unescapeXml must match it exactly. */
-  const previous = (s: string): string => s.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|amp|quot|apos);/g, (_m, e: string) => {
+  /** A plain reference decoder of the five named entities and numeric references; unescapeXml must match it exactly. */
+  const reference = (s: string): string => s.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|amp|quot|apos);/g, (_m, e: string) => {
     if (e === 'lt') return '<';
     if (e === 'gt') return '>';
     if (e === 'amp') return '&';
@@ -157,23 +157,23 @@ describe('unescapeXml', () => {
     try { return String.fromCodePoint(code); } catch { return ''; }
   });
 
-  it('decodes exactly like the previous file-check decoder', () => {
+  it('decodes exactly like the reference decoder, on fixed and on 20,000 random inputs', () => {
     const fixed = ['', 'plain', '&lt;&gt;&amp;&quot;&apos;', '&amp;amp;', '&#65;&#x41;&#X41;&#x;&#;&#x1F600;', '&#x110000;&#99999999999999999999999;',
       '&#xD800;&#0;', '&nbsp; &LT; &lt &', '&&lt;;', '&#x12g;&#12a;', '&#x' + 'f'.repeat(400) + ';', '&#' + '9'.repeat(400) + ';'];
-    for (const s of fixed) expect(unescapeXml(s), s).toBe(previous(s));
+    for (const s of fixed) expect(unescapeXml(s), s).toBe(reference(s));
     const alphabet = ['&', '#', 'x', 'X', ';', 'l', 't', 'g', 'a', 'm', 'p', 'q', 'u', 'o', 's', '0', '1', '9', 'f', 'D', '8', ' ', '<'];
     let seed = 7;
     const rand = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
     for (let i = 0; i < 20_000; i++) {
       let s = '';
       for (let k = rand(16); k > 0; k--) s += alphabet[rand(alphabet.length)];
-      expect(unescapeXml(s), s).toBe(previous(s));
+      expect(unescapeXml(s), s).toBe(reference(s));
     }
   });
 });
 
 describe('adversarial input', () => {
-  it('xml and zip limits hold on adversarial input', () => {
+  it('xml limits hold on adversarial input, also inside a zip', () => {
     // The target bound (200 ms) holds for depth 10,000 and a million elements; the other inputs get a looser 1,000 ms.
     const fast = (label: string, f: () => ReturnType<typeof parseXml>, want: RegExp, limit = 1000) => {
       const { out, ms } = timed(f);
@@ -201,16 +201,10 @@ describe('adversarial input', () => {
     expect(refs.out.length).toBe(10_000_000);
     expect(refs.ms).toBeLessThan(bound(1000));
 
-    // The import zip caps: a bomb, a declared-huge entry and too many entries come back as errors, quickly.
+    // A zip that holds a deeply nested XML: read under the import zip caps (whose bomb and entry-count refusals are in
+    // zip.test.ts), then refused by the XML depth cap, quickly.
     const CAPS = { maxEntries: 2_000, perEntry: 4 * 1024 * 1024, total: 32 * 1024 * 1024 };
-    const bomb = zip([{ name: 'Main.xaml', raw: zeros(256), usize: 100 }]);
-    const tiny = zip(Array.from({ length: 2_001 }, (_v, i) => ({ name: `f${i}.xaml`, raw: Buffer.from('<a/>'), method: 0, usize: 4 })));
     const nested = Buffer.from(zipSync({ 'Main.xaml': strToU8(deep) }));
-    for (const [z, want] of [[bomb, 'too-large'], [tiny, 'unreadable']] as const) {
-      const { out, ms } = timed(() => readZipEntries(z, () => true, CAPS));
-      expect(out instanceof Map ? null : out.error).toBe(want);
-      expect(ms).toBeLessThan(bound(1000));
-    }
     const { out, ms } = timed(() => {
       const files = readZipEntries(nested, () => true, CAPS);
       if (!(files instanceof Map)) throw new Error(files.detail);

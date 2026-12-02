@@ -494,7 +494,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expectNoSecrets(r.out, [NEW_LINE, NEW_TOKEN]);
     });
 
-    it('without --desktop-runner, for the "RPA Desktop Runner" an earlier line made: another machine or a new line for it (entry 11); s is the new line', async () => {
+    it('without --desktop-runner, for the "RPA Desktop Runner" an earlier line made: another machine or a new line for it; s is the new line', async () => {
       const fake = await n8n({ credentials: [MADE] });
       const r = await runAtTerminal(setup(fake.url), { ...ENV, RPA_CONNECTION_LINE: NEW_LINE }, [[/Is the line for rpa\.example\.com:8765 another Windows machine \(a\), or a new line for "RPA Desktop Runner" \(s\)\?/, 's']]);
       expect(r.code, r.out).toBe(0);
@@ -525,7 +525,7 @@ describe('npx n8n-nodes-rpa setup', () => {
       expect(fake.state.requests.filter((r) => /^\/api\/v1\/credentials\/c-/.test(r.path) && !r.path.endsWith('/test'))).toEqual([]);
     };
 
-    it('exactly one, whatever its name: picked on Import steps by id and name, said; tested only when named (IB-9)', async () => {
+    it('exactly one, whatever its name: picked on Import steps by id and name, said; tested only when named', async () => {
       // Another user's runner is not this project's: it does not count, and it is never picked.
       const fake = await n8n({ credentials: [HAND, ELSEWHERE] });
       const { code, out, stdout } = await run(setup(fake.url), ENV);
@@ -907,7 +907,7 @@ describe('npx n8n-nodes-rpa setup', () => {
           expect(r.out).toContain(`--code-workflow: ${said}`);
           expect(fake.posts()).toEqual([]);
         }
-        // M1: the project not known yet (no workflow in the owner's own project tells it): one in another person's project,
+        // The project not known yet (no workflow in the owner's own project tells it): one in another person's project,
         // or one n8n does not say the owner of, is never picked, and nothing is made.
         for (const [opts, why] of [
           [{ workflows: [{ ...CODE_WF, projectId: 'P-other' }] }, 'another person\'s project'],
@@ -1388,7 +1388,7 @@ const REPLACE_QUESTION = /Replace the Connection Line of "RPA Desktop Runner acc
 const lineIn = (fake: Fake, id: string) => credsOf(fake).find((c) => c.id === id)!.data.connectionLine;
 const trials = (fake: Fake) => credsOf(fake).filter((c) => c.name === 'RPA Desktop Runner (testing a new line)');
 
-describe('a new Connection Line is tested before it replaces one that works (IW-14)', () => {
+describe('a new Connection Line is tested before it replaces one that works', () => {
   const NAMED = ['--desktop-runner', 'RPA Desktop Runner account'];
   const ENV_NEW = { ...ENV, RPA_CONNECTION_LINE: NEW_LINE };
 
@@ -1450,7 +1450,7 @@ describe('a new Connection Line is tested before it replaces one that works (IW-
 
 const template = () => JSON.parse(readFileSync(TEMPLATE, 'utf8'));
 
-describe('a form this command made, brought up to date (item 2, IB-1)', () => {
+describe('a form this command made, brought up to date', () => {
   /** A form the first run made, then changed: a sticky note added by hand, and the form's text as an older version had it. */
   async function madeThenChanged(extra: string[] = []) {
     const fake = await n8n();
@@ -1479,7 +1479,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
     expect(r.out).toContain('  Lost with it: the node "Sticky Note", which the template does not have.');
     expect(r.out).toContain('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
     expect(r.out).toContain(`  It is published, and answers at ${fake.url}/form/rpa-import.`);
-    // IB-1: no line says the form is not ready.
+    // No line says the form is not ready.
     expect(r.out).not.toMatch(/not ready|not published/);
   });
 
@@ -1559,7 +1559,7 @@ describe('a form this command made, brought up to date (item 2, IB-1)', () => {
   });
 });
 
-describe("a Site Login's own form is found by the Site Login's id (IB-11)", () => {
+describe("a Site Login's own form is found by the Site Login's id", () => {
   it('after the Site Login is renamed, the guide\'s command for the new name reuses its form, by name and address', async () => {
     const SITE: Cred = { id: 'c-acme', name: 'Sample accounts', type: 'playwrightSiteLoginApi', data: { username: 'u', password: 'p-made-up' } };
     const fake = await n8n({ credentials: [SITE] });
@@ -1573,7 +1573,7 @@ describe("a Site Login's own form is found by the Site Login's id (IB-11)", () =
     expect(r.out).toContain(`  Address:    ${fake.url}/form/rpa-import-sample-accounts`);
   });
 
-  it('at a terminal, it does not ask about a Windows machine, nor does the first form (B6-4, entry 2)', async () => {
+  it('at a terminal, it does not ask about a Windows machine, nor does the first form', async () => {
     const SITE: Cred = { id: 'c-acme', name: 'Sample accounts', type: 'playwrightSiteLoginApi', data: { username: 'u', password: 'p-made-up' } };
     const fake = await n8n({ credentials: [SITE] });
     const t = await runAtTerminal(setup(fake.url, '--new-workflow', '--site-login', 'Sample accounts'), ENV, []);
@@ -1888,7 +1888,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out + no.out + yes.out, [NEW_LINE, NEW_TOKEN]);
   });
 
-  it('item 2 through the command line: a form it made that differs is updated in place, by its id, and published again', async () => {
+  it('through the command line: a form it made that differs is updated in place, by its id, and published again', async () => {
     const f = await cliN8n();
     expect((await run(guide(f), f.env)).code).toBe(0);
     const s = f.state();
@@ -1911,7 +1911,7 @@ describe("setup through n8n's own command line, with no API key", () => {
   });
 });
 
-describe('the RPA Step Signing and the RPA Browser are found by their type, whatever their name (S2)', () => {
+describe('the RPA Step Signing and the RPA Browser are found by their type, whatever their name', () => {
   // As 0.1.0's guides had people make them: n8n names a credential made by hand "<type> account".
   const KEY_010: Cred = { id: 'c-010', name: 'RPA Step Signing account', type: 'playwrightScriptSigningApi', data: { secretKey: 'a1'.repeat(32) } };
   const KEY_2: Cred = { id: 'c-two', name: 'Second key', type: 'playwrightScriptSigningApi', data: { secretKey: 'b2'.repeat(32) } };
@@ -2024,7 +2024,7 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
     expect(browserOn(formsOf(fake)[0])).toBeUndefined();
     const asked = await n8n({ credentials: [KEY_010, BROWSER_010, BROWSER_2] });
     // Sorted by name: "Lab browser" is 1 on both ways in.
-    // Then the picked one's address and token: Enter keeps them (launch review I2).
+    // Then the picked one's address and token: Enter keeps them.
     const t = await runAtTerminal(withBrowser(asked.url), BROWSER_ENV, [[QUESTION, '1'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(t.code, t.out).toBe(0);
     expect(browserOn(formsOf(asked)[0])).toEqual({ id: 'c-b2', name: 'Lab browser' });
@@ -2063,7 +2063,7 @@ describe('the RPA Step Signing and the RPA Browser are found by their type, what
   });
 });
 
-describe('a form RPA 0.1.0 made is brought up to date, never blamed on the person (S1)', () => {
+describe('a form RPA 0.1.0 made is brought up to date, never blamed on the person', () => {
   /** 0.1.0's template as the v0.1.0 tag has it, with what its "Set once" note had people pick. */
   const SHIPPED_010 = JSON.parse(readFileSync(new URL('./fixtures/template-0.1.0-5-import-a-bot.json', import.meta.url), 'utf8'));
   const KEY_010: Cred = { id: 'c-010', name: 'RPA Step Signing account', type: 'playwrightScriptSigningApi', data: { secretKey: 'c3'.repeat(32) } };
@@ -2128,7 +2128,7 @@ describe('a form RPA 0.1.0 made is brought up to date, never blamed on the perso
 
   it('y at a terminal, with --form-login basic: updated in place with its Basic Auth login, address and credentials; Sign steps signs with the 0.1.0 key for its Site Login; nothing new made', async () => {
     const fake = await n8n({ credentials: CREDS, workflows: [form010()] });
-    // Then the 0.1.0 RPA Browser's address and token are kept: Enter (launch review I2).
+    // Then the 0.1.0 RPA Browser's address and token are kept: Enter.
     const yes = await runAtTerminal(basicSetup(fake.url, '--browser-url', 'ws://browser:3000/', '--allow-private-network'), { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN }, [[QUESTION, 'y'], [/Replace its address and token with ws:\/\/browser:3000\/ .*\(y\/N\) /, '']]);
     expect(yes.out).toContain('  It keeps its sign-in, Basic Auth, with its login.');
     expect(yes.code, yes.out).toBe(0);
@@ -2280,7 +2280,7 @@ const plain = (url: string, ...more: string[]) => ['setup', '--url', url, '--app
 /** The lines a person reads: stdout without its blank lines. */
 const lines = (stdout: string) => stdout.split('\n').filter((l) => l.trim());
 
-describe('the setup command says less, with the address last (entry 2)', () => {
+describe('the setup command says less, with the address last', () => {
   it('a first run, API key way: the way, what it made, the form, and the address last; every progress line only with --verbose', async () => {
     const fake = await n8n();
     const r = await run(plain(fake.url), ENV);
@@ -2342,7 +2342,7 @@ describe('the setup command says less, with the address last (entry 2)', () => {
   });
 });
 
-describe('--sample-site: the sample site\'s Site Login (entry 1)', () => {
+describe('--sample-site: the sample site\'s Site Login', () => {
   it('holds the sandbox\'s sample values, as the browser guide lists them', async () => {
     const { SAMPLE_SITE } = await import('../setup/options.mjs');
     const { SANDBOX } = await import('n8n-rpa-sandbox/testing.js');
@@ -2401,7 +2401,7 @@ describe('--sample-site: the sample site\'s Site Login (entry 1)', () => {
   });
 });
 
-describe("the setup command tests the Windows machine itself on n8n's command line way (entry 4)", () => {
+describe("the setup command tests the Windows machine itself on n8n's command line way", () => {
   const ASK_AGAIN = /Corrected Connection Line for "RPA Desktop Runner" \(not shown\), or Enter to finish: /;
   it("a new line is tested with the installed node's own test, here: connected, or caught with its reason", async () => {
     const f = await cliN8n();
@@ -2455,7 +2455,7 @@ describe("the setup command tests the Windows machine itself on n8n's command li
   });
 });
 
-describe('a second Windows machine (entry 11)', () => {
+describe('a second Windows machine', () => {
   const MADE: Cred = { id: 'c-made', name: 'RPA Desktop Runner', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
   const NIGHT: Cred = { id: 'c-night', name: 'Night shift', type: 'rpaDesktopRunnerApi', data: { connectionLine: LINE } };
   const QUESTION = /Is the line for rpa\.example\.com:8765 another Windows machine \(a\), or a new line for "RPA Desktop Runner" \(s\)\? Enter changes nothing: /;
@@ -2509,7 +2509,7 @@ describe('a second Windows machine (entry 11)', () => {
     expectNoSecrets(s.out + o.out, [NEW_LINE, NEW_TOKEN]);
   });
 
-  it('a second Windows machine: the default answer keeps the first machine\'s line (audit T7)', async () => {
+  it('a second Windows machine: the default answer keeps the first machine\'s line', async () => {
     // A working runner credential (n8n's test passes), and the --windows run a person makes for a second machine.
     const PASTE = /Paste the Connection Line, which starts with rpa-runner:\/\/ \(not shown\), or press Enter to skip: /;
     for (const answer of ['', 'n', 'N', 'no', 'y', 'yes']) {
@@ -2677,7 +2677,7 @@ describe('a numbered list picks the same credential on both ways in (sorted by n
   });
 });
 
-describe('the import form is hidden from the n8n MCP, and its mail to the approvers survives an update (agent toolkit, task 3)', () => {
+describe('the import form is hidden from the n8n MCP, and its mail to the approvers survives an update', () => {
   const HIDDEN = { executionOrder: 'v1', availableInMCP: false };
   const QUESTION = /Update this form to this version\? \(y\/N\) /;
   /** A form the first run made, then shown to the MCP by hand, its mail to the approvers turned on, and one node removed so it differs. */
@@ -2762,7 +2762,7 @@ describe('the import form is hidden from the n8n MCP, and its mail to the approv
   });
 });
 
-describe('the agent entry, "RPA: Coding agent access": made and brought up to date on both ways in (agent toolkit, task 4)', () => {
+describe('the agent entry, "RPA: Coding agent access": made and brought up to date on both ways in', () => {
   const entryOf = (workflows: any[]) => workflows.find((w) => w.name === ENTRY_NAME);
   const nodeIn = (w: any, name: string) => w.nodes.find((n: any) => n.name === name);
   const headerOf = (credentials: any[]) => credentials.filter((c) => c.type === 'httpHeaderAuth');
@@ -3245,7 +3245,7 @@ describe('the agent entry, "RPA: Coding agent access": made and brought up to da
   });
 });
 
-describe('--browser-url on a project that has an RPA Browser: said, and only its address and token replaced, when asked and tested (launch review I2)', () => {
+describe('--browser-url on a project that has an RPA Browser: said, and only its address and token replaced, when asked and tested', () => {
   const NEW_BROWSER_TOKEN = 'new-browser-token-0123456789-abcdefghijklmnop';
   // The person's own settings beside the address and token: none of them is ever taken away.
   const OLD = { mode: 'playwright', wsUrl: 'ws://browser:3000/', token: BROWSER_TOKEN, fingerprint: 'ab'.repeat(32), privateNetwork: true, slowMo: 250 };
@@ -3344,7 +3344,7 @@ describe('--browser-url on a project that has an RPA Browser: said, and only its
   });
 });
 
-describe('an existing form: empty Browser and Site Login slots, and Allow Private Network, are filled; a set one is never replaced (launch review I6)', () => {
+describe('an existing form: empty Browser and Site Login slots, and Allow Private Network, are filled; a set one is never replaced', () => {
   const BROWSER_ENV = { ...ENV, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
   const node = (wf: { nodes: any[] }, name: string) => wf.nodes.find((n) => n.name === name);
   const templateOptions = () => JSON.parse(readFileSync(TEMPLATE, 'utf8')).nodes.find((n: { name: string }) => n.name === 'Import steps').parameters.options;

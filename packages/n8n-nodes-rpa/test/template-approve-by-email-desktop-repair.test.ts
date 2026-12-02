@@ -1,4 +1,4 @@
-// The approval-by-email workflow's desktop approval for an AI repair (DR11): the whole list with "as approved /
+// The approval-by-email workflow's desktop approval for an AI repair: the whole list with "as approved /
 // retargeted / added" and the proof status per step, the comparison and the write ticks only from an approved version
 // whose signature fits.
 import { describe, expect, it } from 'vitest';

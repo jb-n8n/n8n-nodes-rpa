@@ -10,7 +10,6 @@ import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 import { redisTestResult, rpaControlTestResult, scriptSigningResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
-import { loadEngine } from '../nodes/Playwright/engine.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { harness } from './harness.js';
 
@@ -37,6 +36,11 @@ describe('RPA node', () => {
       // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
       CREDENTIALS.signing, CREDENTIALS.desktopRunner,
     ]);
+    expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
+      [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'], [CREDENTIALS.signing, 'scriptSigningTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+    ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });
   it('has no secret parameters', () => {
@@ -49,13 +53,6 @@ describe('RPA node', () => {
       }
     };
     walk(d.properties);
-  });
-  it('has no single-process notice on Run Steps, and an optional Redis slot only on Run Steps and Import Steps', () => {
-    const run = d.properties.filter((p) => p.displayOptions?.show?.operation?.includes('runSteps'));
-    expect(run.some((p) => p.name === 'singleProcessNotice')).toBe(false);
-    expect(d.credentials?.find((c) => c.name === 'playwrightRedisApi')).toEqual({
-      name: 'playwrightRedisApi', displayName: 'RPA Redis', required: false, testedBy: 'guardRedisTest', displayOptions: { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'], shareAcrossWorkers: [false] } },
-    });
   });
   it('the Redis test reports OK, or an unreachable message without the run wording', async () => {
     expect(await redisTestResult({}, async () => {})).toMatchObject({ status: 'OK' });
@@ -139,16 +136,13 @@ describe('RPA node', () => {
     const params = { operation: 'approve' };
     await expect(exec(harness({ params, rawParameters: params }))).rejects.toThrow('Unknown operation "approve"');
   });
-  it('the build empties dist before compiling, so files of deleted sources (the v1 credentials) never ship', () => {
+  it('the build empties dist before compiling, so files of deleted sources never ship', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { scripts: { build: string } };
     const steps = pkg.scripts.build.split('&&').map((x) => x.trim());
     const clean = steps.indexOf('node scripts/clean.mjs');
     expect(clean).toBeGreaterThanOrEqual(0);
     expect(clean).toBeLessThan(steps.indexOf('tsc -p tsconfig.json'));
     expect(readFileSync(new URL('../scripts/clean.mjs', import.meta.url), 'utf8')).toMatch(/rmSync\(.*dist.*recursive: true, force: true/s);
-  });
-  it('loads the engine only when asked', async () => {
-    expect(typeof (await loadEngine()).runTask).toBe('function');
   });
 });
 

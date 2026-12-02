@@ -17,8 +17,15 @@ FROM node:26-alpine@sha256:40cd011b55415bc894e45b02fdd5a5dfde056921b7d23a64c74f8
 
 FROM base AS build
 WORKDIR /repo
-# Node 25 and later ship without corepack, so pnpm (the packageManager pin) comes from the registry.
-RUN npm install -g --ignore-scripts --no-audit --no-fund pnpm@10.32.1
+# Node 25 and later ship without corepack, so pnpm (the packageManager pin) comes from the registry: its tarball, checked
+# against this SHA-256 before it is unpacked (the registry's sha512 integrity of the same file is
+# pwaTjw6JrBRWtlY+q07fHR+vM2jRGR/FxZeQ6W3JGORFarLmfWE94QQ9LoyB+HMD5rQNT/7KnfFe8a1Wc0jyvg==). A new packageManager
+# version changes both lines.
+ADD --checksum=sha256:9b943b94bc8f55efb993aad8e44b538e6b091e60a9e4a944dcde869855f233e3 https://registry.npmjs.org/pnpm/-/pnpm-10.32.1.tgz /tmp/pnpm.tgz
+RUN mkdir -p /opt/pnpm \
+ && tar -xzf /tmp/pnpm.tgz -C /opt/pnpm \
+ && ln -s /opt/pnpm/package/bin/pnpm.cjs /usr/local/bin/pnpm \
+ && pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages ./packages
 COPY sandbox ./sandbox

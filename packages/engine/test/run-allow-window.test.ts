@@ -1,5 +1,5 @@
 // The allow window of a step (its signed `allow` entries) is armed only when the step really runs: never while it is
-// skipped by its optional group or an unmet condition (security review, NC2).
+// skipped by its optional group or an unmet condition.
 import { describe, expect, it } from 'vitest';
 import { createMasker } from '../src/secrets/mask.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';

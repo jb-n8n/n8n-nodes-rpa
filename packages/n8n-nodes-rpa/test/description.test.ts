@@ -411,13 +411,13 @@ describe('wording and guidance', () => {
     expect(guidanceFor('policy_violation', notListed)).toBe(LOGIN_PAGE_GUIDANCE);
     expect(guidanceFor('policy_violation', 'Blocked: the page tried to open cdn.other.com, which is not allowed.')).toBe(GUIDANCE.policy_violation);
     expect(guidanceFor('locked_out', SITE_LOGIN_PASSWORD_CHANGED)).toBe(PASSWORD_CHANGED_GUIDANCE);
-    // IB-10: the engine's sentences for a site the browser could not reach, and for a value a field did not take.
+    // The engine's sentences for a site the browser could not reach, and for a value a field did not take.
     expect(guidanceFor('site_down', networkSentence('page.goto: net::ERR_NAME_NOT_RESOLVED at http://sandbox:8080/acme/login'))).toBe(SITE_ADDRESS_GUIDANCE);
     expect(guidanceFor('site_down', 'Open: page.goto: net::ERR_CONNECTION_REFUSED at http://a/')).toBe(SITE_ADDRESS_GUIDANCE);
     expect(guidanceFor('site_down', 'HTTP 503 at the start page')).toBe(GUIDANCE.site_down);
     expect(guidanceFor('policy_violation', `Step 2 (Type into From): ${valueNotTaken('"From"', '"x"', 'locator.fill: Error: Malformed value')}`)).toBe(VALUE_NOT_TAKEN_GUIDANCE);
     for (const g of [SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE]) expect(g).not.toMatch(/[<>]/);
-    // IW-4: a desktop step that pressed a protected button or key without its write mark. The runner's refusals of that
+    // A desktop step that pressed a protected button or key without its write mark. The runner's refusals of that
     // kind (its source, the only place the words are made) all say "needs write: true"; the guidance names the step.
     const runner = readFileSync(new URL('../../../desktop/runner/src/Rpa.Runner.Core/RunnerService.cs', import.meta.url), 'utf8');
     const writeRefusals = [...runner.matchAll(/PolicyRefused\(\$?"([^"]*write: true[^"]*)"\)/g)].map((m) => m[1]);
@@ -453,7 +453,7 @@ describe('wording and guidance', () => {
     expect(siteLoginLockedOutBeforeUpgrade('example.com')).toBe('A login failure on example.com before the upgrade stopped every account of this Site Login, so no login was tried.');
     expect(LOCKED_BEFORE_UPGRADE_GUIDANCE).toBe('A login failure before the upgrade stopped every account of this Site Login: type a new value (any text) in Options → Login Breaker Reset Key. Correcting the username or password alone does not clear it.');
     expect(guidanceFor('locked_out', siteLoginLockedOutBeforeUpgrade('example.com'))).toBe(LOCKED_BEFORE_UPGRADE_GUIDANCE);
-    // L5: a code the site refused, and the one-time sign-in code workflow's several-mails stop, each get guidance that
+    // A code the site refused, and the one-time sign-in code workflow's several-mails stop, each get guidance that
     // fits; pinned to the engine's words.
     expect(CODE_REFUSED_WORDS).toEqual([CODE_WORKFLOW_REJECTED_TWICE, CODE_WORKFLOW_SAME_CODE.split(';')[0]]);
     expect(CODE_WORKFLOW_SAME_CODE).toContain(CODE_REFUSED_WORDS[1]);

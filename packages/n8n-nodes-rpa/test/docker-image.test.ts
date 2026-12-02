@@ -1,6 +1,6 @@
 // The n8n image builds the package from the repository inside Docker (docker/n8n.Dockerfile). Its build stage copies
 // only what it names; a build step that reads a file from the repository's root that the Dockerfile doesn't copy breaks
-// the image (J20, 2026-12-01: AGENTS.md and skills/ after 154e97c). Read as text; no Docker is started.
+// the image (AGENTS.md and skills/ once did). Read as text; no Docker is started.
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -48,6 +48,13 @@ describe('the n8n image (docker/n8n.Dockerfile)', () => {
       const covered = copies.some((source) => source === path || path.startsWith(`${source}/`));
       expect(covered, `docker/n8n.Dockerfile's build stage must COPY ${path} (the package build reads it)`).toBe(true);
     }
+  });
+
+  it('builds with the packageManager pnpm, from a tarball pinned by its SHA-256', () => {
+    const packageManager = (JSON.parse(read(repo, 'package.json')) as { packageManager: string }).packageManager;
+    const pin = /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/registry\.npmjs\.org\/pnpm\/-\/pnpm-(\S+)\.tgz \/tmp\/pnpm\.tgz$/m.exec(dockerfile);
+    expect(pin?.[1] && `pnpm@${pin[1]}`).toBe(packageManager);
+    expect(dockerfile).not.toMatch(/npm install -g/);
   });
 
   it('.dockerignore leaves those paths in the build context', () => {

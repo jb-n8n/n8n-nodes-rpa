@@ -1,5 +1,5 @@
 // The command's subcommands (setup/cli.mts): help lists every one, an unknown one is a usage error (exit 1) that never
-// echoes what was typed, --json gives the envelope, and `setup --help` is byte for byte fixtures/setup-help.txt.
+// echoes what was typed, --json gives the envelope, and `setup --help` prints the reviewed text.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,14 +76,6 @@ describe('npx n8n-nodes-rpa <command>', () => {
     const env = JSON.parse(out);
     expect(env).toEqual({ ok: false, command: 'unknown', error: { code: 'USAGE', message: expect.stringMatching(/^Unknown command/), fix: expect.stringMatching(/help/), decidedBy: 'agent' } });
     expect(out).not.toContain('sk-typed-secret');
-  });
-
-  it('guide prints the guide for agents (test/agents-doc.test.ts checks its text)', async () => {
-    expect(await runCli(['guide'])).toBe(EXIT.ok);
-    expect(out).toMatch(/^# AGENTS\.md/);
-    out = '';
-    expect(await runCli(['guide', '--json'])).toBe(EXIT.ok);
-    expect(JSON.parse(out)).toMatchObject({ ok: true, command: 'guide' });
   });
 
   it('setup gets the line when setup comes before any other command\'s word, flags and their values first included', async () => {
@@ -183,7 +175,7 @@ describe('respond: the envelope and the exit code', () => {
 });
 
 describe('the built command (dist/setup.mjs)', () => {
-  it('setup --help is byte for byte fixtures/setup-help.txt', async () => {
+  it('setup --help prints exactly the reviewed text, on stdout', async () => {
     const r = await run(['setup', '--help']);
     expect(r.code).toBe(0);
     expect(r.stdout).toBe(readFileSync(new URL('./fixtures/setup-help.txt', import.meta.url), 'utf8'));

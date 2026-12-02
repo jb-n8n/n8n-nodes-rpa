@@ -63,7 +63,7 @@ const imageParts = (messages: ModelMessage[]) =>
   messages.flatMap((m) => (typeof m.content === 'string' ? [] : m.content.filter((p) => p.type === 'image_url')));
 
 describe('desktop repair with screenshots', () => {
-  it('sends each view with its masked picture, only the latest picture per call, and never in the transcript', async () => {
+  it('sends each view with its masked picture labelled from the view\'s first ref, only the latest picture per call, and never in the transcript', async () => {
     const { r, model, runner: fr } = await run();
     const out = repaired(r);
     expect(out.llmCalls).toBe(4);
@@ -108,16 +108,12 @@ describe('desktop repair with screenshots', () => {
     expect(masks).toEqual(expect.arrayContaining([ERP_PASSWORD, fr.token]));
     expect(looks.some((q) => (q.params.mask as string[]).includes(KEY))).toBe(false);
     expect(looks.every((q) => Number.isInteger(q.params.labelStart))).toBe(true);
+    // Labels match the refs: labelStart is the first ref number of the view it comes with.
+    const firstRef = /\[e(\d+)\]/.exec(modelMessageText(first))![1];
+    expect(looks[0]!.params.labelStart).toBe(Number(firstRef));
     // Never in the proposal or the outputs.
     expect(JSON.stringify(out.proposal)).not.toContain(FAKE_PNG);
     expect(JSON.stringify(out.log)).not.toContain(FAKE_PNG);
-  });
-
-  it('labels match the refs: labelStart is the first ref number of the view it comes with', async () => {
-    const { runner: fr, model } = await run();
-    const look = fr.requests.find((q) => q.method === 'look')!;
-    const firstRef = /\[e(\d+)\]/.exec(modelMessageText(model.invocations[0]!.find((m) => m.role === 'user')!))![1];
-    expect(look.params.labelStart).toBe(Number(firstRef));
   });
 
   it('pictures off: no look, no picture, the prompt does not mention them', async () => {
@@ -190,7 +186,7 @@ describe('desktop repair with screenshots', () => {
     expect(fr.requests.filter((q) => q.method === 'look')).toHaveLength(1);
   });
 
-  it('a model call that fails for another reason is not retried without pictures and fails the repair as before', async () => {
+  it('a model call that fails for another reason is not retried without pictures and fails the repair with the model\'s error', async () => {
     const inner = fakeModel(V2_TURNS);
     const down: ChatModel = { bindTools(defs) { inner.bindTools(defs); return { async invoke() { throw new Error('connect ECONNRESET'); } }; } };
     const { r } = await run({ model: down });

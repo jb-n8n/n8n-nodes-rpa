@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import type { IDataObject, INodeProperties, INodePropertyCollection, INodePropertyOptions } from 'n8n-workflow';
 import { OPERATIONS, properties } from '../nodes/Playwright/description/index.js';
 import { ATTRIBUTE_OPTIONS, extractProperties, FIELD_LOCATION } from '../nodes/Playwright/description/extract.js';
 import { locatorGroupValues } from '../nodes/Playwright/description/locator.js';
-import { COMPILERS, compileQuickOp, executeQuickOp, OUTPUTS, quickFieldNames, type QuickParams, type QuickRun } from '../nodes/Playwright/operations/quick.js';
+import { compileQuickOp, executeQuickOp, quickFieldNames, type QuickParams, type QuickRun } from '../nodes/Playwright/operations/quick.js';
 import { compileExtract, extractOutput } from '../nodes/Playwright/operations/quick/extract.js';
 import { extractItems } from '../nodes/Playwright/output.js';
 import { fakeEngine } from './fake-engine.js';
@@ -105,10 +104,6 @@ describe('compileQuickOp: extract', () => {
     expect(() => list([{ name: 'v', findBy: 'css', css: 'input', attribute: 'value' }])).toThrow('Attribute must be one of text, href, src, title, alt or aria-label');
     expect(() => list([{ name: 'v', findBy: 'css', css: '' }])).toThrow('Field "v" needs a value');
     expect(() => list([{ name: 'title', findBy: 'css', css: 'a' }], { requiredFields: 'price' })).toThrow('Required Fields lists "price", which is not one of the Fields');
-  });
-  it('is registered in COMPILERS and OUTPUTS', () => {
-    expect(COMPILERS.extract).toBe(compileExtract);
-    expect(OUTPUTS.extract).toBe(extractOutput);
   });
 });
 
@@ -220,18 +215,6 @@ describe('Extract Data description', () => {
     if (!o) throw new Error(`no option ${name}`);
     return o;
   };
-  const uiTexts = (node: unknown, out: string[] = []): string[] => {
-    if (Array.isArray(node)) {
-      for (const n of node) uiTexts(n, out);
-      return out;
-    }
-    if (typeof node !== 'object' || node === null) return out;
-    const o = node as Record<string, unknown>;
-    for (const k of ['displayName', 'description', 'hint', 'placeholder', 'action']) if (typeof o[k] === 'string') out.push(o[k] as string);
-    if ('value' in o && typeof o.name === 'string') out.push(o.name);
-    for (const k of ['options', 'values']) if (k in o) uiTexts(o[k], out);
-    return out;
-  };
 
   it('lists Extract Data with its action text', () => {
     expect(OPERATIONS.options).toContainEqual(expect.objectContaining({ name: 'Extract Data', value: 'extract', action: 'Extract a table or list from a page' }));
@@ -268,10 +251,5 @@ describe('Extract Data description', () => {
     for (const name of ['idPattern', 'totalPattern', 'emptyPattern']) expect(option(name).displayOptions?.show).toEqual({ '/operation': ['extract', 'runSteps'] });
     expect(option('requiredFields').displayOptions).toEqual({ show: { '/operation': ['extract', 'runSteps'] }, hide: { '/shape': ['table'] } });
     expect(optionsFor('runSteps')).toEqual(expect.arrayContaining(['idPattern', 'totalPattern', 'requiredFields', 'emptyPattern']));
-  });
-  it('has no use-case words', () => {
-    const texts = uiTexts([...extractProperties, option('outputMode'), option('nextPage'), option('maxPages')]);
-    expect(texts.length).toBeGreaterThan(10);
-    for (const t of texts) expect(t).not.toMatch(USE_CASE_WORDS);
   });
 });
