@@ -108,8 +108,12 @@ on:
 
 permissions: {}
 
+# One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
+# wins); forks with the same branch name do not. github.workflow stays in the group: called from desktop-release.yml it
+# is the caller's name, so the called run's group is neither the caller's own group nor that of a desktop run of the
+# same ref.
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: desktop-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:
