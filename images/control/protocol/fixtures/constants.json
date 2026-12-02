@@ -28,7 +28,9 @@
   },
   "limits": {
     "authTimeoutMs": 10000,
+    "welcomeTimeoutMs": 30000,
     "openTimeoutMs": 10000,
+    "maxChannelAttemptsPerMinute": 10,
     "maxUnauthenticatedPerAddress": 64,
     "maxUnauthenticatedTotal": 4096,
     "ipv6PrefixBits": 64,
@@ -40,6 +42,7 @@
     "offlineAfterMs": 60000,
     "pingIntervalMs": 20000,
     "silenceTimeoutMs": 60000,
+    "connectTimeoutMs": 60000,
     "duplicateProbeMs": 5000,
     "maxMachineMessages": 30,
     "machineMessageWindowMs": 20000,
@@ -50,11 +53,14 @@
     "backoffInitialMs": 1000,
     "backoffMaxMs": 60000,
     "pendingRetryMs": 60000,
+    "retryJitterPercent": 50,
     "stableAfterMs": 60000,
+    "maxStartDelayMs": 5000,
     "maxRunHeaderChars": 4096,
     "maxJsonDepth": 32,
     "maxBotNameChars": 200,
     "maxErrorMessageChars": 2000,
+    "maxRefusalBodyBytes": 65536,
     "maxRunVersion": 2147483647,
     "maxFeatures": 32,
     "maxFragments": 8192,
@@ -730,6 +736,13 @@
       "machine": "retry",
       "worker": "retry"
     }
+  },
+  "machineCloses": {
+    "silence": 1001,
+    "welcomeTimeout": 1001,
+    "shutdown": 1001,
+    "signingFailed": 1011,
+    "afterRevoked": 1000
   },
   "queueItemStatuses": [
     "new",

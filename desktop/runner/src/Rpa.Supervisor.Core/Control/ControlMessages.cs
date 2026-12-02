@@ -59,8 +59,13 @@ public static class ControlProtocol
 
     /// <summary>A machine has this long to authenticate, from the moment the challenge is sent.</summary>
     public const int AuthTimeoutMs = 10_000;
+    /// <summary>A machine closes a connection on which no welcome arrived this long after the upgrade (pings do not
+    /// extend it), with MachineCloses.WelcomeTimeout, and backs off.</summary>
+    public const int WelcomeTimeoutMs = 30_000;
     /// <summary>A machine has this long to open the data channel after an open.</summary>
     public const int OpenTimeoutMs = 10_000;
+    /// <summary>A machine tries at most this many data channels in any minute; it ignores an open beyond that.</summary>
+    public const int MaxChannelAttemptsPerMinute = 10;
     public const int MaxUnauthenticatedPerAddress = 64;
     public const int MaxUnauthenticatedTotal = 4096;
     public const int Ipv6PrefixBits = 64;
@@ -78,6 +83,8 @@ public static class ControlProtocol
     public const int PingIntervalMs = 20_000;
     /// <summary>A machine that received nothing (ping or message) for this long closes the leg and connects again.</summary>
     public const int SilenceTimeoutMs = 60_000;
+    /// <summary>A machine gives up a connection attempt whose upgrade got no answer within this long, and backs off.</summary>
+    public const int ConnectTimeoutMs = 60_000;
     public const int DuplicateProbeMs = 5000;
     /// <summary>After authentication, at most MaxMachineMessages control messages in any MachineMessageWindowMs.</summary>
     public const int MaxMachineMessages = 30;
@@ -85,20 +92,30 @@ public static class ControlProtocol
     public const int DefaultWaitMs = 300_000;
     public const int MaxWaitMs = 3_600_000;
     public const int RetryAfterSeconds = 1;
-    /// <summary>A client reads a larger Retry-After as this; one that is not a whole number of seconds is ignored.</summary>
+    /// <summary>A client reads a larger Retry-After as this; one that is not a whole number of seconds, or given in two
+    /// or more headers, is ignored (ControlReconnect.RetryAfterSeconds).</summary>
     public const int MaxRetryAfterSeconds = 3600;
     public const int BackoffInitialMs = 1000;
     public const int BackoffMaxMs = 60_000;
-    /// <summary>A machine waiting for approval, or refused by something that is not RPA Control, connects again this often.</summary>
+    /// <summary>A machine waiting for approval, or refused by something that is not RPA Control, connects again after
+    /// this long plus a random part of it (RetryJitterPercent).</summary>
     public const int PendingRetryMs = 60_000;
+    /// <summary>The pending wait, and a Retry-After that decides a wait, are lengthened by a random 0 to this percent of
+    /// themselves, so a fleet refused together does not come back together.</summary>
+    public const int RetryJitterPercent = 50;
     /// <summary>The backoff starts again only after the machine leg stayed authenticated (after welcome) this long.</summary>
     public const int StableAfterMs = 60_000;
+    /// <summary>A machine's first connection attempt after its process starts waits a random time up to this long.</summary>
+    public const int MaxStartDelayMs = 5000;
     public const int MaxRunHeaderChars = 4096;
     /// <summary>JSON nesting: the message's object counts as 1.</summary>
     public const int MaxJsonDepth = 32;
     /// <summary>UTF-16 code units, as string.Length counts them.</summary>
     public const int MaxBotNameChars = 200;
     public const int MaxErrorMessageChars = 2000;
+    /// <summary>A client reads at most this much of a refusal's body; a longer body is not an error body of this
+    /// protocol, and the status alone decides.</summary>
+    public const int MaxRefusalBodyBytes = 65_536;
     public const int MaxRunVersion = int.MaxValue;
     public const int MaxFeatures = 32;
     /// <summary>Frames of one fragmented WebSocket message (more: close 1009); no fragment but the last may be empty (close 1002).</summary>
@@ -154,6 +171,23 @@ public static class ControlProtocol
         [ControlErrors.NotLeader] = (503, 1012, "service", "retry", "retry"),
         [ControlErrors.InternalError] = (500, 1011, "service", "retry", "retry"),
     };
+}
+
+/// <summary>The close codes a machine sends on its machine leg for reasons of its own, besides an error code's close
+/// code (invalid_message, too_large) and the WebSocket frame rules' 1002 and 1007. No peer decides anything on them;
+/// after each the machine backs off and connects again, except after a revoked message, when it stops.</summary>
+public static class MachineCloses
+{
+    /// <summary>Nothing (ping or message) received for SilenceTimeoutMs.</summary>
+    public const int Silence = 1001;
+    /// <summary>No welcome within WelcomeTimeoutMs of the upgrade.</summary>
+    public const int WelcomeTimeout = 1001;
+    /// <summary>The service stops.</summary>
+    public const int Shutdown = 1001;
+    /// <summary>The machine could not sign the challenge.</summary>
+    public const int SigningFailed = 1011;
+    /// <summary>After a revoked message on a connection where it had sent its auth.</summary>
+    public const int AfterRevoked = 1000;
 }
 
 /// <summary>The kinds of secret the service issues (the keys of ControlProtocol.SecretPrefixes).</summary>
@@ -1101,9 +1135,11 @@ public static class ControlReconnect
     /// (the JSON body's error, or the close reason); status the HTTP status; closeCode the WebSocket close code; ready:
     /// the worker had its ready; authSent: the machine had sent its auth on that connection. The code's row of
     /// ControlProtocol.Errors decides; without a usable code, the row of a close code the table knows; without either,
-    /// the class (the status, or a close code 4000 to 4999 as the status it ends in). A machine stops only when RPA
-    /// Control said so: machine_revoked or machine_released in a JSON error body (with its status) or in a close after
-    /// its auth; any other refusal, also a proxy's 4xx, is pending. A worker after ready stops (the outcome of the run is
+    /// the class (the status, or a close code 4000 to 4999 as the status it ends in). A machine stops only on a close
+    /// after its auth whose code decides machine_revoked or machine_released. An HTTP refusal (status) never stops a
+    /// machine, whatever its body: the upgrade carries no credential, so anything on the path (a TLS-inspecting proxy, a
+    /// cache) could give every machine that answer; it is at most pending, as is a proxy's 4xx. A worker after ready
+    /// stops (the outcome of the run is
     /// unknown) unless the code is runner_busy, which it passes only when the runner refused run.begin before any
     /// step.</summary>
     public static string Action(string side, string? code = null, int? status = null, int? closeCode = null, bool ready = false, bool authSent = false)
@@ -1114,12 +1150,7 @@ public static class ControlReconnect
             : closeCode is { } cc && CodeOfClose.TryGetValue(cc, out var byClose) ? byClose
             : null;
         var row = known is null ? null : side == "machine" ? ControlProtocol.Errors[known].Machine : ControlProtocol.Errors[known].Worker;
-        if (row == Stop && side == "machine")
-        {
-            var fromBody = status is not null && known == code;
-            var fromClose = closeCode is not null && authSent;
-            return fromBody || fromClose ? Stop : Pending;
-        }
+        if (row == Stop && side == "machine") return status is null && closeCode is not null && authSent ? Stop : Pending;
         if (row is not null) return row;
         var klass = status ?? (closeCode is >= 4000 and <= 4999 ? closeCode - 4000 : null);
         if (klass is null || klass == 429 || klass is >= 500 and <= 599) return Retry;
@@ -1129,16 +1160,36 @@ public static class ControlReconnect
 
     /// <summary>How long to wait before the next attempt. retry: full jitter, random (0 &lt;= random &lt; 1) times
     /// min(BackoffMaxMs, BackoffInitialMs * 2^attempt), attempt counting from 0 (it starts again only after the leg stayed
-    /// authenticated for StableAfterMs); pending: PendingRetryMs. Never less than a Retry-After the answer carried, read
-    /// as at most MaxRetryAfterSeconds, so Task.Delay always takes the result. Whole milliseconds, rounded down.</summary>
+    /// authenticated for StableAfterMs); pending: PendingRetryMs plus random times half of it (60 s to just under 90 s).
+    /// A Retry-After the answer carried (any refusal), read as at most MaxRetryAfterSeconds, decides when it is longer
+    /// than that wait: the wait is then a random time from it up to 1.5 times it. Whole milliseconds, rounded down; always
+    /// under 1.5 times MaxRetryAfterSeconds, so Task.Delay takes the result.</summary>
     public static long DelayMs(string action, int attempt, double random, long? retryAfterSeconds = null)
     {
         if (action is not (Retry or Pending)) throw ControlMessages.Invalid("action");
         if (attempt < 0) throw ControlMessages.Invalid("attempt");
         if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
-        long floor = retryAfterSeconds is > 0 ? Math.Min(retryAfterSeconds.Value, ControlProtocol.MaxRetryAfterSeconds) * 1000L : 0;
         var ceiling = Math.Min(ControlProtocol.BackoffMaxMs, ControlProtocol.BackoffInitialMs * Math.Pow(2, Math.Min(attempt, 30)));
-        var delay = action == Pending ? ControlProtocol.PendingRetryMs : (long)Math.Floor(random * ceiling);
-        return Math.Max(delay, floor);
+        var wait = action == Pending ? Jittered(ControlProtocol.PendingRetryMs, random) : (long)Math.Floor(random * ceiling);
+        long asked = retryAfterSeconds is > 0 ? Math.Min(retryAfterSeconds.Value, ControlProtocol.MaxRetryAfterSeconds) * 1000L : 0;
+        return asked > wait ? Jittered(asked, random) : wait;
+    }
+
+    /// <summary>ms lengthened by a random 0 to RetryJitterPercent of it: from ms up to (not including) 1.5 times ms.</summary>
+    private static long Jittered(long ms, double random) => ms + (long)Math.Floor(random * (ms * ControlProtocol.RetryJitterPercent / 100));
+
+    /// <summary>The Retry-After of an answer, from the values of all its Retry-After headers in order: whole seconds (the
+    /// digits 0 to 9 only, spaces and tabs around them allowed), above MaxRetryAfterSeconds read as MaxRetryAfterSeconds;
+    /// null when there is none, when it has any other form (an HTTP date, a fraction, a list), or when the answer has two
+    /// or more Retry-After headers (something on the path added one, so neither can be trusted).</summary>
+    public static long? RetryAfterSeconds(IReadOnlyList<string>? values)
+    {
+        if (values is null || values.Any(v => v is null)) throw ControlMessages.Invalid("values");
+        if (values.Count != 1) return null;
+        var digits = values[0].Trim(' ', '\t');
+        if (digits.Length == 0 || !digits.All(c => c is >= '0' and <= '9')) return null;
+        var significant = digits.TrimStart('0');
+        if (significant.Length == 0) return 0;
+        return significant.Length > 4 ? ControlProtocol.MaxRetryAfterSeconds : Math.Min(long.Parse(significant, System.Globalization.CultureInfo.InvariantCulture), ControlProtocol.MaxRetryAfterSeconds);
     }
 }

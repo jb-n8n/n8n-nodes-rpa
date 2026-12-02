@@ -518,10 +518,12 @@ const CODE_OF_CLOSE = Object.freeze(Object.fromEntries(Object.entries(CONTROL_ER
  * JSON `error`, or a close reason), `status` the HTTP status, `closeCode` the WebSocket close code.
  *
  * The code's row of CONTROL_ERRORS decides; without a usable code, the row of a close code the table knows; without
- * either, the class: the HTTP status, or a close code 4000 to 4999 as the status it ends in. A machine stops only when
- * RPA Control said so: machine_revoked or machine_released in a JSON error body (with its status), or in a close on a
- * connection where the machine had sent its `auth` (`authSent`); any other refusal, also a 4xx without a protocol
- * body (a proxy's page), is "pending", so one bad proxy never needs a visit to every machine. A worker: an unknown
+ * either, the class: the HTTP status, or a close code 4000 to 4999 as the status it ends in. A machine stops only on a
+ * close on a connection where it had sent its `auth` (`authSent`) whose code decides machine_revoked or
+ * machine_released. An HTTP refusal (`status`) never stops a machine, whatever its body: the upgrade carries no
+ * credential, so RPA Control cannot know which machine asks, and anything on the path (a TLS-inspecting proxy, a cache)
+ * could give every machine behind it that answer. Every such refusal, also a 4xx without a protocol body (a proxy's
+ * page), is at most "pending", so one bad proxy never needs a visit to every machine. A worker: an unknown
  * 4xx stops, 429, 5xx, a standard close code and no answer retry. `ready`: the worker had its `ready`, so a run may
  * have started: it stops, unless the code is runner_busy, which the worker passes only when the runner refused
  * run.begin as busy before the worker sent any step (it then closes with 4423 itself and connects again).
@@ -536,9 +538,7 @@ export function reconnectAction({ side, code, status, closeCode, ready = false, 
       : undefined;
   const action = known === undefined ? null : CONTROL_ERRORS[known][side];
   if (action === 'stop' && side === 'machine') {
-    const fromBody = Number.isInteger(status) && known === code;
-    const fromClose = Number.isInteger(closeCode) && authSent;
-    return fromBody || fromClose ? 'stop' : 'pending';
+    return !Number.isInteger(status) && Number.isInteger(closeCode) && authSent ? 'stop' : 'pending';
   }
   if (action !== null) return action;
   const klass = Number.isInteger(status) ? status
@@ -549,22 +549,42 @@ export function reconnectAction({ side, code, status, closeCode, ready = false, 
   return 'retry';
 }
 
+/** `ms` lengthened by a random 0 to retryJitterPercent of it: from ms up to (not including) 1.5 times ms. */
+const jittered = (ms, random) => ms + Math.floor(random * Math.floor((ms * CONTROL_LIMITS.retryJitterPercent) / 100));
+
 /**
  * How long to wait before the next attempt. "retry": full jitter, `random` (0 <= random < 1) times
  * min(backoffMaxMs, backoffInitialMs * 2^attempt), attempt counting from 0 (it starts again only after the leg stayed
- * authenticated for stableAfterMs); "pending": pendingRetryMs. Never less than a Retry-After the answer carried, read
- * as at most maxRetryAfterSeconds; a Retry-After that is not a whole number of seconds is ignored. Whole milliseconds,
- * rounded down; never more than maxRetryAfterSeconds, so every runtime's timer takes it.
+ * authenticated for stableAfterMs); "pending": pendingRetryMs plus `random` times half of it (60 s to just under 90 s),
+ * so a fleet refused together does not dial again in the same second every minute. A Retry-After the answer carried
+ * (any refusal), read as at most maxRetryAfterSeconds, decides when it is longer than that wait: the wait is then a
+ * random time from it up to 1.5 times it. A Retry-After that is not a positive whole number of seconds is ignored.
+ * Whole milliseconds, rounded down; never 1.5 times maxRetryAfterSeconds or more, so every runtime's timer takes it.
  */
 export function reconnectDelayMs({ action, attempt = 0, retryAfterSeconds, random }) {
   if (action !== 'retry' && action !== 'pending') throw invalid('action');
   if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
   if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
-  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0
-    ? Math.min(retryAfterSeconds, CONTROL_LIMITS.maxRetryAfterSeconds) * 1000 : 0;
-  const base = action === 'pending' ? CONTROL_LIMITS.pendingRetryMs
+  const base = action === 'pending' ? jittered(CONTROL_LIMITS.pendingRetryMs, random)
     : Math.floor(random * Math.min(CONTROL_LIMITS.backoffMaxMs, CONTROL_LIMITS.backoffInitialMs * 2 ** Math.min(attempt, 30)));
-  return Math.max(base, floor);
+  const asked = Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0
+    ? Math.min(retryAfterSeconds, CONTROL_LIMITS.maxRetryAfterSeconds) * 1000 : 0;
+  return asked > base ? jittered(asked, random) : base;
+}
+
+/**
+ * The Retry-After of an answer, from the values of all its Retry-After headers in order: whole seconds (only the digits
+ * 0 to 9, spaces and tabs around them allowed), a value above maxRetryAfterSeconds read as maxRetryAfterSeconds; null
+ * when there is none, when it has any other form (an HTTP date, a fraction, a list), or when the answer has two or more
+ * Retry-After headers (something on the path added one, so neither can be trusted to be RPA Control's).
+ */
+export function retryAfterSeconds(values) {
+  if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) throw invalid('values');
+  if (values.length !== 1) return null;
+  const digits = values[0].replace(/^[ \t]+|[ \t]+$/g, '');
+  if (!/^[0-9]+$/.test(digits)) return null;
+  const significant = digits.replace(/^0+(?=.)/, '');
+  return significant.length > 4 ? CONTROL_LIMITS.maxRetryAfterSeconds : Math.min(Number(significant), CONTROL_LIMITS.maxRetryAfterSeconds);
 }
 
 // ---- builders: each makes the text and reads it back with its parser, so nothing invalid leaves
