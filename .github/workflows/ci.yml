@@ -58,6 +58,8 @@ jobs:
       - run: pnpm test
         env:
           REDIS_URL: redis://localhost:6379/15
+          # The RPA Redis failover test starts a Sentinel set under this compose project (Docker, ports 57220-57224).
+          REDIS_SENTINEL_TEST_PROJECT: rpa-redis-sentinel
       - run: pnpm acceptance
         env:
           ANTHROPIC_API_KEY: ""

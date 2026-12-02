@@ -1,0 +1,75 @@
+# A Redis Sentinel set for test/redis-sentinel.integration.test.ts: one master, one replica, three sentinels (quorum 2).
+# The test starts it, kills the master and stops it again:
+#   REDIS_SENTINEL_TEST_PROJECT=<compose project> pnpm --filter n8n-nodes-rpa exec vitest run test/redis-sentinel.integration.test.ts
+# All five share the network namespace of `net`, so each listens on 127.0.0.1:<its port> there, and `net` publishes
+# those ports on the host's 127.0.0.1: the addresses the sentinels hand out (127.0.0.1:57220, then :57221 after the
+# failover) work from the host as they are, on Docker Desktop too. Test-only passwords, from the environment into each
+# server's configuration file (never on a command line).
+name: rpa-redis-sentinel-test
+
+x-image: &image redis:7@sha256:4fa24486b8bcca8eec45ee0eb166edc674795e53a2b53d1a9ef263eecebaac85
+x-env: &env
+  REDIS_PASSWORD: redis-password-for-tests
+  SENTINEL_PASSWORD: sentinel-password-for-tests
+
+x-redis: &redis
+  image: *image
+  network_mode: service:net
+  command:
+    - sh
+    - -c
+    - |
+      printf '%s\n' "port $$REDIS_PORT" "requirepass $$REDIS_PASSWORD" "masterauth $$REDIS_PASSWORD" \
+        "replica-announce-ip 127.0.0.1" 'save ""' "appendonly no" "$$REPLICA_OF" > /tmp/redis.conf
+      exec redis-server /tmp/redis.conf
+  healthcheck:
+    test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli -p $$REDIS_PORT ping | grep -q PONG"]
+    interval: 1s
+    timeout: 3s
+    retries: 30
+
+x-sentinel: &sentinel
+  image: *image
+  network_mode: service:net
+  depends_on:
+    master: { condition: service_healthy }
+    replica: { condition: service_healthy }
+  command:
+    - sh
+    - -c
+    - |
+      printf '%s\n' "port $$SENTINEL_PORT" "sentinel announce-ip 127.0.0.1" "requirepass $$SENTINEL_PASSWORD" \
+        "sentinel sentinel-pass $$SENTINEL_PASSWORD" "sentinel monitor mymaster 127.0.0.1 57220 2" \
+        "sentinel auth-pass mymaster $$REDIS_PASSWORD" "sentinel down-after-milliseconds mymaster 3000" \
+        "sentinel failover-timeout mymaster 10000" > /tmp/sentinel.conf
+      exec redis-sentinel /tmp/sentinel.conf
+  healthcheck:
+    test: ["CMD-SHELL", "REDISCLI_AUTH=$$SENTINEL_PASSWORD redis-cli -p $$SENTINEL_PORT ping | grep -q PONG"]
+    interval: 1s
+    timeout: 3s
+    retries: 30
+
+services:
+  net:
+    image: *image
+    init: true
+    command: ["sleep", "infinity"]
+    ports:
+      - "127.0.0.1:57220-57224:57220-57224"
+  master:
+    <<: *redis
+    environment: { <<: *env, REDIS_PORT: "57220", REPLICA_OF: "" }
+  replica:
+    <<: *redis
+    environment: { <<: *env, REDIS_PORT: "57221", REPLICA_OF: "replicaof 127.0.0.1 57220" }
+    depends_on:
+      master: { condition: service_healthy }
+  sentinel-1:
+    <<: *sentinel
+    environment: { <<: *env, SENTINEL_PORT: "57222" }
+  sentinel-2:
+    <<: *sentinel
+    environment: { <<: *env, SENTINEL_PORT: "57223" }
+  sentinel-3:
+    <<: *sentinel
+    environment: { <<: *env, SENTINEL_PORT: "57224" }
