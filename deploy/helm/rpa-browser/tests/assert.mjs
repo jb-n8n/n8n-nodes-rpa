@@ -247,6 +247,14 @@ for (const set of SETS) {
     });
   }
 
+  t('the pods prefer different nodes (a soft spread, so one node still runs them)', () => {
+    const deployment = one(items, 'Deployment');
+    assert.deepEqual(deployment.spec.template.spec.topologySpreadConstraints, [{
+      maxSkew: 1, topologyKey: 'kubernetes.io/hostname', whenUnsatisfiable: 'ScheduleAnyway',
+      labelSelector: { matchLabels: { 'app.kubernetes.io/name': 'rpa-browser', 'app.kubernetes.io/instance': set.release } },
+    }]);
+  });
+
   t('termination grace covers the drain', () => {
     const deployment = one(items, 'Deployment');
     const pod = deployment.spec.template.spec;

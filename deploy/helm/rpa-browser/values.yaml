@@ -145,5 +145,9 @@ podLabels: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# Your own spread constraints replace spreadAcrossNodes' one.
 topologySpreadConstraints: []
+# With no topologySpreadConstraints of your own: a soft spread over kubernetes.io/hostname (maxSkew 1, ScheduleAnyway),
+# so the two default pods prefer two nodes and one node's loss leaves one serving; a single node still runs both.
+spreadAcrossNodes: true
 priorityClassName: ""
