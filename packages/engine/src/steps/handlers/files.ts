@@ -112,12 +112,21 @@ export function sniffMime(data: Buffer, fileName: string): string {
   return lower.endsWith('.csv') ? MIME.csv : MIME.text;
 }
 
+/**
+ * `p`, or `message` once `ms` passed (after `onTimeout` ran). Once the time is up the failure is always `message`: the
+ * cleanup may make `p` fail first (download.cancel() rejects the pending read with "canceled"), and that is not the cause.
+ */
 export async function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Promise<void>, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { onTimeout().then(() => reject(new Error(message)), () => reject(new Error(message))); }, ms);
+    timer = setTimeout(() => { timedOut = true; onTimeout().then(() => reject(new Error(message)), () => reject(new Error(message))); }, ms);
   });
-  try { return await Promise.race([p, expired]); } finally { clearTimeout(timer); }
+  try {
+    return await Promise.race([p, expired]);
+  } catch (err) {
+    throw timedOut ? new Error(message) : err;
+  } finally { clearTimeout(timer); }
 }
 
 /** The declared target as an allowed submission, refused (fatal) when the policy does not allow it. */

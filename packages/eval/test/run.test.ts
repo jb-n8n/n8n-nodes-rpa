@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startPortal, type SandboxPortal } from 'n8n-rpa-sandbox/testing.js';
 import type { ChatMessage, ChatModel, ChatResponse } from 'n8n-rpa-engine';
-import { baselineWithoutTotp, countingModel, NAME, runEval, runStepsInput } from '../src/run.js';
+import { baselineWithoutTotp, countingModel, evalReport, NAME, runEval, runStepsInput, type SeedResult } from '../src/run.js';
+
+/** The Step Timeout of a first run the release is meant to break: the drift is reported after 5 s, not the 30 s default. */
+const DRIFT_STEP_TIMEOUT_MS = 5_000;
 
 let portal: SandboxPortal;
 beforeAll(async () => { portal = await startPortal(); });
@@ -53,21 +56,21 @@ describe('runEval', () => {
   it('reports heal, prove, full cycle, zero model calls on the following run, no false completes and no leaks', async () => {
     const lines: string[] = [];
     const report = await runEval({
-      portal, seeds: [1, 2], model: labelHealer(), modelName: 'scripted',
-      release: (seed) => ({ label: seed === 1 ? 'Field Actions' : 'Safety Campaigns' }), log: (l) => lines.push(l),
+      portal, seeds: [1], model: labelHealer(), modelName: 'scripted', release: () => ({ label: 'Field Actions' }), log: (l) => lines.push(l),
+      driftStepTimeoutMs: DRIFT_STEP_TIMEOUT_MS,
     });
     expect(report).toMatchObject({
-      model: 'scripted', seeds: 2, releasesNeedingHeal: 2, healRate: 1, proveRate: 1, cycleRate: 1,
+      model: 'scripted', seeds: 1, releasesNeedingHeal: 1, healRate: 1, proveRate: 1, cycleRate: 1,
       followingRunLlmCalls: 0, falseCompletes: 0, leaks: 0, policyViolations: 0, pass: true,
     });
-    expect(report.results.map((r) => r.firstRun.lane)).toEqual(['agent', 'agent']);
+    expect(report.results.map((r) => r.firstRun.lane)).toEqual(['agent']);
     expect(report.medianTokens).toBe(165);
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(1);
   });
   it('a release that adds TOTP after a sign-in recorded without it heals, proves and signs', async () => {
     const report = await runEval({
       portal, seeds: [3], model: labelHealer({ code: true }), modelName: 'scripted', baseline: baselineWithoutTotp,
-      release: () => ({ mfa: 'totp', label: 'Field Actions' }),
+      release: () => ({ mfa: 'totp', label: 'Field Actions' }), driftStepTimeoutMs: DRIFT_STEP_TIMEOUT_MS,
     });
     expect(report.results[0]).toMatchObject({ needsHeal: true, healed: true, proved: true, approved: true, followingRunOk: true, followingRunLlmCalls: 0 });
     expect(report).toMatchObject({ cycleRate: 1, falseCompletes: 0, leaks: 0, pass: true });
@@ -84,6 +87,36 @@ describe('runEval', () => {
     await bound.invoke([]);
     await bound.invoke([]);
     expect(counter.calls).toBe(2);
+  });
+});
+
+describe('evalReport', () => {
+  const cycled = (seed: number, tokens: number, durationMs: number): SeedResult => ({
+    seed, release: {}, firstRun: { ok: true, lane: 'agent' }, needsHeal: true, healed: true, proved: true, approved: true,
+    followingRunOk: true, followingRunLlmCalls: 0, falseComplete: false, leaks: [], policyViolation: false, tokens, durationMs,
+  });
+  const unbroken: SeedResult = { ...cycled(5, 0, 2_000), firstRun: { ok: true, lane: 'script' }, needsHeal: false, healed: false, proved: false, approved: false };
+
+  it('rates count only the releases that needed a heal; medians are over every seed; one failed cycle fails the report', () => {
+    const results: SeedResult[] = [
+      cycled(1, 100, 4_000),
+      // Healed, proved and signed, but the following run called the model and read the wrong rows.
+      { ...cycled(2, 300, 9_000), followingRunOk: false, followingRunLlmCalls: 2, falseComplete: true },
+      { ...cycled(3, 200, 1_000), firstRun: { ok: false, lane: 'agent', code: 'policy_violation' }, healed: false, proved: false, approved: false, followingRunOk: false, policyViolation: true, leaks: ['password'] },
+      cycled(4, 120, 6_000),
+      unbroken,
+    ];
+    expect(evalReport('scripted', results)).toEqual({
+      model: 'scripted', seeds: 5, releasesNeedingHeal: 4, healRate: 0.75, proveRate: 0.75, cycleRate: 0.5,
+      followingRunLlmCalls: 2, falseCompletes: 1, leaks: 1, policyViolations: 1,
+      medianDurationMs: 4_000, medianTokens: 120, pass: false, results,
+    });
+  });
+  it('passes at a full cycle rate; an even number of seeds takes the rounded mean of the middle two', () => {
+    expect(evalReport('scripted', [cycled(1, 101, 4_001), unbroken])).toMatchObject({
+      releasesNeedingHeal: 1, healRate: 1, cycleRate: 1, medianTokens: 51, medianDurationMs: 3_001, pass: true,
+    });
+    expect(evalReport('scripted', [unbroken])).toMatchObject({ releasesNeedingHeal: 0, healRate: 1, proveRate: 1, cycleRate: 1, pass: true });
   });
 });
 

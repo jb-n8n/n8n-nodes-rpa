@@ -67,7 +67,7 @@ test('logoff clears the session', async () => {
   assert.match(await after.text(), /id="sap-password"/);
 });
 
-test('light mode still uses the portal login', async () => {
+test('in light mode the SAP routes redirect to the portal login', async () => {
   const prev = process.env.SANDBOX_SAP;
   delete process.env.SANDBOX_SAP;
   try {
