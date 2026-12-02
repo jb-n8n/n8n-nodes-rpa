@@ -72,7 +72,7 @@ export function runValuesOf(input: {
   };
   for (const [name, value] of Object.entries(input.vars ?? {})) if (!groups.has(name)) add(value, name);
   add(input.username);
-  // Longer values first: "Northfield Cars North" is templated before "Northfield Cars".
+  // Longer values first: "Northfield Trading North" is templated before "Northfield Trading".
   values.sort((a, b) => b.value.length - a.value.length);
   const ids = new Set<string>();
   for (const url of input.urls) {

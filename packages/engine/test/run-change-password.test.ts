@@ -38,7 +38,7 @@ const policy = (listed = true): PortalPolicy => {
 const SIGN_IN: Step = {
   intent: 'Sign in',
   signIn: {
-    username: { label: 'Dealer user ID' },
+    username: { label: 'Partner user ID' },
     password: { label: 'Password' },
     submit: { role: 'button', name: 'Sign in' },
     totp: { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } },
@@ -79,7 +79,7 @@ const jsonOf = (r: unknown) => JSON.stringify(r, (k, v) => (['trace', 'screensho
 
 describe('signIn.changePassword', () => {
   it('the approval text says the sign-in may set a new password and from which variable', () => {
-    expect(describeStep(SIGN_IN)).toBe('Sign in (sign in with label "Dealer user ID", label "Password", submit role "button" name "Sign in", code in label "Authentication code", '
+    expect(describeStep(SIGN_IN)).toBe('Sign in (sign in with label "Partner user ID", label "Password", submit role "button" name "Sign in", code in label "Authentication code", '
       + 'submit role "button" name "Verify"; if the site asks for a new password, set it from variable newPassword)');
   });
 

@@ -82,14 +82,14 @@ It waits until the form answers, which takes a few seconds, and then prints:
 
 ```text
 Setting up n8n for RPA through n8n's own command line: no API key is needed.
-Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: 5 Import a bot".
+Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".
 
 The import form is ready.
   Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
   Private network: on. Imports may open sites on this computer or your own network, and the workflow the form hands over has it on too.
   Signing key: made by this run and kept in n8n, which does not show it again. Most people need no copy: it is for moving signed bots to another n8n, or for a lost n8n. To have one, run this again now, before you approve a bot, with --replace-signing-key --show-signing-key.
-  Agent entry: "RPA: 7 Agent entry" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
+  Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.
   Address:    http://localhost:5678/form/rpa-import
 ```
@@ -106,10 +106,11 @@ sandbox's sample values, not real secrets: Login Page URL `http://sandbox:8080/a
 Password `demo-password`, TOTP Secret `JBSWY3DPEHPK3PXP`, Pages Where the Password May Be Typed
 `sandbox:8080/acme/login` and `sandbox:8080/acme/mfa`, and Requests That Only Read `POST sandbox:8080/sap*/bc/gui/sap/its/webgui`
 (the sample site's SAP pages post a form to show every screen; a run may not post anything else unless the Site Login
-lists it or the approver allows it on the review page), and **Approvers May Allow Requests** on. The workflow **RPA: 5 Import a bot** has that Site Login on its nodes **Import steps** and **Sign steps**,
-with you (the n8n owner) as its approver. `--sample-site` also turns on **Allow Private Network**, because the sandbox is
-on your own network: a bot opens private addresses only with this on. For your own site, see **Your own site** below.
-`--verbose` prints every step the command takes.
+lists it or the approver allows it on the review page), and **Approvers May Allow Requests** on. The workflow
+**RPA: Import and approve a bot** has that Site Login on its nodes **Import steps** and **Sign steps**, with you (the
+n8n owner) as its approver. `--sample-site` also turns on **Allow Private Network**, because the sandbox is on your own
+network: a bot opens private addresses only with this on. For your own site, see **Your own site** below. `--verbose`
+prints every step the command takes.
 
 Run the command again at any time: it reuses what is there. It uses your project's **RPA Step
 Signing** and **RPA Browser** credentials whatever their names, such as `RPA Step Signing account`; with several, it
@@ -125,7 +126,7 @@ step 2, it replaces nothing (the command line can only replace all of a credenti
 in n8n. The token is never shown. On a form
 there already, such as the one the [desktop bot guide](desktop-bot.md) made, it puts the RPA Browser, the Site Login
 and **Allow Private Network** where the form has none, and says what it set: it never replaces one that is set, and
-names what to set by hand instead. If **RPA: 5 Import a bot** differs from this version's template, for
+names what to set by hand instead. If **RPA: Import and approve a bot** differs from this version's template, for
 example after an upgrade, it lists what differs and asks `Update this form to this version? (y/N)`. `y` updates it in
 place and keeps its address, approvers and credentials. Anything else changed by hand in it is lost, and the question
 names what. A form RPA 0.1.0 made gets the same question: the command says so, and lists only what was changed by hand
@@ -159,7 +160,7 @@ If the last page says `Nothing to approve`, it names the problem:
 |---|---|
 | `browser_unavailable: Could not connect to the browser server at ws://browser:3000/. ...` | Start the browser: `docker compose up -d browser`. |
 | `browser_unavailable: The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.` | Copy the value after `BROWSER_TOKEN=` in `.env` into the RPA Browser credential's **Token**. |
-| `policy_violation: Blocked: sandbox:8080 resolves to a private network address. ...` | Turn on **Options → Allow Private Network** on **Import steps** of **RPA: 5 Import a bot** and **Publish** it again, or run step 2 with `--allow-private-network` before the workflow exists. |
+| `policy_violation: Blocked: sandbox:8080 resolves to a private network address. ...` | Turn on **Options → Allow Private Network** on **Import steps** of **RPA: Import and approve a bot** and **Publish** it again, or run step 2 with `--allow-private-network` before the workflow exists. |
 
 ## 4. Run it
 
@@ -242,10 +243,10 @@ before you upload it, because the bot's browser runs inside the stack, where the
 | A Windows machine | Bots that also drive Windows apps | [Windows guide](../install/windows.md) |
 | A hosted browser such as Browserless | No browser to run yourself | [Operator guide](../reference/operator.md#where-the-browser-runs) |
 
-To check the browser on its own, import `packages/n8n-nodes-rpa/templates/hello-world.json`, pick the RPA Browser on
-both RPA nodes and click **Execute workflow**: **Screenshot example.com** returns a PNG, and **Extract the sandbox
-table** returns three items, the first `{ Code: "SKU-1001", ... }`. The sample bot needs the compose stack's n8n: the
-name `sandbox` in its addresses exists only inside the stack. For an n8n outside the stack,
+To check the browser on its own, import `packages/n8n-nodes-rpa/templates/example-hello-world.json`, pick the RPA
+Browser on both RPA nodes and click **Execute workflow**: **Screenshot example.com** returns a PNG, and **Extract the
+sandbox table** returns three items, the first `{ Code: "SKU-1001", ... }`. The sample bot needs the compose stack's
+n8n: the name `sandbox` in its addresses exists only inside the stack. For an n8n outside the stack,
 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d browser sandbox` publishes the browser at
 `ws://127.0.0.1:3000/`. The setup command turns on **Private Network Endpoint** in the RPA Browser credential for a
 `ws://` address like this one.
@@ -266,14 +267,15 @@ Create these credentials:
 
 ## 7. Import the two workflows
 
-1. Import `packages/n8n-nodes-rpa/templates/3-approve-steps.json` (**RPA: 3 Approve steps**). Follow its green
+1. Import `packages/n8n-nodes-rpa/templates/approve-by-email.json` (**RPA: Approve by email**). Follow its green
    **Set once** note: the SMTP credential on the four email nodes, RPA Step Signing and RPA Site Login on **Sign steps**
    and **Check the approved version**, and one approver address, such as `approver@example.com`, in **Settings → approver** and in **Sign steps → Approver
    Allowlist**. Click **Publish**.
-2. Import `packages/n8n-nodes-rpa/templates/2-data-feed.json` (**RPA: 2 Data feed**). Follow its **Set once** note:
-   RPA Browser, RPA Site Login and RPA Step Signing on **Run steps**, your model credential on **Chat model**, the SMTP
-   credential on **Alert on failure**, and **RPA: 3 Approve steps** in **Approve steps**. In **Run steps**, open
-   **Options** and turn on **Allow Private Network**.
+2. Import `packages/n8n-nodes-rpa/templates/example-scheduled-bot.json`
+   (**RPA example: Scheduled bot with self-repair**). Follow its **Set once** note: RPA Browser, RPA Site Login and RPA
+   Step Signing on **Run steps**, your model credential on **Chat model**, the SMTP credential on **Alert on failure**,
+   and **RPA: Approve by email** in **Approve steps**. In **Run steps**, open **Options** and turn on
+   **Allow Private Network**.
 
 ## 8. Build, approve and repair
 
@@ -303,6 +305,6 @@ changes.
 ## Next
 
 - Your own site in the data feed: copy it, then change `name` in **Settings**, the Site Login, the **Goal** and the
-  **ID Pattern** on **Run steps** ([Templates](../reference/templates.md#rpa-2-data-feed)).
+  **ID Pattern** on **Run steps** ([Templates](../reference/templates.md#rpa-example-scheduled-bot-with-self-repair)).
 - What each operation and step does: [Operations](../reference/operations.md), [Steps](../reference/steps.md).
 - When a run fails: [Errors](../reference/errors.md).

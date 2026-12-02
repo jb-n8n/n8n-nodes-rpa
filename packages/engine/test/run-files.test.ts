@@ -142,7 +142,7 @@ describe('download / submit / popup', () => {
     const allowAck = { ...policyFor(portal), allowedSubmits: [{ host: portal.host, path: '/acme/notices/acknowledge', method: 'POST' }] };
     let ctx = await signedIn(allowAck);
     const steps: Step[] = [
-      { intent: 'Open notices', goto: '/acme/service/recalls-and-stop-sales' },
+      { intent: 'Open notices', goto: '/acme/service/notices-and-holds' },
       { intent: 'Acknowledge', submit: { button: { css: '#acknowledge' }, path: '/acme/notices/acknowledge' }, expect: { heading: 'Notices acknowledged' } },
     ];
     try { expect((await runSteps(ctx, steps)).ok).toBe(true); } finally { await session.close(); }

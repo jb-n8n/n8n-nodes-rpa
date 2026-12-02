@@ -152,7 +152,7 @@ describe('the error catalogue', () => {
 });
 
 describe('the agent entry decides as the catalogue does', () => {
-  const t = JSON.parse(readFileSync(new URL('../templates/7-agent-entry.json', import.meta.url), 'utf8')) as { nodes: { name: string; parameters: Record<string, unknown> }[] };
+  const t = JSON.parse(readFileSync(new URL('../templates/coding-agent-access.json', import.meta.url), 'utf8')) as { nodes: { name: string; parameters: Record<string, unknown> }[] };
   const importFailed = t.nodes.find((n) => n.name === 'Import failed')!;
   const answer = (json: unknown) => (evaluate(String(importFailed.parameters.jsonOutput), { $json: json, $: () => ({ first: () => ({ json: { action: 'approve' } }) }) }) as { envelope: { error: Record<string, string> } }).envelope.error;
 

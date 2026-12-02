@@ -22,7 +22,7 @@ async function ctxFor(): Promise<StepContext> {
   const masker = { ...createMasker(['demo-password']), containsSecret: () => false };
   return {
     page: session.page, script: baselineScript(portal.url), policy: policyFor(portal), secrets: SECRETS,
-    vars: { dealer: 'SM-7702' }, masker, defaultTimeoutMs: 3000, violations: session.violations,
+    vars: { partner: 'SM-7702' }, masker, defaultTimeoutMs: 3000, violations: session.violations,
   };
 }
 
@@ -64,7 +64,7 @@ describe('runSteps basics', () => {
       await logIn(ctx.page);
       const r = await runSteps(ctx, [
         { intent: 'Service', click: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' } } },
-        { intent: 'Notices', click: { role: 'link', name: 'Recalls & Stop-Sales' }, expect: { heading: 'Recalls & Stop-Sales', url: '/acme/service/' }, checkpoint: true },
+        { intent: 'Notices', click: { role: 'link', name: 'Notices & Holds' }, expect: { heading: 'Notices & Holds', url: '/acme/service/' }, checkpoint: true },
         { intent: 'Rows', waitFor: { target: { css: '#notices-table tr' }, minCount: 8 } },
       ]);
       expect(r.ok).toBe(true);
@@ -89,12 +89,12 @@ describe('runSteps basics', () => {
     try {
       await logIn(ctx.page);
       const r = await runSteps(ctx, [
-        { intent: 'Go to service with dealer', goto: '/acme/service?dealer={{var.dealer}}' },
+        { intent: 'Go to service with partner', goto: '/acme/service?partner={{var.partner}}' },
         { intent: 'Find the password', timeoutMs: 300, click: { css: 'a[title="demo-password"]' } },
       ]);
       expect(r.ok).toBe(false);
       if (r.ok) return;
-      expect(session.page.url()).toContain('dealer=SM-7702');
+      expect(session.page.url()).toContain('partner=SM-7702');
       expect(r.failure).toMatchObject({ index: 1, intent: 'Find the password' });
       expect(r.failure.message).not.toContain('demo-password');
       expect(r.failure.message).toContain('[secret]');
@@ -201,8 +201,8 @@ describe('runSteps conditions', () => {
     const ctx = await ctxFor();
     try {
       const r = await runSteps(ctx, [
-        fillUser('Same value', { var: 'dealer', equals: 'SM-7702' }, 'equal'),
-        fillUser('Other case', { var: 'dealer', equals: 'sm-7702' }, 'case differs'),
+        fillUser('Same value', { var: 'partner', equals: 'SM-7702' }, 'equal'),
+        fillUser('Other case', { var: 'partner', equals: 'sm-7702' }, 'case differs'),
       ]);
       expect(r.ok).toBe(true);
       expect(notes(r)).toEqual([['ok', undefined], ['skipped', 'condition not met']]);
@@ -213,8 +213,8 @@ describe('runSteps conditions', () => {
     const ctx = await ctxFor();
     try {
       const r = await runSteps(ctx, [
-        fillUser('Not another value', { var: 'dealer', notEquals: 'SM-0000' }, 'differs'),
-        fillUser('Not this value', { var: 'dealer', notEquals: 'SM-7702' }, 'same'),
+        fillUser('Not another value', { var: 'partner', notEquals: 'SM-0000' }, 'differs'),
+        fillUser('Not this value', { var: 'partner', notEquals: 'SM-7702' }, 'same'),
       ]);
       expect(r.ok).toBe(true);
       expect(notes(r)).toEqual([['ok', undefined], ['skipped', 'condition not met']]);
@@ -225,7 +225,7 @@ describe('runSteps conditions', () => {
     const ctx = await ctxFor();
     try {
       const r = await runSteps(ctx, [
-        { intent: 'Detail', when: { var: 'dealer', equals: 'other' }, click: { role: 'link', name: '{{var.detail}}' } },
+        { intent: 'Detail', when: { var: 'partner', equals: 'other' }, click: { role: 'link', name: '{{var.detail}}' } },
         fillUser('After', undefined, 'ran'),
       ]);
       expect(r.ok).toBe(true);

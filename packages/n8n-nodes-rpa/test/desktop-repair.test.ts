@@ -94,7 +94,7 @@ describe('AI Repair of desktop steps through the node', () => {
       expect(Object.keys(j).filter((k) => ['llmCalls', 'llmTokens', 'costLine'].includes(k))).toEqual([]);
     }
 
-    // A base version given as text is refused on a repair item (template 3 compares numbers).
+    // A base version given as text is refused on a repair item (the approval-by-email workflow compares numbers).
     const [textBase] = await executeSignSteps(harness({ params: signP, items: [{ json: { ...item, baseVersion: '1' } }], credentials: { playwrightScriptSigningApi: { secretKey: KEY } }, continueOnFail: true }), engine);
     expect(String(textBase[0]!.json.error)).toContain('the base version of repaired desktop steps must be a number');
     // An import's evidence line on a repair item is refused: the line is rebuilt from the proof.

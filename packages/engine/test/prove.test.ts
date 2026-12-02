@@ -106,7 +106,7 @@ describe('proveScript', () => {
     const script = baselineScript(portal.url, 2);
     const unstable: Step = {
       intent: 'Open the notices', checkpoint: true,
-      click: { text: 'Notices that moved', exact: true, fallbacks: [{ css: 'a[href="/acme/service/recalls-and-stop-sales"]' }] },
+      click: { text: 'Notices that moved', exact: true, fallbacks: [{ css: 'a[href="/acme/service/notices-and-holds"]' }] },
     };
     script.steps[4] = unstable;
     const strict = await prove(script, { ...state, checkFallbacksFrom: 4 });

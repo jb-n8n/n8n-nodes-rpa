@@ -2,12 +2,13 @@
 // given (Inputs).
 import { parseArgs } from 'node:util';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import type { Ownership } from './n8n-cli.mjs';
 import { Stop } from './io.mjs';
 
 const DEFAULT_URL = 'http://localhost:5678';
-export const WORKFLOW_NAME = 'RPA: 5 Import a bot';
+export const WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.name;
 
 export const FORM = { name: 'RPA import form', type: 'httpBasicAuth', user: 'rpa' };
 export const SIGNING = { name: 'RPA Step Signing', type: CREDENTIALS.signing };
@@ -86,7 +87,7 @@ export const USAGE = [
   '                         without a Connection Line, the only one your project has is picked. It is never read. With a',
   '                         Connection Line, it asks at a terminal whether to replace that credential\'s line.',
   '  --allow-private-network  turn on Allow Private Network on Import steps, for a site on this computer or your network.',
-  '  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: 6 One-time',
+  '  --code-workflow <name>   the One-Time Code Workflow, for a site that asks for a code at sign-in (such as "RPA: One-time sign-in',
   '                         code"): a workflow of your project, picked by its name on Import steps → Options → One-Time Code',
   '                         Workflow, so imports and the workflow the form hands over take the code from it, and on the agent',
   '                         entry\'s Try steps and Import for approval. On a form or entry that has another one, it replaces',
@@ -172,12 +173,12 @@ export const WORKFLOW_COPY_ENTRY_USAGE = [
   'Usage: npx n8n-nodes-rpa workflow copy-entry <file | -> --name <name> --site-login-id <id> --site-login-name <name>',
   '                                             [--out <file>] [--json]',
   '',
-  "Turns RPA: 7 Agent entry, as the n8n MCP's get_workflow_details returned it (the file, or - for standard input), into",
+  "Turns RPA: Coding agent access, as the n8n MCP's get_workflow_details returned it (the file, or - for standard input), into",
   "Workflow SDK code for a copy on another RPA Site Login, for create_workflow_from_code. The copy has every node of the",
   "entry; only its name, the address of Agent request and the Site Login on Try steps, Import for approval and Check the",
   'active version differ. Offline: nothing is sent. It refuses an entry whose Sign Steps node signs.',
   '',
-  "  --name <name>          the copy's name, such as \"RPA: 7 Agent entry (<site>)\".",
+  "  --name <name>          the copy's name, such as \"RPA: Coding agent access (<site>)\".",
   "  --site-login-id <id>   the other site's RPA Site Login, by its id (list_credentials).",
   '  --site-login-name <n>  its name, as list_credentials gives it.',
   '  --out <file>           write the code to this new file (never over one) instead of printing it.',
@@ -189,7 +190,7 @@ export const SITE_LOGIN_SHEET_USAGE = [
   'Prints every field of an RPA Site Login, by the name n8n shows, with what to fill in, for the person who makes it in',
   'n8n. Secrets are only named: the person types them. The file is only read: nothing is sent anywhere.',
   '',
-  "  --from <file>          a try's answer from RPA: 7 Agent entry (its envelope, or the envelope's data): the lines the",
+  "  --from <file>          a try's answer from RPA: Coding agent access (its envelope, or the envelope's data): the lines the",
   '                         try found the Site Login needs are added to Pages Where the Password May Be Typed, Sites the',
   '                         Browser May Open and Forms It May Submit. Nothing else in the file is read.',
   '  --json                 print one JSON object: data.fields, each with field, key, secret, value or add, and how.',
@@ -302,7 +303,7 @@ export function readOptions(argv: string[]): Options | 'help' {
   const codeWorkflow = values['code-workflow'];
   // A workflow's name, picked as written: never an expression (Import steps refuses one there).
   if (codeWorkflow !== undefined && (badName(codeWorkflow) || codeWorkflow.includes('{{'))) {
-    throw new Stop('--code-workflow must be the name of a workflow as n8n shows it, such as "RPA: 6 One-time code".', 2);
+    throw new Stop('--code-workflow must be the name of a workflow as n8n shows it, such as "RPA: One-time sign-in code".', 2);
   }
   const signingKey = values['signing-key'];
   // "RPA Step Signing" is allowed: the one an earlier run made.

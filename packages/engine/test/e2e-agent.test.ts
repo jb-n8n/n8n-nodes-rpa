@@ -14,7 +14,7 @@ beforeAll(async () => { portal = await startPortal(); });
 afterAll(async () => { await portal.close(); });
 beforeEach(() => { portal.reset(); });
 
-const GOAL = 'Read every current recall and stop-sale notice.';
+const GOAL = 'Read every current notice and hold.';
 const OUTPUT = { idPattern: 'N26-\\d{4}', totalPattern: TOTAL_PATTERN };
 const sorted = (a: string[]) => [...a].sort();
 /** Signed steps; `model` turns AI repair on (v1 node settings: rows delivered unconfirmed). */
@@ -69,10 +69,10 @@ describe('agent lane end to end (fake model)', () => {
   it('a first run builds v1 named from Options → Name, and the signed v1 runs on the script lane', async () => {
     portal.setState({ mfa: 'totp', interrupts: ['survey'] });
     const model = fakeModel([
-      (t) => ({ name: 'sign_in', args: { username_ref: refByName(t, 'Dealer user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') } }),
+      (t) => ({ name: 'sign_in', args: { username_ref: refByName(t, 'Partner user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') } }),
       (t) => ({ name: 'enter_code', args: { field_ref: refByName(t, 'Authentication code'), submit_ref: refByName(t, 'Verify') } }),
       clickNamed('Remind me later', 'dismiss'),
-      clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven'),
+      clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven'),
     ]);
     const first = await runTask(signed(baselineScript(portal.url), { script: undefined, name: 'demo-sandbox', model }));
     if (!first.ok || first.lane !== 'agent' || !first.proposal) throw new Error(JSON.stringify(first).slice(0, 800));
@@ -82,12 +82,12 @@ describe('agent lane end to end (fake model)', () => {
     const lane = await runScriptLane(laneInput(approve(first)));
     expect(lane).toMatchObject({ ok: true, lane: 'script', version: 1 });
   }, 120_000); // prove waits for a fresh TOTP window after the agent's code (up to 30 s)
-  it('a heal that wandered (Vehicles, then back to Service) compiles without the loop and still proves', async () => {
+  it('a heal that wandered (Products, then back to Service) compiles without the loop and still proves', async () => {
     portal.setState({ label: 'Field Actions' });
-    const model = fakeModel([clickNamed('Vehicles'), clickNamed('Service'), clickNamed('Field Actions'), use('extract'), done('found', 'seven notices')]);
+    const model = fakeModel([clickNamed('Products'), clickNamed('Service'), clickNamed('Field Actions'), use('extract'), done('found', 'seven notices')]);
     const healed = await runTask(signed(baselineScript(portal.url, 1), { model }));
     if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(JSON.stringify(healed).slice(0, 800));
-    expect(healed.agentLog.map((a) => a.intent).filter(Boolean)).toEqual(['Open Vehicles', 'Open Service', 'Open Field Actions', 'Read the rows on this page']);
+    expect(healed.agentLog.map((a) => a.intent).filter(Boolean)).toEqual(['Open Products', 'Open Service', 'Open Field Actions', 'Read the rows on this page']);
     expect(healed.proposal.steps.steps.slice(4).map((s) => s.intent)).toEqual(['Open Field Actions', 'Read the rows on this page']);
     expect(healed.confirmed).toBe(true);
     expect(sorted(healed.rows.map((r) => r.id ?? ''))).toEqual(sorted(SANDBOX.bulletins));
@@ -125,7 +125,7 @@ describe('agent lane end to end (fake model)', () => {
     if (!('detect' in d)) throw new Error('fixture changed');
     d.detect.checks = { ...d.detect.checks, logged_in: { role: 'link', name: 'Service', exact: true, within: { role: 'navigation' }, fallbacks: [{ role: 'link', name: 'Service', exact: true }] } };
     portal.setState({ nav: 'hamburger' });
-    const model = fakeModel([clickNamed('☰ Menu'), clickNamed('Service'), clickNamed('Recalls & Stop-Sales'), use('extract'), done('found', 'all seven')]);
+    const model = fakeModel([clickNamed('☰ Menu'), clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
     const healed = await runTask(signed(v1, { model, defaultStepTimeoutMs: 1500 }));
     if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(JSON.stringify(healed).slice(0, 800));
     expect(healed.log.find((e) => e.status === 'failed')?.intent).toBe('Check sign-in worked');

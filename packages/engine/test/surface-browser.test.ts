@@ -6,7 +6,7 @@ import { createBrowserSurface } from '../src/surface/browser.js';
 
 let browser: Browser;
 const masker = createMasker(['summit-ops']);
-const BODY = '<!doctype html><title>Orders</title><body><h1>Open orders</h1><button>Export</button><input aria-label="Dealer" value="summit-ops"></body>';
+const BODY = '<!doctype html><title>Orders</title><body><h1>Open orders</h1><button>Export</button><input aria-label="Partner" value="summit-ops"></body>';
 
 async function openPage(path: string): Promise<Page> {
   const page = await browser.newPage();

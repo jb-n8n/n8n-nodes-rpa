@@ -1,5 +1,6 @@
-// Templates 3 and 5: a short notice to the approvers for every signed version, so that an approval nobody expected is
-// seen at once; and the approval workflows (2, 3 and 5) hidden from the n8n MCP.
+// The approval-by-email workflow and the import form: a short notice to the approvers for every signed version, so that
+// an approval nobody expected is seen at once; and the approval workflows (the import form, approval by email, the
+// scheduled bot example) hidden from the n8n MCP.
 import { describe, expect, it } from 'vitest';
 import { type IDataObject } from 'n8n-workflow';
 import { APPROVER } from './fixtures.js';
@@ -12,14 +13,14 @@ const RECORD: IDataObject = {
   steps: JSON.stringify({ steps: [{ intent: 'Open the secret page', goto: 'https://erp.example.com/secret' }] }),
   hash: 'hash-0123456789abcdef', signature: 'signature-fedcba9876543210', writeSteps: [{ step: 1, intent: 'Click Save' }], writeLine: 'Signed as writes: step 1 (Click Save)',
 };
-/** The Repaired steps item template 3 received: its digest and resume address must not show either. */
+/** The Repaired steps item the approval-by-email workflow received: its digest and resume address must not show either. */
 const RECEIVED: IDataObject = { name: RECORD.name, version: 3, hash: 'hash-0123456789abcdef', digest: 'digest-77aa88bb', steps: RECORD.steps };
 const ALLOWLIST = 'ops@example.com,\n second@example.com';
 /** What a name or an address becomes: a zero-width space after each "." and ":", so no mail program links it. */
 const unlinked = (s: string) => s.replace(/[.:]/g, (c) => `${c}\u200b`);
 
-describe('3-approve-steps.json: one mail after an approval by email, which says what the approvers must see', () => {
-  const t = load('3-approve-steps.json');
+describe('approve-by-email.json: one mail after an approval by email, which says what the approvers must see', () => {
+  const t = load('approve-by-email.json');
   it('Email signed steps is the only mail after Save signed steps, to the approver, and says the bot, the version, who approved and that it was by email', () => {
     expect(t.nodes.some((n) => n.name === NOTICE)).toBe(false);
     expect(targets(t, 'Save signed steps')).toEqual([['Supersede older versions', 'Email signed steps']]);
@@ -41,8 +42,8 @@ describe('3-approve-steps.json: one mail after an approval by email, which says 
   });
 });
 
-describe('5-import-a-bot.json: the mail to the approvers for every signed version', () => {
-  const t = load('5-import-a-bot.json');
+describe('import-and-approve-a-bot.json: the mail to the approvers for every signed version', () => {
+  const t = load('import-and-approve-a-bot.json');
   const node = byName(t, NOTICE);
   const p = node.parameters as { resource: string; operation: string; toEmail: string; subject: string; text: string; emailFormat: string; fromEmail: string };
   const how = 'approved on the import form';
@@ -104,7 +105,7 @@ describe('5-import-a-bot.json: the mail to the approvers for every signed versio
 });
 
 describe('the approval workflows are hidden from the n8n MCP', () => {
-  it.each(['2-data-feed.json', '3-approve-steps.json', '5-import-a-bot.json'])('%s: settings.availableInMCP is false', (file) => {
+  it.each(['example-scheduled-bot.json', 'approve-by-email.json', 'import-and-approve-a-bot.json'])('%s: settings.availableInMCP is false', (file) => {
     expect(load(file).settings).toEqual({ executionOrder: 'v1', availableInMCP: false });
   });
 });

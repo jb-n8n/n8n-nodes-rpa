@@ -23,17 +23,17 @@
         <x:Boolean x:Key="IsExpanded">True</x:Boolean>
       </scg:Dictionary>
     </sap:WorkflowViewStateService.ViewState>
-    <ui:GetRobotCredential AssetName="Dealer_Portal" CacheStrategy="None" DisplayName="Get portal credential" FolderPath="{x:Null}" sap:VirtualizedContainerService.HintSize="584,104" sap2010:WorkflowViewState.IdRef="GetRobotCredential_1" Password="[in_Password]" TimeoutMS="{x:Null}" Username="[in_User]" />
-    <uix:NApplicationCard AttachMode="SingleWindow" DisplayName="Use Browser Chrome: Dealer portal" HealingAgentBehavior="Job" sap:VirtualizedContainerService.HintSize="584,2480" sap2010:WorkflowViewState.IdRef="NApplicationCard_1" InteractionMode="Simulate" OpenMode="Always" ScopeGuid="5c2e8b4d-1f3a-4b6c-9d0e-7a8b9c0d1e2f" Version="V2">
+    <ui:GetRobotCredential AssetName="Partner_Portal" CacheStrategy="None" DisplayName="Get portal credential" FolderPath="{x:Null}" sap:VirtualizedContainerService.HintSize="584,104" sap2010:WorkflowViewState.IdRef="GetRobotCredential_1" Password="[in_Password]" TimeoutMS="{x:Null}" Username="[in_User]" />
+    <uix:NApplicationCard AttachMode="SingleWindow" DisplayName="Use Browser Chrome: Partner portal" HealingAgentBehavior="Job" sap:VirtualizedContainerService.HintSize="584,2480" sap2010:WorkflowViewState.IdRef="NApplicationCard_1" InteractionMode="Simulate" OpenMode="Always" ScopeGuid="5c2e8b4d-1f3a-4b6c-9d0e-7a8b9c0d1e2f" Version="V2">
       <uix:NApplicationCard.Body>
         <ActivityAction x:TypeArguments="x:Object">
           <ActivityAction.Argument>
             <DelegateInArgument x:TypeArguments="x:Object" Name="WSSessionData" />
           </ActivityAction.Argument>
           <Sequence DisplayName="Do" sap:VirtualizedContainerService.HintSize="550,2360" sap2010:WorkflowViewState.IdRef="Sequence_2">
-            <uix:NTypeInto ActivateBefore="True" ClickBeforeMode="Single" DisplayName="Type Into 'Dealer user ID'" EmptyFieldMode="SingleLine" HealingAgentBehavior="SameAsCard" sap:VirtualizedContainerService.HintSize="516,182" sap2010:WorkflowViewState.IdRef="NTypeInto_1" ScopeIdentifier="5c2e8b4d-1f3a-4b6c-9d0e-7a8b9c0d1e2f" Text="[in_User]" Version="V5">
+            <uix:NTypeInto ActivateBefore="True" ClickBeforeMode="Single" DisplayName="Type Into 'Partner user ID'" EmptyFieldMode="SingleLine" HealingAgentBehavior="SameAsCard" sap:VirtualizedContainerService.HintSize="516,182" sap2010:WorkflowViewState.IdRef="NTypeInto_1" ScopeIdentifier="5c2e8b4d-1f3a-4b6c-9d0e-7a8b9c0d1e2f" Text="[in_User]" Version="V5">
               <uix:NTypeInto.Target>
-                <uix:TargetAnchorable BrowserURL="localhost:8080/acme/login" DesignTimeRectangle="480, 212, 220, 22" DesignTimeScaleFactor="1" ElementType="InputBox" FullSelectorArgument="&lt;webctrl id='username' tag='INPUT' aaname='Dealer user ID' /&gt;" FuzzySelectorArgument="&lt;webctrl id='username' name='username' tag='INPUT' aaname='Dealer user ID' /&gt;" Guid="1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a01" ScopeSelectorArgument="&lt;html app='chrome.exe' title='Sign in' /&gt;" SearchSteps="Selector, FuzzySelector" Version="V6" />
+                <uix:TargetAnchorable BrowserURL="localhost:8080/acme/login" DesignTimeRectangle="480, 212, 220, 22" DesignTimeScaleFactor="1" ElementType="InputBox" FullSelectorArgument="&lt;webctrl id='username' tag='INPUT' aaname='Partner user ID' /&gt;" FuzzySelectorArgument="&lt;webctrl id='username' name='username' tag='INPUT' aaname='Partner user ID' /&gt;" Guid="1e2d3c4b-5a69-4788-9a0b-1c2d3e4f5a01" ScopeSelectorArgument="&lt;html app='chrome.exe' title='Sign in' /&gt;" SearchSteps="Selector, FuzzySelector" Version="V6" />
               </uix:NTypeInto.Target>
             </uix:NTypeInto>
             <uix:NTypeInto ActivateBefore="True" ClickBeforeMode="Single" DisplayName="Type Into 'Password'" EmptyFieldMode="SingleLine" HealingAgentBehavior="SameAsCard" sap:VirtualizedContainerService.HintSize="516,182" sap2010:WorkflowViewState.IdRef="NTypeInto_2" ScopeIdentifier="5c2e8b4d-1f3a-4b6c-9d0e-7a8b9c0d1e2f" SecureText="[in_Password]" Version="V5">

@@ -35,7 +35,7 @@ describe('step changes from the canonical steps, not intents', () => {
     return s;
   };
   it('describes a step by intent, verb and locator, in a short human form', () => {
-    expect(describeStep(base.steps[4])).toBe('Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")');
+    expect(describeStep(base.steps[4])).toBe('Open Notices & Holds (click role "link" name "Notices & Holds")');
     // Every candidate the locator may match: the primary with exact, within and frame, then each fallback.
     expect(describeStep(base.steps[3])).toBe('Open Service (click role "link" name "Service" exact within [role "navigation"] or css "#nav-service")');
     expect(describeStep({ intent: 'Find', fill: { field: { label: 'Search', frame: 'iframe#f' }, value: 'x' } })).toBe('Find (fill label "Search" in frame "iframe#f" with "x")');
@@ -57,8 +57,8 @@ describe('step changes from the canonical steps, not intents', () => {
   it('lists a step whose locator changed even though its intent is the same', () => {
     const script = bump((s) => { s.steps[4] = { ...s.steps[4], click: { role: 'link', name: 'Cancel order' } } as Step; });
     expect(stepChanges(base, script)).toEqual([{
-      was: 'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")',
-      now: 'Open Recalls & Stop-Sales (click role "link" name "Cancel order")',
+      was: 'Open Notices & Holds (click role "link" name "Notices & Holds")',
+      now: 'Open Notices & Holds (click role "link" name "Cancel order")',
     }]);
     const p = buildProposal({ base, script, prove: proved(), safetyFlags: [], masker });
     expect(p.changes).toHaveLength(1);
@@ -72,8 +72,8 @@ describe('step changes from the canonical steps, not intents', () => {
     }]);
     const quiet = bump((s) => { s.steps[4] = { ...s.steps[4], expect: { heading: 'Other' }, timeoutMs: 100 } as Step; });
     expect(stepChanges(base, quiet)).toEqual([{
-      was: 'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")',
-      now: 'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales") (also changed: expect.heading, timeoutMs)',
+      was: 'Open Notices & Holds (click role "link" name "Notices & Holds")',
+      now: 'Open Notices & Holds (click role "link" name "Notices & Holds") (also changed: expect.heading, timeoutMs)',
     }]);
   });
   it('lists added and removed pop-up handlers (interrupts) and nothing for unchanged steps', () => {
@@ -91,7 +91,7 @@ describe('step changes from the canonical steps, not intents', () => {
     for (const now of ['Open it (click css "#safe")', 'Pop-up handler: when css "#x" shows, click css "#y"', 42]) {
       expect(changeListMatches(base, [{ was: null, now }])).toBe(false);
     }
-    const masked = (t: string) => t.replace('Recalls', '[secret]');
+    const masked = (t: string) => t.replace('Notices', '[secret]');
     expect(changeListMatches(base, [{ was: null, now: masked(describeStep(base.steps[4])) }], masked)).toBe(true);
     expect(changeListMatches(base, [{ was: null, now: describeStep(base.steps[4]) }], masked)).toBe(false);
   });
@@ -112,7 +112,7 @@ describe('buildProposal', () => {
     expect(p).toMatchObject({ name: 'demo-sandbox', baseVersion: 1, version: 2, hash: scriptHash(script), safetyFlags: [] });
     expect(p.evidence).toEqual({ count: 7, total: 7, diff: { missing: [], extra: ['N26-0369'] } });
     expect(p.changes).toEqual([
-      { was: 'Open Recalls & Stop-Sales (click role "link" name "Recalls & Stop-Sales")', now: 'Open Field Actions (click role "link" name "Field Actions" exact)' },
+      { was: 'Open Notices & Holds (click role "link" name "Notices & Holds")', now: 'Open Field Actions (click role "link" name "Field Actions" exact)' },
       { was: 'Read every page of notices (paginate next text "Next page" until absent, at most 10 pages)', now: 'Read the rows on this page (extract rows from css "main", ID pattern N26-\\d{4})' },
       { was: 'Read notices on this page (extract rows from css "main", ID pattern N26-\\d{4})', now: null },
     ]);

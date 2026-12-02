@@ -71,7 +71,7 @@ export interface SheetField {
 }
 
 const failed = (code: string, message: string, fix: string): Outcome => failure(COMMAND, code, message, fix);
-const NOT_A_TRY = failed('NOT_A_TRY_RESULT', 'The --from file is not a try result: it has no envelope, no try data and no siteLoginNeeds.', "Give the try's answer as RPA: 7 Agent entry returned it: its envelope, or the envelope's data.");
+const NOT_A_TRY = failed('NOT_A_TRY_RESULT', 'The --from file is not a try result: it has no envelope, no try data and no siteLoginNeeds.', "Give the try's answer as RPA: Coding agent access returned it: its envelope, or the envelope's data.");
 
 /** The try's result in what the file holds: an item list, an item, { envelope }, the envelope, or its data. */
 function tryResultOf(doc: unknown): { result: Record<string, unknown> } | Outcome {
@@ -101,12 +101,12 @@ function readTry(path: string): { needs: Needs; skipped: number } | Outcome {
   const fix = "Give the path of a file that holds the try's answer.";
   const text = readTextFile(path, MAX_BYTES, {
     notFile: failed('FILE_NOT_READ', 'The --from file is not a file.', fix),
-    tooLarge: failed('FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: 7 Agent entry returned it."),
+    tooLarge: failed('FILE_TOO_LARGE', 'The --from file is too large for a try result (over 1 MB).', "Give the try's answer alone, as RPA: Coding agent access returned it."),
     unreadable: failed('FILE_NOT_READ', 'The --from file could not be read: there is no such file, or this user may not read it.', fix),
   });
   if (typeof text !== 'string') return text;
   const json = parseJson(text);
-  if (!json) return failed('NOT_JSON', 'The --from file is not valid JSON.', "Save the try's answer as JSON, as RPA: 7 Agent entry returned it.");
+  if (!json) return failed('NOT_JSON', 'The --from file is not valid JSON.', "Save the try's answer as JSON, as RPA: Coding agent access returned it.");
   const read = tryResultOf(json.value);
   if ('env' in read) return read;
   const raw = isObj(read.result.siteLoginNeeds) ? read.result.siteLoginNeeds : {};

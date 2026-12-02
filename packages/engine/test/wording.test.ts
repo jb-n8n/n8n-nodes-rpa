@@ -35,9 +35,9 @@ function messageTexts(): [string, string][] {
 
 describe('generic wording', () => {
   it('USE_CASE_WORDS is the agreed pattern', () => {
-    expect(USE_CASE_WORDS.source).toBe('\\b(portal|recall|notice|dealer)s?\\b');
+    expect(USE_CASE_WORDS.source).toBe('\\b(portal|notice|partner)s?\\b');
     expect(USE_CASE_WORDS.flags).toBe('i');
-    for (const word of ['portal', 'Portals', 'recall', 'notices', 'Dealer']) expect(USE_CASE_WORDS.test(word)).toBe(true);
+    for (const word of ['portal', 'Portals', 'partners', 'notices', 'Partner']) expect(USE_CASE_WORDS.test(word)).toBe(true);
     for (const word of ['portable', 'noticeable', 'site', 'steps']) expect(USE_CASE_WORDS.test(word)).toBe(false);
   });
   it('the agent prompt and the first-run message are generic', () => {
