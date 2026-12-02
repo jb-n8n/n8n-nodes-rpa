@@ -2,7 +2,7 @@ import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
 import type { Engine } from './engine.js';
-import { pingRedis } from './redis-store.js';
+import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
 const PROBE_POLICY: PortalPolicy = { startUrl: 'about:blank', navHosts: [], subresourceHosts: [], login: [], allowedSubmits: [] };
@@ -30,11 +30,10 @@ export function scriptSigningResult(data: CredentialData): INodeCredentialTestRe
   }
 }
 
-/** Connects to Redis and PINGs; the error is the ConfigError message (no password in it). */
+/** Connects to Redis (through the sentinels with Sentinel) and PINGs; the error is the ConfigError message (no password in it). */
 export async function redisTestResult(data: CredentialData, ping: typeof pingRedis = pingRedis): Promise<INodeCredentialTestResult> {
   try {
-    await ping(data);
-    return { status: 'OK', message: 'Connection successful' };
+    return { status: 'OK', message: (await ping(data)) || REDIS_TEST_OK };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }

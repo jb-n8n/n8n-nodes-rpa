@@ -54,9 +54,11 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
 
-  # Images in the docker-compose*.yml files at the root (pinned by digest).
+  # Images in the docker-compose*.yml files at the root and in the Redis Sentinel test fixture (pinned by digest).
   - package-ecosystem: docker-compose
-    directory: /
+    directories:
+      - /
+      - /packages/n8n-nodes-rpa/test/fixtures/redis-sentinel
     schedule:
       interval: weekly
     ignore:
