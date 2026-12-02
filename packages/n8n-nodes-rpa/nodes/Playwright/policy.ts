@@ -58,7 +58,7 @@ export interface AllowedService {
 /** A valid policy, read. An absent rule is the node's own behaviour. */
 export interface InstancePolicy {
   version: typeof POLICY_VERSION;
-  /** signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty: every key of the verify credential. */
+  /** signing.trustedKeys as fingerprints (keyFingerprintOf, 64 lowercase hex). Empty only when the key is left out: every key of the verify credential. */
   trustedKeys: readonly string[];
   /** services.browser and services.control; an absent list allows any address, an empty one none. */
   services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
@@ -206,6 +206,8 @@ class JsonFailure extends Error {}
 /** A key's name as a reason shows it: quoted and escaped, cut after 64 characters. */
 const shownKey = (key: string): string => JSON.stringify(key.length > 64 ? `${key.slice(0, 64)}…` : key);
 const inPlace = (path: string): string => (path ? `in ${path}` : 'at the top level');
+/** A key as one segment of a path in a reason: a plain name as it is, anything else as shownKey writes it. */
+const segment = (key: string): string => (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) ? key : shownKey(key));
 
 function parseStrictJson(text: string): Json {
   let i = 0;
@@ -273,7 +275,7 @@ function parseStrictJson(text: string): Json {
         ws();
         if (text[i] !== ':') fail('":" expected after a key');
         i++;
-        obj.set(key, value(path ? `${path}.${key}` : key, depth + 1));
+        obj.set(key, value(path ? `${path}.${segment(key)}` : segment(key), depth + 1));
         ws();
         if (text[i] === ',') {
           i++;
@@ -370,6 +372,9 @@ const PAIRS = /^(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/;
 
 function trustedKey(v: Json, path: string, engine: PolicyEngine): string {
   const text = textAt(v, path);
+  if (text.includes('PRIVATE KEY')) {
+    return refuse(`${path} is a private key, which must never be in this file: remove it, and replace that key pair, since its private key is no longer secret`);
+  }
   if (HEX64.test(text)) return text.toLowerCase();
   if (text.includes('-----BEGIN')) {
     let fingerprint: string | undefined;
@@ -395,10 +400,12 @@ function certificateFingerprint(v: Json, path: string): string {
 /** The origin of a service address, or why it is refused (the address itself is never repeated). */
 function serviceOrigin(text: string): { origin: string } | { problem: string } {
   if (text.length > MAX_SERVICE_URL) return { problem: `it is longer than ${MAX_SERVICE_URL} characters` };
+  if (/^\s|\s$/.test(text)) return { problem: 'it must not start or end with white space' };
   if (!URL.canParse(text)) return { problem: 'it is not a URL such as wss://browser.example.com:3000' };
   const u = new URL(text);
   if (!SERVICE_SCHEMES.includes(u.protocol)) return { problem: 'it must start with ws://, wss://, http:// or https://' };
   if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#\\]/i.test(text) || !u.hostname || u.hostname.endsWith('.')) return { problem: 'it must name a host' };
+  if (u.hostname.includes('*')) return { problem: 'a host cannot hold *: list each address' };
   if (u.username || u.password || /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(text)) return { problem: 'it must not hold a user name or password' };
   if (text.includes('?') || text.includes('#')) return { problem: 'it must not hold a query (?) or a fragment (#)' };
   if (u.pathname !== '/' || /^[a-z][a-z0-9+.-]*:\/\/[^/]*\/./i.test(text)) return { problem: 'it must be only a scheme, a host and a port, without a path' };
@@ -423,6 +430,7 @@ function services(v: Json, path: string): AllowedService[] {
     if (listed !== undefined) {
       const list = listAt(listed, `${at}.fingerprints`, MAX_SERVICE_FINGERPRINTS);
       if (list.length === 0) refuse(`${at}.fingerprints is empty: list at least one fingerprint, or leave the key out`);
+      if (!found.origin.startsWith('wss:') && !found.origin.startsWith('https:')) refuse(`${at}.fingerprints need a wss:// or https:// address: a certificate is pinned only over TLS`);
       list.forEach((f, k) => {
         const fp = certificateFingerprint(f, `${at}.fingerprints[${k}]`);
         if (fingerprints.includes(fp)) refuse(`${at}.fingerprints[${k}] repeats ${at}.fingerprints[${fingerprints.indexOf(fp)}]`);
@@ -446,7 +454,9 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     const s = objectAt(signing, 'signing', SIGNING_KEYS);
     const keys = s.get('trustedKeys');
     if (keys !== undefined) {
-      listAt(keys, 'signing.trustedKeys', engine.MAX_TRUSTED_KEYS).forEach((k, n) => {
+      const list = listAt(keys, 'signing.trustedKeys', engine.MAX_TRUSTED_KEYS);
+      if (list.length === 0) refuse('signing.trustedKeys is empty: list at least one key, or leave the key out to accept every key of the credential that checks approvals');
+      list.forEach((k, n) => {
         const fp = trustedKey(k, `signing.trustedKeys[${n}]`, engine);
         const before = trustedKeys.indexOf(fp);
         if (before >= 0) refuse(`signing.trustedKeys[${n}] names the same key as signing.trustedKeys[${before}]`);
@@ -475,7 +485,13 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
       desktopDirect = direct as boolean;
     }
   }
-  return { version: POLICY_VERSION, trustedKeys, services: allowed, desktopDirect };
+  // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
+  const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
+  const lists: InstancePolicy['services'] = Object.freeze({
+    ...(allowed.browser ? { browser: frozen(allowed.browser) } : {}),
+    ...(allowed.control ? { control: frozen(allowed.control) } : {}),
+  });
+  return Object.freeze({ version: POLICY_VERSION, trustedKeys: Object.freeze(trustedKeys), services: lists, desktopDirect });
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -575,6 +591,12 @@ export function checkBrowserEndpoint(state: PolicyState, endpoint: BrowserEndpoi
   if (endpoint.mode === 'local') {
     throw new InstancePolicyError(
       'the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.',
+    );
+  }
+  // A query or fragment can carry options a browser server reads (launch options with a proxy, for one): only the address counts.
+  if (/[?#]/.test(endpoint.wsUrl ?? '')) {
+    throw new InstancePolicyError(
+      "the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path. Remove them; the token goes in the Token field.",
     );
   }
   checkService(s.policy.services.browser, 'browser', 'RPA Browser', endpoint.wsUrl, endpoint.fingerprint);

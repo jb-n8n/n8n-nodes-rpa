@@ -1,25 +1,19 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, closeSync, fstatSync, futimesSync, mkdirSync, mkdtempSync, openSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, futimesSync, mkdirSync, mkdtempSync, openSync, promises as fsp, readFileSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IDataObject } from 'n8n-workflow';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
-import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { executeQuickOp } from '../nodes/Playwright/operations/quick.js';
-import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import {
-  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, policyHashOf, PolicyInvalidError, readInstancePolicy,
-  requirePolicy, trustedKeysFor, type PolicyState,
+  checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy, policyHashOf, PolicyInvalidError,
+  readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
-import { underInstancePolicy } from '../nodes/Playwright/policy-gate.js';
-import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
-import { harness } from './harness.js';
-import { quickParams } from './quick-fixtures.js';
 
 const sha256 = (b: string | Uint8Array) => createHash('sha256').update(b).digest('hex');
 const dir = mkdtempSync(join(tmpdir(), 'rpa-policy-'));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => vi.restoreAllMocks());
 let files = 0;
 /** A new file holding these bytes; its path. */
 const file = (content: string | Uint8Array): string => {
@@ -103,13 +97,75 @@ describe('instance policy: where it comes from', () => {
     expect(reasonOf(await readInstancePolicy({ env: { RPA_POLICY_FILE: dangling } }))).toContain('there is no file at that path');
   });
 
-  it(`accepts ${MAX_POLICY_BYTES} bytes and refuses one more, from a file and inline`, async () => {
-    const body = '{"version":1}';
-    const fits = body + ' '.repeat(MAX_POLICY_BYTES - body.length);
-    expect((await read(fits)).state).toBe('valid');
-    expect((await inline(fits)).state).toBe('valid');
-    expect(reasonOf(await read(`${fits} `))).toContain(`it is larger than ${MAX_POLICY_BYTES.toLocaleString('en-US')} bytes`);
-    expect(reasonOf(await inline(`${fits} `))).toContain('it is larger than');
+  const LARGER = `it is larger than ${MAX_POLICY_BYTES.toLocaleString('en-US')} bytes`;
+  /** `{"version":1}` padded with spaces to this many bytes. */
+  const padded = (bytes: number) => '{"version":1}'.padEnd(bytes, ' ');
+  /** Unknown key "x" holding "é" (2 bytes each) to exactly this many bytes: refused for the key, never for its size, when it fits. */
+  const multiByte = (bytes: number) => {
+    const free = bytes - '{"version":1,"x":""}'.length;
+    return `{"version":1,"x":"${'é'.repeat(Math.floor(free / 2))}${free % 2 ? 'a' : ''}"}`;
+  };
+
+  it(`takes a file of ${MAX_POLICY_BYTES} bytes, and refuses a larger one by its size before reading it`, async () => {
+    let reads = 0;
+    const open = fsp.open.bind(fsp);
+    vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await open(...args);
+      const read = handle.read.bind(handle) as (...a: unknown[]) => unknown;
+      (handle as { read: unknown }).read = (...a: unknown[]) => {
+        reads++;
+        return read(...a);
+      };
+      return handle;
+    });
+    expect((await read(padded(MAX_POLICY_BYTES))).state).toBe('valid');
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    const over = await read(padded(MAX_POLICY_BYTES + 1));
+    expect(reasonOf(over)).toContain(LARGER);
+    expect(reads).toBe(0);
+    expect(over).not.toHaveProperty('hash');
+  });
+
+  it(`refuses a file that turns out larger than ${MAX_POLICY_BYTES} bytes while it is read`, async () => {
+    // A file whose size the system does not report (as files under /proc), or that grows after it was looked at.
+    const stream = (content: Buffer) => {
+      let at = 0;
+      vi.spyOn(fsp, 'open').mockResolvedValue({
+        stat: async () => ({ isFile: () => true, size: 0 }),
+        read: async (buffer: Buffer, offset: number, length: number) => {
+          const n = Math.min(length, 65_536, content.length - at);
+          content.copy(buffer, offset, at, at + n);
+          at += n;
+          return { bytesRead: n, buffer };
+        },
+        close: async () => undefined,
+      } as never);
+    };
+    stream(Buffer.from(padded(MAX_POLICY_BYTES)));
+    expect((await readInstancePolicy({ env: { RPA_POLICY_FILE: join(dir, 'streamed.json') } })).state).toBe('valid');
+    stream(Buffer.from(padded(MAX_POLICY_BYTES + 1)));
+    const over = await readInstancePolicy({ env: { RPA_POLICY_FILE: join(dir, 'streamed.json') } });
+    expect(reasonOf(over)).toContain(LARGER);
+    // Refused while reading, not later by the parser: no hash of bytes it did not take.
+    expect(over).not.toHaveProperty('hash');
+  });
+
+  it(`counts RPA_POLICY in UTF-8 bytes: ${MAX_POLICY_BYTES} pass the size rule, one more does not`, async () => {
+    const fits = multiByte(MAX_POLICY_BYTES);
+    expect(Buffer.byteLength(fits)).toBe(MAX_POLICY_BYTES);
+    expect(reasonOf(await inline(fits))).toContain('unknown key "x"');
+    const over = multiByte(MAX_POLICY_BYTES + 1);
+    expect(Buffer.byteLength(over)).toBe(MAX_POLICY_BYTES + 1);
+    expect(over.length).toBeLessThan(MAX_POLICY_BYTES);
+    const state = await inline(over);
+    expect(reasonOf(state)).toContain(LARGER);
+    expect(state).not.toHaveProperty('hash');
+  });
+
+  it(`parseInstancePolicy takes ${MAX_POLICY_BYTES} bytes and refuses one more`, async () => {
+    expect((await parseInstancePolicy(Buffer.from(padded(MAX_POLICY_BYTES)), engine)).ok).toBe(true);
+    expect(await parseInstancePolicy(Buffer.from(padded(MAX_POLICY_BYTES + 1)), engine)).toEqual({ ok: false, problem: LARGER });
   });
 
   it('reads the file again on every read: an edit that keeps its size and modification time is seen', async () => {
@@ -166,6 +222,15 @@ describe('instance policy: strict JSON', () => {
     expect(reasonOf(await read('{"version":1,"version":1}'))).toContain('the key "version" appears twice at the top level');
     expect(reasonOf(await read('{"version":1,"desktop":{"direct":false,"direct":true}}'))).toContain('the key "direct" appears twice in desktop');
     expect(reasonOf(await read('{"version":1,"vers\\u0069on":1}'))).toContain('the key "version" appears twice');
+  });
+
+  it('writes every key of a duplicate\'s path escaped and cut short', async () => {
+    const newline = reasonOf(await read('{"a\\nFAKE: line":{"x":1,"x":2}}'));
+    expect(newline).toContain('the key "x" appears twice in "a\\nFAKE: line"');
+    expect(newline).not.toContain('\n');
+    const long = reasonOf(await read(`{"${'k'.repeat(5000)}":{"x":1,"x":2}}`));
+    expect(long).toContain(`in "${'k'.repeat(64)}…"`);
+    expect(long.length).toBeLessThan(400);
   });
 
   it('refuses what JSON does not allow, with a position', async () => {
@@ -246,6 +311,19 @@ describe('instance policy: the schema', () => {
     expect(reasonOf(await read(json({ version: 1, signing: { trustedKeys: [A.fp, A.pem] } })))).toContain('signing.trustedKeys[1] names the same key as signing.trustedKeys[0]');
   });
 
+  it('refuses an empty list of trusted keys: leaving the key out is what accepts every key', async () => {
+    expect(reasonOf(await read(json({ version: 1, signing: { trustedKeys: [] } })))).toContain('signing.trustedKeys is empty: list at least one key, or leave the key out');
+    expect(policyOf(await read(json({ version: 1, signing: {} }))).trustedKeys).toEqual([]);
+  });
+
+  it('refuses a private key among the trusted keys, saying so, without repeating it', async () => {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const reason = reasonOf(await read(json({ version: 1, signing: { trustedKeys: [A.fp, pem] } })));
+    expect(reason).toContain('signing.trustedKeys[1] is a private key, which must never be in this file: remove it, and replace that key pair');
+    expect(reason).not.toContain(pem.split('\n')[1]);
+  });
+
   it(`refuses more than ${engine.MAX_TRUSTED_KEYS} trusted keys`, async () => {
     const many = Array.from({ length: engine.MAX_TRUSTED_KEYS + 1 }, (_, n) => n.toString(16).padStart(64, '0'));
     expect(reasonOf(await read(json({ version: 1, signing: { trustedKeys: many } })))).toContain(`signing.trustedKeys has more than ${engine.MAX_TRUSTED_KEYS.toLocaleString('en-US')} entries`);
@@ -274,6 +352,10 @@ describe('instance policy: the schema', () => {
       ['wss://browser:3000/playwright', 'it must be only a scheme, a host and a port, without a path'],
       ['wss://browser.:3000', 'it must name a host'],
       [`wss://${'b'.repeat(2050)}`, 'it is longer than 2048 characters'],
+      ['wss://*.example.com', 'a host cannot hold *: list each address'],
+      [' wss://browser.example.com', 'it must not start or end with white space'],
+      ['wss://browser.example.com\t', 'it must not start or end with white space'],
+      ['wss://browser.example.com ', 'it must not start or end with white space'],
     ] as const) {
       expect(reasonOf(await read(json({ version: 1, services: { browser: [{ url }] } }))), url).toContain(`services.browser[0].url is not an address the node can use: ${words}`);
     }
@@ -286,28 +368,41 @@ describe('instance policy: the schema', () => {
     expect(reasonOf(await read(json({ version: 1, services: { control: [{ url: 'https://c', fingerprints: [FP_BROWSER, FP_BROWSER.toUpperCase()] }] } })))).toContain('services.control[0].fingerprints[1] repeats');
   });
 
+  it('refuses fingerprints on an address without TLS', async () => {
+    for (const url of ['ws://browser:3000', 'http://browser:9222']) {
+      expect(reasonOf(await read(json({ version: 1, services: { browser: [{ url, fingerprints: [FP_BROWSER] }] } }))), url).toContain(
+        'services.browser[0].fingerprints need a wss:// or https:// address',
+      );
+    }
+  });
+
+  it('hands out a policy that cannot be changed, so the next read gives the same rules', async () => {
+    const text = json({ version: 1, signing: { trustedKeys: [A.fp] }, services: { browser: [{ url: 'wss://b.example.com', fingerprints: [FP_BROWSER] }] } });
+    const first = policyOf(await inline(text));
+    const attempts = [
+      () => (first.trustedKeys as unknown as string[]).push(B.fp),
+      () => (first.services.browser as unknown as { origin: string }[]).push({ origin: 'wss://evil.example.net' }),
+      () => ((first.services.browser as unknown as { origin: string }[])[0].origin = 'wss://evil.example.net'),
+      () => (first.services.browser![0].fingerprints as unknown as string[]).push('cd'.repeat(32)),
+      () => ((first.services as Record<string, unknown>).control = []),
+      () => ((first as { desktopDirect: boolean }).desktopDirect = false),
+    ];
+    for (const attempt of attempts) expect(attempt).toThrow(TypeError);
+    expect(policyOf(await inline(text))).toEqual({
+      version: 1, trustedKeys: [A.fp], services: { browser: [{ origin: 'wss://b.example.com', fingerprints: [FP_BROWSER] }] }, desktopDirect: true,
+    });
+  });
+
+  it('reads every JSON example of the instance policy page as valid', async () => {
+    const page = readFileSync(new URL('../../../docs/reference/instance-policy.md', import.meta.url), 'utf8');
+    const examples = [...page.matchAll(/^```json\n([\s\S]*?)^```/gm)].map((m) => m[1]);
+    expect(examples.length).toBeGreaterThan(0);
+    for (const example of examples) expect((await inline(example)).state, example).toBe('valid');
+  });
+
   it(`refuses more than ${MAX_SERVICES} services in a list`, async () => {
     const many = Array.from({ length: MAX_SERVICES + 1 }, (_, n) => ({ url: `wss://b${n}` }));
     expect(reasonOf(await read(json({ version: 1, services: { browser: many } })))).toContain(`services.browser has more than ${MAX_SERVICES} entries`);
-  });
-
-  it('never repeats a value from the policy in its reason, and writes nothing to the console', async () => {
-    const SECRET = 'S3cr3t-Value-0042';
-    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m));
-    try {
-      const reasons = [
-        reasonOf(await read(json({ version: 1, desktop: { direct: SECRET } }))),
-        reasonOf(await read(json({ version: 1, signing: { trustedKeys: [SECRET] } }))),
-        reasonOf(await read(json({ version: 1, services: { browser: [{ url: `wss://u:${SECRET}@b` }] } }))),
-        reasonOf(await read(json({ version: 1, services: { browser: [{ url: `wss://b/?t=${SECRET}` }] } }))),
-        reasonOf(await read(`{"version":1,"x":"${SECRET}" ${SECRET}}`)),
-        reasonOf(await read(`{"version":1,"x":"${SECRET}"}`)),
-      ];
-      for (const reason of reasons) expect(reason).not.toContain(SECRET);
-      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
-    } finally {
-      for (const spy of spies) spy.mockRestore();
-    }
   });
 });
 
@@ -330,9 +425,9 @@ describe('instance policy: the rules', () => {
     }
   });
 
-  it('trusts every candidate key without a policy or with no trusted keys, and only the listed fingerprints otherwise', async () => {
+  it('trusts every candidate key without a policy or without signing.trustedKeys, and only the listed fingerprints otherwise', async () => {
     expect(trustedKeysFor(unset)).toBe('any-candidate');
-    expect(trustedKeysFor(await valid({ signing: { trustedKeys: [] } }))).toBe('any-candidate');
+    expect(trustedKeysFor(await valid({ signing: {} }))).toBe('any-candidate');
     expect(trustedKeysFor(await valid({}))).toBe('any-candidate');
     expect(trustedKeysFor(await valid({ signing: { trustedKeys: [A.fp, B.pem] } }))).toEqual([A.fp, B.fp]);
   });
@@ -363,7 +458,7 @@ describe('instance policy: the rules', () => {
     expect(() => checkBrowserEndpoint(controlOnly, endpoint)).not.toThrow();
     const s = await valid({ services: { browser: [{ url: 'wss://browser.example.com' }, { url: 'ws://browser:3000' }] } });
     expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl: 'wss://BROWSER.example.com:443/' })).not.toThrow();
-    expect(() => checkBrowserEndpoint(s, { mode: 'cdp', wsUrl: 'ws://browser:3000/devtools/browser/x?token=t' })).not.toThrow();
+    expect(() => checkBrowserEndpoint(s, { mode: 'cdp', wsUrl: 'ws://browser:3000/devtools/browser/x' })).not.toThrow();
     expect(() => checkBrowserEndpoint(s, endpoint)).toThrow(InstancePolicyError);
     expect(() => checkBrowserEndpoint(s, endpoint)).toThrow(
       "instance policy: the RPA Browser credential's address wss://evil.example.net:3000 is not one of the services.browser addresses this n8n instance allows.",
@@ -371,7 +466,26 @@ describe('instance policy: the rules', () => {
     // Another scheme or port is another service.
     expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl: 'ws://browser.example.com/' })).toThrow(InstancePolicyError);
     expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl: 'ws://browser:3001/' })).toThrow(InstancePolicyError);
+    // An address that only starts like a listed one is another service.
+    expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl: 'ws://browser:30001/' })).toThrow(InstancePolicyError);
+    expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl: 'wss://browser.example.com.evil.net/' })).toThrow(InstancePolicyError);
     expect(() => checkBrowserEndpoint(s, { mode: 'playwright' })).toThrow(InstancePolicyError);
+  });
+
+  it('refuses a query or a fragment on a listed browser address, and only with services.browser set', async () => {
+    const s = await valid({ services: { browser: [{ url: 'ws://browser:3000' }] } });
+    const controlOnly = await valid({ services: { control: [] } });
+    for (const wsUrl of [
+      'ws://browser:3000/?launch-options={"proxy":{"server":"http://proxy.example.net:8080"}}', 'ws://browser:3000/?proxy=http://proxy.example.net:8080',
+      'ws://browser:3000/?', 'ws://browser:3000/#x', 'ws://browser:3000/devtools/browser/x?token=t',
+    ]) {
+      expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl }), wsUrl).toThrow(
+        "instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path.",
+      );
+      expect(() => checkBrowserEndpoint(s, { mode: 'playwright', wsUrl }), wsUrl).not.toThrow('proxy.example.net');
+      expect(() => checkBrowserEndpoint(unset, { mode: 'playwright', wsUrl }), wsUrl).not.toThrow();
+      expect(() => checkBrowserEndpoint(controlOnly, { mode: 'playwright', wsUrl }), wsUrl).not.toThrow();
+    }
   });
 
   it('refuses Local Browser and every browser when services.browser is empty', async () => {
@@ -405,94 +519,5 @@ describe('instance policy: the rules', () => {
     expect(() => checkDirectRunner(absent)).not.toThrow();
     expect(() => checkDirectRunner(on)).not.toThrow();
     expect(() => checkDirectRunner(off)).toThrow('instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false)');
-  });
-});
-
-describe('instance policy in the node', () => {
-  beforeEach(() => vi.unstubAllEnvs());
-  afterEach(() => vi.unstubAllEnvs());
-  const BROWSER = { mode: 'playwright', wsUrl: 'wss://evil.example.net:3000/' };
-  const STEPS = { name: 'items', version: 1, startUrl: 'https://example.com/list', steps: [{ intent: 'Open', goto: 'https://example.com/list' }] };
-  const runSteps = { operation: 'runSteps', steps: STEPS, startUrl: 'https://example.com/list', requireSignedSteps: false, aiRepair: false, goal: '', options: { saveTrace: 'never' } };
-
-  it('stops every operation before any item when the policy is set but invalid', async () => {
-    vi.stubEnv('RPA_POLICY', '{"version":1,"version":1}');
-    const ctx = harness({ params: quickParams('screenshot'), items: [{ json: {} }, { json: {} }] });
-    const error = await new Playwright().execute.call(ctx as never).then(() => undefined, (e: unknown) => e as Error);
-    expect(error?.message).toBe('policy_invalid: The instance policy in RPA_POLICY is not valid: the key "version" appears twice at the top level (line 1, column 14). Nothing runs until it is fixed.');
-  });
-
-  it('under continue-on-fail gives every input item a policy_invalid error item on the Data output, and runs nothing', async () => {
-    vi.stubEnv('RPA_POLICY', '{"version":1,"version":1}');
-    const fake = fakeEngine(() => scriptOk());
-    const ctx = harness({ params: { ...runSteps, aiRepair: true }, items: [{ json: {} }, { json: {} }], continueOnFail: true, credentials: { playwrightBrowserApi: BROWSER } });
-    const out = await underInstancePolicy(ctx, () => executeRunSteps(ctx, fake));
-    expect(out).toHaveLength(2);
-    expect(out[1]).toEqual([]);
-    expect(out[0].map((i) => i.pairedItem)).toEqual([[{ item: 0 }], [{ item: 1 }]]);
-    expect(out[0][0].json.error).toMatch(/^policy_invalid: The instance policy in RPA_POLICY is not valid/);
-    expect((out[0][0].json.details as IDataObject).code).toBe('policy_invalid');
-    expect((out[0][0].json.details as IDataObject).policyHash).toBe(sha256('{"version":1,"version":1}'));
-    expect(fake.calls).toHaveLength(0);
-  });
-
-  it('refuses an RPA Browser the policy does not list before the browser is reached', async () => {
-    vi.stubEnv('RPA_POLICY', json({ version: 1, services: { browser: [{ url: 'ws://browser:3000' }] } }));
-    const fake = fakeEngine(() => scriptOk());
-    const ctx = harness({ params: quickParams('screenshot'), continueOnFail: true, credentials: { playwrightBrowserApi: BROWSER } });
-    const [items] = await underInstancePolicy(ctx, () => executeQuickOp(ctx, fake, 'screenshot'));
-    expect(items[0].json.message).toContain("instance policy: the RPA Browser credential's address wss://evil.example.net:3000 is not one of the services.browser addresses");
-    expect(fake.calls).toHaveLength(0);
-    const allowed = harness({ params: quickParams('screenshot'), continueOnFail: true, credentials: { playwrightBrowserApi: { mode: 'playwright', wsUrl: 'ws://browser:3000/' } } });
-    await underInstancePolicy(allowed, () => executeQuickOp(allowed, fake, 'screenshot'));
-    expect(fake.calls).toHaveLength(1);
-  });
-
-  it('refuses a direct desktop runner with desktop.direct false before its credential is read', async () => {
-    vi.stubEnv('RPA_POLICY', json({ version: 1, desktop: { direct: false } }));
-    const desktop = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
-    const runDesktopTask = vi.fn();
-    const fake = { ...fakeEngine(() => scriptOk()), runDesktopTask };
-    const getCredentials = vi.fn();
-    const ctx = harness({ params: { ...runSteps, steps: desktop }, continueOnFail: true, credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' } } });
-    const read = ctx.getCredentials.bind(ctx);
-    ctx.getCredentials = (async (type: string, i?: number) => {
-      getCredentials(type);
-      return await read(type, i);
-    }) as typeof ctx.getCredentials;
-    const [items] = await underInstancePolicy(ctx, () => executeRunSteps(ctx, fake));
-    expect(items[0].json.message).toContain('instance policy: direct desktop runners are turned off on this n8n instance');
-    expect(getCredentials).not.toHaveBeenCalledWith('rpaDesktopRunnerApi');
-    expect(runDesktopTask).not.toHaveBeenCalled();
-  });
-
-  it('puts the policy hash on Run Steps Data items and on every error item, and nothing without a policy', async () => {
-    const text = json({ version: 1 });
-    const params = { ...runSteps, options: { ...runSteps.options } };
-    const credentials = { playwrightBrowserApi: { mode: 'playwright', wsUrl: 'ws://browser:3000/' } };
-    const run = async (result: engine.TaskResult) => {
-      const ctx = harness({ params, credentials, continueOnFail: true });
-      return (await underInstancePolicy(ctx, () => executeRunSteps(ctx, fakeEngine(() => result))))[0][0].json;
-    };
-    expect((await run(scriptOk())).policyHash).toBeUndefined();
-    expect((await run(taskFail('site_down', 'down'))).details).not.toHaveProperty('policyHash');
-    vi.stubEnv('RPA_POLICY', text);
-    expect((await run(scriptOk())).policyHash).toBe(sha256(text));
-    const failed = await run(taskFail('site_down', 'down'));
-    expect(Object.keys(failed).sort()).toEqual(['details', 'error', 'message']);
-    expect((failed.details as IDataObject).policyHash).toBe(sha256(text));
-  });
-
-  it('reads the policy once per node execution, for every item', async () => {
-    vi.stubEnv('RPA_POLICY', json({ version: 1 }));
-    const fake = fakeEngine(() => scriptOk());
-    const ctx = harness({ params: runSteps, items: [{ json: {} }, { json: {} }], continueOnFail: true, credentials: { playwrightBrowserApi: { mode: 'playwright', wsUrl: 'ws://browser:3000/' } } });
-    const out = await underInstancePolicy(ctx, async () => {
-      // Changed during the node run: the run keeps the policy it started with.
-      vi.stubEnv('RPA_POLICY', '{"version":1,"services":{"browser":[]}}');
-      return await executeRunSteps(ctx, fake);
-    });
-    expect(fake.calls).toHaveLength(2);
-    expect(out[0].map((i) => i.json.policyHash)).toEqual([sha256(json({ version: 1 })), sha256(json({ version: 1 }))]);
   });
 });

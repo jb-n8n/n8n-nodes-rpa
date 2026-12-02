@@ -92,8 +92,8 @@ runs looser on an older node.
 | Key | Value | What it does |
 |---|---|---|
 | `version` | `1` | The format of the file. Required. |
-| `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). At most 1,024. | Run Steps accepts only approvals signed with one of these keys. An empty list, or no list, accepts every key of the credential that checks approvals. |
-| `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). An empty list allows no browser. |
+| `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). 1 to 1,024. | Run Steps accepts only approvals signed with one of these keys. Leave the key out to accept every key of the credential that checks approvals; an empty list is refused. |
+| `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
 
@@ -105,18 +105,25 @@ runs looser on an older node.
   `"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA…\n-----END PUBLIC KEY-----\n"`. The node checks that it is a usable
   Ed25519 key and keeps its fingerprint.
 
-A key ID is not a trusted key: anybody can give their key any ID.
+A key ID is not a trusted key: anybody can give their key any ID. A private key (`BEGIN PRIVATE KEY`) is refused: if
+one was put in the file, remove it and replace that key pair, since its private key is no longer secret.
 
 **A service** is an object:
 
 - `url` (required): only a scheme (`ws://`, `wss://`, `http://` or `https://`), a host and, when it is not the
-  scheme's default, a port. No path, no `?` query, no `#`, no user name or password. A credential matches when its
+  scheme's default, a port. No path, no `?` query, no `#`, no user name or password, no white space at either end, and
+  no `*`: list each address. A credential matches when its
   address has the same scheme, host and port; its path and query do not matter. `wss://browser.example.com:443` and
   `wss://browser.example.com` are the same service, `ws://` and `wss://` are not.
 - `fingerprints` (optional): SHA-256 certificate fingerprints, 64 hexadecimal digits each, with or without a colon
   between pairs. With them, the credential must pin one of them: for RPA Browser its **Certificate Fingerprint** (or
   the fingerprint in its Connection Line), for RPA Control the CA certificate of its private chain. Without them, any
-  certificate the credential accepts will do.
+  certificate the credential accepts will do. Only a `wss://` or `https://` address can have them: a certificate is
+  pinned only over TLS.
+
+The product writes no query on a browser address: the Connection Line becomes `wss://<host>:<port>`, and the setup
+command's `--browser-url` refuses one, so with `services.browser` set a credential that has a query was written by
+hand.
 
 ## How the node reads it
 
@@ -175,8 +182,11 @@ The common causes:
 | `… must be a list`, `… must be an object`, `… must be text`, `… must be true or false` | Give that key the kind of value [the keys](#the-keys) table says. |
 | `signing.trustedKeys[n] is not a usable public key` | Paste the whole public key again, or use its fingerprint. A key the node calls unusable could verify forged signatures. |
 | `signing.trustedKeys[n] is neither a key fingerprint …` | Use 64 hexadecimal digits or a `BEGIN PUBLIC KEY` block, not a key ID. |
+| `signing.trustedKeys[n] is a private key` | Remove it at once, and replace that key pair: list its public key or fingerprint instead. |
+| `signing.trustedKeys is empty` | List at least one key, or leave `trustedKeys` out to accept every key of the credential that checks approvals. |
 | `… names the same key as …`, `… names the same address as …`, `… repeats …` | Remove the second entry. |
-| `services.…url is not an address the node can use` | Keep only the scheme, host and port. |
+| `services.…url is not an address the node can use` | Keep only the scheme, host and port: no path, query, `*` or white space. |
+| `….fingerprints need a wss:// or https:// address` | Remove the fingerprints, or list the `wss://` or `https://` address. |
 | `it is larger than 262,144 bytes` | Use fingerprints instead of public keys, or list fewer entries. |
 
 ## Refusals
@@ -187,10 +197,14 @@ an allowed credential, or ask the n8n administrator to change the policy.
 
 ```text
 instance policy: the RPA Browser credential's address wss://browser.other.example:3000 is not one of the services.browser addresses this n8n instance allows. Use an RPA Browser credential for an allowed address, or ask the n8n administrator.
+instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or a fragment (#), and with services.browser set it may hold only a scheme, a host, a port and a path. Remove them; the token goes in the Token field.
 instance policy: the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.
 instance policy: the RPA Browser credential must pin one of the certificate fingerprints services.browser lists for wss://browser.example.com:3000, and it pins none.
 instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.
 ```
 
-Credential tests (the **Test** button of a credential) are not checked against the policy: they use only the
-credential being tested.
+The **Test** button of an RPA Browser or RPA Desktop Runner credential obeys the policy too, and so does the test n8n
+runs when such a credential is saved: an invalid policy, an address the policy does not list, Local Browser with
+`services.browser` set, or a direct runner with `desktop.direct: false` fails the test before anything connects or
+starts. (n8n fills a blank secret field of the form from the stored credential, so without this a test could send the
+stored token to another address.)
