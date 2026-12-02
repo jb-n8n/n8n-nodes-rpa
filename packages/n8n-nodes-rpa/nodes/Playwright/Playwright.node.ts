@@ -4,7 +4,7 @@ import {
 } from 'n8n-workflow';
 import type { NodeContext } from './context.js';
 import {
-  browserTestResult, desktopRunnerTestResult, redisTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult,
+  browserTestResult, desktopRunnerTestResult, redisTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult, stepVerifyResult,
 } from './credential-tests.js';
 import { properties, SUBTITLE } from './description/index.js';
 import { INPUTS_EXPRESSION, OUTPUTS_EXPRESSION } from './description/io.js';
@@ -61,6 +61,8 @@ export class Playwright implements INodeType {
       { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
+      // Public keys that check pw-steps/3 approvals (step-credentials.ts STEP_VERIFY_CREDENTIAL); it holds no private key.
+      { name: 'rpaStepVerifyApi', displayName: 'RPA Step Verification', required: false, testedBy: 'stepVerifyTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Import Steps never reads these two: it copies their id and name into the Run steps of the workflow file it makes,
       // so that file needs nothing picked. They come after the entries above on purpose: n8n reads a credential through the
       // first entry of its type, which Import Steps does not show, so a read here would fail ("Credentials not found").
@@ -79,7 +81,10 @@ export class Playwright implements INodeType {
         return siteLoginTestResult(credential.data ?? {});
       },
       async scriptSigningTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
-        return scriptSigningResult(credential.data ?? {});
+        return scriptSigningResult(credential.data ?? {}, await loadEngine());
+      },
+      async stepVerifyTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
+        return stepVerifyResult(credential.data ?? {}, await loadEngine());
       },
       async guardRedisTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return await redisTestResult(credential.data ?? {});
