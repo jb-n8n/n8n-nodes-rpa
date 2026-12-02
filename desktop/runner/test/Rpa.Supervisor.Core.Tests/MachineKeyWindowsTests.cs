@@ -18,23 +18,24 @@ public sealed class WindowsFactAttribute : FactAttribute
 }
 
 /// <summary>The machine key in the Windows machine key store (Rpa.Supervisor's MachineKey, compiled into this project):
-/// made and opened as separate steps, never exportable, usable by SYSTEM only, and a key that is not right is refused
-/// and kept. Each test makes keys of its own name and deletes them at the end, except a key only SYSTEM may use: this
-/// account cannot delete it, and it stays in the store of the machine that ran the test (CI's machines are thrown
-/// away).</summary>
+/// made and opened as separate steps, never exportable, owned by Administrators and usable by SYSTEM only, and a key
+/// that is not right (also one someone else put under the name first) is refused and kept. Each test makes keys of its
+/// own name and deletes them at the end, except a key only SYSTEM may use: this account cannot delete it, and it stays
+/// in the store of the machine that ran the test (CI's machines are thrown away).</summary>
 [Trait("Category", "Windows")]
 [SupportedOSPlatform("windows")]
 public sealed class MachineKeyWindowsTests : IDisposable
 {
-    // NCRYPT_SECURITY_DESCR_PROPERTY with DACL_SECURITY_INFORMATION.
-    private const string SecurityDescriptorProperty = "Security Descr";
-    private const CngPropertyOptions DaclSecurityInformation = (CngPropertyOptions)0x4;
-
     private readonly List<string> _names = [];
 
     private static SecurityIdentifier LocalSystem => new(WellKnownSidType.LocalSystemSid, null);
 
+    private static SecurityIdentifier Administrators => new(WellKnownSidType.BuiltinAdministratorsSid, null);
+
     private static SecurityIdentifier ThisAccount => WindowsIdentity.GetCurrent().User!;
+
+    // The accounts of a test key: SYSTEM, as for the service, and this account, so the test can open and delete it.
+    private static IReadOnlyList<SecurityIdentifier> Accounts => [LocalSystem, ThisAccount];
 
     private static string MachineText() => ControlSignatures.MachineText("rpa.example.com:443", "i8AdfsWD1_s4V5Rk6lEhRg",
         "aa0cd311e9453e1fb9b9e14fda1ab4aa2d5858c2a9488a95be640274f3f8afa2");
@@ -46,22 +47,42 @@ public sealed class MachineKeyWindowsTests : IDisposable
         return name;
     }
 
-    // A key as MachineKey.Create makes it, that this account may use too, so the test can open and delete it.
-    private static IMachineKey CreateForThisAccount(string name) => MachineKey.CreateFor(name, [LocalSystem, ThisAccount]);
+    private static IMachineKey CreateForThisAccount(string name) => MachineKey.CreateFor(name, Accounts);
+
+    private static IMachineKey OpenForThisAccount(string name) => MachineKey.OpenFor(name, Accounts);
 
     private static CngKey OpenStored(string name) => CngKey.Open(name, MachineKey.Provider, CngKeyOpenOptions.MachineKey);
 
-    private static void CreateStored(string name, CngAlgorithm algorithm, CngExportPolicies export)
+    /// <summary>Makes a key without MachineKey, as another program could: by default with the security descriptor
+    /// MachineKey.CreateFor sets for this account, so only what a test changes differs.</summary>
+    private static void CreateStored(string name, CngAlgorithm algorithm, CngExportPolicies export, string? sddl = null)
     {
+        var descriptor = new RawSecurityDescriptor(sddl ?? MachineKey.SecurityDescriptor(Accounts));
+        var binary = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(binary, 0);
         var parameters = new CngKeyCreationParameters
         {
             Provider = MachineKey.Provider,
             KeyCreationOptions = CngKeyCreationOptions.MachineKey,
             ExportPolicy = export,
         };
+        parameters.Parameters.Add(new CngProperty(MachineKey.SecurityDescriptorProperty, binary, MachineKey.OwnerAndDacl));
         using (CngKey.Create(algorithm, name, parameters))
         {
         }
+    }
+
+    private static RawSecurityDescriptor StoredDescriptor(string name)
+    {
+        using var stored = OpenStored(name);
+        return new RawSecurityDescriptor(stored.GetProperty(MachineKey.SecurityDescriptorProperty, MachineKey.OwnerAndDacl).GetValue()!, 0);
+    }
+
+    private static string StoredPublicKey(string name)
+    {
+        using var stored = OpenStored(name);
+        using var ecdsa = new ECDsaCng(stored);
+        return Convert.ToHexString(ecdsa.ExportSubjectPublicKeyInfo());
     }
 
     public void Dispose()
@@ -101,7 +122,7 @@ public sealed class MachineKeyWindowsTests : IDisposable
     }
 
     [WindowsFact]
-    public void A_key_opens_again_after_a_restart_with_the_same_public_key()
+    public void A_key_the_supervisor_made_opens_again_after_a_restart_with_the_same_public_key()
     {
         var name = NewName();
         var text = MachineText();
@@ -114,7 +135,7 @@ public sealed class MachineKeyWindowsTests : IDisposable
         }
 
         Assert.True(MachineKey.Exists(name));
-        using var reopened = MachineKey.Open(name);
+        using var reopened = OpenForThisAccount(name);
 
         Assert.Equal(publicKey, reopened.PublicKey);
         Assert.True(ControlSignatures.Verify(publicKey, text, reopened.Sign(text)));
@@ -159,22 +180,66 @@ public sealed class MachineKeyWindowsTests : IDisposable
     }
 
     [WindowsFact]
-    public void The_key_admits_exactly_the_accounts_it_was_made_for()
+    public void The_stored_key_has_the_owner_and_exactly_the_accounts_it_was_made_for()
     {
         var name = NewName();
         using (CreateForThisAccount(name))
         {
         }
 
-        using var stored = OpenStored(name);
-        var descriptor = new RawSecurityDescriptor(stored.GetProperty(SecurityDescriptorProperty, DaclSecurityInformation).GetValue()!, 0);
+        var descriptor = StoredDescriptor(name);
+        Assert.Equal(Administrators, descriptor.Owner);
+        Assert.True((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0);
         var aces = descriptor.DiscretionaryAcl!.Cast<GenericAce>().ToList();
         Assert.All(aces, ace => Assert.Equal(AceQualifier.AccessAllowed, Assert.IsType<CommonAce>(ace).AceQualifier));
         Assert.Equal(
             new[] { LocalSystem.Value, ThisAccount.Value }.Order(StringComparer.Ordinal),
             aces.Select(ace => ((CommonAce)ace).SecurityIdentifier.Value).Order(StringComparer.Ordinal));
-        // What MachineKey.Create gives: SYSTEM alone, no inherited entry.
-        Assert.Equal("D:P(A;;GA;;;S-1-5-18)", MachineKey.SecurityDescriptor([LocalSystem]));
+        Assert.Null(MachineKey.AccessProblem(descriptor, Accounts));
+    }
+
+    [WindowsFact]
+    public void The_descriptor_Create_sets_for_the_service_passes_its_own_check_and_no_other_account()
+    {
+        var service = MachineKey.SecurityDescriptor([LocalSystem]);
+
+        Assert.Equal("O:BAD:P(A;;GA;;;S-1-5-18)", service);
+        Assert.Null(MachineKey.AccessProblem(new RawSecurityDescriptor(service), [LocalSystem]));
+        Assert.Equal($"its access list lets {ThisAccount.Value} use it",
+            MachineKey.AccessProblem(new RawSecurityDescriptor(MachineKey.SecurityDescriptor(Accounts)), [LocalSystem]));
+        Assert.Null(MachineKey.AccessProblem(new RawSecurityDescriptor("O:SYD:P(A;;GA;;;SY)"), [LocalSystem]));
+        Assert.Equal("it has no access list, so every account may use it",
+            MachineKey.AccessProblem(new RawSecurityDescriptor("O:BA"), [LocalSystem]));
+        Assert.Equal("its access list has an entry of a kind the RPA Supervisor does not make",
+            MachineKey.AccessProblem(new RawSecurityDescriptor("O:BAD:P(A;;GA;;;SY)(D;;GA;;;WD)"), [LocalSystem]));
+        Assert.Equal("its access list has an entry of a kind the RPA Supervisor does not make",
+            MachineKey.AccessProblem(new RawSecurityDescriptor("O:BAD:P(A;ID;GA;;;SY)"), [LocalSystem]));
+    }
+
+    [WindowsFact]
+    public void Open_refuses_a_key_open_to_another_account_unprotected_or_owned_by_another_and_keeps_it()
+    {
+        var me = ThisAccount.Value;
+        var extra = NewName();
+        CreateStored(extra, CngAlgorithm.ECDsaP256, CngExportPolicies.None, $"O:BAD:P(A;;GA;;;SY)(A;;GA;;;{me})(A;;GA;;;BU)");
+        var unprotected = NewName();
+        CreateStored(unprotected, CngAlgorithm.ECDsaP256, CngExportPolicies.None, $"O:BAD:(A;;GA;;;SY)(A;;GA;;;{me})");
+        var owned = NewName();
+        CreateStored(owned, CngAlgorithm.ECDsaP256, CngExportPolicies.None, $"O:{me}D:P(A;;GA;;;SY)(A;;GA;;;{me})");
+        var before = new[] { extra, unprotected, owned }.ToDictionary(n => n, StoredPublicKey);
+
+        var e = Assert.Throws<MachineKeyException>(() => OpenForThisAccount(extra));
+        Assert.Equal($"The machine key {extra} is not protected as the RPA Supervisor makes its keys: its access list lets S-1-5-32-545 use it. It was left as it is.", e.Message);
+        e = Assert.Throws<MachineKeyException>(() => OpenForThisAccount(unprotected));
+        Assert.Equal($"The machine key {unprotected} is not protected as the RPA Supervisor makes its keys: its access list takes entries from the folder it is in. It was left as it is.", e.Message);
+        e = Assert.Throws<MachineKeyException>(() => OpenForThisAccount(owned));
+        Assert.Equal($"The machine key {owned} is not protected as the RPA Supervisor makes its keys: its owner is {me}, not SYSTEM or Administrators. It was left as it is.", e.Message);
+
+        // Neither deleted nor replaced, and its access list as it was.
+        foreach (var (name, publicKey) in before) Assert.Equal(publicKey, StoredPublicKey(name));
+        Assert.Contains(StoredDescriptor(extra).DiscretionaryAcl!.Cast<GenericAce>(),
+            ace => ace is CommonAce c && c.SecurityIdentifier.Value == "S-1-5-32-545");
+        Assert.Equal(ThisAccount, StoredDescriptor(owned).Owner);
     }
 
     [WindowsFact]
@@ -187,7 +252,7 @@ public sealed class MachineKeyWindowsTests : IDisposable
         var e = Assert.Throws<MachineKeyException>(() => MachineKey.Create(name));
         Assert.Equal($"A machine key named {name} is in the machine key store already. It was left as it is: a new key would change the machine's identity.", e.Message);
 
-        using var reopened = MachineKey.Open(name);
+        using var reopened = OpenForThisAccount(name);
         Assert.Equal(publicKey, reopened.PublicKey);
     }
 
@@ -203,7 +268,7 @@ public sealed class MachineKeyWindowsTests : IDisposable
 
         foreach (var name in new[] { p384, rsa, ecdh })
         {
-            var e = Assert.Throws<MachineKeyException>(() => MachineKey.Open(name));
+            var e = Assert.Throws<MachineKeyException>(() => OpenForThisAccount(name));
             Assert.Equal($"The machine key {name} is not an ECDSA P-256 key, the only kind RPA Control accepts. It was left as it is.", e.Message);
         }
 
@@ -222,7 +287,7 @@ public sealed class MachineKeyWindowsTests : IDisposable
 
         foreach (var name in new[] { exportable, plaintext })
         {
-            var e = Assert.Throws<MachineKeyException>(() => MachineKey.Open(name));
+            var e = Assert.Throws<MachineKeyException>(() => OpenForThisAccount(name));
             Assert.Equal($"The machine key {name} can be exported from the key store, and a machine key must not be. It was left as it is.", e.Message);
         }
 
