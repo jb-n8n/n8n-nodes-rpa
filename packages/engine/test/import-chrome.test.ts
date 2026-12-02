@@ -402,11 +402,10 @@ describe('Chrome Recorder JSON', () => {
     for (const v of [SSO2.username, SSO2.password, '{{var.otp}}']) expect(JSON.stringify(fromVar)).not.toContain(v);
   });
 
-  it('the other sources are not wired yet and say so', () => {
-    for (const source of ['uipath', 'selenium'] as const) {
-      const r = importSource(source as 'uipath', 'x', OPTS);
-      expect(r.drafts).toEqual([]);
-      expect(r.report.items).toEqual([expect.objectContaining({ kind: 'error' })]);
-    }
+  it('a source it does not know imports nothing and names the sources it takes', () => {
+    const r = importSource('selenium' as 'chrome', 'x', OPTS);
+    expect(r.drafts).toEqual([]);
+    expect(r.report.items).toEqual([expect.objectContaining({ kind: 'error' })]);
+    expect(JSON.stringify(r.report.items)).toContain('the source must be chrome, playwright, uipath, steps or recording');
   });
 });

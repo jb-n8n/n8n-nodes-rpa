@@ -59,8 +59,10 @@ const FIXTURES: Fixture[] = [
 ];
 
 describe('checkDocument', () => {
-  it('every sample in docs/samples has no problems, with its surface and number of steps', () => {
+  it('every sample in docs/samples has no problems, with its surface and number of steps (desktop ones parse as desktop steps)', () => {
     expect(SAMPLES.length).toBeGreaterThanOrEqual(4);
+    // The desktop samples go through parseDesktopScript inside checkDocument: the authenticator app one among them.
+    expect(SAMPLES.filter((s) => isDesktopDocument(s.doc)).map((s) => s.at)).toContain('docs/samples/authenticator-code.steps.json');
     for (const { at, doc } of SAMPLES) {
       const r = checkDocument(doc);
       expect(r.problems, at).toEqual([]);
@@ -143,11 +145,8 @@ describe('the step schema agrees with the parsers', () => {
     }
   };
 
-  it('every sample validates against the schema, desktop ones too', () => {
+  it('every sample validates, desktop ones too; on the samples and on every broken fixture the schema agrees with the parser, except the rules the schema cannot express', () => {
     for (const { at, doc } of SAMPLES) expect(validate(doc), `${at}: ${ajv.errorsText(validate.errors)}`).toBe(true);
-  });
-
-  it('on the samples and on every broken fixture, except the rules the schema cannot express', () => {
     for (const { what, doc, gap } of [...SAMPLES.map((s) => ({ what: s.at, doc: s.doc, gap: undefined })), ...FIXTURES]) {
       const parsed = parses(doc);
       if (gap) expect([parsed, validate(doc)], what).toEqual([false, true]);

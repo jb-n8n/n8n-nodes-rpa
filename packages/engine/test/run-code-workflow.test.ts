@@ -8,6 +8,7 @@ import { runTask } from '../src/lane/task.js';
 import { CODE_WORKFLOW_NOT_SET, CODE_WORKFLOW_SAME_CODE } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { msUntilNextWindow, totp } from '../src/secrets/totp.js';
+import { WORKFLOW_CODE } from '../src/steps/handlers/auth.js';
 import { parseScript } from '../src/steps/parse.js';
 import { runSteps, type StepContext } from '../src/steps/run.js';
 import type { CodeProvider, PortalSecrets, Script, Step } from '../src/types.js';
@@ -135,8 +136,12 @@ describe('signIn with a code from the workflow', () => {
   });
 
   it('a value that is not 6 to 10 digits is refused and never typed', async () => {
-    // Spaces are removed before the check: spaces only, or fewer than 6 digits with spaces, are refused.
-    for (const bad of ['abc123', '12345', '12345678901', '', '12-34-56', '      ', '12 34 5', '1 2 3 4 5']) {
+    // The rule, on values without spaces: 6 to 10 digits and nothing else.
+    for (const bad of ['abc123', '12345', '12345678901', '', '12-34-56']) expect(WORKFLOW_CODE.test(bad), bad).toBe(false);
+    for (const good of ['123456', '1234567890']) expect(WORKFLOW_CODE.test(good), good).toBe(true);
+    // Through a sign-in: a value that is not digits, and one with spaces (removed before the check: fewer than 6 digits
+    // remain), are refused before anything is typed.
+    for (const bad of ['abc123', '12 34 5']) {
       portal.reset();
       portal.setState({ mfa: 'totp' });
       const ctx = await atLogin({ codeProvider: async () => bad });

@@ -126,5 +126,4 @@ export function stockSteps(portal: StockPortal): Script {
 }
 export const stockSecrets = (l: StockLogin) => ({ username: l.username, password: l.password });
 export const stockVars = (l: StockLogin) => ({ account: l.account });
-export const STOCK_HEADER = HEADER;
 export const STOCK_ROWS = ROWS.length;

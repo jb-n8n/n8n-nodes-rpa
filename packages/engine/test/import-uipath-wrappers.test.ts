@@ -219,7 +219,7 @@ describe('UiPath blocks: the standard state-machine template', () => {
     expect(leftOut(r)).toEqual(['General Business Process', 'Get Transaction Item', 'Transition "No Data"', 'Catch BusinessRuleException', 'Catch Exception']);
   });
 
-  it('a state machine read today would have imported nothing: no state is lost when a state is reached only by a reference', () => {
+  it('a state machine whose states are joined by references only loses no state: the initial state, along the transitions, then the unreached ones in file order', () => {
     // The same machine with every state written at the top and joined by references only.
     const state = (id: number, name: string, entry: string, to: number[]) => `<State x:Name="__R${id}" DisplayName="${name}"><State.Entry>${entry}</State.Entry><State.Transitions>${to.map((t) => `<Transition DisplayName="to ${t}" To="{x:Reference __R${t}}" />`).join('')}</State.Transitions></State>`;
     const body = `<StateMachine DisplayName="Machine"><StateMachine.InitialState><x:Reference>__R0</x:Reference></StateMachine.InitialState>
@@ -355,7 +355,7 @@ describe('UiPath blocks: when a condition cannot be read', () => {
     expect(r.report.items).toContainEqual(expect.objectContaining({ kind: 'untranslated', reason: 'Flowchart: the Flowchart loops back to an earlier step: rebuild the loop in n8n' }));
   });
 
-  it('an activity with a body the import does not know keeps today\'s report and imports nothing inside it', () => {
+  it('an activity with a body the import does not know is reported untranslated with a count of what it holds, and nothing inside it is imported', () => {
     const r = importSource('uipath', xaml(card(`<ui:MysteryScope DisplayName="Mystery"><ui:MysteryScope.Body><ActivityAction><Sequence>${click('Never', "<webctrl tag='BUTTON' aaname='Never' />")}</Sequence></ActivityAction></ui:MysteryScope.Body></ui:MysteryScope>`)), { name: 'm', hasSiteLogin: false });
     expect(r.report.items).toContainEqual(expect.objectContaining({ kind: 'untranslated', what: 'Mystery', reason: 'MysteryScope: this activity has no step equivalent in this release: the 1 activity inside was not imported' }));
     expect(JSON.stringify(r.drafts)).not.toContain('Never');
