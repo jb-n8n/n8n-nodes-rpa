@@ -68,8 +68,8 @@ const TOKEN_REFUSED = 'The browser server at ws://browser:3000/ refused the toke
 describe('the README', () => {
   it('is the way in: its sections in order, at most 250 lines', () => {
     expect(doc.readme.match(/^## .+$/gm)).toEqual([
-      'Who it is for', 'What it replaces', 'Install', 'Quick start', 'Ways in', 'How approval works', 'Self-healing', 'Where the browser runs', 'Where things live',
-      'Security', 'Project status', 'Development',
+      'What you can do', 'How it works', 'Requirements', 'Quick start', 'Install', 'Ways in', 'Where the browser runs', 'Documentation', 'Limitations',
+      'Security', 'Contributing',
     ].map((h) => `## ${h}`));
     expect(doc.readme.split('\n').length).toBeLessThanOrEqual(250);
     for (const way of ['### A browser bot', '### A Windows desktop bot', '### Move a bot you already have', '### With a coding agent']) expect(doc.readme).toContain(way);
