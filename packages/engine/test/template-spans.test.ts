@@ -7,7 +7,7 @@ import { replaceTemplates, templateSpans } from '../src/secrets/template-spans.j
 import { totp, totpSecretProblem } from '../src/secrets/totp.js';
 import type { Script, Step } from '../src/types.js';
 import { baselineScript, policyFor, SECRETS } from './helpers.js';
-import { everyString, generatedStrings } from './strings.js';
+import { everyString, generatedStrings, SPACES } from './strings.js';
 import { bound } from './timing.js';
 
 /** The template pattern the renderer and the policy check matched, as a regular expression (fine on short strings). */
@@ -40,7 +40,7 @@ describe('templateSpans finds the {{...}} templates the template patterns find',
     for (const s of all) expectSameAsPatterns(s);
   });
 
-  it('gives the same on edge cases and on 5,000 generated strings with every kind of whitespace, most holding templates', () => {
+  it('gives the same on edge cases and on 5,000 generated strings with all 25 whitespace code points, most holding templates', () => {
     const edge = ['{{}}', '{{}}}', '{{{x}}', '{{a}b}}', '{{a}{{b}}', '{{ var.x }}{{secret.y}}', '{{\u00a0var.x\t}}', '{{\ufeffvar.x\u2028}}', 'a{{b', 'a}}b', '{{ {{ x }}', '{{x}}}}{{y}}'];
     const generated = generatedStrings(['var.x', 'secret.p', '', 'a', 'a{{b', 'v{'], 5000);
     const found = generated.map((s) => [...s.matchAll(TEMPLATE)].length);
@@ -49,7 +49,10 @@ describe('templateSpans finds the {{...}} templates the template patterns find',
     expect(found.filter((n) => n === 1).length).toBeGreaterThan(1800);
     expect(found.filter((n) => n >= 2).length).toBeGreaterThan(2000);
     expect(generated.filter((s, i) => found[i] < s.split('{{').length - 1).length).toBeGreaterThan(3000);
-    expect(generated.filter((s) => /[\r\u00a0\ufeff\u2028]/.test(s)).length).toBeGreaterThan(4500);
+    expect(generated.filter((s) => /[^\S \t\n]/.test(s)).length).toBeGreaterThan(4000);
+    // The generator's whitespace is every code point \s matches, and only those.
+    const all = Array.from({ length: 0x10000 }, (_v, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c));
+    expect(SPACES).toEqual(all);
     for (const s of [...edge, ...generated]) expectSameAsPatterns(s);
   });
 });

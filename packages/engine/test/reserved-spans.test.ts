@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { importSource } from '../src/import/index.js';
 import { reservedSpans } from '../src/steps/desktop-vocabulary.js';
 import { parseScript } from '../src/steps/parse.js';
-import { everyString, generatedStrings } from './strings.js';
+import { everyString, generatedStrings, SPACES } from './strings.js';
 import { bound } from './timing.js';
 
 /** The reserved-template pattern the step parser and the recording import matched (fine on short strings). */
@@ -29,7 +29,7 @@ describe('reservedSpans finds the {{$name}} templates the reserved-template patt
     for (const s of all) expectSameAsPattern(s);
   });
 
-  it('gives the same on edge cases and on 5,000 generated strings with every kind of whitespace, most holding templates', () => {
+  it('gives the same on edge cases and on 5,000 generated strings with all 25 whitespace code points, most holding templates', () => {
     const edge = ['{{$x}}', '{{{ $x }}}', '{{a{{$x}}', '{{ {{\t$x\u00a0}}', '{{$x}y}}{{$z}}', '{{$}}', '{{${{$x}}', '{{\ufeff$exportDir\u2028}}', '$x}}', '{{x}}'];
     const generated = generatedStrings(['$x', '$exportDir', '$', 'a', 'a{{$x', '$x{'], 5000);
     const found = generated.map((s) => [...s.matchAll(RESERVED)].length);
@@ -38,7 +38,10 @@ describe('reservedSpans finds the {{$name}} templates the reserved-template patt
     expect(found.filter((n) => n === 1).length).toBeGreaterThan(2000);
     expect(found.filter((n) => n >= 2).length).toBeGreaterThan(1600);
     expect(generated.filter((s, i) => found[i] < s.split('{{').length - 1).length).toBeGreaterThan(3500);
-    expect(generated.filter((s) => /[\r\u00a0\ufeff\u2028]/.test(s)).length).toBeGreaterThan(4500);
+    expect(generated.filter((s) => /[^\S \t\n]/.test(s)).length).toBeGreaterThan(4000);
+    // The generator's whitespace is every code point \s matches, and only those.
+    const all = Array.from({ length: 0x10000 }, (_v, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c));
+    expect(SPACES).toEqual(all);
     for (const s of [...edge, ...generated]) expectSameAsPattern(s);
   });
 });

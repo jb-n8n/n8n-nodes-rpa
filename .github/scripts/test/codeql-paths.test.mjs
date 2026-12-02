@@ -24,36 +24,109 @@ const IGNORED = {
   '**/dist/**': 'build output',
 };
 
-/** The CodeQL configuration codeql.yml gives the init step (`config: |`), as its lines. */
-function configBlock(text) {
+const indentOf = (line) => /^(\s*)/.exec(line)[1].length;
+const skippable = (line) => line.trim() === '' || line.trim().startsWith('#');
+
+/** Every CodeQL configuration block (`config: |`) of the workflow, each as its lines. Fails when there is none. */
+function configBlocks(text) {
   const lines = text.split('\n');
-  const at = lines.findIndex((l) => /^\s*config:\s*\|\s*$/.test(l));
-  assert.ok(at >= 0, 'codeql.yml gives the init step a config block');
-  const indent = /^(\s*)/.exec(lines[at])[1].length;
-  const end = lines.findIndex((l, i) => i > at && l.trim() !== '' && /^(\s*)/.exec(l)[1].length <= indent);
-  return lines.slice(at + 1, end < 0 ? undefined : end);
+  const blocks = [];
+  lines.forEach((line, at) => {
+    if (!/^\s*config:\s*\|\s*$/.test(line)) return;
+    const end = lines.findIndex((l, i) => i > at && l.trim() !== '' && indentOf(l) <= indentOf(line));
+    blocks.push(lines.slice(at + 1, end < 0 ? undefined : end));
+  });
+  assert.ok(blocks.length > 0, 'codeql.yml gives the init step a config block');
+  return blocks;
 }
 
-/** The `paths-ignore` entries of the CodeQL configuration, in order. */
-function pathsIgnore(lines) {
-  const start = lines.findIndex((l) => /^\s*paths-ignore:\s*$/.test(l));
-  assert.ok(start >= 0, 'the CodeQL configuration has a paths-ignore list');
-  const indent = /^(\s*)/.exec(lines[start])[1].length;
-  const out = [];
-  for (const line of lines.slice(start + 1)) {
-    const m = /^(\s*)-\s*(.+?)\s*$/.exec(line);
-    if (!m || m[1].length <= indent) break;
-    out.push(m[2].replace(/^"(.*)"$/, '$1'));
-  }
-  return out;
+/** A list item's value as YAML reads it: without quotes, and without a trailing comment when it is not quoted. */
+function itemValue(raw) {
+  const quoted = /^"(.*)"\s*(#.*)?$/.exec(raw) ?? /^'(.*)'\s*(#.*)?$/.exec(raw);
+  return quoted ? quoted[1] : raw.replace(/\s+#.*$/, '');
+}
+
+/**
+ * The `paths-ignore` lists of one configuration block, each as its entries. Inside a list, blank lines and comment
+ * lines are skipped, as YAML skips them; any other line indented deeper than the key that is not a `- item` fails.
+ */
+function pathsIgnoreLists(block) {
+  const lists = [];
+  block.forEach((line, at) => {
+    const key = /^(\s*)paths-ignore:\s*(.*)$/.exec(line);
+    if (!key) return;
+    assert.ok(key[2] === '' || key[2].startsWith('#'), `paths-ignore is written one item per line, not as "${line.trim()}"`);
+    const entries = [];
+    for (const item of block.slice(at + 1)) {
+      if (skippable(item)) continue;
+      if (indentOf(item) <= key[1].length) break;
+      const m = /^\s*-\s+(.+?)\s*$/.exec(item);
+      assert.ok(m, `a line in paths-ignore that is not a "- item": "${item.trim()}"`);
+      entries.push(itemValue(m[1]));
+    }
+    lists.push(entries);
+  });
+  return lists;
+}
+
+/** What CodeQL leaves out according to codeql.yml; fails on anything else that narrows or widens the scan. */
+function ignoredPaths(text) {
+  const blocks = configBlocks(text);
+  const lists = blocks.flatMap(pathsIgnoreLists);
+  assert.equal(lists.length, 1, 'one paths-ignore list in all of the CodeQL configuration');
+  for (const block of blocks) assert.ok(!block.some((l) => /^\s*paths:/.test(l)), 'no paths list: it would narrow the scan');
+  assert.doesNotMatch(text, /^\s*config-file:/m, 'no other configuration file');
+  return lists[0];
 }
 
 test('CodeQL leaves out exactly the sample site, test folders, the acceptance suite, dependencies and build output', () => {
-  const text = readFileSync(CODEQL, 'utf8');
-  const config = configBlock(text);
-  assert.deepEqual(pathsIgnore(config), Object.keys(IGNORED));
-  // Nothing else in the configuration narrows what is scanned: no second list, no `paths`, no other config file.
-  assert.equal(config.filter((l) => /^\s*paths-ignore:/.test(l)).length, 1);
-  assert.equal(config.filter((l) => /^\s*paths:/.test(l)).length, 0);
-  assert.doesNotMatch(text, /^\s*config-file:/m);
+  assert.deepEqual(ignoredPaths(readFileSync(CODEQL, 'utf8')), Object.keys(IGNORED));
+});
+
+// The reader against edited copies of codeql.yml: each edit adds a path the way YAML still reads as part of the
+// configuration, or writes the same list differently.
+const real = readFileSync(CODEQL, 'utf8');
+const LAST = '              - "**/dist/**"\n';
+const SECOND_CONFIG = [
+  '',
+  '  other:',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+  '        with:',
+  '          config: |',
+  '            paths-ignore:',
+  '              - packages/**',
+  '',
+].join('\n');
+const edit = (from, to) => {
+  assert.ok(real.includes(from), `the edit applies: ${JSON.stringify(from)}`);
+  return real.replace(from, to);
+};
+
+for (const [name, text] of [
+  ['an entry after a comment line', () => edit(LAST, `${LAST}              # reason\n              - packages/**\n`)],
+  ['an entry after a blank line', () => edit(LAST, `${LAST}\n              - packages/**\n`)],
+  ['an entry with a trailing comment', () => edit(LAST, `${LAST}              - packages/** # reason\n`)],
+  ['a second config block with another list', () => `${real.trimEnd()}\n${SECOND_CONFIG}`],
+  ['a line in the list that is not an item', () => edit(LAST, `${LAST}              packages/**\n`)],
+  ['a flow-style list', () => real.replace(/ {12}paths-ignore:\n( {14}- .*\n)+/, '            paths-ignore: [sandbox/**, packages/**]\n')],
+  ['a paths list', () => edit('            paths-ignore:\n', '            paths:\n              - sandbox/**\n            paths-ignore:\n')],
+  ['a configuration file', () => edit('          config: |\n', '          config-file: ./codeql-config.yml\n          config: |\n')],
+]) {
+  test(`the guard fails on ${name}`, () => {
+    const edited = text();
+    assert.notEqual(edited, real);
+    assert.throws(() => assert.deepEqual(ignoredPaths(edited), Object.keys(IGNORED)));
+  });
+}
+
+test('the guard reads list items written with single or double quotes as their values', () => {
+  const quoted = edit('              - sandbox/**\n', "              - 'sandbox/**'\n").replace('              - packages/eval/acceptance/**\n', '              - "packages/eval/acceptance/**"\n');
+  assert.notEqual(quoted, real);
+  assert.deepEqual(ignoredPaths(quoted), Object.keys(IGNORED));
+});
+
+test('the guard fails when the workflow has no config block', () => {
+  assert.throws(() => ignoredPaths(real.replace('          config: |\n', '          configuration: |\n')), /config block/);
 });

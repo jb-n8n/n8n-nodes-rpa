@@ -12,8 +12,12 @@ export function everyString(alphabet: readonly string[], maxLength: number): str
   return out;
 }
 
-/** The whitespace the scanners must treat as `\s` does, beyond the space: tab, line breaks, no-break space, BOM. */
-export const SPACES = [' ', '\t', '\n', '\r', '\u00a0', '\ufeff', '\u2028'];
+/**
+ * Every code point `\s` matches (and `trim` removes): the 25 the scanners must treat as whitespace. Built from numbers so
+ * that none is lost in an editor.
+ */
+export const SPACES = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]
+  .map((c) => String.fromCharCode(c));
 
 /**
  * `count` strings, the same on every run, each made of one to four pieces: a little noise (braces, letters, whitespace),
