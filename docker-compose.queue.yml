@@ -96,7 +96,7 @@ services:
       - "127.0.0.1:38025:8025" # inbox UI; n8n sends to mailpit:1025
 
   postgres:
-    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24 # n8n 2.41 supports Postgres 17 and later
+    image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f # n8n 2.41 supports Postgres 17 and later
     restart: unless-stopped
     user: "70:70" # the image's postgres user, so the entrypoint needs no capabilities to switch to it
     environment:
