@@ -270,7 +270,7 @@ describe('buildWorkflow', () => {
     expect(byName(w, 'sap-report-1').notes).toContain('For a site on your own network, turn on Options → Allow Private Network here.');
     expect(JSON.stringify(w)).not.toContain('allowPrivateNetwork');
 
-    // S3: the literal bucket and key, the file Run steps downloaded (the draft's download is top-level step 7).
+    // The literal bucket and key, the file Run steps downloaded (the draft's download is top-level step 7).
     expect(byName(w, 'Upload line items to S3').parameters).toEqual({
       resource: 'file', operation: 'upload', bucketName: 'acme-finance-reports', fileName: 'sap/line-items.xlsx',
       binaryData: true, binaryPropertyName: 'file_7', additionalFields: {},

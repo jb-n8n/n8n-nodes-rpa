@@ -1,5 +1,4 @@
-// The import form after the upgrade from 0.1.0 (audit 2026-11-16, T5 and F7: behaviour 48, proven live in upgrade-v2 #7
-// and until now pinned only in parts): the form the setup command brings up to date (setup.test.ts "y at a terminal…")
+// The import form after the upgrade from 0.1.0 (proven live, and pinned here as a whole): the form the setup command brings up to date (setup.test.ts "y at a terminal…")
 // and the import form's own check, joined. A bot 0.1.0 approved, signed by 0.1.0's code with 0.1.0's key for its Site
 // Login, opened on that form to sign it again: it fits, no question page, and the review page says unchanged with no
 // warning.

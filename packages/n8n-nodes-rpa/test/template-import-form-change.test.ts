@@ -1156,7 +1156,7 @@ describe('import-and-approve-a-bot.json (the first-day import)', () => {
     expect(changed.signed[0]).toMatchObject({ status: 'active', name: old.name });
     expect(String(changed.signed[0].steps)).toContain('"3000"');
     expect(trust(changed.signed[0].steps, changed.signed[0].signature, NEW_KEY)).toEqual({ ok: true, signed: true });
-    // W5: a change approved on the form is version 2 everywhere: the review page's title, Sign steps' record, the steps it
+    // A change approved on the form is version 2 everywhere: the review page's title, Sign steps' record, the steps it
     // signed, the row Save signed steps writes, and the last page.
     expect(evaluate(String((byName(t, REVIEW).parameters.options as IDataObject).formTitle), { $: nodesRan(changed.after) })).toBe(`${String(old.name)}, version 2, replacing version 1`);
     expect(changed.signed[0].version).toBe(2);

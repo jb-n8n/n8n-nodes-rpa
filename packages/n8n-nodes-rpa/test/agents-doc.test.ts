@@ -289,7 +289,7 @@ describe('AGENTS.md: the agent entry', () => {
       // A second site's approvals: RPA: Approve by email signs for one Site Login; the copy's approve says so.
       /signs for one RPA Site Login/, /answers `needsForm`/, /`decidedBy: "person"`/,
       /`n8n-nodes-rpa setup --new-workflow --site-login "<its name>"`/, /Sign Steps refuses/,
-      // F3: the copy names its Site Login in Set by setup, so approve answers before the import signs in.
+      // The copy names its Site Login in Set by setup, so approve answers before the import signs in.
       /the Site Login it imports with in \*\*Set by setup\*\*/, /before \*\*Import for approval\*\* runs: no sign-in and no test run/,
     ]) {
       expect(c, String(re)).toMatch(re);

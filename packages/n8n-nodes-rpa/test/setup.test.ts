@@ -905,7 +905,7 @@ describe('npx n8n-nodes-rpa setup', () => {
           expect(r.out).toContain(`--code-workflow: ${said}`);
           expect(fake.posts()).toEqual([]);
         }
-        // M1: the project not known yet (no workflow in the owner's own project tells it): one in another person's project,
+        // The project not known yet (no workflow in the owner's own project tells it): one in another person's project,
         // or one n8n does not say the owner of, is never picked, and nothing is made.
         for (const [opts, why] of [
           [{ workflows: [{ ...CODE_WF, projectId: 'P-other' }] }, 'another person\'s project'],
@@ -1874,7 +1874,7 @@ describe("setup through n8n's own command line, with no API key", () => {
     expectNoSecrets(r.out + no.out + yes.out, [NEW_LINE, NEW_TOKEN]);
   });
 
-  it('item 2 through the command line: a form it made that differs is updated in place, by its id, and published again', async () => {
+  it('through the command line: a form it made that differs is updated in place, by its id, and published again', async () => {
     const f = await cliN8n();
     expect((await run(guide(f), f.env)).code).toBe(0);
     const s = f.state();

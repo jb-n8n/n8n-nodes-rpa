@@ -33,6 +33,10 @@ describe('RPA node', () => {
       // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
       CREDENTIALS.signing, CREDENTIALS.desktopRunner,
     ]);
+    expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
+      [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+    ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });
   it('has no secret parameters', () => {

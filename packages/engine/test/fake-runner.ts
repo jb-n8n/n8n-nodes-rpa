@@ -611,7 +611,7 @@ export class FakeRunner {
    * that is a Menu or a #32768, other than the window, that holds the foreground or is owned by the window).
    */
   private checkRepairEscape(run: Run, win: Win): void {
-    // G1: only while a popup menu of the window is open (then Escape only closes it).
+    // Only while a popup menu of the window is open (then Escape only closes it).
     const app = run.app;
     const ownedBy = (w: Win) => {
       let owner = w.owner;

@@ -260,7 +260,7 @@ describe('approve-by-email.json', () => {
     });
     expect(ask).not.toHaveProperty('formFields');
     expect(String(ask.subject)).toMatch(/^=Approve desktop steps version \{\{/);
-    // I2: the numbered change list is in the message and the candidates on the form; I3: what ticking does, plainly.
+    // The numbered change list is in the message and the candidates on the form; and what ticking does, plainly.
     const received = {
       version: 1, name: 'erp-1', hash: 'h', digest: 'd', evidenceLine: 'Not replayed', safetyLine: 'desktop app: "ErpDemo.exe"',
       changeList: 'Step 1: Wait for the window\nStep 2: Click Save <b>',

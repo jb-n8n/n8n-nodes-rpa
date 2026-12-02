@@ -140,7 +140,7 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect(await posted('/public/files/export')).toBe(1);
   });
 
-  it('a background post is blocked and recorded, and the run goes on; a step that then fails fails the import (H2), naming what was blocked', async () => {
+  it('a background post is blocked and recorded, and the run goes on; a step that then fails fails the import, naming what was blocked', async () => {
     const search: Step[] = [open('/public/search'), { intent: 'Search', click: { css: '#go' } }, { intent: 'Wait for results', waitFor: { target: { text: '3 results' } }, timeoutMs: 1500 }, open('/public/files'), csv];
     const r = await adoptDraft({ draft: { name: 'search', startUrl: `${portal.url}/public/search`, steps: search }, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
     expect(r.ok).toBe(false);
@@ -171,7 +171,7 @@ describe('the import\'s test run learns the writes its steps send, and never sen
     expect((await counters()).posts.filter((x) => x.path.startsWith('/public/api/item/'))).toHaveLength(0);
   });
 
-  it('a refused destructive GET is never learned: the import fails as before (H1)', async () => {
+  it('a refused destructive GET is never learned: the import fails with policy_violation and proposes no steps', async () => {
     const draft: Script = { name: 'delete', startUrl: `${portal.url}/public/files`, steps: [open('/public/files'), { intent: 'Open the delete page', goto: `${portal.url}/public/orders/delete` }, csv] };
     const r = await adoptDraft({ draft, policy: policy(), endpoint: LOCAL, defaultStepTimeoutMs: 4000 });
     expect(r).toMatchObject({ ok: false, code: 'policy_violation' });

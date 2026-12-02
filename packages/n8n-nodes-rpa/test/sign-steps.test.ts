@@ -1158,7 +1158,7 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
     expect(await tamper({ stoppedAt: 9 })).toContain(PARTLY_BAD);
     expect(await tamper({ stoppedAt: 2 })).toContain(PARTLY_BAD);
     expect(await tamper({ count: 4 })).toContain(PARTLY_BAD);
-    // H1, H2: the stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
+    // The stop must be an allowable request at the step it stopped at: not an earlier one, not a GET, not masked.
     const restamp = async (blocked: IDataObject[], stoppedAt = 6) => {
       const item = repairedStepsJson(engine, engine.partlyReplayedProposal(EXPORTS, (x) => x, { found: blocked as never, stoppedAt }));
       return only(await sign(item)).json;

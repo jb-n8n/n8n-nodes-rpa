@@ -1,5 +1,4 @@
-// The compose stacks as files: what a live proof showed and no other test reads (audit 2026-11-16, F7: behaviours 53 and
-// 54). Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
+// The compose stacks as files: what a live proof showed and no other test reads. Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';

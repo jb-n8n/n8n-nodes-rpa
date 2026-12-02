@@ -107,7 +107,7 @@ describe('every Data Table is made before anything reads or writes it, on every 
     expect(t.nodes.filter((n) => used(n) !== undefined).map((n) => n.name).sort()).toEqual([
       'Approved bots', 'Record rejection', 'Running versions', 'Save signed steps', 'Supersede older versions', 'Versions now',
     ]);
-    // As at 1ac5167: Settings → Change an approved bot? only, and the tables made after Approve on this form?.
+    // A late wiring: Settings → Change an approved bot? only, and the tables made after Approve on this form?.
     const late = structuredClone(t);
     late.connections['Settings'] = { main: [[{ node: 'Change an approved bot?', type: 'main', index: 0 }]] };
     late.connections['Approve on this form?'].main[0] = [{ node: 'Create steps table', type: 'main', index: 0 }];
