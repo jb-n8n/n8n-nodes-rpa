@@ -8,7 +8,7 @@ import { loadEngine, type Engine } from '../nodes/Playwright/engine.js';
 import { resetGuardsForTests, siteLoginKey } from '../nodes/Playwright/guard.js';
 import { executeRunSteps } from '../nodes/Playwright/operations/runSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
-import { credentialsV2, FEED_NAME, nodeContext, repairedItem, runStepsParams, signStepsParams, type Site } from './feed-fixtures.js';
+import { credentialsV2, DRIFT_STEP_TIMEOUT, FEED_NAME, nodeContext, repairedItem, runStepsParams, signStepsParams, type Site } from './feed-fixtures.js';
 import { baselineScript, SECRETS } from './fixtures.js';
 
 /** The breaker key of the sandbox account on the fixtures' Site Login. */
@@ -65,7 +65,7 @@ describe('Run Steps and Sign Steps against the sandbox (real engine)', () => {
   it('AI Repair heals drift; the Repaired steps item signs through Sign Steps; the next run is script lane v2 with no model call', async () => {
     const v1 = await sign(repairedItem(v(1), null));
     portal.setState({ label: 'Field Actions' });
-    const [data, repaired] = await run(v1, { model: fakeModel(HEAL()), over: { aiRepair: true } });
+    const [data, repaired] = await run(v1, { model: fakeModel(HEAL()), over: { aiRepair: true }, options: { timeout: DRIFT_STEP_TIMEOUT } });
     expect(data[0].json).toMatchObject({ lane: 'agent', confirmed: true });
     expect(repaired).toHaveLength(1);
     expect(repaired[0].json).toMatchObject({ name: FEED_NAME, baseVersion: 1, version: 2 });
