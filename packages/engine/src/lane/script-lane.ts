@@ -28,6 +28,7 @@ import type {
 import { verifyRows } from '../verify/verify.js';
 import { maskedPageText, openStartPage, pageInfo, START_TIMEOUT_MS, startPageFailure, startPlan, startProceeds } from './start-page.js';
 import { checkTrust, type TrustInput } from './trust.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 export const DEFAULT_BUDGET_MS = 180_000;
 export const MAX_BUDGET_MS = 600_000;
@@ -323,7 +324,7 @@ export interface ScriptRun {
 
 /** A masked failure screenshot: full page unless the page is taller than a screenshot may be (then the viewport). */
 async function failureScreenshot(page: Page, secrets: PortalSecrets | undefined, masker: Masker): Promise<Buffer | undefined> {
-  const height = await page.evaluate(() => document.documentElement?.scrollHeight ?? 0).catch(() => 0);
+  const height = await evaluateWhileOpen(page, (p) => p.evaluate(() => document.documentElement?.scrollHeight ?? 0)).catch(() => 0);
   return page.screenshot({ fullPage: height <= MAX_SCREENSHOT_HEIGHT, mask: screenshotMasks(page, secrets, secretFillValues(masker)) }).catch(() => undefined);
 }
 

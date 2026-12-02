@@ -18,6 +18,7 @@ import { SECRET_FILL_VALUE } from '../../secrets/render.js';
 import { renderSecretValue } from '../../secrets/secret-fills.js';
 import { assertSecretTarget, typeSecret } from '../secret-target.js';
 import { isLoginPage, maskSessionSegments } from '../urls.js';
+import { documentLoaded } from '../page-evaluate.js';
 
 type S<K extends string> = Extract<Step, Record<K, unknown>>;
 
@@ -342,7 +343,7 @@ async function codeRejected(ctx: StepContext, field: DslLocator, watch: CodeSubm
   const explicit = async (): Promise<boolean> => {
     const el = await visibleField(ctx, field);
     if (!el) return false;
-    const loaded = await ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false);
+    const loaded = await documentLoaded(ctx.page);
     if (!loaded) return false;
     if (watch.loads() > 0) return true;
     return (await errorsNear(el)).some((t) => !watch.errors.includes(t));
@@ -355,7 +356,7 @@ async function codeRejected(ctx: StepContext, field: DslLocator, watch: CodeSubm
         return (await explicit()) ? 'rejected' : undefined;
       }
       // The field may be gone only while the next document loads: accepted once it stays gone on a loaded document.
-      const loaded = await ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false);
+      const loaded = await documentLoaded(ctx.page);
       if (!loaded) { goneSince = undefined; return undefined; }
       goneSince ??= Date.now();
       return Date.now() - goneSince >= CODE_GONE_STABLE_MS ? 'accepted' : undefined;
@@ -490,9 +491,6 @@ const PASSWORD_GONE_STABLE_MS = 1000;
  */
 const REJECTED_STABLE_MS = 1000;
 
-const documentLoaded = (ctx: StepContext): Promise<boolean> =>
-  ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false);
-
 /**
  * Whether a visible field matching `loc` (its first 5 matches per candidate) holds no value: the password field a site
  * sends back with a rejection. A field that still holds a value is a form redrawn while it is pending, not a rejection.
@@ -528,7 +526,7 @@ function passwordRejection(ctx: StepContext, password: DslLocator, typed: Elemen
     const back = onLoginPage(ctx)
       && !(change && (await isVisibleNow(ctx.page, change)))
       && !(await typed.evaluate((el) => el.isConnected).catch(() => false))
-      && (await documentLoaded(ctx))
+      && (await documentLoaded(ctx.page))
       && (await emptyFieldShows(ctx, password));
     if (!back) { since = undefined; return false; }
     since ??= Date.now();
@@ -551,7 +549,7 @@ async function passwordRejected(
     if (!onLoginPage(ctx)) return 'left';
     if (change && (await isVisibleNow(ctx.page, change))) return 'change';
     if (await rejected()) return 'rejected';
-    if ((await isVisibleNow(ctx.page, password)) || !(await documentLoaded(ctx))) { goneSince = undefined; return undefined; }
+    if ((await isVisibleNow(ctx.page, password)) || !(await documentLoaded(ctx.page))) { goneSince = undefined; return undefined; }
     goneSince ??= Date.now();
     return Date.now() - goneSince >= PASSWORD_GONE_STABLE_MS ? 'gone' : undefined;
   }, Math.min(timeout, PASSWORD_ANSWER_WAIT_MS));
@@ -714,7 +712,7 @@ export async function submitUsername(
   const moved = await poll(async () => {
     if (await isVisibleNow(ctx.page, spec.password)) return 'password';
     const back = !(await typedUser.evaluate((el) => el.isConnected).catch(() => false))
-      && (await ctx.page.evaluate(() => document.readyState !== 'loading').catch(() => false))
+      && (await documentLoaded(ctx.page))
       && (await editableNow(ctx, spec.username));
     if (!back) { rejectedSince = undefined; return undefined; }
     rejectedSince ??= Date.now();
@@ -774,7 +772,7 @@ const CHANGE_GONE_STABLE_MS = 1000;
 async function changePassword(
   ctx: StepContext, s: SubmitSpec, spec: ChangePasswordSpec, secrets: PortalSecrets, state: RunState, timeout: number,
 ): Promise<void> {
-  const asked = await poll(async () => (await documentLoaded(ctx)) && (await isVisibleNow(ctx.page, spec.detect)), Math.min(timeout, CHANGE_PAGE_WAIT_MS));
+  const asked = await poll(async () => (await documentLoaded(ctx.page)) && (await isVisibleNow(ctx.page, spec.detect)), Math.min(timeout, CHANGE_PAGE_WAIT_MS));
   if (!asked) return;
   assertLoginPage(ctx);
   if (spec.via) await toChangeForm(ctx, spec.new[0], spec.via, timeout);
@@ -861,7 +859,7 @@ async function signInAgain(ctx: StepContext, s: SubmitSpec, via: DslLocator[], s
   for (;;) {
     let offSince: number | undefined;
     const seen = await poll(async () => {
-      if (!(await documentLoaded(ctx))) { offSince = undefined; return undefined; }
+      if (!(await documentLoaded(ctx.page))) { offSince = undefined; return undefined; }
       if (onLoginPage(ctx)) {
         offSince = undefined;
         if (username && (await editableNow(ctx, username))) return 'username' as const;
@@ -924,7 +922,7 @@ async function typeNewPassword(ctx: StepContext, pass: Locator, value: string, t
 async function changeAnswer(ctx: StepContext, detect: DslLocator, typed: ElementHandle, timeout: number): Promise<'accepted' | 'refused' | 'unconfirmed'> {
   let goneSince: number | undefined;
   const seen = await poll(async () => {
-    if (!(await documentLoaded(ctx))) { goneSince = undefined; return undefined; }
+    if (!(await documentLoaded(ctx.page))) { goneSince = undefined; return undefined; }
     if (await isVisibleNow(ctx.page, detect)) {
       goneSince = undefined;
       return (await typed.evaluate((el) => el.isConnected).catch(() => false)) ? undefined : 'refused';

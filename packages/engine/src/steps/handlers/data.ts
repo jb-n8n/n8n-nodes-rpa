@@ -8,6 +8,7 @@ import { runSteps, settle, type Handler } from '../run.js';
 import { registerHandlers } from './index.js';
 import { DETECTED_PREFIX } from '../../classify/classify.js';
 import { assertRowTextRoom, regexMatches, regexSubject } from '../limits.js';
+import { evaluateWhileOpen } from '../page-evaluate.js';
 
 const DEFAULT_NEXT_WAIT_MS = 1500;
 /** Nested failures whose prefix drives classification keep their message unchanged. */
@@ -166,7 +167,7 @@ const paginate: Handler = async (ctx, step, state, timeout) => {
     if (!(await el.isVisible())) return usedCandidate;
     if (p.until === 'disabled' && (await el.isDisabled())) return usedCandidate;
     if (n + 1 >= p.max) throw new Error(`paginate: still a next page after ${p.max} pages`);
-    const bodyText = () => ctx.page.evaluate(() => document.body?.innerText ?? '');
+    const bodyText = () => evaluateWhileOpen(ctx.page, (p) => p.evaluate(() => document.body?.innerText ?? ''));
     const before = await bodyText();
     await el.click({ timeout });
     await settle(ctx.page);

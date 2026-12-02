@@ -14,6 +14,7 @@ import { outputUrl, shownUrl } from '../urls.js';
 import type { Handler, StepContext } from '../run.js';
 import { binaryName, MIME, withTimeout } from './files.js';
 import { registerHandlers } from './index.js';
+import { evaluateWhileOpen } from '../page-evaluate.js';
 
 /** Output caps for read and capture steps. */
 export const MAX_TEXT_BYTES = 5 * 1024 * 1024;
@@ -150,7 +151,7 @@ async function contentHeight(page: Page): Promise<number> {
   } catch {
     // Not Chromium, or CDP refused: fall back to the DOM.
   }
-  return page.evaluate(() => Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0));
+  return evaluateWhileOpen(page, (p) => p.evaluate(() => Math.max(document.documentElement?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0)));
 }
 
 const screenshot: Handler = async (ctx, step, state, timeout) => {
@@ -207,7 +208,7 @@ const read: Handler = async (ctx, step, state) => {
     // Visible text (innerText), not textContent; HTML is the serialised DOM (doctype + documentElement, as
     // page.content() builds it). Cut in the page to twice the cap before it crosses to Node: the margin lets a secret
     // that straddles the cut still be masked. Then masked, then capped.
-    const page = await ctx.page.evaluate(([html, n]) => {
+    const page = await evaluateWhileOpen(ctx.page, (p) => p.evaluate(([html, n]) => {
       let s: string;
       if (html) {
         const d = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : '';
@@ -216,7 +217,7 @@ const read: Handler = async (ctx, step, state) => {
         s = document.body?.innerText ?? '';
       }
       return { s: s.slice(0, n), cut: s.length > n };
-    }, [what === 'html', 2 * MAX_TEXT_BYTES] as const);
+    }, [what === 'html', 2 * MAX_TEXT_BYTES] as const));
     // A secret cut by the slice end is only partly there and the masker misses it; masking can shrink the text below the
     // cap, so truncateUtf8 might keep that partial. Whole secrets are masked first; then the last maxLength characters of
     // a cut text are dropped: an unmasked partial is always shorter than that and always at the very end. (Dropping
@@ -272,7 +273,7 @@ const extractTable: Handler = async (ctx, step, state, timeout) => {
   }
   if (state.rows.length + fresh.length > MAX_ROWS) throw new Error(tooManyRows(MAX_ROWS));
   // Evidence is the page's visible text: grounding finds every cell, and a stated total outside the table still counts.
-  const pageText = await ctx.page.evaluate(() => document.body?.innerText ?? '');
+  const pageText = await evaluateWhileOpen(ctx.page, (p) => p.evaluate(() => document.body?.innerText ?? ''));
   assertRowTextRoom(state, fresh);
   state.evidence.push({ url: ctx.page.url(), text: ctx.masker.mask(pageText.replace(/\s+/g, ' ').trim(), AS_DATA) });
   state.rows.push(...fresh);

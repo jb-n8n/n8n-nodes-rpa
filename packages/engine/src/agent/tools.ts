@@ -14,6 +14,7 @@ import type { Interrupt, Locator, OutputSpec, RunState, Step } from '../types.js
 import { candidatesFor } from './candidates.js';
 import { DENYLIST, fold, INVISIBLE, isDestructive, isDestructiveUrl, normalizeForDenylist } from '../policy/destructive.js';
 import { currentIdentity, type Snapshot, type SnapshotElement } from './snapshot.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 export { DENYLIST, isDestructive, normalizeForDenylist };
 
@@ -637,7 +638,7 @@ export class AgentTools {
 
   /** The page text, or '' while it cannot be read. A closed page throws, so a poll never reads '' as "the page changed". */
   private bodyText(): Promise<string> {
-    return this.page.evaluate(() => document.body?.innerText ?? '').catch((err: unknown) => {
+    return evaluateWhileOpen(this.page, (p) => p.evaluate(() => document.body?.innerText ?? '')).catch((err: unknown) => {
       if (this.page.isClosed()) throw err;
       return '';
     });

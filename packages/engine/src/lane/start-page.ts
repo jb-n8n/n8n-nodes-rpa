@@ -8,10 +8,11 @@ import { MAX_TEXT_BYTES, truncateUtf8 } from '../steps/handlers/capture.js';
 import { outputUrl, shownMessage } from '../steps/urls.js';
 import type { ErrorCode, PageInfo, PortalPolicy, Script, WaitUntil } from '../types.js';
 import type { LaneRuntime } from './script-lane.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 
 /** The page's visible text, masked, for classifyFailure ('' when it cannot be read). */
 export async function maskedPageText(page: Page, masker: Masker): Promise<string> {
-  return masker.mask(await page.evaluate(() => document.body?.innerText ?? '').catch(() => ''));
+  return masker.mask(await evaluateWhileOpen(page, (p) => p.evaluate(() => document.body?.innerText ?? '')).catch(() => ''));
 }
 
 /** Timeout of a start page that is not itself a step (v1). A start page taken from steps[0] uses that step's timeout. */
