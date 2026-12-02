@@ -15,8 +15,8 @@ an official n8n product.
 
 ## Requirements
 
-- A **self-hosted n8n** (tested with 2.45) that allows community packages. n8n Cloud runs only verified community
-  nodes, and a node that drives a browser cannot be verified.
+- A **self-hosted n8n** 2.45 or later, in the 2.x line, that allows community packages. n8n Cloud runs only verified
+  community nodes, and a node that drives a browser cannot be verified.
 - A **browser service** for browser bots, and a **Windows Server 2019 or later** machine for desktop bots.
 
 ## Install

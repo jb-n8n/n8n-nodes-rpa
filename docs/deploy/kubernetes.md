@@ -17,7 +17,7 @@ What's in the repository:
 
 ## 1. Before you start
 
-- **n8n 2.41 or later, in queue mode.** Set `EXECUTIONS_MODE=queue` on the main pods and every worker. n8n's Helm chart and n8n's Terraform module do this already.
+- **n8n 2.45 or later ([Compatibility](../reference/compatibility.md)), in queue mode.** Set `EXECUTIONS_MODE=queue` on the main pods and every worker. n8n's Helm chart and n8n's Terraform module do this already.
 - **The RPA node package on the main pods and every worker.** The main pods need it to show the node and for the credential type that the public API checks; the workers need it to run.
   - **From npm:** install `n8n-nodes-rpa` once under **Settings → Community nodes**, and set `N8N_REINSTALL_MISSING_PACKAGES=true` (in n8n's module: `n8n_reinstall_missing_packages = true`) so every pod that starts later installs it too. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages. Loading it needs `N8N_COMMUNITY_PACKAGES_ENABLED=true`.
   - **Or a custom image** with the package baked in, from [`docker/n8n.Dockerfile`](../../docker/n8n.Dockerfile) (build context: the repository root): push it to your registry and run it as n8n's image for the main pods, the workers and the webhook processors. It keeps the npm install out of pod start. The package is in the image's `~/.n8n/nodes`, so it loads in the workers and webhook processors that n8n's chart starts with `command: ["n8n"]`, past the image's entrypoint; where a volume is mounted on `~/.n8n`, the entrypoint copies it into the volume on every start. If your image's tag is not an n8n version, set the task runner sidecar's tag to the n8n version inside it (2.45.3; in n8n's module: `n8n_task_runner_image_tag`). To build it from the release tarball instead of the source, download and check `n8n-nodes-rpa-<version>.tgz` from the [GitHub Release](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (`gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>`, and its SHA-256) and add `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding only the tarball>` to `docker build`.
@@ -290,4 +290,4 @@ Settled while building, for reference:
 
 - **Image.** Change `image.tag` (or `digest`) and apply. New pods start first; old pods drain. Keep the image's Playwright version equal to the node package's `playwright-core`: upgrade both together (docs/reference/operator.md, "Version matching").
 - **Chart or module.** `terraform plan` shows chart template changes too: the module adds a digest of the chart's files to the values.
-- **n8n.** Keep n8n at 2.41 or later.
+- **n8n.** Keep n8n at 2.45 or later, and check [Compatibility](../reference/compatibility.md) before you upgrade it.

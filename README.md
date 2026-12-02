@@ -66,8 +66,8 @@ Keep the required workflows in place and up to date: run the setup command again
 
 ## Requirements
 
-- A **self-hosted n8n** (tested with 2.45) that allows community packages. n8n Cloud runs only verified community
-  nodes, and a node that drives a browser cannot be verified.
+- A **self-hosted n8n** 2.45 or later ([Compatibility](docs/reference/compatibility.md)) that allows community
+  packages. n8n Cloud runs only verified community nodes, and a node that drives a browser cannot be verified.
 - For browser bots: a **browser service**: the `rpa-browser` image, the compose stack in this repository, or a hosted
   browser such as Browserless.
 - For desktop bots: a **Windows Server 2019 or later** machine that n8n can reach on the runner's port.
@@ -184,12 +184,13 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
 | [Security](docs/reference/security.md) | What a run may do, signing, approval, agents, secrets |
 | [Operator guide](docs/reference/operator.md) | Installing the node, the browser service, queue mode |
+| [Compatibility](docs/reference/compatibility.md) | The n8n versions, browser image and Windows package each version works with |
 | [Licensing note](docs/install/licensing.md) | What Microsoft's terms say about unattended automation on Windows |
 | [Changelog](CHANGELOG.md) | What changed in each version, and [upgrading from 0.1.0](CHANGELOG.md#upgrading-from-010) |
 
 ## Limitations
 
-- **Self-hosted n8n only**, tested with n8n 2.45. The n8n MCP tool names in AGENTS.md are n8n 2.45's.
+- **Self-hosted n8n 2.45 or later, in the 2.x line.** The n8n MCP tool names in AGENTS.md are n8n 2.45's.
 - **Windows:** Windows Server 2019 or later, tested on Windows Server 2022 and 2025. The recorder supports WinForms and
   Win32 apps; WPF apps and apps that show WebView2 are not supported yet. SAP GUI, Citrix, Java apps and on-screen
   text recognition have no equivalent.

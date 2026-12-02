@@ -14,7 +14,7 @@ The example wires a worker pool named `rpa` for the projects that run RPA workfl
 - **Terraform** 1.11 or later, and the AWS CLI on the machine that runs it. The providers get cluster tokens from `aws eks get-token`.
 - **A VPC** with public and private subnets in at least two Availability Zones. The subnets need the EKS and load balancer tags that n8n's module documents.
 - **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead.
-- **n8n 2.41 or later** (`n8n_image_tag`, default `2.41.0`). Pools themselves need 2.39 or later.
+- **n8n 2.45 or later** (`n8n_image_tag`, default `2.45.3`; [Compatibility](../../../../docs/reference/compatibility.md)). Pools themselves need 2.39 or later.
 - **Queue mode.** n8n's module always runs n8n in queue mode: `EXECUTIONS_MODE=queue` on every pod, and manual executions offloaded to workers.
 - **The node package on the main pods and every worker.**
   - **From npm:** install `n8n-nodes-rpa` once under **Settings → Community nodes**; `n8n_reinstall_missing_packages = true` makes each pod that starts later reinstall it, pool workers included. The example already sets `N8N_COMMUNITY_PACKAGES_ENABLED=true`. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages.
