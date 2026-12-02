@@ -854,7 +854,8 @@ function portableHashWith(raw: unknown, start: { url?: URL }): string {
  * Moving a document by replacing its start origin, and its `host` fields equal to S.host, keeps its portableHash.
  * Throws for a document with no start of its own (FIRST_STEP_GOTO), that does not parse, or whose start URL is not
  * written in the form a URL parser reads as written (plainStart: no space or control character at either end, no tab
- * or line break, `scheme://`, and no code point of the table before the path).
+ * or line break, no backslash before the query, `scheme://` and a non-empty authority, and no code point of the table
+ * before the path).
  *
  * A host taken from a variable (`https://{{var.host}}/admin`) is portable by design, since the variable is filled in
  * only at run time: what stops it reaching another host is the goto handler's check against the Site Login's sites
@@ -870,18 +871,23 @@ export function portableHash(raw: unknown): string {
 
 const START_NOT_PLAIN =
   'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break ' +
-  'anywhere, and no invisible character (such as a soft hyphen or a zero-width space) before its path.';
+  'anywhere, no backslash before its query, and no invisible character (such as a soft hyphen or a zero-width space) ' +
+  'before its path.';
 
 /**
  * Whether a start URL is written in the form a URL parser reads as written: no C0 control or space at either end (the
- * parser strips them), no tab, LF or CR anywhere (the parser removes them), `scheme://` with two forward slashes, and
- * none of the table's code points in what follows up to the first `/`, `\`, `?` or `#` (userinfo, host and port).
+ * parser strips them), no tab, LF or CR anywhere (the parser removes them), no backslash before the first `?` or `#`,
+ * `scheme://` with two forward slashes followed by a non-empty authority (userinfo, host and port, up to the first `/`,
+ * `?` or `#`), and none of the table's code points in that authority.
  * Whether a URL outside this form parses, and to which host, depends on the runtime's Unicode data or on a rewriting
  * the text does not show, so no runtime signs or verifies one.
  */
 function plainStart(written: string): boolean {
   if (/^[\u0000-\u0020]|[\u0000-\u0020]$|[\t\n\r]/.test(written)) return false;
-  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]*)/.exec(written)?.[1];
+  // A backslash before the query is a `/` to the parser (http and https), a rewriting the text does not show.
+  if (written.split(/[?#]/)[0].includes('\\')) return false;
+  // The authority must not be empty: after `scheme://` the parser skips more slashes and reads a host further right.
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]+)/.exec(written)?.[1];
   return authority !== undefined && withoutIgnoredCodePoints(authority) === authority;
 }
 

@@ -40,7 +40,7 @@ describe('the ignored code point table', () => {
       }
     }
     expect(notKept).toEqual([]);
-    expect(withoutIgnoredCodePoints('erp-te­st.exa\u{e0041}mple.com')).toBe('erp-test.example.com');
+    expect(withoutIgnoredCodePoints('erp-te\u00adst.exa\u{e0041}mple.com')).toBe('erp-test.example.com');
   });
 });
 
@@ -110,27 +110,41 @@ describe('the start host behind a code point that Node 22 refuses and Node 26 dr
 });
 
 describe('the start URL is held to the form a URL parser reads as written', () => {
-  const REFUSED = 'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break anywhere, and no invisible character (such as a soft hyphen or a zero-width space) before its path.';
+  const REFUSED =
+    'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break ' +
+    'anywhere, no backslash before its query, and no invisible character (such as a soft hyphen or a zero-width space) ' +
+    'before its path.';
   const at = (startUrl: string) => ({ name: 'orders', version: 1, startUrl, steps: [{ intent: 'Open', goto: '/orders' }] });
   const fields = { kid: 'k', instance: 'i', by: 'a@example.com', at: 1_800_000_000, exp: 1_800_086_400, ai: { repair: false, pictures: false } };
-  const SIX = ['ᅟ', '឴', '⁪', 'ㅤ', 'ﾠ', '\u{1d173}'];
-  /** [row, start URL as written]; `H` stands for the host, replaced by a plain one and by one holding one of the six. */
+  const SIX = ['\u115f', '\u17b4', '\u206a', '\u3164', '\uffa0', '\u{1d173}'];
+  /** [row, start URL as written]; `H` stands for the host, replaced by a plain one and, in a second row, by one holding one of the six. */
   const FORMS: Array<[string, string]> = [
-    ['an ignored code point in the host', 'https://erp-te­st.example.com/login'],
+    ['an ignored code point in the host', 'https://erp-te\u00adst.example.com/login'],
     ['a leading space', ' https://H/login'],
     ['a trailing newline', 'https://H/login\n'],
     ['a tab inside the scheme', 'ht\ttps://H/login'],
     ['a tab inside the host', 'https://erp-te\tst.example.com/login'],
     ['a newline between // and the host', 'https://\nH/login'],
-    ['backslashes after the scheme', 'https:\\\\H/login'],
-    ['a slash and a backslash after the scheme', 'https:/\\H/login'],
-    ['an ignored code point in the userinfo', 'https://us­er@H/login'],
-    ['an ignored code point in the port', 'https://H:84​43/login'],
+    ['backslashes after the scheme, from which a URL parser would read a host', 'https:\\\\H/login'],
+    ['a slash and a backslash after the scheme, from which a URL parser would read a host', 'https:/\\H/login'],
+    ['a third slash after the scheme, from which a URL parser would read a host', 'https:///H/login'],
+    ['a third and a fourth slash after the scheme, from which a URL parser would read a host', 'https:////H/login'],
+    ['a backslash after //, from which a URL parser would read a host', 'https://\\H/login'],
+    ['a backslash in the path, which a URL parser reads as a slash', 'https://H/log\\in'],
+    ['an ignored code point in the userinfo', 'https://us\u00ader@H/login'],
+    ['an ignored code point in the port', 'https://H:84\u200b43/login'],
+    ['an ignored code point in the host behind a third slash, from which a URL parser would read the host', 'https:///erp-te\u00adst.example.com/login'],
+    ['an empty authority', 'https://'],
+    ['an empty authority before a query', 'https://?q'],
+    ['an empty authority before a fragment', 'https://#f'],
   ];
-  const ROWS = FORMS.flatMap(([name, form], i): Array<[string, string]> => [
-    [name, form.replace('H', 'erp-test.example.com')],
-    [`${name}, and ${hex(SIX[i % 6].codePointAt(0) as number)} in the host`, form.includes('H') ? form.replace('H', `erp-te${SIX[i % 6]}st.example.com`) : form.replace('erp-te', `erp-te${SIX[i % 6]}`)],
-  ]);
+  const ROWS = FORMS.flatMap(([name, form], i): Array<[string, string]> => {
+    const six = SIX[i % 6];
+    const plain: [string, string] = [name, form.replace('H', 'erp-test.example.com')];
+    if (form.includes('H')) return [plain, [`${name}, and ${hex(six.codePointAt(0) as number)} in the host`, form.replace('H', `erp-te${six}st.example.com`)]];
+    if (form.includes('erp-te')) return [plain, [`${name}, and ${hex(six.codePointAt(0) as number)} in the host`, form.replace('erp-te', `erp-te${six}`)]];
+    return [plain];
+  });
 
   it.each(ROWS)('refuses %s', (_name, startUrl) => {
     const d = at(startUrl);
@@ -146,12 +160,28 @@ describe('the start URL is held to the form a URL parser reads as written', () =
     expect((error as StatementError).message.endsWith(REFUSED)).toBe(true);
   });
 
-  it.each<[string, string]>([
-    ['a plain start', 'https://erp-test.example.com/login'],
-    ['userinfo and a port', 'https://user@erp-test.example.com:8443/login'],
-    ['an ignored code point in the path', 'https://erp-test.example.com/team‍page'],
-  ])('accepts %s', (_name, startUrl) => {
-    expect(statementFor(at(startUrl), fields).bind.start).toBe(startUrl.includes(':8443') ? 'erp-test.example.com:8443' : 'erp-test.example.com');
+  /** [row, start URL as written, the host it binds]. */
+  const ACCEPTED: Array<[string, string, string]> = [
+    ['a plain start', 'https://erp-test.example.com/login', 'erp-test.example.com'],
+    ['an upper-case host', 'https://ERP-Test.Example.com/login', 'erp-test.example.com'],
+    ['userinfo and a port', 'https://user:pw@erp-test.example.com:8443/login', 'erp-test.example.com:8443'],
+    ['the default port', 'https://erp-test.example.com:443/login', 'erp-test.example.com'],
+    ['an IPv6 host and a port', 'http://[::1]:8080/login', '[::1]:8080'],
+    ['no path', 'https://erp-test.example.com', 'erp-test.example.com'],
+    ['a query right after the host', 'https://erp-test.example.com?x=1', 'erp-test.example.com'],
+    ['a backslash in the query', 'https://erp-test.example.com/login?next=a\\b', 'erp-test.example.com'],
+    ['an ignored code point in the path', 'https://erp-test.example.com/team\u200dpage', 'erp-test.example.com'],
+  ];
+  it.each(ACCEPTED)('accepts %s, and a URL parser reads the host the authority as written names', (_name, startUrl, bound) => {
+    expect(statementFor(at(startUrl), fields).bind.start).toBe(bound);
+    // The authority as written, taken apart, is what the parser reads: nothing further right becomes the host.
+    const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/\\?#]+)/.exec(startUrl)?.[1] as string;
+    const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+    const colon = hostPort.lastIndexOf(':');
+    const [host, port] = colon > hostPort.lastIndexOf(']') ? [hostPort.slice(0, colon), hostPort.slice(colon + 1)] : [hostPort, ''];
+    const url = new URL(startUrl);
+    expect(url.hostname).toBe(host.toLowerCase());
+    expect(url.port).toBe(port === (url.protocol === 'https:' ? '443' : '80') ? '' : port);
   });
 });
 
@@ -185,7 +215,7 @@ describe('stored signatures verify unchanged', () => {
     { intent: 'Save', submit: { button: { role: 'button', name: 'Save' }, path: '/orders/save', host: 'erp-test.example.com' } },
   ];
   const portable = { name: 'orders-export', version: 3, startUrl: `${X}/login`, steps: base };
-  const bound = { ...portable, steps: [...base, { intent: 'Admin', goto: '//erp-te­st.example.com/admin' }] };
+  const bound = { ...portable, steps: [...base, { intent: 'Admin', goto: '//erp-te\u00adst.example.com/admin' }] };
   // Signed by the engine before the table existed: pw-steps/3 envelopes with the RFC 8032 test key, and pw-steps/2 MACs.
   const STORED: Array<[string, unknown, string, string, string]> = [
     [
