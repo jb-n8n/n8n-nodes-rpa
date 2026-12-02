@@ -25,6 +25,8 @@ const base = JSON.parse(readFileSync(new URL('fixtures/node-v1-description.json'
 const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.credentials, properties: base.properties };
 const OPERATIONS = Object.keys(DISPATCH);
 const TYPES = Object.values(CREDENTIALS);
+/** The slots of credential types added after version 2, which both versions show: shown in addition to those of before. */
+const SLOTS_ADDED_SINCE = ['RPA Control'];
 /** Fields only version 2 has. */
 const V2_ONLY = [SHARE_ACROSS_WORKERS];
 const RUNS_ON_VALUES: (string | undefined)[] = [undefined, 'browserAndDesktop', 'browser', 'desktop', '={{ "desktop" }}'];
@@ -113,7 +115,8 @@ describe('a stored version 1 node shows, keeps and runs what it did before versi
   it('the same slots and the same fields show, in the same order, with the same type and default, none on the Settings tab', () => {
     for (const parameters of scenarios()) {
       const what = JSON.stringify(parameters);
-      expect(slots(parameters, 1), what).toEqual(slots(parameters, 1, BEFORE));
+      // Every slot shown before shows as it did, in the same order; only the slots of credential types added since may show too.
+      expect(slots(parameters, 1).filter((s) => !SLOTS_ADDED_SINCE.includes(s)), what).toEqual(slots(parameters, 1, BEFORE));
       const now = fields(parameters, 1);
       const before = fields(parameters, 1, BEFORE);
       // Fields another change adds later may show too; every field shown before shows as it did (but hiddenSince), and no
@@ -159,12 +162,12 @@ describe('a stored version 1 node shows, keeps and runs what it did before versi
 describe('version 2: a new node shows less', () => {
   const passOn = (n: string) => `${n} (only passed on to the workflow file)`;
 
-  it('Run Steps shows four slots, A Windows desktop app three; RPA Redis only with the switch on', () => {
+  it('Run Steps shows four slots, A Windows desktop app four with RPA Control; RPA Redis only with the switch on', () => {
     const run = (p: INodeParameters = {}) => slots({ operation: 'runSteps', ...p }, 2);
     expect(run()).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables']);
     expect(run({ runsOn: 'browser' })).toEqual(run());
-    expect(run({ runsOn: 'desktop' })).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
-    expect(run({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(run({ runsOn: 'desktop' })).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables']);
+    expect(run({ runsOn: 'browserAndDesktop' })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables']);
     expect(run({ [SHARE_ACROSS_WORKERS]: true })).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Secret Variables']);
     // A Windows desktop app hides the switch, and RPA Redis with it, as in version 1.
     expect(run({ runsOn: 'desktop', [SHARE_ACROSS_WORKERS]: true })).toEqual(run({ runsOn: 'desktop' }));

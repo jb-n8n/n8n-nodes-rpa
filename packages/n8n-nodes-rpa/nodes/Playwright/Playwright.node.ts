@@ -4,8 +4,9 @@ import {
 } from 'n8n-workflow';
 import type { NodeContext } from './context.js';
 import {
-  browserTestResult, desktopRunnerTestResult, redisTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult,
+  browserTestResult, desktopRunnerTestResult, redisTestResult, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult,
 } from './credential-tests.js';
+import { loadControlProtocol } from './control.js';
 import { properties, SUBTITLE } from './description/index.js';
 import { INPUTS_EXPRESSION, OUTPUTS_EXPRESSION } from './description/io.js';
 import { loadEngine, type Engine } from './engine.js';
@@ -59,6 +60,10 @@ export class Playwright implements INodeType {
       { name: 'playwrightRedisApi', displayName: 'RPA Redis', required: false, testedBy: 'guardRedisTest', displayOptions: { show: { operation: ['runSteps', 'importSteps'] }, hide: { runsOn: ['desktop'], shareAcrossWorkers: [false] } } },
       // Desktop steps (surface "desktop") run on a desktop runner; Run Steps refuses them without this credential.
       { name: 'rpaDesktopRunnerApi', displayName: 'RPA Desktop Runner', required: false, testedBy: 'desktopRunnerTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
+      // Desktop steps through RPA Control, the service the Windows machines dial out to, instead of a Desktop Runner reached
+      // directly. Hidden by A browser. Only `hide` narrows it, so a node saved before a field that hides it keeps the
+      // credential; the operations that only talk to RPA Control join `show`.
+      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Import Steps never reads these two: it copies their id and name into the Run steps of the workflow file it makes,
@@ -86,6 +91,9 @@ export class Playwright implements INodeType {
       },
       async desktopRunnerTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return await desktopRunnerTestResult(credential.data ?? {}, await loadEngine());
+      },
+      async rpaControlTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
+        return await rpaControlTestResult(credential.data ?? {}, await loadControlProtocol());
       },
       async secretVariablesTest(this: ICredentialTestFunctions, credential: ICredentialsDecrypted): Promise<INodeCredentialTestResult> {
         return secretVariablesTestResult(credential.data ?? {});

@@ -51,7 +51,8 @@
       "dist/credentials/PlaywrightScriptSigningApi.credentials.js",
       "dist/credentials/PlaywrightRedisApi.credentials.js",
       "dist/credentials/RpaDesktopRunnerApi.credentials.js",
-      "dist/credentials/RpaSecretVariablesApi.credentials.js"
+      "dist/credentials/RpaSecretVariablesApi.credentials.js",
+      "dist/credentials/RpaControlApi.credentials.js"
     ],
     "nodes": [
       "dist/nodes/Playwright/Playwright.node.js"
