@@ -231,6 +231,23 @@ Describe 'Publishers' {
     $given.Publisher.Root | Should -BeExactly ('AB' * 32)
     (Get-RpaGivenPublisher '' '' @()).Publisher | Should -BeNullOrEmpty
   }
+
+  # Every Artifact Signing account chains to the same root, so a subject under it names no one account: another
+  # account can have a certificate with the same subject. The identity does.
+  It 'given as parameters under the Artifact Signing root, need -PublisherIdentity; under another root they may have none' {
+    foreach ($root in @('', (Get-RpaDefaultRoot), (Get-RpaDefaultRoot).ToLowerInvariant())) {
+      $given = Get-RpaGivenPublisher $script:A.Subject $root @()
+      $given.Refusal | Should -BeExactly (Format-RpaText 'IdentityNeeded' @($script:A.Subject))
+      $given.Publisher | Should -BeNullOrEmpty
+    }
+    (Format-RpaText 'IdentityNeeded' @('CN=x')) | Should -BeExactly '-Publisher names CN=x under the Artifact Signing root, which every Artifact Signing account shares: give -PublisherIdentity too, as the release notes write it.'
+    $given = Get-RpaGivenPublisher $script:A.Subject '' @($script:Identity)
+    $given.Refusal | Should -BeNullOrEmpty
+    Test-RpaSamePublisher $given.Publisher $script:A | Should -BeTrue
+    $private = Get-RpaGivenPublisher 'CN=Our own' ('ab' * 32) @()
+    $private.Refusal | Should -BeNullOrEmpty
+    $private.Publisher.Identities.Count | Should -Be 0
+  }
 }
 
 Describe 'release.json' {
@@ -317,9 +334,20 @@ Describe 'Get-RpaSignatureCheck' {
     (Get-RpaSignatureCheck $script:Signed $null $script:Script $script:Unsigned).Expected.Subject | Should -BeExactly $script:A.Subject
     (Get-RpaSignatureCheck $script:Signed $null $script:Script (New-Signature $script:A)).Expected.Subject | Should -BeExactly $script:A.Subject
     (Get-RpaSignatureCheck $script:Signed $script:A $script:Script (New-Signature $script:A)).Expected.Subject | Should -BeExactly $script:A.Subject
-    # -Publisher without an identity takes release.json's: a narrower check, never a wider one.
-    $given = New-RpaPublisher $script:A.Subject '' @()
-    (Get-RpaSignatureCheck $script:Signed $given $script:Script $script:Unsigned).Expected.Identities | Should -BeExactly @($script:Identity)
+  }
+
+  It 'never completes a publisher given from outside the package with what release.json names' {
+    # A private root, whose certificates carry no identity: given without one, release.json naming one is another
+    # publisher, not a narrower one.
+    $private = New-RpaPublisher 'CN=Our own' ('ab' * 32) @()
+    $release = @{ Version = '0.3.0'; Signed = $true; Publisher = (New-RpaPublisher 'CN=Our own' ('ab' * 32) @($script:Identity)) }
+    $check = Get-RpaSignatureCheck $release $private $script:Script $script:Unsigned
+    $check.Refusal | Should -BeExactly (Format-RpaText 'ReleaseOther' @((Format-RpaPublisher $release.Publisher), '-Publisher', (Format-RpaPublisher $private)))
+    $check.Expected | Should -BeNullOrEmpty
+    $same = @{ Version = '0.3.0'; Signed = $true; Publisher = $private }
+    $check = Get-RpaSignatureCheck $same $private $script:Script $script:Unsigned
+    $check.Refusal | Should -BeNullOrEmpty
+    $check.Expected.Identities.Count | Should -Be 0
   }
 
   It 'refuses the operator''s mistakes with what to do: -Publisher on a release that is not signed, a signed script on one, another publisher' {
@@ -511,6 +539,51 @@ Describe 'Get-RpaPackageVerdict' {
     $script = Join-Path $package 'Install-Rpa.ps1'
     (Get-RpaPackageVerdict $package $script:A $script (New-Reader $script:Unsigned)).Refusal | Should -BeExactly (Format-RpaText 'UnsignedGiven' @((Format-RpaPublisher $script:A)))
     (Get-RpaPackageVerdict $package $null $script (New-Reader (New-Signature $script:A))).Refusal | Should -BeExactly (Format-RpaText 'UnsignedSelf' @($script, (Format-RpaPublisher $script:A)))
+  }
+
+  # As the installer's main flow does it: -Publisher, -PublisherRoot and -PublisherIdentity through
+  # Get-RpaGivenPublisher (whose refusal stops the run before the package is read), then the verdict.
+  It 'pins the publisher given from outside the package: <Why>' -ForEach @(
+    @{ Why = 'another Artifact Signing account with the same subject, -Publisher without -PublisherIdentity: refused before the package is read'; Case = 'alone' }
+    @{ Why = 'the same package, -PublisherIdentity of the real publisher: refused as another publisher'; Case = 'identity' }
+    @{ Why = 'the same package with release.json naming the real publisher: refused as another publisher'; Case = 'lying' }
+    @{ Why = 'a private root without an identity: accepted'; Case = 'private' }
+  ) {
+    # M: another account's certificate, the same subject as A's under the same root, another identity.
+    $m = New-RpaPublisher $script:A.Subject '' @('1.3.6.1.4.1.311.97.777777.1.1')
+    $private = New-RpaPublisher 'CN=Our own' ('ab' * 32) @()
+    $named = $m
+    if ($Case -eq 'lying') { $named = $script:A }
+    if ($Case -eq 'private') { $named = $private }
+    $package = New-TestPackage -Browser -Publisher $named
+    $signer = $m
+    if ($Case -eq 'private') { $signer = $private }
+    # Every file is signed by $signer. For 'alone' and 'identity' the installer itself is not (as when it was changed),
+    # so that -Publisher and release.json decide; for 'lying' it is signed by M, and its own signature refuses.
+    $read = New-Reader (New-Signature $signer)
+    if ($Case -eq 'alone' -or $Case -eq 'identity') { $read = New-Reader (New-Signature $signer) @{ 'Install-Rpa.ps1' = $script:Unsigned } }
+    $script = Join-Path $package 'Install-Rpa.ps1'
+    switch ($Case) {
+      'alone' { $given = Get-RpaGivenPublisher $script:A.Subject '' @() }
+      'identity' { $given = Get-RpaGivenPublisher $script:A.Subject '' @($script:Identity) }
+      'lying' { $given = Get-RpaGivenPublisher $script:A.Subject '' @($script:Identity) }
+      'private' { $given = Get-RpaGivenPublisher 'CN=Our own' ('ab' * 32) @() }
+    }
+    $refusal = $given.Refusal
+    $verdict = $null
+    if (-not $refusal) {
+      $verdict = Get-RpaPackageVerdict $package $given.Publisher $script $read
+      $refusal = $verdict.Refusal
+    }
+    switch ($Case) {
+      'alone' { $refusal | Should -BeExactly (Format-RpaText 'IdentityNeeded' @($script:A.Subject)) }
+      'identity' { $refusal | Should -BeExactly (Format-RpaText 'ReleaseOther' @((Format-RpaPublisher $m), '-Publisher', (Format-RpaPublisher $script:A))) }
+      'lying' { $refusal | Should -BeExactly (Format-RpaText 'SelfOther' @($script, (Format-RpaPublisher $m), (Format-RpaPublisher $script:A))) }
+      'private' {
+        $refusal | Should -BeNullOrEmpty
+        Test-RpaSamePublisher $verdict.Expected $private | Should -BeTrue
+      }
+    }
   }
 
   It 'refuses a package of 0.2.0 or earlier, which has no release.json, with what to run instead' {

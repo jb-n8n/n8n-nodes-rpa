@@ -141,8 +141,8 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 | `-RunnerPort`, `-BrowserPort` | Other ports than 8765 and 3000. |
 | `-WithBrowser` | Add the browser (see [Who can reach the ports](#who-can-reach-the-ports)). It needs the browser zip. |
 | `-NoBrowser` | No browser, which is the default. On an install that has the browser, it removes the browser. |
-| `-Publisher '<subject>'` | Require that every program, script and list of the package is code-signed by this publisher (the subject the release notes write), whatever the package says about itself. The `Get-Rpa.ps1` of a code-signed release gives it by itself; give it to `Install-Rpa.ps1` when you run that from a package you unpacked ([section 12](#12-download-and-check-by-hand)). |
-| `-PublisherRoot <SHA-256>`, `-PublisherIdentity <OID>` | With `-Publisher`: the root certificate the signatures must chain to (Artifact Signing's by default) and the Artifact Signing identity they must carry (by default the one the package's `release.json` names), as the release notes write them. |
+| `-Publisher '<subject>'` | Require that every program, script and list of the package is code-signed by this publisher (the subject the release notes write), whatever the package says about itself. The `Get-Rpa.ps1` of a code-signed release gives it by itself; give it, with `-PublisherIdentity`, to `Install-Rpa.ps1` when you run that from a package you unpacked ([section 12](#12-download-and-check-by-hand)). |
+| `-PublisherRoot <SHA-256>`, `-PublisherIdentity <OID>` | With `-Publisher`: the root certificate the signatures must chain to (Artifact Signing's by default) and the Artifact Signing identity they must carry, as the release notes write them. Under Artifact Signing's root `-PublisherIdentity` is required: every Artifact Signing account shares that root, and the identity, not the subject, names the account. With another root (a package signed again with a certificate of your own) it may be left out. |
 | `-AllowDowngrade` | Install a package of an older version than the installed one. |
 | `-AllowPublisherChange` | Install a package that is not code-signed, or is signed by another publisher, over an install of a code-signed one. |
 | `-Force` | Do not ask, and upgrade even while a run is going on. |
@@ -532,6 +532,11 @@ Before it loads anything from a package, the installer (and the uninstaller run 
 below, `<1>`, `<2>` and `<3>` stand for the file, publisher or version each names, `{again}` for the text of `Again`,
 and `{guide}` for this guide's address. Only `Changed` means that a signed file was changed after it was signed.
 
+The publisher every signature must be of is the one `-Publisher`, `-PublisherRoot` and `-PublisherIdentity` name (as
+`Get-Rpa.ps1` gives them), else the one the installer itself is signed by, else the one the package's `release.json`
+names. The last shows only that the package is consistent with itself, not who made it: whoever can change the
+package can change `release.json`. Nothing from `release.json` completes a publisher given from outside the package.
+
 | Text | What you see | What it means | What to do |
 |---|---|---|---|
 | `NotSigned` | <1> is not code-signed, and every program, script and list of files of this package must carry a signature of <2>. {again} | A program, script or list of a code-signed package has no signature: it was replaced or added. | Do not install it. Get the zip again and check it. |
@@ -557,6 +562,7 @@ and `{guide}` for this guide's address. Only `Changed` means that a signed file 
 | `SelfOther` | <1> is signed by <2>, and -Publisher names <3>. Run the installer of the release that -Publisher names, or leave -Publisher out. | The installer is signed by another publisher than `-Publisher` (or `-PublisherRoot`, `-PublisherIdentity`) names. | Run the installer of the release you mean, or leave `-Publisher` out. |
 | `RootBad` | -PublisherRoot is <1>, not the SHA-256 of a certificate (64 hexadecimal digits). | `-PublisherRoot` is not a SHA-256. | Give the root certificate's SHA-256 as the release notes write it, or leave it out. |
 | `IdentityBad` | -PublisherIdentity is <1>, not an Artifact Signing identity (an OID that starts with 1.3.6.1.4.1.311.97.). | `-PublisherIdentity` is not an Artifact Signing identity. | Give the identity as the release notes write it, or leave it out. |
+| `IdentityNeeded` | -Publisher names <1> under the Artifact Signing root, which every Artifact Signing account shares: give -PublisherIdentity too, as the release notes write it. | `-Publisher` was given without `-PublisherIdentity` under Artifact Signing's root, where another account could have a certificate with the same subject. Nothing of the package was read. | Give `-PublisherIdentity` as the release notes write it. |
 | `Downgrade` | RPA <1> is installed, and this package is version <2>: installing it goes back to an older version. To do that on purpose, run the installer again with -AllowDowngrade. | The package is older than the installed version. | Install the newer release, or give `-AllowDowngrade` to go back on purpose. |
 | `PublisherChange` | The installed RPA <1> is signed by <2>, and this package <3>. To install it all the same, run the installer again with -AllowPublisherChange. | The installed version came from a code-signed package, and this one is not signed or is another publisher's. | Install a package of the same publisher, or give `-AllowPublisherChange` when you mean to change. |
 | `Again` | Unpack the package again from its zip, after you check the zip ({guide}#12-download-and-check-by-hand). | Not a refusal: the end of the refusals that `{again}` stands for. `{guide}` stands for this guide's address. | Unpack the zip again into an empty folder, after you check it (section 12), or run `Get-Rpa.ps1` again. |
@@ -604,5 +610,5 @@ signature first, for a code-signed release, and give the publisher the release n
 
 ```powershell
 $s = Get-AuthenticodeSignature .\Install-Rpa.ps1; $s.Status; $s.SignerCertificate.Subject
-.\Install-Rpa.ps1 -Publisher '<subject>' -AllowFrom <n8n's IP address>
+.\Install-Rpa.ps1 -Publisher '<subject>' -PublisherIdentity '<identity>' -AllowFrom <n8n's IP address>
 ```

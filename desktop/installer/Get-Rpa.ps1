@@ -160,6 +160,13 @@ function Get-RpaPublisherChoice([string]$Subject, [string]$Root, [string[]]$Iden
   elseif ($ReleaseSubject) { $result.Publisher = $ReleaseSubject; $result.Root = $ReleaseRoot; $result.Identity = [string[]]@($ReleaseIdentity | Where-Object { $_ }) }
   if ($Subject -and -not $Root -and $ReleaseSubject) { $result.Root = $ReleaseRoot }
   if ($Subject -and -not $givenIdentity -and $ReleaseSubject) { $result.Identity = [string[]]@($ReleaseIdentity | Where-Object { $_ }) }
+  # Under the Artifact Signing root (Install-Rpa.ps1's Get-RpaDefaultRoot), which every Artifact Signing account
+  # shares, the identity names the account: the installer refuses -Publisher without it, and so does this script,
+  # before it downloads anything.
+  $shared = (-not $result.Root) -or ($result.Root.ToUpperInvariant() -ceq '5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270')
+  if ($result.Publisher -and $shared -and $result.Identity.Count -eq 0) {
+    $result = @{ Publisher = $null; Root = $null; Identity = [string[]]@(); Refusal = ('-Publisher names {0} under the Artifact Signing root, which every Artifact Signing account shares: give -PublisherIdentity too, as the release notes write it.' -f $result.Publisher) }
+  }
   $result
 }
 

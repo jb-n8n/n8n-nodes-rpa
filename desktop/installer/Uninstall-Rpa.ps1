@@ -227,6 +227,7 @@ function Get-RpaTexts {
     ReleaseVersion  = '{0} is the record of version {1}, and the package''s VERSION says {2}: the two come from different builds. {again}'
     RootBad         = '-PublisherRoot is {0}, not the SHA-256 of a certificate (64 hexadecimal digits).'
     IdentityBad     = '-PublisherIdentity is {0}, not an Artifact Signing identity (an OID that starts with 1.3.6.1.4.1.311.97.).'
+    IdentityNeeded  = '-Publisher names {0} under the Artifact Signing root, which every Artifact Signing account shares: give -PublisherIdentity too, as the release notes write it.'
     SelfOther       = '{0} is signed by {1}, and -Publisher names {2}. Run the installer of the release that -Publisher names, or leave -Publisher out.'
     UnsignedGiven   = '-Publisher names {0}, and release.json says this package is not code-signed. Most often the release is one that is not code-signed: run the installer without -Publisher. If its release notes say it is code-signed, release.json was changed after the build. {again}'
     UnsignedSelf    = '{0} is signed by {1}, and release.json says this package is not code-signed. Most often a script of a signed release is run on a package of another release: run the one that came in the package''s own zip. Otherwise release.json was changed after the build. {again}'
@@ -471,14 +472,22 @@ function ConvertTo-RpaPublisherRecord($Publisher) {
 }
 
 # The publisher -Publisher, -PublisherRoot and -PublisherIdentity name (Publisher, or nothing without -Publisher), or
-# why they cannot be used (Refusal).
+# why they cannot be used (Refusal). Under the Artifact Signing root, which every Artifact Signing account shares, a
+# subject names no one account (another account can have a certificate with the same subject): the identity does, so
+# it is required there. A private root (-PublisherRoot of another root) may have none: its certificates carry none.
 function Get-RpaGivenPublisher([string]$Subject, [string]$Root, [string[]]$Identities) {
   $result = @{ Publisher = $null; Refusal = $null }
   if ($Root -and $Root -notmatch '^[0-9A-Fa-f]{64}$') { $result.Refusal = Format-RpaText 'RootBad' @($Root); return $result }
   foreach ($identity in @($Identities | Where-Object { $_ })) {
     if ($identity -cnotmatch '^1\.3\.6\.1\.4\.1\.311\.97(\.\d+)+$') { $result.Refusal = Format-RpaText 'IdentityBad' @($identity); return $result }
   }
-  if ($Subject) { $result.Publisher = New-RpaPublisher $Subject $Root $Identities }
+  if ($Subject) {
+    $result.Publisher = New-RpaPublisher $Subject $Root $Identities
+    if ($result.Publisher.Root -ceq (Get-RpaDefaultRoot) -and @($result.Publisher.Identities).Count -eq 0) {
+      $result.Publisher = $null
+      $result.Refusal = Format-RpaText 'IdentityNeeded' @($Subject)
+    }
+  }
   $result
 }
 
@@ -515,8 +524,7 @@ function Get-RpaSignatureCheck($Release, $Given, [string]$Script, $Self) {
     else { $result.Refusal = Format-RpaText 'UnsignedSelf' @($Script, (Format-RpaPublisher $signer)) }
     return $result
   }
-  # The identities -Publisher leaves out are those release.json names: a narrower check, never a wider one.
-  if ($Given -and @($expected.Identities).Count -eq 0) { $expected = New-RpaPublisher $expected.Subject $expected.Root $Release.Publisher.Identities }
+  # Nothing from release.json completes a publisher from outside the package: release.json must name the same one.
   if ($by -and -not (Test-RpaSamePublisher $Release.Publisher $expected)) {
     $result.Refusal = Format-RpaText 'ReleaseOther' @((Format-RpaPublisher $Release.Publisher), $by, (Format-RpaPublisher $expected))
     return $result

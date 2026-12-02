@@ -5407,10 +5407,22 @@ Describe 'Get-Rpa.ps1' {
     $same.Refusal | Should -BeNullOrEmpty
     (Get-RpaPublisherChoice $maker '' @() $maker $root $identity).Identity | Should -BeExactly $identity
     (Get-RpaPublisherChoice $maker '' @() $maker $root $identity).Root | Should -BeExactly $root
-    # A release that is not code-signed: what is given, or nothing.
-    $given = Get-RpaPublisherChoice $maker '' @() '' '' @()
+    # A release that is not code-signed: what is given, or nothing. Under the Artifact Signing root, which every
+    # account shares, -Publisher needs -PublisherIdentity; under another root it may come without.
+    $given = Get-RpaPublisherChoice $maker '' $identity '' '' @()
     $given.Publisher | Should -BeExactly $maker
     $given.Root | Should -BeNullOrEmpty
+    $given.Identity | Should -BeExactly $identity
+    $needed = '-Publisher names {0} under the Artifact Signing root, which every Artifact Signing account shares: give -PublisherIdentity too, as the release notes write it.' -f $maker
+    foreach ($shared in @('', '5367F20C7ADE0E2BCA790915056D086B720C33C1FA2A2661ACF787E3292E1270', '5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270')) {
+      $alone = Get-RpaPublisherChoice $maker $shared @() '' '' @()
+      $alone.Refusal | Should -BeExactly $needed
+      $alone.Publisher | Should -BeNullOrEmpty
+    }
+    $private = Get-RpaPublisherChoice $maker $root @() '' '' @()
+    $private.Refusal | Should -BeNullOrEmpty
+    $private.Publisher | Should -BeExactly $maker
+    $private.Root | Should -BeExactly $root
     $none = Get-RpaPublisherChoice '' '' @() '' '' @()
     $none.Publisher | Should -BeNullOrEmpty
     $none.Refusal | Should -BeNullOrEmpty
