@@ -9,7 +9,7 @@ cannot be verified. n8n 3 is not supported yet.
 
 | n8n | Status | How it is tested |
 | --- | --- | --- |
-| 2.45.3 | Oldest supported | Every pull request, every push to `main` and nightly |
+| 2.45.3 | Oldest supported | Every pull request that changes what the check builds or runs, and nightly on `main` |
 | Current stable (2.49.9 on 2026-12-02) | Supported | The same; must pass |
 | Current beta (2.50.5 on 2026-12-02) | Tested, not supported yet | The same; allowed to fail, and the run says so |
 | Before 2.45 | Not supported | Not tested. 0.1.0 was tried on 2.41; 0.2.0 was not |
