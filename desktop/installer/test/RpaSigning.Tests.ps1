@@ -955,7 +955,7 @@ Describe 'With real signatures' {
   It 'installs a package signed by the publisher, with and without -Publisher, and removes its copy of the package' -Skip:(-not $CanSign) {
     $package = New-SignedPackage $script:Certs['A']
     $publisher = Get-TestPublisher $script:Certs['A']
-    $run = Invoke-SignedInstaller $package @('-Publisher', $script:Certs['A'].Subject, '-PublisherRoot', $publisher.Root)
+    $run = Invoke-SignedInstaller $package @('-Publisher', $script:Certs['A'].Subject, '-PublisherRoot', $publisher.Root, '-PublisherIdentity', ($publisher.Identities -join ','))
     $run.Text | Should -Not -Match 'not code-signed'
     $run.Output | Should -Contain ('The 8 programs and scripts of the package and its 2 lists of files are signed by {0}, and each of its 15 files is the one a list names.' -f (Format-RpaPublisher $publisher))
     $run.Output | Should -Contain $script:RanToThePlan
@@ -965,8 +965,9 @@ Describe 'With real signatures' {
 
   It 'refuses a package signed by another publisher than -Publisher names' -Skip:(-not $CanSign) {
     $package = New-SignedPackage $script:Certs['B']
-    $run = Invoke-SignedInstaller $package @('-Publisher', $script:Certs['A'].Subject)
-    $run.Output | Should -Contain (Format-RpaText 'SelfOther' @((Join-Path $package 'Install-Rpa.ps1'), (Format-RpaPublisher (Get-TestPublisher $script:Certs['B'])), (Format-RpaPublisher (New-RpaPublisher $script:Certs['A'].Subject '' @()))))
+    $a = Get-TestPublisher $script:Certs['A']
+    $run = Invoke-SignedInstaller $package @('-Publisher', $a.Subject, '-PublisherRoot', $a.Root, '-PublisherIdentity', ($a.Identities -join ','))
+    $run.Output | Should -Contain (Format-RpaText 'SelfOther' @((Join-Path $package 'Install-Rpa.ps1'), (Format-RpaPublisher (Get-TestPublisher $script:Certs['B'])), (Format-RpaPublisher $a)))
     $run.Output | Should -Not -Contain $script:RanToThePlan
     $run.Output[-1] | Should -BeExactly 'Nothing was changed.'
     $run.ExitCode | Should -Be 1
@@ -1000,8 +1001,14 @@ Describe 'With real signatures' {
 
   It 'refuses an unsigned package when -Publisher names a publisher' -Skip:(-not $CanSign) {
     $package = New-SignedPackage $null
-    $run = Invoke-SignedInstaller $package @('-Publisher', $script:Certs['A'].Subject)
-    $run.Output | Should -Contain (Format-RpaText 'UnsignedGiven' @((Format-RpaPublisher (New-RpaPublisher $script:Certs['A'].Subject '' @()))))
+    $a = Get-TestPublisher $script:Certs['A']
+    $run = Invoke-SignedInstaller $package @('-Publisher', $a.Subject, '-PublisherRoot', $a.Root, '-PublisherIdentity', ($a.Identities -join ','))
+    $run.Output | Should -Contain (Format-RpaText 'UnsignedGiven' @((Format-RpaPublisher $a)))
+    $run.ExitCode | Should -Be 1
+    # Under the Artifact Signing root, -Publisher alone is refused before the package is read.
+    $run = Invoke-SignedInstaller $package @('-Publisher', $a.Subject)
+    $run.Output | Should -Contain (Format-RpaText 'IdentityNeeded' @($a.Subject))
+    $run.Output[-1] | Should -BeExactly 'Nothing was changed.'
     $run.ExitCode | Should -Be 1
   }
 

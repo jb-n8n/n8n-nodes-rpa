@@ -8,9 +8,9 @@
 # each case works on a copy of it in a folder only administrators can change. The installer must refuse, before its
 # plan and naming the file: a program signed by another publisher; a program with no signature; a program signed with a
 # certificate this machine does not trust; -Publisher or -PublisherRoot that differ from the publisher of the
-# installer. With the browser package unpacked into the copy, it must accept the package (both lists signed), then
-# refuse a browser file that was changed and a browser list signed by another publisher. After each run the folder the
-# installer checked the package in is gone.
+# installer; -Publisher under the Artifact Signing root without -PublisherIdentity. With the browser package unpacked
+# into the copy, it must accept the package (both lists signed), then refuse a browser file that was changed and a
+# browser list signed by another publisher. After each run the folder the installer checked the package in is gone.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$Package,
@@ -83,8 +83,10 @@ $untrusted = (Format-RpaText 'Untrusted' @($file, 'STATUS')).Split('(')[0]
 Assert ($run.Code -eq 1 -and @($run.Said | Where-Object { $_.StartsWith($untrusted) }).Count -eq 1) 'a script signed with a certificate this machine does not trust is refused, and the text says how to trust a root'
 
 $copy = New-Copy
-$someone = New-RpaPublisher 'CN=Someone Else' '' @()
-Assert-Refused (Invoke-Installer $copy @('-Publisher', 'CN=Someone Else')) (Format-RpaText 'SelfOther' @((Join-Path $copy 'Install-Rpa.ps1'), $publisher, (Format-RpaPublisher $someone))) '-Publisher that names another publisher than the installer''s is refused'
+$someone = New-RpaPublisher 'CN=Someone Else' '' @('1.3.6.1.4.1.311.97.990002.99')
+Assert-Refused (Invoke-Installer $copy @('-Publisher', 'CN=Someone Else', '-PublisherIdentity', '1.3.6.1.4.1.311.97.990002.99')) (Format-RpaText 'SelfOther' @((Join-Path $copy 'Install-Rpa.ps1'), $publisher, (Format-RpaPublisher $someone))) '-Publisher that names another publisher than the installer''s is refused'
+# Under the Artifact Signing root, which every account shares, -Publisher without -PublisherIdentity names no one account.
+Assert-Refused (Invoke-Installer $copy @('-Publisher', 'CN=Someone Else')) (Format-RpaText 'IdentityNeeded' @('CN=Someone Else')) '-Publisher under the Artifact Signing root without -PublisherIdentity is refused'
 $signature = Read-RpaSignature (Join-Path $copy 'Install-Rpa.ps1')
 $otherRoot = New-RpaPublisher $signature.Subject ('ab' * 32) @()
 Assert-Refused (Invoke-Installer $copy @('-Publisher', $signature.Subject, '-PublisherRoot', ('ab' * 32))) (Format-RpaText 'SelfOther' @((Join-Path $copy 'Install-Rpa.ps1'), $publisher, (Format-RpaPublisher $otherRoot))) '-PublisherRoot that names another root than the installer''s is refused'
