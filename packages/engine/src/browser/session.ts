@@ -262,7 +262,8 @@ export interface Session {
   readonly closeReason: CloseReason | null;
   /**
    * Closes the context and browser. The reason defaults to 'caller'; a later call never overwrites the first reason. It
-   * always ends: saving the trace, closing the context, detaching the redirect guard and closing the browser get
+   * always ends: saving the trace, closing the context, detaching the redirect guard (or, when the context did not close,
+   * leaving it on to fail every request until the browser goes) and closing the browser get
    * CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even when an earlier
    * part failed or ran out of time.
    */
@@ -672,14 +673,17 @@ async function setup(
   const closeUnfinished: string[] = [];
   /**
    * One part of close(), given closeStepMs: over a remote connection that went silent without closing (a dead network
-   * path), Playwright's calls never return. A part that fails counts as done; one that runs out of time is noted.
+   * path), Playwright's calls never return. Returns how the part ended: one that runs out of time is also noted in
+   * closeUnfinished; one that fails is not (it ended), but the caller learns that it did not finish its work.
    */
-  const closePart = async (what: string, part: () => Promise<unknown>): Promise<void> => {
+  const closePart = async (what: string, part: () => Promise<unknown>): Promise<'done' | 'failed' | 'late'> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), options.closeStepMs); });
-    const done = Promise.resolve().then(part).then(() => 'done' as const, () => 'done' as const);
-    if (await Promise.race([done, late]) === 'late') closeUnfinished.push(what);
+    const done = Promise.resolve().then(part).then(() => 'done' as const, () => 'failed' as const);
+    const ended = await Promise.race([done, late]);
+    if (ended === 'late') closeUnfinished.push(what);
     clearTimeout(timer);
+    return ended;
   };
   // Requests are refused as soon as `closed` is set; the trace is saved before the context goes away.
   const close = (reason: CloseReason = 'caller'): Promise<void> => {
@@ -689,9 +693,14 @@ async function setup(
     closeWindows();
     closing = (async () => {
       await closePart('the trace', saveTrace);
-      // The guard lets go of any paused request when it detaches: only once the context can send nothing more.
-      await closePart('the browser context', () => context.close());
-      if (redirects) { const guard = redirects; await closePart('the redirect guard', () => guard.detach()); }
+      // The guard lets go of any paused request when it detaches: only once the context can send nothing more. A context
+      // close that ran out of time or failed leaves the context's pages possibly alive, so the guard is sealed instead: it
+      // fails every request, keeps intercepting, and ends only with the browser below.
+      const contextClosed = (await closePart('the browser context', () => context.close())) === 'done';
+      if (redirects) {
+        const guard = redirects;
+        await closePart('the redirect guard', () => (contextClosed ? guard.detach() : guard.seal()));
+      }
       // Always, also when the parts above failed or ran out of time: it ends the browser process, or for a remote
       // endpoint drops the connection, and with it every page (their evaluates settle on the page's close).
       await closePart('the browser', () => browser.close());

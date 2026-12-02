@@ -80,6 +80,13 @@ export interface RedirectGuard {
    * context is closed. Never throws.
    */
   detach(): Promise<void>;
+  /**
+   * For when the context did not close (in time, or its close failed): this context's pages may still send. Fails every
+   * request still paused and every one paused from now on, whoever it belongs to, and never lets one go on. Interception
+   * stays on, so the guard ends only with the browser (browser.close(), or the connection's end); detach() does nothing
+   * after it. Never throws.
+   */
+  seal(): Promise<void>;
 }
 
 /** Network ids of chains the guard has seen, with whose they are; the oldest are forgotten past this many (the floor still applies). */
@@ -137,6 +144,8 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   /** Page and out-of-process frame sessions opened to read frame trees (null: a frame without one); detached with the guard. */
   const sessions = new Map<Page | Frame, Promise<CDPSession | null>>();
   let detached = false;
+  /** seal(): every request is failed from now on; nothing is continued. */
+  let sealed = false;
   let contextId: string | undefined;
   let setContextId: (id: string) => void = () => undefined;
   const contextKnown = new Promise<string>((resolve) => { setContextId = resolve; });
@@ -205,7 +214,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
     return { isMain: false, url: (await findFrame(frameId))?.url ?? '' };
   };
 
-  /** Requests paused and not yet answered: whether each is a hop, and its owner once known. detach() answers them. */
+  /** Requests paused and not yet answered: whether each is a hop, and its owner once known. detach() or seal() answers them. */
   const pending = new Map<string, { hop: boolean; owner?: Owner }>();
   const sendFail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') =>
     cdp.send('Fetch.failRequest', { requestId, errorReason }).catch(() => undefined);
@@ -216,17 +225,17 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
    * to a session (their own context's route handler decided them), go on. Local Browser: everything is failed.
    */
   const onStop = (requestId: string, hop: boolean, owner: Owner | undefined) => {
-    const lets = opts.shared && (owner === 'foreign' || (!hop && owner !== 'ours'));
+    const lets = !sealed && opts.shared && (owner === 'foreign' || (!hop && owner !== 'ours'));
     return lets ? sendContinue(requestId) : sendFail(requestId, 'BlockedByClient');
   };
-  // A decision that comes after detach() is not acted on: detach() has answered the request already.
+  // A decision that comes after detach() or seal() is not acted on: they answered the request already.
   const fail = (requestId: string, errorReason: 'BlockedByClient' | 'NameNotResolved') => {
-    if (detached) return undefined;
+    if (detached || sealed) return undefined;
     pending.delete(requestId);
     return sendFail(requestId, errorReason);
   };
   const cont = (requestId: string) => {
-    if (detached) return undefined;
+    if (detached || sealed) return undefined;
     pending.delete(requestId);
     return sendContinue(requestId);
   };
@@ -268,6 +277,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
   };
 
   cdp.on('Fetch.requestPaused', (e) => {
+    if (sealed) return void sendFail(e.requestId, 'BlockedByClient');
     if (detached) {
       // Paused while detaching: answered by the same rule as detach(), from what is known without a lookup.
       const chain = e.networkId !== undefined ? chains.get(e.networkId) : undefined;
@@ -327,7 +337,7 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
       });
     },
     async detach() {
-      if (detached) return;
+      if (detached || sealed) return;
       detached = true;
       // Chromium lets a paused request go when the session detaches: answer each first.
       const held = [...pending];
@@ -338,6 +348,13 @@ export async function startRedirectGuard(browser: Browser, context: BrowserConte
       await cdp.send('Fetch.disable').catch(() => undefined);
       await cdp.detach().catch(() => undefined);
       await Promise.all([...sessions.values()].map(async (s) => (await s)?.detach().catch(() => undefined)));
+    },
+    async seal() {
+      if (sealed || detached) return;
+      sealed = true;
+      const held = [...pending.keys()];
+      pending.clear();
+      await Promise.all(held.map((id) => sendFail(id, 'BlockedByClient')));
     },
   };
 }
