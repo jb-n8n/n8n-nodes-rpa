@@ -36,7 +36,7 @@ internal sealed partial class Scenario
     private sealed record Verdict(string Probe, string Result, string Note);
 
     // The expected verdicts. A probe that varies between runs lists both. Issues: #120 check and uncheck report success
-    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #138 the WebView2 <select> sometimes does not open its list, #122 read returns
+    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #138 the runner's select on a WebView2 <select> sometimes fails, #122 read returns
     // the label or an empty text for a check box and a WPF combo box.
     private const string Works = "works", Not = "does not work";
     private static readonly Dictionary<(string Kind, string Probe), (string[] Results, string Issue)> ExpectedVerdicts = new()
@@ -59,8 +59,9 @@ internal sealed partial class Scenario
         [("webview2", Probe_CompanyByText)] = ([Works], ""),
         [("webview2", Probe_CompanyByPosition)] = ([Works], ""),
         [("webview2", Probe_FarRow)] = ([Not], ""),
-        // Seen once not to open its list in six runs: "the list has no item with the requested name" (#138).
+        // Varies between runs (#138): "the list has no item with the requested name", or "timeout: the element refused the action".
         [("webview2", Probe_Select)] = ([Works, Not], "#138"),
+        [("webview2", Probe_SelectAgain)] = ([Works, Not], "#138"),
         [("webview2", Probe_ComboRead)] = ([Works], ""),
         [("webview2", Probe_CheckRead)] = ([Not], "#122"),
         // Varies between runs: the step reports success, and the page's box was seen unchecked after it (#120).
@@ -79,6 +80,7 @@ internal sealed partial class Scenario
     private const string Probe_CompanyByPosition = "grid cell: read the Company cell of a row, found by its position";
     private const string Probe_FarRow = "grid: a row far down is found without scrolling";
     private const string Probe_Select = "combo box: select an item (first attempt)";
+    private const string Probe_SelectAgain = "combo box: select an item (second attempt)";
     private const string Probe_ComboRead = "combo box: read the selection";
     private const string Probe_CheckRead = "check box: read whether it is checked";
     private const string Probe_CheckCheck = "check box: check";
@@ -176,17 +178,24 @@ internal sealed partial class Scenario
 
             if (!s.Wpf)
             {
-                // The web page's list did not open for one run in six ("the list has no item with the requested name"): the
-                // first attempt is a probe, and a second attempt must work.
-                var firstTry = true;
-                await Probe(s, Probe_Select, async () =>
-                {
-                    await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
-                    return "the item was chosen";
-                });
-                firstTry = _findings.Last().Verdict.Result == Works;
-                if (!firstTry)
-                    if (!await Step($"WebView2: select Paused, second attempt", () => Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" }))) return;
+                // The runner's `select` on a web page's <select> sometimes fails (#138): the list does not open, or the element
+                // refuses the action. Both attempts are probes, and neither stops the scenario.
+                foreach (var probe in new[] { Probe_Select, Probe_SelectAgain })
+                    await Probe(s, probe, async () =>
+                    {
+                        await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                        var shown = await Read(main(new { automationId = "cmbStatus" }));
+                        Expect(shown == "Paused", $"the step succeeded and the list reads \"{shown}\"");
+                        return "the item was chosen";
+                    });
+                // Then the item is chosen with keys, always, whatever the probes returned: Home makes the first item
+                // (Active) the selection, so the step changes the value even when a probe had chosen Paused, and Down makes
+                // the second item (Paused) the selection. A closed <select> with the focus takes both keys at once.
+                if (!await Step("WebView2: choose Paused with keys (Home, then Down)", async () =>
+                    {
+                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Home" }, timeoutMs: ActTimeoutMs);
+                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Down" }, timeoutMs: ActTimeoutMs);
+                    })) return;
             }
             await Probe(s, Probe_ComboRead, async () =>
             {
