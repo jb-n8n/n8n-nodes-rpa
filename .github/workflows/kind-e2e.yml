@@ -22,8 +22,10 @@ on:
 permissions:
   contents: read
 
+# One run per branch: a run started by hand on a branch and that branch's pull request run cancel each other (the newer
+# wins); forks with the same branch name do not.
 concurrency:
-  group: kind-e2e-${{ github.ref }}
+  group: kind-e2e-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
