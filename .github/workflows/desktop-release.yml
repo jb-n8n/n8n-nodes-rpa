@@ -2,39 +2,52 @@
 # and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) as the GitHub Release desktop-v<version> when a
 # desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. The package is the
 # one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
-# uploads. With the repository variable RPA_SIGNING set to artifact-signing, desktop.yml's job sign code-signs the
-# package's programs and scripts and Get-Rpa.ps1 with Microsoft Artifact Signing (publisher RPA_PUBLISHER; setting it
-# up: desktop/README.md, "Code signing"); with RPA_SIGNING unset or none the package is not code-signed, and the
-# release notes say so. Either way the release carries each zip's SHA-256 and a build attestation, which shows which
+# uploads. With the repository variable RPA_SIGNING set to artifact-signing, the jobs sign and signed-check code-sign
+# the package's programs, scripts and lists of files and Get-Rpa.ps1 with Microsoft Artifact Signing and check the
+# result (setting it up: desktop/README.md, "Code signing"); with RPA_SIGNING unset or none, and in a dry run, the
+# package is not code-signed, and the release notes say so. Either way the release carries each zip's SHA-256 and a
+# build attestation, which shows which
 # workflow, ref and commit of this repository attested the file (not that the commit was reviewed, nor that the zip is
 # what the source code would build elsewhere); the same command checks each zip:
 #   gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \
 #     --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml \
 #     --source-ref refs/tags/desktop-v<version>
-# Five jobs, so third-party code never runs with publish rights (the shape of publish.yml):
+# Eight jobs, so third-party code never runs with publish or signing rights (the shape of publish.yml):
 # - environment-check (actions: read only, no checkout): the desktop-release environment exists and has required
 #   reviewers. Without them a pushed tag would publish with nobody approving, so nothing is built until they are set.
-#   With RPA_SIGNING artifact-signing, the environment desktop-signing must exist with deployment rules too.
+#   With RPA_SIGNING artifact-signing, the environment desktop-signing must have required reviewers that
+#   administrators cannot bypass, and exactly one deployment rule: the tag rule desktop-v*.
 # - check (contents: read only, no environment, no secrets): the ref is the tag desktop-v<version>, where <version> is
 #   the <Version> of desktop/Directory.Build.props, on a commit that is on main. It cuts the version's section out of
 #   CHANGELOG.md for the release notes and uploads them; a missing section fails here, before anything is built. Its
 #   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it, and the signing: none,
-#   or artifact-signing with the publisher, once the variables it needs are there and well formed.
+#   or artifact-signing with the publisher (RPA_PUBLISHER, and the root certificate Install-Rpa.ps1 names), once the
+#   variables it needs are there and well formed. A dry run is never signed.
 # - desktop (needs environment-check and check; contents: read): the reusable desktop workflow, which builds, tests,
 #   stages, installs and drives the package and uploads it as an artifact. Its outputs are the artifact's name and id,
 #   and package-sha256 and browser-package-sha256, each zip's SHA-256 as its stage step computed it.
-# - verify (needs check and desktop; no permissions, no environment): checks the outputs' shape, then downloads the
+# - sign (only with signing artifact-signing; environment desktop-signing; contents: read, id-token: write): the only
+#   job that can sign. It runs no code of the package and none of the build: this repository's build scripts at the
+#   same commit, signtool.exe of the runner's Windows SDK, the Azure CLI and Microsoft's Artifact Signing dlib (pinned
+#   by version and SHA-512 in Get-SigningTools.ps1). It signs the staged package (Sign-Package.ps1 -Prepare, -Seal,
+#   -Pack, with Sign-Files.ps1 between them) and uploads it as rpa-windows-package-signed.
+# - signed-check (needs sign; contents: read): the signed package as a machine that never saw the signing gets it
+#   (Test-SignedPackage.ps1): Get-Rpa.ps1 starts the installer, which accepts every signature, and refuses changes.
+# - package (no permissions): the package the release is made of, chosen in one place: the signed one with signing
+#   artifact-signing, the staged one otherwise. Its outputs are those of the job that made it.
+# - verify (needs check and package; no permissions, no environment): checks the outputs' shape, then downloads the
 #   package by the artifact id, not by name: another job of this run could upload an artifact of the same name, with a
 #   .sha256 file that matches its own zip. The download action compares the archive with the digest GitHub recorded
 #   for that artifact at upload, when there is one, and fails the step on a difference. Then it checks the package:
 #   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), each
 #   .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
-#   the package's release.json saying the signing the check job decided (signed and the publisher, or not signed), and
-#   Get-Rpa.ps1 naming that version, package-sha256, browser-package-sha256 and the publisher (or none) once each. Then it writes a CycloneDX
+#   the package's release.json saying the signing the check job decided (signed and the publisher's subject, root and
+#   Artifact Signing identity, or not signed), and Get-Rpa.ps1 naming that version, package-sha256,
+#   browser-package-sha256 and the publisher's three values (or none) once each. Then it writes a CycloneDX
 #   SBOM of each zip (rpa-windows-x64.cdx.json, rpa-browser-windows-x64.cdx.json) with syft, pinned by version and
 #   SHA-256, over the unpacked files, and uploads the two as an artifact with each file's SHA-256 as an output.
-# - release (needs all four; only for a pushed desktop-v tag; environment desktop-release, so it waits for a reviewer;
-#   contents/id-token/attestations write): no checkout, no repository code, nothing run from the artifact. It downloads
+# - release (needs environment-check, check, package and verify; only for a pushed desktop-v tag; environment
+#   desktop-release, so it waits for a reviewer; contents/id-token/attestations write): no checkout, no repository code, nothing run from the artifact. It downloads
 #   the package by the same id and the notes by the id the check job reports (not by name), checks the package again
 #   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
 #   run's commit and has no release (a draft included), checks the two SBOMs against the verify job's hashes, attests
@@ -42,9 +55,9 @@
 #   desktop-v<version>, neither a draft nor a prerelease, and not marked latest (the repository's latest release stays
 #   the npm package's). Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
 #   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
-# Dry run: a manual run (Run workflow, on main) never publishes. Its check uses the version of
-# desktop/Directory.Build.props in place of a tag; the environment check, the build and verify run as for a tag, and
-# release is skipped, so nothing is attested or published.
+# Dry run: a manual run (Run workflow, on main) never publishes and never signs. Its check uses the version of
+# desktop/Directory.Build.props in place of a tag, and signing none; the environment check, the build and verify run
+# as for a tag, and sign, signed-check and release are skipped, so nothing is signed, attested or published.
 # Uses no repository secrets; the environment-check and release jobs use the automatic token. Actions are pinned by
 # full commit SHA.
 name: Desktop release
@@ -87,20 +100,31 @@ jobs:
           test "$reviewers" -ge 1 || { echo "::error::the environment desktop-release has no required reviewers, so a release would not wait for approval; add them"; exit 1; }
           jq -e '.deployment_branch_policy.custom_branch_policies == true' <<<"$settings" >/dev/null || echo "::warning::the environment desktop-release has no deployment tag rule; add desktop-v*"
           echo "desktop-release: required reviewers set"
-      # The Azure federated credential trusts the environment desktop-signing, so the environment's deployment rules decide
-      # which refs can sign. GitHub creates a missing environment with none, which would let any branch sign.
-      - name: With code signing, the desktop-signing environment has deployment rules
+      # The Azure federated credential trusts the environment desktop-signing, so its rules decide which runs can sign:
+      # exactly the tag rule desktop-v* (a branch rule would let a push to that branch sign), required reviewers, and
+      # no bypass for administrators. GitHub creates a missing environment with none of them.
+      - name: With code signing, the desktop-signing environment admits only desktop-v* tags, after a review
         if: ${{ vars.RPA_SIGNING == 'artifact-signing' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           settings="$(gh api "repos/$GITHUB_REPOSITORY/environments/desktop-signing")" || {
-            echo "::error::RPA_SIGNING is artifact-signing, and the environment desktop-signing does not exist or cannot be read; create it with the deployment rules of desktop/README.md, Code signing"
+            echo "::error::RPA_SIGNING is artifact-signing, and the environment desktop-signing does not exist or cannot be read; create it as desktop/README.md, Code signing, says"
             exit 1
           }
-          jq -e '.deployment_branch_policy.custom_branch_policies == true' <<<"$settings" >/dev/null || { echo "::error::the environment desktop-signing has no deployment rules, so any branch could sign; add the tag rule desktop-v* and the branch main"; exit 1; }
-          echo "desktop-signing: deployment rules set"
+          policies="$(gh api "repos/$GITHUB_REPOSITORY/environments/desktop-signing/deployment-branch-policies")" || { echo "::error::the deployment rules of the environment desktop-signing cannot be read"; exit 1; }
+          reviewers="$(jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' <<<"$settings")"
+          bypass="$(jq -r '.can_admins_bypass' <<<"$settings")"
+          custom="$(jq -r '.deployment_branch_policy.custom_branch_policies // false' <<<"$settings")"
+          rules="$(jq -r '[.branch_policies[]? | "\(.type // "branch") \(.name)"] | join(", ")' <<<"$policies")"
+          echo "desktop-signing: required reviewers ${reviewers}, administrators may bypass: ${bypass}, deployment rules: ${rules:-none} (selected branches and tags: ${custom})"
+          test "$reviewers" -ge 1 || { echo "::error::the environment desktop-signing has no required reviewers; add them"; exit 1; }
+          test "$bypass" = false || { echo "::error::administrators may bypass the rules of the environment desktop-signing; turn off Allow administrators to bypass configured protection rules"; exit 1; }
+          if [ "$custom" != true ] || [ "$rules" != "tag desktop-v*" ]; then
+            echo "::error::the environment desktop-signing must admit exactly the tag rule desktop-v* (Selected branches and tags), not: ${rules:-none}"
+            exit 1
+          fi
 
   check:
     runs-on: ubuntu-latest
@@ -113,6 +137,7 @@ jobs:
       notes-sha256: ${{ steps.notes.outputs.sha256 }}
       signing: ${{ steps.signing.outputs.signing }}
       publisher: ${{ steps.signing.outputs.publisher }}
+      publisher-root: ${{ steps.signing.outputs.publisher-root }}
     steps:
       # Full history, so the main-ancestry check below can see origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,12 +164,15 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
       # The signing the repository variables ask for: RPA_SIGNING unset or none (not code-signed), or artifact-signing
       # with the Artifact Signing account and the Azure application it signs in as (IDs, not secrets: the sign-in is
-      # OIDC federation) and the publisher, the subject of the signing certificate as Windows shows it. Anything else
-      # fails here, before anything is built.
+      # OIDC federation) and the publisher, the subject of the signing certificate as Windows shows it. A dry run is
+      # not signed: the environment desktop-signing admits only desktop-v* tags. Anything malformed fails here, before
+      # anything is built, a dry run included. The root certificate the signatures must chain to is the one
+      # Install-Rpa.ps1 names (Get-RpaDefaultRoot); the Artifact Signing identity is read from the signatures.
       - name: The signing settings
         id: signing
         env:
           SIGNING: ${{ vars.RPA_SIGNING }}
+          EVENT: ${{ github.event_name }}
           ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
           ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
           PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
@@ -157,15 +185,25 @@ jobs:
           case "${SIGNING:-none}" in
             none)
               echo "The Windows package is not code-signed (RPA_SIGNING is ${SIGNING:-unset})"
-              { echo "signing=none"; echo "publisher="; } >> "$GITHUB_OUTPUT" ;;
+              { echo "signing=none"; echo "publisher="; echo "publisher-root="; } >> "$GITHUB_OUTPUT" ;;
             artifact-signing)
-              [[ "$ENDPOINT" =~ ^https://[a-z0-9-]+\.codesigning\.azure\.net/?$ ]] || { echo "::error::ARTIFACT_SIGNING_ENDPOINT is '${ENDPOINT}', not https://<region>.codesigning.azure.net/"; exit 1; }
-              [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ] || { echo "::error::ARTIFACT_SIGNING_ACCOUNT and ARTIFACT_SIGNING_PROFILE must be set"; exit 1; }
+              guide="desktop/README.md, Code signing"
+              [[ "$ENDPOINT" =~ ^https://[a-z0-9-]+\.codesigning\.azure\.net/?$ ]] || { echo "::error::ARTIFACT_SIGNING_ENDPOINT is '${ENDPOINT}', not https://<region>.codesigning.azure.net/ (the Endpoint of the signing account's Overview page; ${guide})"; exit 1; }
+              [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::ARTIFACT_SIGNING_ACCOUNT is '${ACCOUNT}', not the name of an Artifact Signing account (${guide})"; exit 1; }
+              [[ "$PROFILE" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::ARTIFACT_SIGNING_PROFILE is '${PROFILE}', not the name of a certificate profile of that account (${guide})"; exit 1; }
               guid='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
-              [[ "$TENANT" =~ $guid ]] && [[ "$CLIENT" =~ $guid ]] || { echo "::error::ARTIFACT_SIGNING_TENANT_ID and ARTIFACT_SIGNING_CLIENT_ID must be the GUIDs of the Entra tenant and of the application with the federated credential"; exit 1; }
-              [[ "$PUBLISHER" =~ ^[[:print:]]+$ ]] || { echo "::error::RPA_PUBLISHER must be the subject of the signing certificate, printable ASCII on one line"; exit 1; }
-              echo "The Windows package is code-signed with Artifact Signing (${ENDPOINT}, account ${ACCOUNT}, profile ${PROFILE}) by ${PUBLISHER}"
-              { echo "signing=artifact-signing"; echo "publisher=${PUBLISHER}"; } >> "$GITHUB_OUTPUT" ;;
+              [[ "$TENANT" =~ $guid ]] || { echo "::error::ARTIFACT_SIGNING_TENANT_ID is '${TENANT}', not a GUID: the Directory (tenant) ID of the Entra ID tenant (${guide})"; exit 1; }
+              [[ "$CLIENT" =~ $guid ]] || { echo "::error::ARTIFACT_SIGNING_CLIENT_ID is '${CLIENT}', not a GUID: the Application (client) ID of the app registration with the federated credential (${guide})"; exit 1; }
+              [[ "$PUBLISHER" =~ ^[[:print:]]+$ ]] || { echo "::error::RPA_PUBLISHER must be the subject of the certificate profile's certificates as Windows shows it, printable ASCII on one line (${guide})"; exit 1; }
+              root="$(grep -oE "^function Get-RpaDefaultRoot \{ '[0-9A-F]{64}' \}" desktop/installer/Install-Rpa.ps1 | grep -oE '[0-9A-F]{64}')"
+              [[ "$root" =~ ^[0-9A-F]{64}$ ]] || { echo "::error::desktop/installer/Install-Rpa.ps1 names no root certificate in Get-RpaDefaultRoot"; exit 1; }
+              if [ "$EVENT" != push ]; then
+                echo "Dry run: the Windows package is not code-signed (the settings for Artifact Signing are well formed; only a desktop-v tag signs)"
+                { echo "signing=none"; echo "publisher="; echo "publisher-root="; } >> "$GITHUB_OUTPUT"
+              else
+                echo "The Windows package is code-signed with Artifact Signing (${ENDPOINT}, account ${ACCOUNT}, profile ${PROFILE}) by ${PUBLISHER}, root certificate SHA-256 ${root}"
+                { echo "signing=artifact-signing"; echo "publisher=${PUBLISHER}"; echo "publisher-root=${root}"; } >> "$GITHUB_OUTPUT"
+              fi ;;
             *) echo "::error::RPA_SIGNING is '${SIGNING}': it must be none (or unset) or artifact-signing"; exit 1 ;;
           esac
       # The release notes are the CHANGELOG.md section "## <version> (<date>)", up to the next "## " heading, cut as
@@ -195,19 +233,241 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # No secrets are passed: desktop.yml uses none. id-token: write is for its job sign alone (the only job of it that
-  # asks for it), which runs only with signing artifact-signing.
+  # No secrets are passed: desktop.yml uses none, and gets no right to sign.
   desktop:
     needs: [environment-check, check]
     permissions:
       contents: read
-      id-token: write
     uses: ./.github/workflows/desktop.yml
-    with:
-      signing: ${{ needs.check.outputs.signing }}
+
+  # The package the job desktop staged, installed and drove, code-signed with Microsoft Artifact Signing. Only this job
+  # can get the OIDC token Azure trusts: the federated credential names the environment desktop-signing, which admits
+  # only desktop-v* tags after a review (environment-check). It runs this repository's scripts at the same commit,
+  # signtool.exe of the runner's Windows SDK (Get-SigningTools.ps1 prints its version and requires the one Artifact
+  # Signing needs), the Azure CLI, which signs in with the job's OIDC token, and the Artifact Signing dlib, downloaded
+  # from NuGet at the version Get-SigningTools.ps1 names and checked against the SHA-512 written there before it is
+  # unpacked; the dlib signs in only as the Azure CLI's login (Sign-Files.ps1 excludes every other credential). Nothing
+  # of the package runs. Sign-Package.ps1 -Prepare unpacks the zips into one folder, checks every file against the
+  # staged lists and lists the programs and scripts; Sign-Files.ps1 signs them (SHA-256, RFC 3161 timestamp);
+  # -Seal checks that nothing else changed and that each signature is the publisher's (subject, root, one Artifact
+  # Signing identity) with a timestamp, and writes release.json and the lists of files again; Sign-Files.ps1 signs the
+  # lists; -Pack checks the whole package with the installer's own check and writes the zips and Get-Rpa.ps1 again;
+  # Sign-Files.ps1 signs Get-Rpa.ps1. Setting it up: desktop/README.md, "Code signing". This job cannot run without an
+  # Artifact Signing account; the desktop workflow's job signing-test runs the same scripts with a certificate it makes.
+  sign:
+    needs: [check, desktop]
+    if: ${{ needs.check.outputs.signing == 'artifact-signing' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: desktop-signing
+    permissions:
+      contents: read
+      id-token: write # the OIDC token the Azure CLI signs in with; no stored secret
+    outputs:
+      package-artifact: rpa-windows-package-signed
+      package-artifact-id: ${{ steps.upload-package.outputs.artifact-id }}
+      package-artifact-digest: ${{ steps.upload-package.outputs.artifact-digest }}
+      package-sha256: ${{ steps.pack.outputs.sha256 }}
+      browser-package-sha256: ${{ steps.pack.outputs.browser-sha256 }}
+      publisher-identity: ${{ steps.signed.outputs.identity }}
+    defaults:
+      run:
+        shell: powershell
+    env:
+      RPA_PUBLISHER: ${{ needs.check.outputs.publisher }}
+      RPA_PUBLISHER_ROOT: ${{ needs.check.outputs.publisher-root }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the download: with an empty artifact-ids input the download action would take every artifact of the run.
+      - name: The staged package's output is an artifact id
+        env:
+          ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
+        run: if ($env:ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw "desktop.yml's package-artifact-id is '$($env:ARTIFACT_ID)', not an artifact id" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.desktop.outputs.package-artifact-id }}
+          path: C:\rpa-sign\in
+          digest-mismatch: error
+      # The runtime the dlib's runtimeconfig names.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: signtool.exe and the Artifact Signing dlib
+        id: tools
+        run: |
+          & desktop\installer\build\Get-SigningTools.ps1 -Out C:\rpa-sign\tools
+      - name: Unpack the staged package and list its programs and scripts
+        env:
+          PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
+          BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+        run: |
+          & desktop\installer\build\Sign-Package.ps1 -Prepare -In C:\rpa-sign\in -Work C:\rpa-sign\work -PackageSha256 $env:PACKAGE_SHA256 -BrowserPackageSha256 $env:BROWSER_PACKAGE_SHA256 -Publisher $env:RPA_PUBLISHER -PublisherRoot $env:RPA_PUBLISHER_ROOT
+      # The job's OIDC token (audience api://AzureADTokenExchange), masked in the log and handed to the Azure CLI in a
+      # file, never on a command line; the file is removed at once.
+      - name: Sign in to Azure with the job's OIDC token
+        env:
+          TENANT: ${{ vars.ARTIFACT_SIGNING_TENANT_ID }}
+          CLIENT: ${{ vars.ARTIFACT_SIGNING_CLIENT_ID }}
+        run: |
+          if (-not $env:ACTIONS_ID_TOKEN_REQUEST_URL -or -not $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) { throw 'the job has no OIDC token to request (id-token: write)' }
+          $reply = Invoke-RestMethod -UseBasicParsing -Uri "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=api://AzureADTokenExchange" -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" }
+          $token = [string]$reply.value
+          if (-not $token) { throw 'GitHub gave no OIDC token' }
+          Write-Host "::add-mask::$token"
+          $file = Join-Path $env:RUNNER_TEMP 'rpa-oidc-token'
+          [IO.File]::WriteAllText($file, $token, [Text.Encoding]::ASCII)
+          try {
+            & az login --service-principal --username $env:CLIENT --tenant $env:TENANT --federated-token "@$file" --allow-no-subscriptions --output none
+            if ($LASTEXITCODE) { throw "az login failed (exit code $LASTEXITCODE): check ARTIFACT_SIGNING_TENANT_ID, ARTIFACT_SIGNING_CLIENT_ID and the federated credential's subject (desktop/README.md, Code signing)" }
+          } finally { Remove-Item -LiteralPath $file -Force }
+          "Signed in to Azure as the application $($env:CLIENT) of the tenant $($env:TENANT)"
+      - name: Sign the programs and scripts (Artifact Signing)
+        env:
+          SIGNTOOL: ${{ steps.tools.outputs.signtool }}
+          DLIB: ${{ steps.tools.outputs.dlib }}
+          ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          & desktop\installer\build\Sign-Files.ps1 -SignTool $env:SIGNTOOL -List C:\rpa-sign\work\files.txt -Base C:\rpa-sign\work -Dlib $env:DLIB -Endpoint $env:ENDPOINT -Account $env:ACCOUNT -CertificateProfile $env:PROFILE
+      - name: Check every signature, write release.json and the lists of the package's files
+        run: |
+          & desktop\installer\build\Sign-Package.ps1 -Seal -Work C:\rpa-sign\work -Publisher $env:RPA_PUBLISHER -PublisherRoot $env:RPA_PUBLISHER_ROOT
+      - name: Sign the lists of the package's files (Artifact Signing)
+        env:
+          SIGNTOOL: ${{ steps.tools.outputs.signtool }}
+          DLIB: ${{ steps.tools.outputs.dlib }}
+          ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          & desktop\installer\build\Sign-Files.ps1 -SignTool $env:SIGNTOOL -List C:\rpa-sign\work\lists.txt -Base C:\rpa-sign\work -Dlib $env:DLIB -Endpoint $env:ENDPOINT -Account $env:ACCOUNT -CertificateProfile $env:PROFILE
+      - name: Check every signature and every file, and pack the signed package
+        id: pack
+        run: |
+          & desktop\installer\build\Sign-Package.ps1 -Pack -Work C:\rpa-sign\work -Out C:\rpa-sign\out -Publisher $env:RPA_PUBLISHER -PublisherRoot $env:RPA_PUBLISHER_ROOT
+      - name: Sign Get-Rpa.ps1 (Artifact Signing)
+        env:
+          SIGNTOOL: ${{ steps.tools.outputs.signtool }}
+          DLIB: ${{ steps.tools.outputs.dlib }}
+          ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+        run: |
+          & desktop\installer\build\Sign-Files.ps1 -SignTool $env:SIGNTOOL -File C:\rpa-sign\out\Get-Rpa.ps1 -Dlib $env:DLIB -Endpoint $env:ENDPOINT -Account $env:ACCOUNT -CertificateProfile $env:PROFILE
+      - name: Sign out of Azure
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & az logout 2>&1 | Out-Null
+          & az account clear 2>&1 | Out-Null
+          $global:LASTEXITCODE = 0
+      # The identity is the one release.json records (-Seal read it from the signatures); Get-Rpa.ps1 must carry it too.
+      - name: Get-Rpa.ps1 is signed by the publisher, with a timestamp
+        id: signed
+        run: |
+          . desktop\installer\build\RpaBuild.ps1
+          foreach ($text in Get-RpaSharedFunctions) { . ([scriptblock]::Create($text)) }
+          $release = Read-RpaRelease C:\rpa-sign\work\package\rpa-windows-x64 ([IO.File]::ReadAllText('C:\rpa-sign\work\package\rpa-windows-x64\VERSION').Trim())
+          if ($release.Refusal) { throw $release.Refusal }
+          $publisher = $release.Release.Publisher
+          $refusal = Get-RpaSignatureRefusal @('C:\rpa-sign\out\Get-Rpa.ps1') $publisher ${function:Read-RpaSignature} -Timestamp
+          if ($refusal) { throw $refusal }
+          "Get-Rpa.ps1: a valid, timestamped signature of $(Format-RpaPublisher $publisher)"
+          "identity=$($publisher.Identities -join ',')" | Out-File -Append -Encoding ascii -LiteralPath $env:GITHUB_OUTPUT
+      - name: Upload the signed Windows package
+        id: upload-package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpa-windows-package-signed
+          path: |
+            C:\rpa-sign\out\rpa-windows-x64.zip
+            C:\rpa-sign\out\rpa-windows-x64.zip.sha256
+            C:\rpa-sign\out\rpa-browser-windows-x64.zip
+            C:\rpa-sign\out\rpa-browser-windows-x64.zip.sha256
+            C:\rpa-sign\out\Get-Rpa.ps1
+          retention-days: 30
+          if-no-files-found: error
+          compression-level: 0
+
+  # The signed package on a machine that never saw the signing (Test-SignedPackage.ps1, which the desktop workflow's
+  # job signing-test also runs): Get-Rpa.ps1 checks the zip and starts the installer, which checks every signature
+  # against the publisher Get-Rpa.ps1 names and runs as far as its plan (refused there by -AllowFrom 0.0.0.0/0, so
+  # nothing is installed); and the installer refuses the same package once its release.json says it is not signed, or
+  # once it holds a file no list names. The scripts come from this repository at the same commit; no right to sign.
+  signed-check:
+    needs: [check, sign]
+    if: ${{ needs.check.outputs.signing == 'artifact-signing' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The signed package's output is an artifact id
+        env:
+          ARTIFACT_ID: ${{ needs.sign.outputs.package-artifact-id }}
+        run: if ($env:ARTIFACT_ID -notmatch '^[1-9][0-9]*$') { throw "the sign job's package-artifact-id is '$($env:ARTIFACT_ID)', not an artifact id" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.package-artifact-id }}
+          path: C:\rpa-sign\out
+          digest-mismatch: error
+      - name: Get-Rpa.ps1 of the signed package starts the installer, which accepts every signature
+        env:
+          PUBLISHER: ${{ needs.check.outputs.publisher }}
+          ROOT: ${{ needs.check.outputs.publisher-root }}
+          IDENTITY: ${{ needs.sign.outputs.publisher-identity }}
+          PACKAGE_SHA256: ${{ needs.sign.outputs.package-sha256 }}
+        run: |
+          & desktop\installer\build\Test-SignedPackage.ps1 -Out C:\rpa-sign\out -PackageSha256 $env:PACKAGE_SHA256 -Publisher $env:PUBLISHER -PublisherRoot $env:ROOT -PublisherIdentity $env:IDENTITY
+
+  # The package the release is made of, chosen here and nowhere else: with signing artifact-signing, the one the job
+  # sign made and signed-check checked (both must have succeeded); otherwise the one the job desktop staged. verify and
+  # release use these outputs only. It runs after a skipped sign (signing none), so the jobs after it say when to run.
+  package:
+    needs: [check, desktop, sign, signed-check]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.desktop.result == 'success' && (needs.check.outputs.signing == 'none' || (needs.sign.result == 'success' && needs.signed-check.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      package-artifact: ${{ steps.choose.outputs.package-artifact }}
+      package-artifact-id: ${{ steps.choose.outputs.package-artifact-id }}
+      package-sha256: ${{ steps.choose.outputs.package-sha256 }}
+      browser-package-sha256: ${{ steps.choose.outputs.browser-package-sha256 }}
+      publisher-identity: ${{ steps.choose.outputs.publisher-identity }}
+    steps:
+      - name: The signed package with signing artifact-signing, the staged one otherwise
+        id: choose
+        env:
+          SIGNING: ${{ needs.check.outputs.signing }}
+          STAGED: ${{ toJSON(needs.desktop.outputs) }}
+          SIGNED: ${{ toJSON(needs.sign.outputs) }}
+        run: |
+          set -euo pipefail
+          case "$SIGNING" in
+            none) from="$STAGED"; made=desktop ;;
+            artifact-signing) from="$SIGNED"; made=sign ;;
+            *) echo "::error::the check job's signing is '${SIGNING}'"; exit 1 ;;
+          esac
+          for name in package-artifact package-artifact-id package-sha256 browser-package-sha256; do
+            echo "${name}=$(jq -r --arg n "$name" '.[$n] // ""' <<<"$from")" >> "$GITHUB_OUTPUT"
+          done
+          echo "publisher-identity=$(jq -r '.["publisher-identity"] // ""' <<<"$from")" >> "$GITHUB_OUTPUT"
+          echo "signing ${SIGNING}: the package of the job ${made}: $(jq -c . <<<"$from")"
 
   verify:
-    needs: [check, desktop]
+    needs: [check, package]
+    # The package job runs after a skipped sign, and a job after a skipped one is skipped unless it says when to run.
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.package.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {}
@@ -224,19 +484,19 @@ jobs:
       # artifact of the run. Keep identical to the release job's step of the same name.
       - name: The outputs name the Windows package
         env:
-          ARTIFACT: ${{ needs.desktop.outputs.package-artifact }}
-          ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
-          PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
-          BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          ARTIFACT: ${{ needs.package.outputs.package-artifact }}
+          ARTIFACT_ID: ${{ needs.package.outputs.package-artifact-id }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          BROWSER_PACKAGE_SHA256: ${{ needs.package.outputs.browser-package-sha256 }}
           SIGNING: ${{ needs.check.outputs.signing }}
         run: |
           set -euo pipefail
           expected=rpa-windows-package
           [ "$SIGNING" = artifact-signing ] && expected=rpa-windows-package-signed
-          test "$ARTIFACT" = "$expected" || { echo "::error::desktop.yml names the artifact '${ARTIFACT}', not ${expected}"; exit 1; }
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
-          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
-          [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          test "$ARTIFACT" = "$expected" || { echo "::error::the package job names the artifact '${ARTIFACT}', not ${expected}"; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the package job's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the package job's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the package job's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
       # By id from this run, not by name. With digest-mismatch: error (the default, written out here) the action fails
       # the step when the archive's SHA-256 differs from the digest GitHub recorded for the artifact at upload; it
@@ -246,21 +506,23 @@ jobs:
       # downloads the same way.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.desktop.outputs.package-artifact-id }}
+          artifact-ids: ${{ needs.package.outputs.package-artifact-id }}
           path: ${{ runner.temp }}/package
           digest-mismatch: error
       # Only reads the files: the zip's hash, and its VERSION file through unzip -p (the pattern takes either path
       # separator, as the zip is written by .NET on Windows). Nothing from the artifact runs. The zip and the .sha256
-      # file are compared with package-sha256, the hash desktop.yml computed, not with each other.
+      # file are compared with package-sha256, the hash the package job names, not with each other.
       # Keep identical to the package checks of the release job's step "Check the tag, the package and the notes".
       - name: Check the package
         working-directory: ${{ runner.temp }}/package
         env:
           VERSION: ${{ needs.check.outputs.version }}
-          PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
-          BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          BROWSER_PACKAGE_SHA256: ${{ needs.package.outputs.browser-package-sha256 }}
           SIGNING: ${{ needs.check.outputs.signing }}
           PUBLISHER: ${{ needs.check.outputs.publisher }}
+          ROOT: ${{ needs.check.outputs.publisher-root }}
+          IDENTITY: ${{ needs.package.outputs.publisher-identity }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
@@ -272,10 +534,10 @@ jobs:
           for zip in "rpa-windows-x64:$PACKAGE_SHA256:package-sha256" "rpa-browser-windows-x64:$BROWSER_PACKAGE_SHA256:browser-package-sha256"; do
             IFS=: read -r name expected output <<<"$zip"
             actual="$(sha256sum "$name.zip" | cut -d' ' -f1)"
-            test "$actual" = "$expected" || { echo "::error::$name.zip has the SHA-256 $actual, not $expected, the hash desktop.yml computed ($output)"; exit 1; }
+            test "$actual" = "$expected" || { echo "::error::$name.zip has the SHA-256 $actual, not $expected, the hash the package job names ($output)"; exit 1; }
             line="$(cat "$name.zip.sha256")"
             [[ "$line" =~ ^([0-9a-f]{64})\ \ ([a-z0-9-]+)\.zip$ ]] && [ "${BASH_REMATCH[2]}" = "$name" ] || { echo "::error::$name.zip.sha256 is not '<sha-256>  $name.zip'"; exit 1; }
-            test "${BASH_REMATCH[1]}" = "$expected" || { echo "::error::$name.zip.sha256 says ${BASH_REMATCH[1]}, not $expected, the hash desktop.yml computed ($output)"; exit 1; }
+            test "${BASH_REMATCH[1]}" = "$expected" || { echo "::error::$name.zip.sha256 says ${BASH_REMATCH[1]}, not $expected, the hash the package job names ($output)"; exit 1; }
           done
           packaged="$(unzip -p rpa-windows-x64.zip 'rpa-windows-x64[/\\]VERSION' | tr -d '\r\n')" || { echo "::error::rpa-windows-x64.zip holds no rpa-windows-x64/VERSION"; exit 1; }
           test "$packaged" = "$VERSION" || { echo "::error::the package's VERSION is '${packaged}', not ${VERSION}"; exit 1; }
@@ -286,12 +548,15 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
           release="$(unzip -p rpa-windows-x64.zip 'rpa-windows-x64[/\\]release.json')" || { echo "::error::rpa-windows-x64.zip holds no rpa-windows-x64/release.json"; exit 1; }
           if [ "$SIGNING" = artifact-signing ]; then
-            jq -e --arg v "$VERSION" --arg p "$PUBLISHER" '.version == $v and .signed == true and .publisher == $p' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not signed by ${PUBLISHER}"; exit 1; }
+            [[ "$IDENTITY" =~ ^1\.3\.6\.1\.4\.1\.311\.97(\.[0-9]+)+(,1\.3\.6\.1\.4\.1\.311\.97(\.[0-9]+)+)*$ ]] || { echo "::error::the sign job's publisher-identity is '${IDENTITY}', not Artifact Signing identities"; exit 1; }
+            jq -e --arg v "$VERSION" --arg p "$PUBLISHER" --arg r "$ROOT" --arg i "$IDENTITY" '.version == $v and .signed == true and .publisher.subject == $p and .publisher.root == $r and (.publisher.identity | join(",")) == $i' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not signed by ${PUBLISHER} (root ${ROOT}, identity ${IDENTITY})"; exit 1; }
           else
             jq -e --arg v "$VERSION" '.version == $v and .signed == false and .publisher == null' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not that of a package that is not code-signed"; exit 1; }
           fi
           sq="'"
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisher = '${PUBLISHER//$sq/$sq$sq}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the publisher '${PUBLISHER}' once"; exit 1; }
+          test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisherRoot = '${ROOT}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the root certificate '${ROOT}' once"; exit 1; }
+          test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisherIdentity = '${IDENTITY}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the identity '${IDENTITY}' once"; exit 1; }
           echo "rpa-windows-x64.zip and rpa-browser-windows-x64.zip ${VERSION}, SHA-256 ${PACKAGE_SHA256} and ${BROWSER_PACKAGE_SHA256}, signing ${SIGNING} ${PUBLISHER}"
       # A CycloneDX SBOM of each zip, from its unpacked files: the .NET runtime packs and NuGet packages (deps.json), the
       # programs' version resources, and in the browser zip Node.js and Chromium. syft only reads the files; nothing from
@@ -337,9 +602,10 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [environment-check, check, desktop, verify]
-    # Only a pushed tag publishes: a manual run is a dry run, whatever ref it is started on.
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-v') }}
+    needs: [environment-check, check, package, verify]
+    # Only a pushed tag publishes: a manual run is a dry run, whatever ref it is started on. Each job it needs must have
+    # succeeded (the package job runs after a skipped sign, so success() alone would not say so).
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-v') && needs.environment-check.result == 'success' && needs.check.result == 'success' && needs.package.result == 'success' && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Set on this environment in the repository settings before the first release: required reviewers (each release
@@ -358,23 +624,23 @@ jobs:
       # Keep identical to the verify job's step of the same name.
       - name: The outputs name the Windows package
         env:
-          ARTIFACT: ${{ needs.desktop.outputs.package-artifact }}
-          ARTIFACT_ID: ${{ needs.desktop.outputs.package-artifact-id }}
-          PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
-          BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          ARTIFACT: ${{ needs.package.outputs.package-artifact }}
+          ARTIFACT_ID: ${{ needs.package.outputs.package-artifact-id }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          BROWSER_PACKAGE_SHA256: ${{ needs.package.outputs.browser-package-sha256 }}
           SIGNING: ${{ needs.check.outputs.signing }}
         run: |
           set -euo pipefail
           expected=rpa-windows-package
           [ "$SIGNING" = artifact-signing ] && expected=rpa-windows-package-signed
-          test "$ARTIFACT" = "$expected" || { echo "::error::desktop.yml names the artifact '${ARTIFACT}', not ${expected}"; exit 1; }
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
-          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
-          [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          test "$ARTIFACT" = "$expected" || { echo "::error::the package job names the artifact '${ARTIFACT}', not ${expected}"; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the package job's package-artifact-id is '${ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the package job's package-sha256 is '${PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          [[ "$BROWSER_PACKAGE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the package job's browser-package-sha256 is '${BROWSER_PACKAGE_SHA256}', not 64 lower-case hex digits"; exit 1; }
           echo "artifact ${ARTIFACT} (id ${ARTIFACT_ID}), rpa-windows-x64.zip SHA-256 ${PACKAGE_SHA256} (package-sha256), rpa-browser-windows-x64.zip SHA-256 ${BROWSER_PACKAGE_SHA256} (browser-package-sha256)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.desktop.outputs.package-artifact-id }}
+          artifact-ids: ${{ needs.package.outputs.package-artifact-id }}
           path: ${{ runner.temp }}/release
           digest-mismatch: error
       # The notes the same way: by the id the check job reported, not by name, after its shape is checked (with an empty
@@ -402,11 +668,13 @@ jobs:
         env:
           REF: ${{ github.ref }}
           CHECKED_VERSION: ${{ needs.check.outputs.version }}
-          PACKAGE_SHA256: ${{ needs.desktop.outputs.package-sha256 }}
-          BROWSER_PACKAGE_SHA256: ${{ needs.desktop.outputs.browser-package-sha256 }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.package-sha256 }}
+          BROWSER_PACKAGE_SHA256: ${{ needs.package.outputs.browser-package-sha256 }}
           NOTES_SHA256: ${{ needs.check.outputs.notes-sha256 }}
           SIGNING: ${{ needs.check.outputs.signing }}
           PUBLISHER: ${{ needs.check.outputs.publisher }}
+          ROOT: ${{ needs.check.outputs.publisher-root }}
+          IDENTITY: ${{ needs.package.outputs.publisher-identity }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
@@ -421,10 +689,10 @@ jobs:
           for zip in "rpa-windows-x64:$PACKAGE_SHA256:package-sha256" "rpa-browser-windows-x64:$BROWSER_PACKAGE_SHA256:browser-package-sha256"; do
             IFS=: read -r name expected output <<<"$zip"
             actual="$(sha256sum "$name.zip" | cut -d' ' -f1)"
-            test "$actual" = "$expected" || { echo "::error::$name.zip has the SHA-256 $actual, not $expected, the hash desktop.yml computed ($output)"; exit 1; }
+            test "$actual" = "$expected" || { echo "::error::$name.zip has the SHA-256 $actual, not $expected, the hash the package job names ($output)"; exit 1; }
             line="$(cat "$name.zip.sha256")"
             [[ "$line" =~ ^([0-9a-f]{64})\ \ ([a-z0-9-]+)\.zip$ ]] && [ "${BASH_REMATCH[2]}" = "$name" ] || { echo "::error::$name.zip.sha256 is not '<sha-256>  $name.zip'"; exit 1; }
-            test "${BASH_REMATCH[1]}" = "$expected" || { echo "::error::$name.zip.sha256 says ${BASH_REMATCH[1]}, not $expected, the hash desktop.yml computed ($output)"; exit 1; }
+            test "${BASH_REMATCH[1]}" = "$expected" || { echo "::error::$name.zip.sha256 says ${BASH_REMATCH[1]}, not $expected, the hash the package job names ($output)"; exit 1; }
           done
           packaged="$(unzip -p rpa-windows-x64.zip 'rpa-windows-x64[/\\]VERSION' | tr -d '\r\n')" || { echo "::error::rpa-windows-x64.zip holds no rpa-windows-x64/VERSION"; exit 1; }
           test "$packaged" = "$version" || { echo "::error::the package's VERSION is '${packaged}', not ${version}"; exit 1; }
@@ -435,12 +703,15 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
           release="$(unzip -p rpa-windows-x64.zip 'rpa-windows-x64[/\\]release.json')" || { echo "::error::rpa-windows-x64.zip holds no rpa-windows-x64/release.json"; exit 1; }
           if [ "$SIGNING" = artifact-signing ]; then
-            jq -e --arg v "$version" --arg p "$PUBLISHER" '.version == $v and .signed == true and .publisher == $p' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not signed by ${PUBLISHER}"; exit 1; }
+            [[ "$IDENTITY" =~ ^1\.3\.6\.1\.4\.1\.311\.97(\.[0-9]+)+(,1\.3\.6\.1\.4\.1\.311\.97(\.[0-9]+)+)*$ ]] || { echo "::error::the sign job's publisher-identity is '${IDENTITY}', not Artifact Signing identities"; exit 1; }
+            jq -e --arg v "$version" --arg p "$PUBLISHER" --arg r "$ROOT" --arg i "$IDENTITY" '.version == $v and .signed == true and .publisher.subject == $p and .publisher.root == $r and (.publisher.identity | join(",")) == $i' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not signed by ${PUBLISHER} (root ${ROOT}, identity ${IDENTITY})"; exit 1; }
           else
             jq -e --arg v "$version" '.version == $v and .signed == false and .publisher == null' <<<"$release" >/dev/null || { echo "::error::the package's release.json is ${release}, not that of a package that is not code-signed"; exit 1; }
           fi
           sq="'"
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisher = '${PUBLISHER//$sq/$sq$sq}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the publisher '${PUBLISHER}' once"; exit 1; }
+          test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisherRoot = '${ROOT}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the root certificate '${ROOT}' once"; exit 1; }
+          test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$ReleasePublisherIdentity = '${IDENTITY}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the identity '${IDENTITY}' once"; exit 1; }
           notes=("$RUNNER_TEMP"/notes/*)
           test "${#notes[@]}" -eq 1 || { echo "::error::expected one file in the notes artifact, found ${#notes[@]}"; exit 1; }
           [ -f "$RUNNER_TEMP/notes/release-notes.md" ] && [ ! -L "$RUNNER_TEMP/notes/release-notes.md" ] || { echo "::error::the notes artifact holds no regular file release-notes.md"; exit 1; }
@@ -526,6 +797,8 @@ jobs:
           BROWSER_SHA256: ${{ steps.check.outputs.browser-sha256 }}
           SIGNING: ${{ needs.check.outputs.signing }}
           PUBLISHER: ${{ needs.check.outputs.publisher }}
+          ROOT: ${{ needs.check.outputs.publisher-root }}
+          IDENTITY: ${{ needs.package.outputs.publisher-identity }}
         run: |
           set -euo pipefail
           tag="desktop-v${VERSION}"
@@ -539,7 +812,7 @@ jobs:
             echo "${tick}rpa-windows-x64.zip${tick} holds the RPA runner, the policy tool, the recorder, the ERP Demo app and the installer for Windows x64. ${tick}rpa-browser-windows-x64.zip${tick} holds the RPA browser (the browser host and Chromium), which the installer adds with ${tick}-WithBrowser${tick} when it is unpacked into the package folder."
             echo
             if [ "$SIGNING" = artifact-signing ]; then
-              echo "**Code-signed.** The programs and PowerShell scripts in both zips, and ${tick}Get-Rpa.ps1${tick}, are signed (Authenticode, with a timestamp) by ${tick}${PUBLISHER}${tick}. Node.js and Chromium in the browser zip keep their makers' signatures. The installer refuses a program or script of the package that this publisher did not sign. Each zip also comes with its SHA-256 and a build attestation. Check both before you unpack a zip:"
+              echo "**Code-signed.** The programs and PowerShell scripts in both zips, the two lists of the zips' files, and ${tick}Get-Rpa.ps1${tick} are signed (Authenticode, with a timestamp) by ${tick}${PUBLISHER}${tick} through Microsoft Artifact Signing (root certificate SHA-256 ${tick}${ROOT}${tick}, identity ${tick}${IDENTITY}${tick}). The installer refuses a program, script or list that this publisher did not sign, and any file that is not the one a signed list names. The browser's own files are checked only against the signed list: ${tick}node.exe${tick} keeps the signature of the Node.js project, and Chromium (${tick}chrome.exe${tick}, ${tick}chrome-headless-shell.exe${tick}) is not signed by its maker. Each zip also comes with its SHA-256 and a build attestation. Check both before you unpack a zip:"
             else
               echo "**Not code-signed.** Neither zip, nor ${tick}Get-Rpa.ps1${tick}, carries a code signature: each comes with its SHA-256 and a build attestation. Check both before you unpack a zip:"
             fi
