@@ -76,8 +76,8 @@
       },
       "System.Drawing.Common": {
         "type": "Transitive",
-        "resolved": "8.0.10",
-        "contentHash": "MdajRp3P+FOlThgY6FBjAqnmLiVl5t2yWEC/2AsDMqx1zYbJG3G5TnscFBQ4obqcaGqvN5UnhQHSFaJFG2HftQ==",
+        "resolved": "8.0.34",
+        "contentHash": "yOas90AdhOD3EtD2UbWMyyJWM+eUa7E+NTnUSpAxFU2lS/bHesq/QR5cr5ERQqVfffgCIGL/0PkxLltfmUlL5w==",
         "dependencies": {
           "Microsoft.Win32.SystemEvents": "8.0.0"
         }
@@ -130,7 +130,7 @@
         "dependencies": {
           "FlaUI.UIA3": "[5.0.0, )",
           "Rpa.Runner.Core": "[0.2.0, )",
-          "System.Drawing.Common": "[8.0.10, )",
+          "System.Drawing.Common": "[8.0.34, )",
           "System.Security.Cryptography.ProtectedData": "[8.0.0, )"
         }
       }
