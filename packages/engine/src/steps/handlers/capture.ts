@@ -125,10 +125,28 @@ async function refuseIfSecretShown(ctx: StepContext, timeoutMs: number): Promise
   throw new PolicyError(PAGE_SHOWS_CREDENTIAL);
 }
 
+/**
+ * Chromium's answer when its compositor hands back no frame for a screenshot: seen about once in 10,000 captures taken
+ * right after a page's first load on a busy machine. Nothing is wrong with the page, and the same capture a frame later
+ * succeeds, so it is taken once more (only for this error) before the step fails.
+ */
+const NO_FRAME = /\bUnable to capture screenshot\b/;
+
+/** Waits for the page to draw two more frames (at most half a second; a hidden page may draw none). */
+const nextFrames = (page: Page): Promise<unknown> =>
+  evaluateWhileOpen(page, (p) => p.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    setTimeout(resolve, 500);
+  }))).catch(() => undefined);
+
 /** Runs a Playwright capture call; a failure (other than a closed page) becomes an incomplete `capture:` failure, not drift. */
 async function captured<T>(ctx: StepContext, what: string, fn: () => Promise<T>): Promise<T> {
   try {
-    return await fn();
+    return await fn().catch(async (err: unknown) => {
+      if (!NO_FRAME.test(firstLine(err)) || ctx.page.isClosed()) throw err;
+      await nextFrames(ctx.page);
+      return fn();
+    });
   } catch (err) {
     if (ctx.page.isClosed()) throw err;
     throw new Error(`capture: the ${what} could not be taken: ${firstLine(err)}`);

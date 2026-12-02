@@ -68,6 +68,38 @@ describe('screenshot', () => {
       expect(r.state.log.map((e) => e.output)).toEqual([{ binary: 'screenshot_0' }, { binary: 'screenshot_1' }, { binary: 'screenshot_2' }]);
     } finally { await session.close(); }
   });
+  it("Chromium's 'Unable to capture screenshot' (no frame from its compositor) is taken once more; any other error is not", async () => {
+    const ctx = await onPublic('/public/table');
+    try {
+      const real = ctx.page.screenshot.bind(ctx.page);
+      let calls = 0;
+      const failWith = (message: string, times: number) => {
+        calls = 0;
+        ctx.page.screenshot = (async (o?: Parameters<typeof real>[0]) => {
+          if (++calls <= times) throw new Error(message);
+          return real(o);
+        }) as typeof real;
+      };
+      const NO_FRAME = 'page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot\nCall log: ...';
+      failWith(NO_FRAME, 1);
+      const once = await runSteps(ctx, [{ intent: 'Whole page', screenshot: { capture: 'full' } }]);
+      if (!once.ok) throw new Error(once.failure.message);
+      expect(calls).toBe(2);
+      expect(once.state.outputs[0].binary?.data.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+      // Twice in a row: the step fails incomplete with Chromium's words; one retry only.
+      failWith(NO_FRAME, 2);
+      const twice = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+      if (twice.ok) throw new Error('expected failure');
+      expect(calls).toBe(2);
+      expect(twice.failure.message).toBe('capture: the screenshot could not be taken: page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot');
+      // Any other error fails at once.
+      failWith('page.screenshot: Target crashed', 1);
+      const other = await runSteps(ctx, [{ intent: 'What is visible', screenshot: { capture: 'viewport' } }]);
+      if (other.ok) throw new Error('expected failure');
+      expect(calls).toBe(1);
+      expect(other.failure.message).toBe('capture: the screenshot could not be taken: page.screenshot: Target crashed');
+    } finally { await session.close(); }
+  });
   it('a page taller than 16384 px fails incomplete with the limit named and its prefix not shown', async () => {
     const r = await runScriptLane(publicRun([open('/public/tall'), { intent: 'Whole page', screenshot: { capture: 'full' } }]));
     if (r.ok) throw new Error('expected failure');
