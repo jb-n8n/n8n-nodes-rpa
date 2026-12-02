@@ -31,7 +31,7 @@ The runner is a user-mode program in the signed-in user's interactive session (i
 Windows service cannot). It listens on `wss://0.0.0.0:8765/rpa/v1` and refuses plain `ws://`.
 
 ```powershell
-$env:RPA_RUNNER_TOKEN_FILE = 'C:\ProgramData\RPA Runner\token'   # a file holding the token (or RPA_RUNNER_TOKEN)
+$env:RPA_RUNNER_TOKEN_FILE = 'C:\ProgramData\RPA Runner\token'   # a file holding the token, 32 characters or more (or RPA_RUNNER_TOKEN)
 $env:RPA_RUNNER_POLICY_FILE = 'C:\ProgramData\RPA Runner\policy.json'
 .\RpaRunner.exe                       # also --port/RPA_RUNNER_PORT, --bind, --data-dir, --policy: see --help
 # RPA runner listening on wss://0.0.0.0:8765/rpa/v1, fingerprint 3A:...:7F

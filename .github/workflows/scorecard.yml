@@ -1,0 +1,46 @@
+# OpenSSF Scorecard: checks the repository's supply-chain practices (pinned dependencies, branch protection, token
+# permissions, signed releases, code review and others) and publishes the results to the OpenSSF API, which the
+# Scorecard badge and https://scorecard.dev read, and to the Security tab as code scanning alerts. Runs weekly, on pushes
+# to main, when branch protection changes, and on demand; Scorecard runs only on the default branch. Uses no repository
+# secrets (publish_results signs in with the job's OIDC token). Actions are pinned by full commit SHA.
+name: Scorecard
+
+on:
+  branch_protection_rule:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "37 5 * * 2"
+  workflow_dispatch:
+
+# Nothing at the top level but read-none permissions: publish_results refuses a workflow with top-level env, defaults
+# or write permissions, services, or actions other than the ones below.
+permissions: {}
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: write # upload the results to code scanning
+      id-token: write # publish_results: the OIDC token the OpenSSF API checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-results
+          path: results.sarif
+          retention-days: 7
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
+          category: scorecard

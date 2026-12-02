@@ -211,7 +211,7 @@ public sealed class ServerTests : IAsyncLifetime
 
 public class OptionsTests
 {
-    private static readonly string Token = new('k', 24);
+    private static readonly string Token = new('k', 48);
 
     [Fact]
     public void Defaults_and_overrides()
@@ -275,10 +275,20 @@ public class OptionsTests
     [Theory]
     [InlineData(null)]
     [InlineData("short")]
-    [InlineData("has a space in the middle of it")]
+    [InlineData("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk")]
+    [InlineData("has a space in the middle of it, and is long enough")]
     public void Refuses_missing_short_or_odd_tokens(string? token)
     {
         var e = Assert.Throws<RunnerOptions.InvalidOptionsException>(() => RunnerOptions.Parse([], n => n == "RPA_RUNNER_TOKEN" ? token : null));
         if (token is not null) Assert.DoesNotContain(token, e.Message);
+    }
+
+    [Fact]
+    public void Takes_a_token_of_32_characters_or_more_as_the_browser_gate_does()
+    {
+        Assert.Equal(32, RunnerOptions.MinTokenLength);
+        Assert.Equal(new string('k', 32), RunnerOptions.Parse([], n => n == "RPA_RUNNER_TOKEN" ? new string('k', 32) : null).Token);
+        var e = Assert.Throws<RunnerOptions.InvalidOptionsException>(() => RunnerOptions.Parse([], n => n == "RPA_RUNNER_TOKEN" ? new string('k', 31) : null));
+        Assert.Equal("the token must be at least 32 characters", e.Message);
     }
 }
