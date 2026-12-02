@@ -46,6 +46,13 @@ describe('the n8n image (docker/n8n.Dockerfile)', () => {
     }
   });
 
+  it('builds with the packageManager pnpm, from a tarball pinned by its SHA-256', () => {
+    const packageManager = (JSON.parse(read(repo, 'package.json')) as { packageManager: string }).packageManager;
+    const pin = /^ADD --checksum=sha256:[0-9a-f]{64} https:\/\/registry\.npmjs\.org\/pnpm\/-\/pnpm-(\S+)\.tgz \/tmp\/pnpm\.tgz$/m.exec(dockerfile);
+    expect(pin?.[1] && `pnpm@${pin[1]}`).toBe(packageManager);
+    expect(dockerfile).not.toMatch(/npm install -g/);
+  });
+
   it('.dockerignore leaves those paths in the build context', () => {
     const ignored = read(repo, '.dockerignore').split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
     for (const path of reads) expect(ignored, path).not.toContain(path);

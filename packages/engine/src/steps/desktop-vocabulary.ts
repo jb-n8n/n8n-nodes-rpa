@@ -15,8 +15,45 @@ export const COND_TEXT_KEYS = ['controlType', 'automationId', 'name', 'className
 export const MAX_UIA_TEXT = 500;
 /** A non-empty single-line string of at most `max` characters. */
 export const isText = (v: unknown, max = MAX_UIA_TEXT): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !/[\r\n]/.test(v);
-/** A `{{$name}}` template, also behind extra braces or spaces (`{{{ $name }}}`), so none slips past the check. */
-export const RESERVED = /\{\{[\s{]*(\$[^}]*?)\s*\}\}/g;
+/** One `{{$name}}` template in a string: where it starts, where it ends (exclusive) and its `$` expression. */
+export interface ReservedSpan {
+  start: number;
+  end: number;
+  expr: string;
+}
+
+const isSpace = (c: string) => /\s/.test(c);
+
+/**
+ * Every `{{$name}}` template of `s`, left to right, also behind extra braces or spaces (`{{{ $name }}}`), so none slips
+ * past the check: a `{{`, then braces and whitespace, then `$`, up to the first `}`, which another `}` must follow. The
+ * expression runs from the `$` to that `}`, without trailing whitespace. The same matches as
+ * `/\{\{[\s{]*(\$[^}]*?)\s*\}\}/g`, found in one pass over `s`, so the time is linear in its length.
+ */
+export function reservedSpans(s: string): ReservedSpan[] {
+  const out: ReservedSpan[] = [];
+  let from = 0;
+  for (;;) {
+    const start = s.indexOf('{{', from);
+    if (start < 0) return out;
+    // Every `{{` inside the run of braces and whitespace that follows reaches the same character after the run.
+    let dollar = start + 2;
+    while (dollar < s.length && (s[dollar] === '{' || isSpace(s[dollar]))) dollar++;
+    if (s[dollar] !== '$') {
+      from = dollar;
+      continue;
+    }
+    const close = s.indexOf('}', dollar);
+    if (close < 0) return out;
+    // A `{{` before `close` reaches the same `}` first; none starts at `close`.
+    if (s[close + 1] !== '}') {
+      from = close + 1;
+      continue;
+    }
+    out.push({ start, end: close + 2, expr: s.slice(dollar, close).trimEnd() });
+    from = close + 2;
+  }
+}
 
 /** Key names (lower case, with common aliases) to their canonical spelling. Letters, digits and F1 to F24 aside. */
 const KEY_NAMES: Readonly<Record<string, string>> = {
