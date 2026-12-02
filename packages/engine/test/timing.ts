@@ -14,9 +14,10 @@ export const bound = (ms: number, below = Number.POSITIVE_INFINITY): number => M
 
 /**
  * A complexity check that does not read the wall clock as a pass mark: the same work is timed at a small size and at a size
- * `times` larger, back to back, so both runs see the same machine load. Linear work takes at most `times` as long (less,
- * with fixed costs), a quadratic path `times * times`. The ceiling sits between the two, at times^1.5 (8 times larger:
- * linear 8, ceiling 22.6, quadratic 64), so a load burst during the larger run alone has almost 3x room before it fails.
+ * `times` larger, back to back. Linear work takes about `times` as long (less with fixed costs, more once the larger input
+ * leaves the CPU cache: up to 1.5x more, measured), a quadratic path `times * times`. The ceiling sits between the two, at
+ * times^1.5: for 16 times the input, linear 16, ceiling 64, quadratic 256. Use 16 where the work is linear all the way;
+ * 8 (ceiling 22.6) leaves too little room above linear for the cache effects.
  */
 export const linearCeiling = (times: number): number => times ** 1.5;
 

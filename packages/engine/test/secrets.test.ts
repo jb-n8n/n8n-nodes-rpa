@@ -274,9 +274,9 @@ describe('masker encoding gaps', () => {
     const m = createMasker(['summit-ops', 'P&ss\'w0rd! x', 'JBSWY3DPEHPK3PXP', 'tok-5d8e3a71', 'test-signing-key']);
     const chunk = '<p class="x">Lorem ipsum &amp; dolor %20 sit &#39;amet&#39; \\u0041 P&amp;ss   +++ %%% &&& </p>\n';
     const MB5 = 5 * 1024 * 1024;
-    // Linear: 5 MB takes at most linearCeiling(8) times the CPU time of 640 KB, timed back to back.
-    const ratio = growth((n) => chunk.repeat(Math.ceil(n / chunk.length)), (text) => { m.mask(text); m.containsSecret(text); }, MB5 / 8, MB5);
-    expect(ratio).toBeLessThan(linearCeiling(8));
+    // Linear: 5 MB takes at most linearCeiling(16) times the CPU time of 320 KB, timed back to back.
+    const ratio = growth((n) => chunk.repeat(Math.ceil(n / chunk.length)), (text) => { m.mask(text); m.containsSecret(text); }, MB5 / 16, MB5);
+    expect(ratio).toBeLessThan(linearCeiling(16));
     // A run that typed a TOTP code adds three whole-number codes. In one alternation with the secrets
     // their lookbehinds took V8 off its fast path: 5 MB of trace text went from 10 ms to 380 ms per TOTP step.
     const piece = (k: number) => `{"type":"after","callId":"call@${k}","endTime":${1700000000 + k}.123,"url":"https://portal.example.com/a%20b?x=${k}&amp;y=\\u0041","snapshot":"<div id=\\"r${k}\\">Order 1234${k % 10} 482910 &#160; 111111x</div>"}\n`;

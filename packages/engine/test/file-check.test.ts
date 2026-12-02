@@ -86,10 +86,11 @@ describe('bounded cost on page-controlled files', () => {
     const out = facts(rows(80_000));
     expect('error' in out || Array.isArray(out.columns)).toBe(true);
     expect(facts(si(20_000))).toEqual({ columns: [''], rows: 0 });
-    // Linear in the input: 8 times the input takes at most linearCeiling(8) times the CPU time, timed back to back.
-    expect(growth(rows, facts, 10_000, 80_000)).toBeLessThan(linearCeiling(8));
-    expect(growth(si, facts, 2_500, 20_000)).toBeLessThan(linearCeiling(8));
-    expect(growth(cells, facts, 10_000, 80_000)).toBeLessThan(linearCeiling(8));
+    // Linear in the input: 16 times the input takes at most linearCeiling(16) times the CPU time, timed back to back. The
+    // sizes above take about a millisecond, too little to time, so the ratio is taken from there to 16 times more.
+    expect(growth(rows, facts, 80_000, 1_280_000)).toBeLessThan(linearCeiling(16));
+    expect(growth(si, facts, 20_000, 320_000)).toBeLessThan(linearCeiling(16));
+    expect(growth(cells, facts, 80_000, 1_280_000)).toBeLessThan(linearCeiling(16));
   });
   it('does not count <rowBreaks> or <rows> as rows', () => {
     const s = '<row><c t="inlineStr"><is><t>A</t></is></c></row><rowBreaks count="1"/><rows/>';
@@ -291,8 +292,8 @@ describe('the header below a title line', () => {
     const facts = (data: Buffer) => fileFacts(data, CSV, { columns: ['Document', 'Missing'] });
     for (const shape of shapes) {
       const out = facts(shape(MiB));
-      // Linear in the input: 8 times the input takes at most linearCeiling(8) times the CPU time, timed back to back.
-      expect(growth(shape, facts, MiB / 8, MiB)).toBeLessThan(linearCeiling(8));
+      // Linear in the input: 16 times the input takes at most linearCeiling(16) times the CPU time, timed back to back.
+      expect(growth(shape, facts, MiB / 16, MiB)).toBeLessThan(linearCeiling(16));
       if ('error' in out) throw new Error(out.error);
       expect(out.columns!.length).toBeGreaterThan(0);
       expect(out.columns!.length).toBeLessThanOrEqual(200);
