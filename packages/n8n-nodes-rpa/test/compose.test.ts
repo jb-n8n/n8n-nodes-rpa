@@ -1,5 +1,4 @@
-// The compose stacks as files: what a live proof showed and no other test reads (audit 2026-11-16, F7: behaviours 53 and
-// 54). Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
+// The compose stacks as files: what a live proof showed and no other test reads. Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -97,7 +96,7 @@ describe('the compose stacks', () => {
     for (const v of ['COMPOSE_PROJECT_NAME', 'RPA_N8N_PORT', 'RPA_SANDBOX_PORT', 'RPA_MAILPIT_PORT', 'RPA_BROWSER_PORT']) expect(guide, v).toContain(v);
   });
 
-  it('n8n can be opened from another machine only when .env says so: RPA_N8N_PUBLIC_URL names it, RPA_N8N_BIND_ADDRESS publishes it (launch review I1)', () => {
+  it('n8n can be opened from another machine only when .env says so: RPA_N8N_PUBLIC_URL names it, RPA_N8N_BIND_ADDRESS publishes it', () => {
     const compose = read('docker-compose.yml');
     const n8n = service(compose, 'n8n');
     const { written, published } = n8nAddress(compose);

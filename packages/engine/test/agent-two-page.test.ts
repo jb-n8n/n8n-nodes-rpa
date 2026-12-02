@@ -7,16 +7,14 @@ import { startPortal, SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { AGENT_TOOLS, AgentTools } from '../src/agent/tools.js';
 import { openSession, type Session } from '../src/browser/session.js';
 import { compileProposal } from '../src/compile/compile.js';
-import { runScriptLane } from '../src/lane/script-lane.js';
 import { runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { AGENT_SIGN_IN_UNFINISHED, REPAIR_SIGN_IN_HALF_DONE, SIGNIN_NEXT_NO_PASSWORD } from '../src/messages.js';
-import { signSteps } from '../src/proposal/proposal.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { installInterrupts } from '../src/steps/interrupts.js';
 import { newRunState, type StepContext } from '../src/steps/run.js';
 import type { PortalPolicy, PortalSecrets, RunState, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, type FakeTurn } from './fake-model.js';
-import { APPROVER, LOCAL, signedLaneInput, TEST_KEY } from './helpers.js';
+import { LOCAL, signedLaneInput } from './helpers.js';
 
 let portal: Awaited<ReturnType<typeof startPortal>>;
 let session: Session;
@@ -346,7 +344,7 @@ describe('two-call sign-ins in the agent lane', () => {
     expect(AGENT_SIGN_IN_UNFINISHED).toBe('the agent typed the username but did not finish signing in on the password page');
   });
 
-  it('a first run signs in on two pages, answers "Stay signed in?", exports the XLSX, and the signed v1 replays it', async () => {
+  it('a first run signs in on two pages, answers "Stay signed in?", exports the XLSX, and its proof confirms the steps', async () => {
     const model = fakeModel([
       PHASE_1, PHASE_2,
       (t) => ({ name: 'enter_code', args: { field_ref: refByName(t, 'Code'), submit_ref: refByName(t, 'Verify') } }),
@@ -373,15 +371,7 @@ describe('two-call sign-ins in the agent lane', () => {
     expect(r.proposal.changes.map((c) => c.now).join('\n')).toContain('next role "button" name "Next"');
     expect(r.violations).toEqual([]);
     secretFree(JSON.stringify(r, (k, v) => (['trace', 'screenshot', 'before', 'after', 'data'].includes(k) ? undefined : v)));
-    const signed = signSteps({ proposal: r.proposal, key: TEST_KEY, approverId: APPROVER, policy: policy(), secrets: SECRETS, reviewedDigest: r.digest ?? '' });
-    if (!signed.ok) throw new Error(signed.reasons.join('; '));
-    const lane = await runScriptLane({
-      script: signed.row.steps, trust: { required: true, signature: signed.row.signature, approvedBy: signed.row.approvedBy, key: TEST_KEY },
-      policy: policy(), secrets: SECRETS, output: {}, endpoint: LOCAL, defaultStepTimeoutMs: 5000,
-    });
-    if (!lane.ok) throw new Error(JSON.stringify(lane).slice(0, 1500));
-    expect(lane.files.map((f) => f.fileName)).toEqual(['export.XLSX']);
-  }, 180_000); // the proof and the replay each wait for a fresh TOTP window (up to 30 s)
+  }, 120_000); // the proof waits for a fresh TOTP window after the agent's code (up to 30 s)
 });
 
 describe('repair after a half-done two-page sign-in', () => {

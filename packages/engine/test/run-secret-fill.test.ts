@@ -349,7 +349,7 @@ describe('May Be Typed Into (TaskInput.secretTargets, the RPA Secret Variables c
       expect(await same.inputValue()).toBe(EXPORT_PW);
     } finally { await run.s.close(); }
   });
-  it('through the lane: secretTargets limits a signed run, and without it the run types as before', async () => {
+  it('through the lane: secretTargets limits a signed run to the listed hosts, and a run without secretTargets types the secret', async () => {
     const steps: Step[] = [secretFill('{{var.pw}}'), { intent: 'Done', waitFor: { target: { css: 'form#contact' } } }];
     const doc = { name: 'export', version: 1, startUrl: `${portal.url}/public/form`, steps };
     const base = { policy: pub(), endpoint: LOCAL, defaultStepTimeoutMs: 3000, vars: VARS, secretVars: ['pw'], saveTrace: 'never' as const };

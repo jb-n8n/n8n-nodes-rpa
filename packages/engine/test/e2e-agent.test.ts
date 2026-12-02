@@ -67,21 +67,22 @@ describe('agent lane end to end (fake model)', () => {
     expect(next).toMatchObject({ ok: true, lane: 'script', version: 2 });
   });
   it('a first run builds v1 named from Options → Name, and the signed v1 runs on the script lane', async () => {
-    portal.setState({ mfa: 'totp', interrupts: ['survey'] });
+    // No code on this site: a first run through a TOTP prompt is agent-two-page's, enter_code is agent-tools'.
+    portal.setState({ interrupts: ['survey'] });
     const model = fakeModel([
       (t) => ({ name: 'sign_in', args: { username_ref: refByName(t, 'Partner user ID'), password_ref: refByName(t, 'Password'), submit_ref: refByName(t, 'Sign in') } }),
-      (t) => ({ name: 'enter_code', args: { field_ref: refByName(t, 'Authentication code'), submit_ref: refByName(t, 'Verify') } }),
       clickNamed('Remind me later', 'dismiss'),
       clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven'),
     ]);
     const first = await runTask(signed(baselineScript(portal.url), { script: undefined, name: 'demo-sandbox', model }));
     if (!first.ok || first.lane !== 'agent' || !first.proposal) throw new Error(JSON.stringify(first).slice(0, 800));
     expect(first.proposal).toMatchObject({ name: 'demo-sandbox', baseVersion: null, version: 1 });
-    expect(first.proposal.steps.steps[0]).toMatchObject({ signIn: { totp: { field: { name: 'Authentication code' } } } });
+    expect(first.proposal.steps.steps[0]).toMatchObject({ signIn: { username: {}, password: {} } });
+    expect(first.proposal.steps.steps[0]).not.toHaveProperty('signIn.totp');
     leakFree(first);
     const lane = await runScriptLane(laneInput(approve(first)));
     expect(lane).toMatchObject({ ok: true, lane: 'script', version: 1 });
-  }, 120_000); // prove waits for a fresh TOTP window after the agent's code (up to 30 s)
+  });
   it('a heal that wandered (Products, then back to Service) compiles without the loop and still proves', async () => {
     portal.setState({ label: 'Field Actions' });
     const model = fakeModel([clickNamed('Products'), clickNamed('Service'), clickNamed('Field Actions'), use('extract'), done('found', 'seven notices')]);

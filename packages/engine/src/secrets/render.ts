@@ -1,7 +1,7 @@
 import { INPUT_CONTAINS_SECRET, renderedTooLong } from '../messages.js';
 import type { Masker } from './mask.js';
+import { replaceTemplates } from './template-spans.js';
 
-const TEMPLATE = /\{\{\s*([^}]*?)\s*\}\}/g;
 /** Longest value a template may render to. */
 export const MAX_RENDERED = 10_000;
 
@@ -10,7 +10,7 @@ export const SECRET_FILL_VALUE = /^\{\{\s*var\.([A-Za-z0-9_]+)\s*\}\}$/;
 
 /** Renders {{var.NAME}} from inputs. Secrets are never rendered here: only signIn uses them. */
 export function renderVars(template: string, vars: Record<string, string>, masker: Masker): string {
-  const out = template.replace(TEMPLATE, (_m, expr: string) => {
+  const out = replaceTemplates(template, (expr) => {
     if (expr.startsWith('secret.')) throw new Error('secrets can only be used by signIn steps');
     const m = /^var\.([A-Za-z0-9_]+)$/.exec(expr);
     if (!m) throw new Error(`unknown template "{{${expr}}}"`);

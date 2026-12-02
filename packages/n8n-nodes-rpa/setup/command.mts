@@ -1,6 +1,6 @@
 // What the offline commands (every one but setup) share: reading their flags, answering --help, a failure envelope,
 // reading the file they are given and its JSON, unwrapping an n8n MCP tool's answer, and writing --out.
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import { usageError, type EnvelopeError, type Outcome } from './envelope.mjs';
 
@@ -37,16 +37,43 @@ export const failure = (command: string, code: string, message: string, fix: str
 
 /**
  * A file's text, or the command's answer when it was not read: `notFile` (a folder, say), `tooLarge` (over `maxBytes`),
- * or `unreadable` (no such file, or this user may not read it).
+ * or `unreadable` (no such file, or this user may not read it). The path is opened once, and checked and read through
+ * that handle: what is not a regular file is never read, a file put in its place meanwhile is never the one read, and
+ * more than `maxBytes` read is `tooLarge`.
  */
 export function readTextFile(path: string, maxBytes: number, notRead: { notFile: Outcome; tooLarge: Outcome; unreadable: Outcome }): string | Outcome {
+  let fd: number;
   try {
-    const stat = statSync(path);
+    // Non-blocking, so that opening a named pipe does not wait for a writer (it is then not a file).
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EISDIR') return notRead.notFile;
+    // Nothing is opened or read after this: it only picks the answer for a folder or a pipe this user may not open.
+    try {
+      return statSync(path).isFile() ? notRead.unreadable : notRead.notFile;
+    } catch {
+      return notRead.unreadable;
+    }
+  }
+  try {
+    const stat = fstatSync(fd);
     if (!stat.isFile()) return notRead.notFile;
     if (stat.size > maxBytes) return notRead.tooLarge;
-    return readFileSync(path, 'utf8');
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = Buffer.alloc(64 * 1024);
+      const got = readSync(fd, chunk, 0, chunk.length, null);
+      if (got === 0) break;
+      size += got;
+      if (size > maxBytes) return notRead.tooLarge;
+      chunks.push(chunk.subarray(0, got));
+    }
+    return Buffer.concat(chunks).toString('utf8');
   } catch {
     return notRead.unreadable;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -96,15 +123,15 @@ export function toolAnswer(input: unknown): { value: unknown } | { problem: 'noT
 }
 
 /**
- * Writes `content` to the new file --out names, never over a file (also not one that appeared since the check). The
- * command's answer when it did not; undefined when it wrote it.
+ * Writes `content` to the new file --out names, never over a file: the file is created only if nothing is there, in one
+ * step, so also not over one that appears meanwhile. The command's answer when it did not; undefined when it wrote it.
  */
 export function writeNewFile(command: string, usage: string, out: string, content: string): Outcome | undefined {
   if (!out.trim()) return usageError(command, '--out needs a file name.', usage);
-  if (existsSync(out)) return failure(command, 'FILE_EXISTS', `The --out file is there already: ${command} never writes over a file.`, 'Give the name of a new file, or remove that one first.');
   try {
     writeFileSync(out, content, { flag: 'wx' });
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return failure(command, 'FILE_EXISTS', `The --out file is there already: ${command} never writes over a file.`, 'Give the name of a new file, or remove that one first.');
     return failure(command, 'FILE_NOT_WRITTEN', 'The --out file could not be written: its folder is missing, or this user may not write there.', 'Give a file in a folder this user may write to.');
   }
   return undefined;

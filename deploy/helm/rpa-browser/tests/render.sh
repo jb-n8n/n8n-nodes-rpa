@@ -106,5 +106,19 @@ must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above auto
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
 
+echo "== defaults"
+# Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set autoscaling.mode=none >"$WORK/fixed.yaml"
+grep -Eq '^  replicas: 2$' "$WORK/fixed.yaml" || { echo "render.sh: autoscaling.mode none must default to 2 replicas" >&2; exit 1; }
+echo "ok: a fixed count defaults to 2 replicas"
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set spreadAcrossNodes=false >"$WORK/nospread.yaml"
+! grep -q 'topologySpreadConstraints' "$WORK/nospread.yaml" || { echo "render.sh: spreadAcrossNodes=false must render no spread" >&2; exit 1; }
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" \
+  --set 'topologySpreadConstraints[0].maxSkew=2' --set 'topologySpreadConstraints[0].topologyKey=topology.kubernetes.io/zone' \
+  --set 'topologySpreadConstraints[0].whenUnsatisfiable=DoNotSchedule' >"$WORK/ownspread.yaml"
+[ "$(grep -c 'topologyKey' "$WORK/ownspread.yaml")" = 1 ] && grep -q 'topology.kubernetes.io/zone' "$WORK/ownspread.yaml" \
+  || { echo "render.sh: topologySpreadConstraints of your own must replace the default spread" >&2; exit 1; }
+echo "ok: spreadAcrossNodes off renders none, and your own constraints replace it"
+
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"

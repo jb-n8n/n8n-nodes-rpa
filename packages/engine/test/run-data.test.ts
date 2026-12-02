@@ -64,14 +64,20 @@ describe('data steps', () => {
   it('accordion: innerText misses closed details, textContent and clickAll do not', async () => {
     portal.setState({ render: 'accordion' });
     const ctx = await loggedIn();
+    // One page (no paginate: its wait for a Next control is not what this test is about).
+    const read = (textMode: 'text' | 'textContent', timeoutMs?: number): Step => ({
+      intent: 'Read', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode }, ...(timeoutMs ? { timeoutMs } : {}),
+    });
     try {
-      const closed = await runSteps(ctx, [{ intent: 'Open', goto: NOTICES }, readAll('text')]);
+      // The extract waits up to its timeout for a first ID that never shows: 500 ms, as the page is already loaded.
+      const closed = await runSteps(ctx, [{ intent: 'Open', goto: NOTICES }, read('text', 500)]);
+      expect(closed.ok).toBe(true); // the scope was read: no ID in its innerText
       expect(closed.state.rows).toHaveLength(0);
-      const viaContent = await runSteps(ctx, [readAll('textContent')]);
+      const viaContent = await runSteps(ctx, [read('textContent')]);
       expect(viaContent.state.rows).toHaveLength(7);
       const viaClick = await runSteps(ctx, [
         { intent: 'Open all', clickAll: { target: { css: 'details > summary' }, max: 20 } },
-        readAll('text'),
+        read('text'),
       ]);
       expect(viaClick.state.rows).toHaveLength(7);
     } finally { await session.close(); }

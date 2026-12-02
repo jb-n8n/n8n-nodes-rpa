@@ -5,13 +5,20 @@ import { TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT } from '../messages.js';
 /** The fewest base32 characters of an authenticator key (80 bits): a shorter one was cut when it was copied. */
 export const MIN_TOTP_SECRET_LENGTH = 16;
 
+/** `s` without its trailing "=" padding. A loop, not /=+$/, which takes quadratic time on a long run of "=". */
+function withoutPadding(s: string): string {
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '=') end--;
+  return s.slice(0, end);
+}
+
 /**
  * What is wrong with a TOTP Secret as a base32 key, or undefined when it can make codes: a character outside A-Z and
  * 2-7 (any case, spaces and trailing "=" ignored), a length no whole key has, or fewer than 16 characters. The message
  * never quotes the value.
  */
 export function totpSecretProblem(secret: string): string | undefined {
-  const clean = secret.toUpperCase().replace(/\s/g, '').replace(/=+$/, '');
+  const clean = withoutPadding(secret.toUpperCase().replace(/\s/g, ''));
   if (!/^[A-Z2-7]*$/.test(clean) || [1, 3, 6].includes(clean.length % 8)) return TOTP_SECRET_NOT_BASE32;
   if (clean.length < MIN_TOTP_SECRET_LENGTH) return TOTP_SECRET_TOO_SHORT;
   return undefined;
@@ -19,7 +26,7 @@ export function totpSecretProblem(secret: string): string | undefined {
 
 function base32Decode(input: string): Buffer {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = input.toUpperCase().replace(/=+$/, '').replace(/\s/g, '');
+  const clean = withoutPadding(input.toUpperCase()).replace(/\s/g, '');
   let bits = 0;
   let value = 0;
   const out: number[] = [];

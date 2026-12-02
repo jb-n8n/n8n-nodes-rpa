@@ -500,7 +500,7 @@ describe('Playwright code', () => {
     ]);
   });
 
-  it('a Playwright click with another option is reported as before, with the options note', () => {
+  it('a Playwright click with another option is not translated, with the options note', () => {
     const r = importSource('playwright', test([
       "  await page.goto('https://portal.example.com/');", // 4
       "  await page.getByRole('button', { name: 'Save' }).click({ timeout: 5000 });", // 5
@@ -724,14 +724,14 @@ describe('Playwright code', () => {
       "await page.getByRole('button', { name: 'Next' }).click();", "await page.getByLabel('Email').press('Enter');"), opts);
     expect((stepsOf(entered)[1] as S<'signIn'>).signIn.next).toEqual({ css: 'form [type="submit"]', fallbacks: [{ css: 'form button:not([type])' }] });
     expect(entered.report.items).toContainEqual(expect.objectContaining({ at: 'line 7', kind: 'converted', what: 'Press Enter in Email' }));
-    // With a click on another page between, it is reported as before.
+    // With a click on another page between, the sign-in is reported as untranslated.
     const detour = importSource('playwright', code.toString('utf8').replace(
       "await page.getByLabel('Password').click();", "await page.getByRole('link', { name: 'Use your password' }).click();"), opts);
     expect(stepsOf(detour).some((s) => 'signIn' in s)).toBe(false);
     expect(detour.report.items).toContainEqual(expect.objectContaining({ kind: 'untranslated', what: 'Sign in', reason: expect.stringContaining('different pages') }));
     for (const v of [SSO2.username, SSO2.password, TOTP_CODE]) expect(JSON.stringify([entered, detour])).not.toContain(v);
 
-    // A Next that opens the password page in a popup (waitForEvent('popup')) is never `next`: reported as before.
+    // A Next that opens the password page in a popup (waitForEvent('popup')) is never `next`: the sign-in is reported as untranslated.
     const [head, tail] = code.toString('utf8').split("  await page.getByRole('button', { name: 'Next' }).click();\n");
     const popup = importSource('playwright', [
       head,

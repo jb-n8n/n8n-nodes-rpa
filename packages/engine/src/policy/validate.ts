@@ -2,6 +2,7 @@ import type { PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
 import { verbOf } from '../steps/parse.js';
 import { secretInLocation, SIGNIN_NEEDS_SITE_LOGIN, varInWriteLocator, whenVarOnWrite, WINDOW_STEP_NOT_CLICK } from '../messages.js';
 import { createMasker } from '../secrets/mask.js';
+import { replaceTemplates, templateSpans } from '../secrets/template-spans.js';
 import { canonicalize } from '../sign.js';
 import { interruptAction } from '../proposal/describe.js';
 import { allowedRequestsOf, declaredTarget, isAllowedSubmit, submitKey, submitLabel } from './submits.js';
@@ -70,11 +71,11 @@ export function resolveGoto(goto: string, startUrl: string): URL | null {
 
   // Check that templates only appear after ? or #
   const beforeQuery = queryOrFragStart === Infinity ? goto : goto.slice(0, queryOrFragStart);
-  const hasTemplateInPath = /\{\{[^}]*\}\}/.test(beforeQuery);
+  const hasTemplateInPath = templateSpans(beforeQuery).length > 0;
   if (hasTemplateInPath) return null;
 
   // Replace templates with 'x' for URL resolution
-  const withResolvedTemplates = goto.replace(/\{\{[^}]*\}\}/g, 'x');
+  const withResolvedTemplates = replaceTemplates(goto, () => 'x');
 
   try {
     const url = new URL(withResolvedTemplates, startUrl);
@@ -92,7 +93,6 @@ export function resolveGoto(goto: string, startUrl: string): URL | null {
 }
 
 const pageKey = (u: URL) => `${u.origin}${u.pathname}`;
-const TEMPLATE_REGEX = /\{\{\s*([^}]*?)\s*\}\}/g;
 
 /** Generic recursive walker yielding all string values and object keys in any structure */
 function* allStrings(value: unknown, path: string = ''): Generator<{ path: string; value: string }> {
@@ -214,10 +214,7 @@ export function validateScript(script: Script, ctx: PolicyContext): PolicyResult
     for (const { path, value } of allStrings(step)) {
       // The one template a signIn may hold: changePassword.value, exactly one {{var.name}} (parseScript checks its form).
       if (verb === 'signIn' && path === 'signIn.changePassword.value') continue;
-      let templateMatch: RegExpExecArray | null;
-      TEMPLATE_REGEX.lastIndex = 0;
-      while ((templateMatch = TEMPLATE_REGEX.exec(value)) !== null) {
-        const expr = templateMatch[1];
+      for (const { expr } of templateSpans(value)) {
         if (verb === 'signIn') {
           // signIn steps must not contain ANY templates
           violations.push(`${where}: signIn steps must not contain templates`);

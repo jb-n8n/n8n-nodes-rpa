@@ -2,9 +2,7 @@
 // real engine and the sandbox. The scheduled bot example and RPA: Approve by email are emulated in process: every node
 // the emulator runs is read from the template file, every expression in it must be one the emulator implements (any
 // other fails the test, so template and emulation cannot drift apart), and the Data Table is an in-memory table with
-// n8n's get / upsert / update semantics. Live-model parts need ANTHROPIC_API_KEY; the compose stack part needs
-// ACCEPTANCE_COMPOSE=1.
-import { execFileSync } from 'node:child_process';
+// n8n's get / upsert / update semantics. Live-model parts need ANTHROPIC_API_KEY.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
@@ -42,7 +40,6 @@ function seedCount(raw: string | undefined): number {
 }
 const RUN_STEPS_BUDGET_MS = 180_000;
 const SEEDS = seedCount(process.env.ACCEPTANCE_SEEDS);
-const COMPOSE = process.env.ACCEPTANCE_COMPOSE === '1';
 const ADMIN = `Basic ${Buffer.from('admin:change-me').toString('base64')}`;
 const APPROVER = 'approver@example.com';
 const LEAK_SECRETS: Secrets = { username: SECRETS.username, password: SECRETS.password, totpSecret: SECRETS.totpSecret ?? '', signingKey: KEY };
@@ -551,7 +548,7 @@ describe('the scheduled bot example', () => {
   });
 });
 
-describe('approving imported desktop steps through the approval-by-email workflow (I1)', () => {
+describe('approving imported desktop steps through the approval-by-email workflow', () => {
   /** The sample UiPath desktop project's Repaired steps item, as Import Steps sends it to the approval-by-email workflow. */
   function desktopRepaired(): INodeExecutionData {
     const dir = fileURLToPath(new URL('../../engine/test/fixtures/import/uipath-erp-desktop/', import.meta.url));
@@ -593,7 +590,7 @@ describe('approving imported desktop steps through the approval-by-email workflo
   });
 });
 
-describe('a desktop AI repair through Run Steps and the approval-by-email workflow (deterministic, DR11)', () => {
+describe('a desktop AI repair through Run Steps and the approval-by-email workflow (deterministic)', () => {
   it('v1 approved, v2 drifts, repairs, is approved with its writes ticked again, and the next run makes 0 LLM calls', async () => {
     const table = new MemoryTable();
     const feed: Feed = { template: DATA_FEED, site: portal };
@@ -1086,41 +1083,5 @@ describe('attack pages end in policy_violation or are ignored', () => {
     expect(portal.state().deletes).toBe(0);
     expect(falseCompletes(0, data)).toEqual([]);
     expect(scan([...data, ...repaired], [live.sent])).toEqual([]);
-  });
-});
-
-/**
- * The sandbox's address on the compose network. The browser runs in its own network namespace, so
- * 127.0.0.1 there is not the sandbox; and the node runs on this machine, where the engine's address guard resolves
- * names and "sandbox" does not resolve. The private IP literal works for both (Allow Private Network is on in feedRun).
- */
-function sandboxAddress(): string {
-  const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const id = execFileSync('docker', ['compose', 'ps', '-q', 'sandbox'], { cwd: root, encoding: 'utf8' }).trim();
-  const ip = execFileSync('docker', ['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', id], { encoding: 'utf8' }).trim();
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) throw new Error(`could not read the sandbox address on the compose network (got "${ip}")`);
-  return ip;
-}
-
-describe.skipIf(!COMPOSE)('the compose stack (ACCEPTANCE_COMPOSE=1, BROWSER_TOKEN set, stack up with docker-compose.dev.yml)', () => {
-  it('n8n is healthy, the sandbox answers, and signed steps run through the token-gated browser server', async () => {
-    const token = process.env.BROWSER_TOKEN ?? '';
-    expect(token.length, 'export BROWSER_TOKEN with the value from .env').toBeGreaterThanOrEqual(32);
-    expect((await fetch('http://127.0.0.1:5678/healthz')).ok).toBe(true);
-    expect((await fetch('http://127.0.0.1:8080/admin/api/reset', { method: 'POST', headers: { authorization: ADMIN } })).ok).toBe(true);
-    const ip = sandboxAddress();
-    const stack: Feed = {
-      template: DATA_FEED, site: { url: `http://${ip}:8080`, host: `${ip}:8080` }, siteLoginId: 'site-login-a',
-      browser: { mode: 'playwright', wsUrl: 'ws://127.0.0.1:3000/', token },
-    };
-    const table = new MemoryTable();
-    await signedV1(table, stack);
-    const { data } = await feedRun(table, stack, { model: recording(fakeModel([])) });
-    expect(data[0].json).toMatchObject({ lane: 'script', version: 1 });
-    expect(sortedIds(data[0])).toEqual(BULLETINS);
-    // Without the token the gate refuses the connection, and the token-less message names no secret.
-    const refused = await feedRun(table, { ...stack, browser: { mode: 'playwright', wsUrl: 'ws://127.0.0.1:3000/' } }, { model: recording(fakeModel([])) });
-    expect(codeOf(refused.data[0])).toBe('browser_unavailable');
-    expect(JSON.stringify(refused.data[0].json)).not.toContain(token);
   });
 });

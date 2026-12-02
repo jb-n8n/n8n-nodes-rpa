@@ -310,6 +310,8 @@ describe('a write before an AI repair', () => {
     portal.reset();
     const bare = await runTask({ ...input(steps), output: { idPattern: 'R-\\d+' } });
     expect(bare).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script', submitted: true });
+    // Plain drift: the message speaks of neither an approval wait nor a run that already happened.
+    if (!bare.ok) expect(bare.message).not.toMatch(/waiting for approval|already ran/);
   });
   it('with no write before the drift, the same form steps still get AI repair', async () => {
     // No Send step: nothing was posted before the drift, so repair runs (and gives up here) under the no-write policy.
