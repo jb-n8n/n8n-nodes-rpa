@@ -321,18 +321,30 @@ describe('list and doctor', () => {
   it('doctor: a missing Site Login, email approval, code workflow and browser service, each with its fix for the person', () => {
     const items = envelope('Doctor result', { setup: { browser: null, siteLogin: null, codeWorkflow: false } }, { 'Set by setup': [{ emailApproval: false, approver: '', notifyApprovers: false }] }).data as IDataObject[];
     const missing = items.filter((i) => i.ok === false).map((i) => i.item);
-    expect(missing).toEqual(['browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
+    expect(missing).toEqual(['RPA node version', 'browser service', 'Site Login', 'One-Time Code Workflow', 'approval by email', 'approver', 'mail to the approvers for every signed version']);
     for (const i of items.filter((x) => x.ok === false)) {
       expect(i.decidedBy).toBe('person');
       expect(String(i.fix)).not.toBe('');
     }
     const restore = withTemplate3();
     try {
-      const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
+      const all = envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, version: '0.3.0' } }, { 'Set by setup': [SET_UP] }).data as IDataObject[];
       expect(all.every((i) => i.ok === true && i.fix === '')).toBe(true);
+      expect(all.find((i) => i.item === 'RPA node version')).toMatchObject({ ok: true, version: '0.3.0' });
     } finally {
       restore();
     }
     expect(targets(t, 'Doctor?')).toEqual([['Doctor result'], ['Try result']]);
+  });
+
+  it('doctor: the node version is returned only when it is a plain version, so no other package spec reaches an agent\'s command line', () => {
+    const versionItem = (version: unknown) => (envelope('Doctor result', { setup: { browser: 'RPA Browser', siteLogin: 'Orders', codeWorkflow: true, ...(version === undefined ? {} : { version }) } }, { 'Set by setup': [SET_UP] }).data as IDataObject[])
+      .find((i) => i.item === 'RPA node version')!;
+    for (const bad of [undefined, '', 3, null, {}, 'npm:x@1.0.0', '0.3.0; echo x', '0.3.0 ', ' 0.3.0', '0.3.0\n', 'latest', '1.0', 'v0.3.0', '0.3.0-', '0.3.0-beta..1', '1'.repeat(200), `0.3.0-${'a'.repeat(40)}`]) {
+      const item = versionItem(bad);
+      expect(item, String(bad)).toMatchObject({ ok: false, version: '', decidedBy: 'person' });
+      expect(String(item.fix), String(bad)).not.toBe('');
+    }
+    for (const good of ['0.3.0', '0.3.0-beta.1', '10.20.30', '0.3.0-rc1']) expect(versionItem(good), good).toMatchObject({ ok: true, version: good, fix: '' });
   });
 });

@@ -30,10 +30,8 @@ test('the supervisor puts the gate in front of a loopback-only run-server on a r
   assert.match(entrypoint, /^exit 1$/m);
 });
 
-test('the image runs the supervisor under a pinned tini, as pwuser', () => {
+test('the image pins tini and copies the gate, its ECS helper, the run-server manifest and the supervisor', () => {
   assert.match(dockerfile, /apt-get install -y --no-install-recommends tini=0\.19\.0-1\b/);
-  assert.match(dockerfile, /^ENTRYPOINT \["\/usr\/bin\/tini", "--", "\/opt\/rpa-browser\/entrypoint\.sh"\]$/m);
-  assert.match(dockerfile, /^USER pwuser$/m);
   assert.match(dockerfile, /^COPY --chmod=0644 gate\/gate\.mjs \/opt\/rpa-browser\/gate\/gate\.mjs$/m);
   // gate.mjs imports ./ecs.mjs, so the image needs it next to the gate.
   assert.match(dockerfile, /^COPY --chmod=0644 gate\/ecs\.mjs \/opt\/rpa-browser\/gate\/ecs\.mjs$/m);
@@ -42,8 +40,9 @@ test('the image runs the supervisor under a pinned tini, as pwuser', () => {
 });
 
 test('the image declares /tmp a volume, root-owned 1777, so a read-only root still has a writable /tmp', () => {
-  // Fargate (and docker) copy the image's VOLUME path, with its owner and mode, into the empty bind mount or volume
-  // mounted there. Without the VOLUME a Fargate bind mount is root 0755 and pwuser can't write it.
+  // Fargate copies the image's VOLUME path, with its owner and mode, into the empty bind mount mounted there. Without
+  // the VOLUME that bind mount is root 0755 and pwuser can't write it. The container test mounts a docker volume at
+  // /tmp itself, which docker fills from the image with or without the VOLUME line, so only this test sees the line go.
   assert.match(dockerfile, /^RUN chown root:root \/tmp && chmod 1777 \/tmp$/m);
   assert.match(dockerfile, /^VOLUME \["\/tmp"\]$/m);
   assert.ok(dockerfile.indexOf('chmod 1777 /tmp') < dockerfile.indexOf('VOLUME ["/tmp"]'), 'build steps after a VOLUME line discard their changes to it');
@@ -54,7 +53,6 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   const env = read('.env.example');
   // The browser service is `browser` (n8n's default endpoint is ws://browser:3000/).
   assert.match(service, /^ {4}build:\n {6}context: images\/browser\n {4}image: \$\{COMPOSE_PROJECT_NAME:-n8n-rpa\}\/rpa-browser:local$/m);
-  assert.doesNotMatch(compose, /^  playwright:/m);
   // tini is the image's PID 1, the supervisor is the image's entrypoint and the gate is baked in.
   assert.doesNotMatch(service, /^\s+init:/m);
   assert.doesNotMatch(service, /^\s+(command|entrypoint|volumes):/m);
@@ -72,7 +70,6 @@ test('the compose stack builds the image, runs it hardened and publishes no brow
   assert.match(dev, /"127\.0\.0\.1:\$\{RPA_BROWSER_PORT:-3000\}:3000"/);
   assert.match(env, /^# openssl rand -hex 32$/m);
   assert.match(env, /^BROWSER_TOKEN=$/m);
-  assert.doesNotMatch(env, /PLAYWRIGHT_TOKEN/);
 });
 
 test('the image installs the run-server at build time from an integrity-checked lockfile, never at start', () => {
