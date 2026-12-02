@@ -204,6 +204,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 - **A remote browser looks names up itself**: limit the browser's network
   ([Names a remote browser looks up](docs/reference/security.md#names-a-remote-browser-looks-up)).
 - **Queue mode:** run the setup command the API key way.
+- **External secrets** (a `$secrets` reference in the RPA Site Login's Username, Password and TOTP Secret) needs n8n's Enterprise
+  plan; the first use on a worker is a manual check ([Security](docs/reference/security.md#secrets-from-an-external-secrets-store)).
 
 ## Security
 

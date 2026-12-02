@@ -401,6 +401,61 @@ We recommend:
 - Keep the import form, and the workflows that run bots, with those people, or turn on approval by email so that a
   second person approves.
 
+## Secrets from an external secrets store
+
+The RPA Site Login's **Username**, **Password** and **TOTP Secret** may come from the secrets store you connected to n8n
+(n8n's external secrets feature), so that the credential holds a reference and not the secret. In each field choose
+**Expression** and type
+
+```
+{{ $secrets.<store>.<secret name> }}
+```
+
+for example `{{ $secrets.vault.portal_password }}`, where `<store>` is the name the store has in n8n's **Settings →
+External Secrets**. n8n saves it as `={{ $secrets.vault.portal_password }}`. Nothing else is needed on the node.
+
+**What it needs.** Self-hosted n8n 2.45 or later (the versions this node supports, [Compatibility](compatibility.md)) with
+n8n's External Secrets feature, which is part of n8n's Enterprise plan and needs its licence. Which stores n8n
+connects to is n8n's list, not this node's. The credential must be allowed to use the store: n8n's own rules for a
+project's access to a store apply. Without the licence, or with the store not connected, a `$secrets` reference
+cannot be read (see below). Only the three secret fields take it. **Login Page URL** and the lists of sites are set
+directly on the credential, as [Settings you must type](#settings-you-must-type) says.
+
+**When it is read.** n8n reads the secret each time Run Steps, Sign Steps or Import Steps reads the credential (once per
+item, so each item may also use `{{ $json… }}` in another field), and gives the node the value. The node keeps none of
+it: not in a table, in static data or in an output. The node never reads the Site Login in a trigger, so a
+trigger or a sub-workflow reads it exactly as an ordinary node of that execution does. n8n keeps a copy of the store's
+values and refreshes it itself, so a changed secret reaches the runs after n8n's next refresh of that store.
+
+**When a secret rotates.** The next run uses the new value. Nothing the node stores depends on a value:
+- The credential's id is what a signature binds, so approved steps stay approved.
+- The login breaker's key is the id and a hash of the user name. After a login the site refused, a new password (or a new
+  TOTP Secret) gets one new try, as with a typed one ([Errors](errors.md)). A new user name is another account with
+  its own breaker.
+- Rotate in the store first, wait for n8n's refresh, and keep the old password valid until a run has signed in with
+  the new one.
+
+**When a secret cannot be read.** The run stops before a browser opens, with a configuration error, no sign-in and no change to
+the breaker:
+- n8n could not read it (the secret does not exist, the store is not connected, the feature is not licensed, or this
+  worker does not have the store): `The RPA Site Login's secret could not be read (Could not load secrets), so no sign-in was tried.` followed by what to check.
+- The field still holds the expression, because n8n did not resolve it (for example a value saved without the leading
+  `=`): `The Password of the RPA Site Login still holds a $secrets expression: its secret could not be read, so no
+  sign-in was tried.` The text is never typed into a page.
+- The secret exists and is empty: `Username and Password are required`.
+
+**What the node does and does not see.**
+- It gets the values n8n resolved, in memory, for the run. It sees the store's name and the secret's name only in an
+  error from n8n, which carries no value.
+- It masks them as it masks typed ones ([Browser runs](#browser-runs)): in outputs, errors, logs, traces and
+  screenshots, in the usual encodings. The user name is shown as `account` on the run's items, as for a typed one,
+  and is not masked as a secret, so keep a user name that must stay hidden out of items by not using it as the account.
+- It does not see who in n8n may read the store or the audit log of the store: n8n and the store keep those.
+- **Test connection** on the credential checks the sites and the shape of the fields on the resolved values and shows none
+  of them. It does not sign in; the first run does. If n8n cannot read a secret, the test shows n8n's own message.
+- Unlike a Password that reads the account's item (`{{ $json.password }}`), a `$secrets` reference puts no password in
+  an item, so it is not in the executions n8n saves ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
+
 ## If the signing key is lost or changed
 
 Every signed step list is bound to the key. When the RPA Step Signing key changes, or the credential is lost (for

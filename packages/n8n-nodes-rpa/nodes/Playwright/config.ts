@@ -183,6 +183,12 @@ const SITE_LOGIN_LABELS = {
   start: 'Login Page URL', nav: 'Sites the Browser May Open', sub: 'Sites It May Load Files From', login: 'Password page', submit: 'Form', read: 'Read-only request',
 } as const;
 
+/** What a Site Login field says when it still holds an external secrets expression: the secret was not read, and nothing is typed. */
+export const secretUnread = (label: string): string =>
+  `The ${label} of the RPA Site Login still holds a $secrets expression: its secret could not be read, so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`;
+/** A `{{ … $secrets … }}` block: n8n resolves it before the node reads the credential, so text like this means it did not. */
+const SECRETS_EXPRESSION = /\{\{[^}]*\$secrets\b[^}]*\}\}/;
+
 /**
  * RPA Site Login credential (playwrightSiteLoginApi) → the engine's policy and secrets (SiteLogin). Security settings only
  * ever come from the credential; policyFor adds writeMode and allowPrivateNetwork.
@@ -197,6 +203,12 @@ export function siteLoginConfig(data: CredentialData, opts: { loginOptional?: bo
   if (start.username || start.password) throw new ConfigError(`${l.start} must not contain a username or password: use the Username and Password fields`);
   if (start.hostname.endsWith('.')) throw new ConfigError(`${l.start} host must not end with a dot`);
   const startHost = normalizeHost(`${start.protocol}//${start.host}`);
+  // n8n resolves `={{ $secrets… }}` before it hands the node the credential. A value that still reads like one was not
+  // resolved (no external secrets here, or the "=" was lost): it must never be typed into a login form.
+  for (const [name, label] of [['username', 'Username'], ['password', 'Password'], ['totpSecret', 'TOTP Secret']] as const) {
+    const value = data[name];
+    if (typeof value === 'string' && SECRETS_EXPRESSION.test(value)) throw new ConfigError(secretUnread(label));
+  }
   const username = text(data, 'username');
   const password = typeof data.password === 'string' ? data.password : '';
   if ((!username || !password) && !opts.loginOptional) throw new ConfigError('Username and Password are required');

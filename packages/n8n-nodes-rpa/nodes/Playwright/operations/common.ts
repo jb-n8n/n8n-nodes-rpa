@@ -58,6 +58,22 @@ export function slotNote(ctx: NodeContext, type: string): string {
 }
 
 /**
+ * The RPA Site Login's data as n8n resolves it for this item (an external secrets expression is already its value).
+ * When n8n cannot read a secret it throws; the error then says so and that no sign-in was tried, and keeps n8n's reason.
+ */
+export async function siteLoginData(ctx: NodeContext, i: number): Promise<Record<string, unknown>> {
+  let failure: unknown;
+  const data = await ctx.getCredentials(CREDENTIALS.siteLogin, i).catch((error: unknown) => {
+    failure = error;
+    return undefined;
+  });
+  if (data !== undefined) return data;
+  const reason = errorMessage(failure).replace(/ \[Error resolving credentials\]$/, '');
+  const unread = `The RPA Site Login's secret could not be read (${reason}), so no sign-in was tried. Check that external secrets is set up on this n8n (and on every worker) and that the secret exists.`;
+  throw /secrets?\b/i.test(reason) ? new ConfigError(unread) : failure;
+}
+
+/**
  * The attached credential's id ('' when n8n has none), or undefined when the credential is not attached to the node or
  * its slot is hidden by Runs On (n8n would refuse to read it, and drops it when the workflow is saved).
  */
