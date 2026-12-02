@@ -6,6 +6,9 @@ import type { Locator } from './types.js';
 /** Words no user-facing text may contain. */
 export const USE_CASE_WORDS = /\b(portal|notice|partner)s?\b/i;
 
+/** A step or check that was waiting on the page when it closed (a cancelled run, the run's time budget, a lost browser). */
+export const PAGE_CLOSED = 'the page was closed';
+
 // signSteps refusal reasons.
 export const STEPS_HASH_MISMATCH = 'the steps do not match the hash that was reviewed';
 export const STEPS_NAME_MISMATCH = 'the steps have a different name than the repaired steps item';

@@ -20,6 +20,7 @@ import { installInterrupts } from '../steps/interrupts.js';
 import { lookAtPage, withPageLook } from '../steps/page-offers.js';
 import { ALLOW_HOST, ALLOW_METHODS, ALLOW_PATH, groupValue, optionalGroups, parseScript } from '../steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../steps/run.js';
+import { evaluateWhileOpen } from '../steps/page-evaluate.js';
 import { stopTrace, wantTrace, type SaveTrace } from '../trace/trace.js';
 import type {
   BrowserEndpoint, CodeProvider, DownloadedFile, ErrorCode, FoundRequest, MissingControl, OutputSpec, PageInfo, PortalPolicy, PortalSecrets, RequestRecord, Row, RunState,
@@ -323,7 +324,7 @@ export interface ScriptRun {
 
 /** A masked failure screenshot: full page unless the page is taller than a screenshot may be (then the viewport). */
 async function failureScreenshot(page: Page, secrets: PortalSecrets | undefined, masker: Masker): Promise<Buffer | undefined> {
-  const height = await page.evaluate(() => document.documentElement?.scrollHeight ?? 0).catch(() => 0);
+  const height = await evaluateWhileOpen(page, (p) => p.evaluate(() => document.documentElement?.scrollHeight ?? 0)).catch(() => 0);
   return page.screenshot({ fullPage: height <= MAX_SCREENSHOT_HEIGHT, mask: screenshotMasks(page, secrets, secretFillValues(masker)) }).catch(() => undefined);
 }
 
