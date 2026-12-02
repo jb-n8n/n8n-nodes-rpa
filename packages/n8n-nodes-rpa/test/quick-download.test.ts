@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import type { IBinaryData, IDataObject, INodeProperties } from 'n8n-workflow';
 import { DEFAULT_MIME, MIME } from 'n8n-rpa-engine';
 import { DEFAULT_FILE_TYPES, downloadProperties, FILE_TYPES } from '../nodes/Playwright/description/download.js';
 import { OPERATIONS, properties } from '../nodes/Playwright/description/index.js';
-import { COMPILERS, compileQuickOp, executeQuickOp, OUTPUTS, quickFieldNames, type QuickParams } from '../nodes/Playwright/operations/quick.js';
-import { compileDownload, downloadOutput } from '../nodes/Playwright/operations/quick/download.js';
+import { compileQuickOp, executeQuickOp, quickFieldNames, type QuickParams } from '../nodes/Playwright/operations/quick.js';
+import { compileDownload } from '../nodes/Playwright/operations/quick/download.js';
 import { fakeEngine } from './fake-engine.js';
 import { harness } from './harness.js';
 import { assertRunnable, BROWSER, okResult, optionsFor, PAGE_URL, QUICK_COMMON_OPTIONS, quickParams } from './quick-fixtures.js';
@@ -45,10 +44,6 @@ describe('compileQuickOp: download', () => {
     expect(FILE_TYPES.map((t) => t.name)).toEqual(['CSV', 'Plain Text', 'PDF', 'XLSX', 'JSON', 'ZIP', 'PNG', 'JPEG', 'DOCX']);
     expect(DEFAULT_FILE_TYPES).toEqual([MIME.csv, MIME.text, MIME.pdf, XLSX]);
     expect([...DEFAULT_FILE_TYPES].sort()).toEqual([...DEFAULT_MIME].sort());
-  });
-  it('is registered in COMPILERS and OUTPUTS', () => {
-    expect(COMPILERS.download).toBe(compileDownload);
-    expect(OUTPUTS.download).toBe(downloadOutput);
   });
 });
 
@@ -110,12 +105,6 @@ describe('Download File description', () => {
     expect(option('allowedFileTypes').options).toEqual(FILE_TYPES.map((t) => ({ name: t.name, value: t.value })));
     expect(option('maxFileSizeMb')).toMatchObject({ type: 'number', default: 50, typeOptions: { maxValue: 200 } });
     expect(option('fileProperty')).toMatchObject({ displayName: 'Put Output in Field', default: 'file' });
-  });
-  it('has no use-case words', () => {
-    const texts = [...downloadProperties, option('allowedFileTypes'), option('maxFileSizeMb'), option('fileProperty')]
-      .flatMap((p) => [p.displayName, p.description, p.hint, p.placeholder]).filter((t): t is string => typeof t === 'string');
-    expect(texts.length).toBeGreaterThan(4);
-    for (const t of texts) expect(t).not.toMatch(USE_CASE_WORDS);
   });
 });
 

@@ -11,6 +11,7 @@ using Rpa.Runner.Scenario;
 //                       --app-v2 C:\...\v2\ErpDemo.exe --out <dir>
 // With --write-gate protected|unprotected (and no --app-v2) it runs only the write gate's check: the v1 app's Post,
 // without and with write: true, under a policy that protects btnPost or one that lists no write control.
+// With --sample wpf|webview2 (and --app the sample's exe) it drives that sample app instead (SampleScenario.cs).
 // The token comes from RPA_RUNNER_TOKEN. Exit code 0 when every check passed.
 var opts = new Dictionary<string, string>();
 for (var i = 0; i + 1 < args.Length; i += 2) opts[args[i]] = args[i + 1];
@@ -19,10 +20,11 @@ var token = Environment.GetEnvironmentVariable("RPA_RUNNER_TOKEN") ?? throw new 
 bool? writeGate = opts.TryGetValue("--write-gate", out var gate)
     ? gate switch { "protected" => true, "unprotected" => false, _ => throw new ArgumentException("--write-gate is protected or unprotected") }
     : null;
-var scenario = new Scenario(new Uri(Opt("--url")), token, Opt("--fingerprint"), Opt("--app"), writeGate is null ? Opt("--app-v2") : "", Opt("--out"), writeGate);
+var sample = opts.TryGetValue("--sample", out var smp) ? smp : null;
+var scenario = new Scenario(new Uri(Opt("--url")), token, Opt("--fingerprint"), Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample);
 return await scenario.RunAsync();
 
-internal sealed class Scenario(Uri url, string token, string fingerprint, string appPath, string appV2Path, string outDir, bool? writeGate = null)
+internal sealed partial class Scenario(Uri url, string token, string fingerprint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null)
 {
     private const string LoginTitle = "ERP Demo - Sign in";
     private const string MainTitle = "ERP Demo - Line items";
@@ -56,7 +58,8 @@ internal sealed class Scenario(Uri url, string token, string fingerprint, string
         _rpc = await RpcClient.ConnectAsync(url, token, fingerprint);
         try
         {
-            if (writeGate is { } postProtected) await WriteGate(postProtected);
+            if (sample is not null) await SampleFlow(sample);
+            else if (writeGate is { } postProtected) await WriteGate(postProtected);
             else
             {
                 await MainFlow();
@@ -896,7 +899,7 @@ internal sealed class Scenario(Uri url, string token, string fingerprint, string
 
     private static void Expect(bool condition, string what)
     {
-        if (!condition) throw new InvalidOperationException($"expected: {what}");
+        if (!condition) throw new ExpectationFailed($"expected: {what}");
     }
 
     private static async Task<RunnerError> ExpectError(int code, Func<Task> call)
@@ -968,3 +971,7 @@ internal static class Win32
         return list;
     }
 }
+
+/// <summary>An expectation of the scenario that did not hold. A sample probe records it as a verdict; anything else that
+/// goes wrong (a dropped connection, a bug in the scenario) is no verdict.</summary>
+internal sealed class ExpectationFailed(string message) : Exception(message);

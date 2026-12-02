@@ -79,6 +79,60 @@ public sealed class InstallFileTests
         Assert.Null(Read(install));
     }
 
+    [Theory]
+    [InlineData("unattended")]
+    [InlineData("signedIn")]
+    public void Connection_outbound_turns_the_connector_on_in_any_mode(string mode)
+    {
+        var install = Unattended();
+        install["mode"] = mode;
+        install["connection"] = "outbound";
+
+        Assert.True(InstallFile.IsOutbound(install.ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("inbound")]
+    [InlineData(null)]
+    public void Connection_inbound_or_null_turns_no_connector_on(string? connection)
+    {
+        var install = Unattended();
+        install["connection"] = connection;
+
+        Assert.False(InstallFile.IsOutbound(install.ToJsonString()));
+    }
+
+    [Fact]
+    public void Without_connection_there_is_no_connector()
+    {
+        Assert.False(InstallFile.IsOutbound(Unattended().ToJsonString()));
+    }
+
+    [Theory]
+    [InlineData("\"Outbound\"")]
+    [InlineData("\"relay\"")]
+    [InlineData("true")]
+    [InlineData("1")]
+    [InlineData("[\"outbound\"]")]
+    [InlineData("\"\"")]
+    public void Any_other_connection_is_refused(string connection)
+    {
+        var install = Unattended();
+        install["connection"] = JsonNode.Parse(connection);
+
+        Assert.Equal("install.json: connection must be \"outbound\" or \"inbound\".",
+            Assert.Throws<InvalidDataException>(() => InstallFile.IsOutbound(install.ToJsonString())).Message);
+    }
+
+    [Theory]
+    [InlineData("{ \"connection\": ", "install.json is not valid JSON")]
+    [InlineData("[\"outbound\"]", "install.json is not a JSON object.")]
+    [InlineData("\"outbound\"", "install.json is not a JSON object.")]
+    public void The_connection_of_a_file_that_is_not_a_JSON_object_is_refused(string json, string start)
+    {
+        Assert.StartsWith(start, Assert.Throws<InvalidDataException>(() => InstallFile.IsOutbound(json)).Message);
+    }
+
     [Fact]
     public void A_file_that_is_not_JSON_is_refused()
     {

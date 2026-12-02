@@ -12,7 +12,7 @@ import {
 import {
   DEFAULT_RUNNER_PORT, FingerprintMismatchError, NoRunError, RUNNER_PATH, RunnerConnectError, RunnerDisconnectedError, runnerError, RunnerTokenRefusedError, type HelloResult, type RunnerMethod, type RunnerMethods,
 } from './protocol.js';
-import { acceptKey, encodeFrame, FrameReader, newKey, OPCODE } from './ws.js';
+import { acceptKey, encodeFrame, FrameReader, isValidCloseCode, newKey, OPCODE, PingAnswers, WS_CLOSE, WsProtocolError } from './ws.js';
 
 /** The RPA Desktop Runner credential: where the runner listens, its token, and its certificate's SHA-256 fingerprint. */
 export interface RunnerEndpoint {
@@ -177,11 +177,26 @@ function upgrade(socket: TLSSocket, addr: RunnerAddress, token: string, timeoutM
 }
 
 /**
- * Connects to the runner: TLS, pin check, then the upgrade with the token. Throws RunnerConnectError (unreachable,
- * not a WebSocket), FingerprintMismatchError (nothing sent) or RunnerTokenRefusedError (401); a malformed URL,
- * token or fingerprint throws a plain Error with a configuration message.
+ * Another way to a runner than the direct connection (RPA Control: control-client.ts). `open` resolves with a socket
+ * on which the runner's JSON-RPC protocol starts, and any bytes already read from it; the socket is paused.
  */
-export async function connectRunner(endpoint: RunnerEndpoint, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RunnerClient> {
+export interface RunnerTransport {
+  readonly kind: string;
+  open(opts: { timeoutMs: number; signal?: AbortSignal }): Promise<{ socket: TLSSocket; rest: Buffer }>;
+}
+const isTransport = (t: RunnerEndpoint | RunnerTransport): t is RunnerTransport => typeof (t as RunnerTransport).open === 'function';
+
+/**
+ * Connects to the runner. Directly (a RunnerEndpoint): TLS, pin check, then the upgrade with the token; throws
+ * RunnerConnectError (unreachable, not a WebSocket), FingerprintMismatchError (nothing sent) or RunnerTokenRefusedError
+ * (401); a malformed URL, token or fingerprint throws a plain Error with a configuration message. Through a transport:
+ * what its open throws.
+ */
+export async function connectRunner(endpoint: RunnerEndpoint | RunnerTransport, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RunnerClient> {
+  if (isTransport(endpoint)) {
+    const { socket, rest } = await endpoint.open({ timeoutMs: opts.timeoutMs ?? RUNNER_CONNECT_TIMEOUT_MS, ...(opts.signal ? { signal: opts.signal } : {}) });
+    return new RunnerClient(socket, rest);
+  }
   const addr = runnerAddress(endpoint.url);
   const pinned = Buffer.from(normalizeFingerprint(endpoint.fingerprint).replace(/:/g, ''), 'hex');
   const token = checkToken(endpoint.token);
@@ -227,10 +242,17 @@ export class RunnerClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private isClosed = false;
+  /** This end chose to end the connection (close() or destroy()). */
+  private closedHere = false;
+  private peerClose: { code?: number } | undefined;
   private closeError: Error | undefined;
   private readonly closedPromise: Promise<void>;
+  private readonly pings: PingAnswers;
+  /** A call other than run.heartbeat and run.end got no answer in time. */
+  private unansweredCall = false;
 
   constructor(private readonly socket: TLSSocket, rest: Buffer) {
+    this.pings = new PingAnswers(socket, true);
     this.closedPromise = new Promise((resolve) => socket.once('close', () => { this.ended(); resolve(); }));
     socket.on('data', (chunk: Buffer) => this.onData(chunk));
     socket.on('error', (e: Error) => { this.closeError ??= e; });
@@ -240,6 +262,24 @@ export class RunnerClient {
 
   get closed(): boolean {
     return this.isClosed;
+  }
+
+  /**
+   * The connection ended and this end did not choose to end it: the peer closed it (`code`: its close code, absent when
+   * it sent none, broke the frame rules or the connection broke without a close frame). Undefined while open, or when
+   * this end closed it.
+   */
+  get endedByPeer(): { code?: number } | undefined {
+    if (!this.isClosed || this.closedHere) return undefined;
+    return this.peerClose ?? {};
+  }
+
+  /**
+   * A call got no answer within its wait (run.heartbeat and run.end not counted): the runner may have done what it was
+   * asked, or not.
+   */
+  get unanswered(): boolean {
+    return this.unansweredCall;
   }
 
   /** Resolves when the connection has closed, however it ended. */
@@ -252,14 +292,31 @@ export class RunnerClient {
     try {
       frames = this.reader.push(chunk);
     } catch (e) {
+      // The peer broke the frame rules: the connection ends here, but not by this end's choice (endedByPeer says so).
       this.closeError = e as Error;
+      this.send(OPCODE.close, closePayload(e instanceof WsProtocolError ? e.closeCode : WS_CLOSE.protocolError));
       this.socket.destroy();
       return;
     }
     for (const f of frames) {
-      if (f.opcode === OPCODE.ping) this.send(OPCODE.pong, f.payload);
-      else if (f.opcode === OPCODE.close) { this.send(OPCODE.close, f.payload.subarray(0, 2)); this.socket.end(); }
-      else if (f.opcode === OPCODE.text) this.onMessage(f.payload.toString('utf8'));
+      if (f.opcode === OPCODE.ping) {
+        if (this.pings.answer(f.payload)) continue;
+        // The peer sends pings and does not read the answers: the connection ends, not by this end's choice.
+        this.closeError = new Error('the peer sent pings faster than it read the answers');
+        this.socket.destroy();
+        return;
+      } else if (f.opcode === OPCODE.close) {
+        const code = f.payload.length >= 2 ? f.payload.readUInt16BE(0) : undefined;
+        this.peerClose ??= code === undefined || !isValidCloseCode(code) ? {} : { code };
+        // A one-byte payload or a close code no peer may send is answered with 1002; any other is echoed.
+        const valid = f.payload.length === 0 || (code !== undefined && isValidCloseCode(code));
+        this.send(OPCODE.close, valid ? f.payload.subarray(0, 2) : closePayload(WS_CLOSE.protocolError));
+        this.socket.end();
+        // The connection is over at the close frame: pending calls fail now, not when the peer gets round to ending TCP.
+        this.ended();
+        setTimeout(() => this.socket.destroy(), 2_000).unref();
+        return;
+      } else if (f.opcode === OPCODE.text) this.onMessage(f.payload.toString('utf8'));
       else if (f.opcode !== OPCODE.pong) { this.socket.destroy(); return; }
     }
   }
@@ -304,6 +361,7 @@ export class RunnerClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (method !== 'run.heartbeat' && method !== 'run.end') this.unansweredCall = true;
         // No answer at all is a runner fault, not the runner's own `timeout` (an element that did not settle in time).
         reject(new RunnerDisconnectedError(`the desktop runner did not answer ${method} within ${Math.ceil(waitMs / 1000)} s`));
       }, waitMs);
@@ -343,10 +401,14 @@ export class RunnerClient {
     };
   }
 
-  /** Sends a close frame and waits (at most 2 s) for the connection to end. Never throws. */
-  async close(): Promise<void> {
+  /**
+   * Sends a close frame (1000 unless `code` says otherwise, with `reason`: ASCII, at most 123 bytes) and waits (at most
+   * 2 s) for the connection to end. Never throws.
+   */
+  async close(code: number = 1000, reason = ''): Promise<void> {
     if (this.isClosed) return;
-    this.send(OPCODE.close, Buffer.from([0x03, 0xe8]));
+    this.closedHere = true;
+    this.send(OPCODE.close, closePayload(code, reason));
     this.socket.end();
     const timer = setTimeout(() => this.socket.destroy(), 2_000);
     await this.closedPromise;
@@ -355,8 +417,18 @@ export class RunnerClient {
 
   /** Ends the connection now (cancel, budget). Pending calls fail with RunnerDisconnectedError. */
   destroy(): void {
+    if (!this.isClosed) this.closedHere = true;
     this.socket.destroy();
   }
+}
+
+/** A close frame's payload: the code, then the reason (ASCII only, at most 123 bytes, as a close frame holds 125). */
+function closePayload(code: number, reason = ''): Buffer {
+  const text = reason.replace(/[^\x20-\x7e]/g, '').slice(0, 123);
+  const payload = Buffer.alloc(2 + text.length);
+  payload.writeUInt16BE(code, 0);
+  payload.write(text, 2, 'latin1');
+  return payload;
 }
 
 /** Connects (pinned), calls hello and closes: the credential test. Throws what connectRunner and call throw. */

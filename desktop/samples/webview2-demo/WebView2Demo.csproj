@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A small WPF window (MIT) that hosts a local HTML page in WebView2 (the Evergreen runtime, no network): a sign-in
+       form, a search box, a table of 300 customers and a detail form whose Save button makes the host write a JSON
+       file. For the RPA desktop runner's tests: UI Automation reaches the page's controls through the browser's
+       accessibility tree (desktop.yml, the sample scenario for webview2). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>WebView2Demo</AssemblyName>
+    <RootNamespace>WebView2Demo</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <EmbeddedResource Include="Page.html" LogicalName="Page.html" />
+  </ItemGroup>
+</Project>

@@ -21,7 +21,7 @@ describe('page URLs in output', () => {
       .toBe('https://example.com/?ticket=[redacted]&pwd=[redacted]&pass=[redacted]&otp=[redacted]&code_verifier=[redacted]&q=ok');
     expect(outputUrl('https://example.com/?token[]=a&token%5B%5D=b&tags[]=x')).toBe('https://example.com/?token[]=[redacted]&token%5B%5D=[redacted]&tags[]=x');
   });
-  it('messages still show origin and path only', () => {
+  it('a URL shown in a message keeps its origin and path only, without userinfo, query or fragment', () => {
     expect(shownUrl('https://user:pw@example.com/cb?code=abc#t')).toBe('https://example.com/cb');
   });
 });

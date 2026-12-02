@@ -6,7 +6,8 @@ namespace Rpa.Supervisor.Core;
 /// <summary>
 /// The fields of install.json the RPA Supervisor reads. The installer writes the file; it uses these names. The proxy
 /// listens on runnerPort and passes connections to runnerInnerPort on 127.0.0.1, where the runner listens in the bot
-/// user's session; the same for browserPort and browserInnerPort when browserPort is there.
+/// user's session; the same for browserPort and browserInnerPort when browserPort is there. connection "outbound"
+/// makes the supervisor dial out to RPA Control in every mode.
 /// </summary>
 public static class InstallFile
 {
@@ -18,9 +19,18 @@ public static class InstallFile
     public const string BrowserInnerPort = "browserInnerPort";
     public const string IdleSeconds = "idleSeconds";
     public const string ListenAddresses = "listenAddresses";
+    public const string Connection = "connection";
 
-    /// <summary>The value of mode that makes the supervisor run; with any other the service does nothing.</summary>
+    /// <summary>The value of mode with which the supervisor runs the port proxy and signs the bot user in; with any other
+    /// it does neither.</summary>
     public const string Unattended = "unattended";
+
+    /// <summary>The value of connection with which the supervisor runs the connector, in every mode: the machine dials
+    /// out to RPA Control.</summary>
+    public const string Outbound = "outbound";
+
+    /// <summary>The value of connection (also when it is missing or null) with which n8n connects to the machine.</summary>
+    public const string Inbound = "inbound";
 
     private const int MaxIdleSeconds = 86400;
     // What a local Windows user name may not hold (and @, which would make it read as a domain user).
@@ -31,17 +41,7 @@ public static class InstallFile
     /// machineName\name; the options hold the name alone.</summary>
     public static SupervisorOptions? ToOptions(string json, string stateFile, string machineName)
     {
-        JsonElement root;
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            root = document.RootElement.Clone();
-        }
-        catch (JsonException e)
-        {
-            throw new InvalidDataException($"install.json is not valid JSON: {e.Message}");
-        }
-        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("install.json is not a JSON object.");
+        var root = Parse(json);
         if (!root.TryGetProperty(Mode, out var mode) || mode.ValueKind != JsonValueKind.String || mode.GetString() != Unattended)
             return null;
 
@@ -78,6 +78,32 @@ public static class InstallFile
 
         var options = new SupervisorOptions(user, ports, addresses, StateFile: stateFile);
         return idleSeconds is { } value ? options with { IdleSeconds = value } : options;
+    }
+
+    /// <summary>Whether install.json's connection is outbound. Missing, null or inbound: not. Throws
+    /// InvalidDataException, naming the field, for any other value.</summary>
+    public static bool IsOutbound(string json)
+    {
+        var root = Parse(json);
+        if (!root.TryGetProperty(Connection, out var connection) || connection.ValueKind == JsonValueKind.Null) return false;
+        if (connection.ValueKind == JsonValueKind.String && connection.GetString() is Outbound or Inbound) return connection.GetString() == Outbound;
+        throw Wrong($"{Connection} must be \"{Outbound}\" or \"{Inbound}\".");
+    }
+
+    private static JsonElement Parse(string json)
+    {
+        JsonElement root;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            root = document.RootElement.Clone();
+        }
+        catch (JsonException e)
+        {
+            throw new InvalidDataException($"install.json is not valid JSON: {e.Message}");
+        }
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("install.json is not a JSON object.");
+        return root;
     }
 
     private static int Port(JsonElement root, string name)

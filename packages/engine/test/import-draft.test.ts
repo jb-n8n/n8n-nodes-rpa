@@ -404,7 +404,7 @@ describe('stripSecrets: a secret in a label', () => {
 describe('sign-in grouping and masking', () => {
   const PW: Candidate[] = [{ css: 'input[type=password]' }];
 
-  it('a two-page sign-in becomes signIn with next (it used to be reported)', () => {
+  it('a two-page sign-in becomes signIn with next', () => {
     for (const [opts, user] of [[OPTS, 'u-sec'], [{ name: 'erp-export', hasSiteLogin: false }, 'ops@corp.example']] as [ImportOptions, string][]) {
       const r = importEvents([
         goto(LOGIN),
@@ -815,7 +815,7 @@ describe('fail-closed usernames across pages, popup Next', () => {
     expect((steps.find((s) => 'signIn' in s) as S<'signIn'>).signIn.username).toEqual({ label: 'User ID', exact: true });
   });
 
-  it('a Next that opens a popup never becomes next: the sign-in is reported as before', () => {
+  it('a Next that opens a popup never becomes next: the sign-in is reported as untranslated, without the typed values', () => {
     for (const opts of [OPTS, { name: 'erp-export', hasSiteLogin: false }] as ImportOptions[]) {
       const r = importEvents([
         goto(LOGIN),
@@ -997,7 +997,7 @@ describe('a code from an expression or a TOTP activity', () => {
     // Not a code field.
     const other = notTotp(sso(fill('Reference', '{{var.ref}}', [{ label: 'Reference' }])));
     expect(stepsOf(other).some((s) => 'fill' in s && s.fill.value === '{{var.ref}}')).toBe(true);
-    // No submit after it: not joined, and as before not a code (a 6 to 8 digit one would be reported).
+    // No submit after it: not joined, and not a code (a 6 to 8 digit one would be reported).
     const unjoined = notTotp([goto(LOGIN), fill('Email', SL.username, EMAIL), click('Next'), fill('Password', SL.password, PW), click('Sign in'), fill('Code', '{{var.otp}}', CODE)]);
     expect(JSON.stringify(unjoined)).not.toMatch(/Hunter-22-pw|ops\.bot/);
   });
