@@ -59,7 +59,7 @@ import { stableDesktopId } from '../desktop/stable-ids.js';
 import { IMPORT_EMPTY } from '../messages.js';
 import { CREDENTIAL_FIELD } from '../secrets/credential-field.js';
 import { createMasker } from '../secrets/mask.js';
-import { COND_TEXT_KEYS, isText, MAX_UIA_TEXT, RESERVED, stepChordProblem, WINDOW_KEYS } from '../steps/desktop-vocabulary.js';
+import { COND_TEXT_KEYS, isText, MAX_UIA_TEXT, reservedSpans, stepChordProblem, WINDOW_KEYS } from '../steps/desktop-vocabulary.js';
 import type { DesktopApp, UiaCond, UiaTarget } from '../types.js';
 import { cleanLabel, MIN_SECRET_LENGTH } from './draft.js';
 import { isObject, MAX_IMPORT_JSON_BYTES, readJson, type Json } from './read.js';
@@ -226,8 +226,8 @@ function recordingIssues(rec: Json): string[] {
   const templates = (v: unknown, path: string) => {
     if (typeof v === 'string') {
       const fillValue = /^events\[(\d+)\]\.value$/.exec(path);
-      for (const m of v.matchAll(RESERVED)) {
-        if (m[1] !== '$exportDir' || !fillValue || (events[Number(fillValue[1])] as Json).kind !== 'fill') { issues.push(RESERVED_TEMPLATE(path)); return; }
+      for (const m of reservedSpans(v)) {
+        if (m.expr !== '$exportDir' || !fillValue || (events[Number(fillValue[1])] as Json).kind !== 'fill') { issues.push(RESERVED_TEMPLATE(path)); return; }
       }
     } else if (Array.isArray(v)) v.forEach((x, i) => templates(x, `${path}[${i}]`));
     else if (isObject(v)) for (const [k, x] of Object.entries(v)) templates(x, path ? `${path}.${k}` : k);
