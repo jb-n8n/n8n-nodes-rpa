@@ -533,7 +533,7 @@ test('the unique indexes serve a lookup written with the helper', { skip: dbSkip
   });
 });
 
-test('the previous release's statements and data work on the migrated schema', { skip: dbSkip }, async () => {
+test('statements and data of the previous release work on the migrated schema', { skip: dbSkip }, async () => {
   await withSchema(async (pool, schema) => {
     const previous = await releaseUpTo(2);
     await migrate(pool, { schema, dir: previous });
