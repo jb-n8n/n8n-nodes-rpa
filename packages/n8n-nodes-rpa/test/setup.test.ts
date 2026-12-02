@@ -1,7 +1,7 @@
 // `npx n8n-nodes-rpa setup` (dist/setup.mjs, built by `pnpm test`) against a fake n8n public API: a first run, a second
 // run, a missing node, a wrong key, an http address that is not this machine, a Connection Line that does not parse, and
 // that no secret reaches the output on any path, also when n8n echoes a request.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -1630,10 +1630,12 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
       `  if (fail && host.includes(fail)) return { status: 'Error', message: ${JSON.stringify(RUNNER_UNREACHABLE)}.replace('win-1.example.internal:8765', host) };`,
       `  return { status: 'OK', message: ${JSON.stringify(RUNNER_CONNECTED)} };`,
       '};',
-      // RPA Control: a fake test that writes the address it was asked about to controls.log, and passes.
+      // RPA Control: a fake test that writes what it was asked about to controls.log (the address, and SHA-256 of the
+      // Client Key and of the CA Certificate, never their values), and passes.
       'exports.rpaControlTestResult = async (data, protocol) => {',
       "  if (!protocol || protocol.fake !== true) throw new Error('no protocol module');",
-      `  appendFileSync(${JSON.stringify(join(root, 'controls.log'))}, data.url + '\\n');`,
+      "  const sha = (v) => (typeof v === 'string' ? require('node:crypto').createHash('sha256').update(v).digest('hex') : null);",
+      `  appendFileSync(${JSON.stringify(join(root, 'controls.log'))}, JSON.stringify({ url: data.url, clientKey: sha(data.clientKey), ca: sha(data.ca) }) + '\\n');`,
       `  return { status: 'OK', message: ${JSON.stringify(CONTROL_CONNECTED)} };`,
       '};',
     ].join('\n'));
@@ -1681,8 +1683,9 @@ async function cliN8n(o: { credentials?: (Cred & { sharedWith?: string[] })[]; w
   const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, FAKE_N8N_STATE: stateFile, N8N_RPA_SETUP_TEST_PROC: proc };
   /** The machines the installed node's runner test was asked about, by host. */
   const probes = () => (existsSync(join(root, 'probes.log')) ? readFileSync(join(root, 'probes.log'), 'utf8').split('\n').filter(Boolean) : []);
-  /** The RPA Control addresses the installed node's test was asked about. */
-  const controls = () => (existsSync(join(root, 'controls.log')) ? readFileSync(join(root, 'controls.log'), 'utf8').split('\n').filter(Boolean) : []);
+  /** What the installed node's RPA Control test was asked about: the address, and SHA-256 of the Client Key and the CA Certificate. */
+  const controls = (): { url: string; clientKey: string | null; ca: string | null }[] =>
+    (existsSync(join(root, 'controls.log')) ? readFileSync(join(root, 'controls.log'), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
   return { url, home, env, state, stateFile, probes, controls };
 }
 type CliFake = Awaited<ReturnType<typeof cliN8n>>;
@@ -3411,20 +3414,25 @@ describe('an existing form: empty Browser and Site Login slots, and Allow Privat
   });
 });
 
-describe('--control: the RPA Control credential from a key file, tested as the node tests it', () => {
-  // The client key is made at test time and written to a file only this user can read; never committed.
-  const keyFile = (text: string) => {
+describe('--control: the RPA Control credential from a key file, stored with its address, tested as the node tests it', () => {
+  // The client key is made at test time and written to a file only this user can read (unless a test says otherwise); never committed.
+  const keyFile = (text: string, mode = 0o600) => {
     const dir = mkdtempSync(join(tmpdir(), 'rpa-control-key-'));
     cliRoots.push(dir);
     const file = join(dir, 'client.key');
-    writeFileSync(file, text, { mode: 0o600 });
+    writeFileSync(file, text, { mode });
+    chmodSync(file, mode);
     return file;
   };
   const newKey = (prefix = 'rpa_ck_') => `${prefix}${randomBytes(32).toString('base64url')}`;
+  const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+  /** Text padded with spaces to exactly `size` bytes. */
+  const padTo = (text: string, size: number) => text + ' '.repeat(size - Buffer.byteLength(text));
   const withControl = (url: string, file: string, ...more: string[]) => setup(url, '--control', 'https://rpa.example.com', '--control-key-file', file, ...more);
   const controlOf = (fake: Fake) => fake.state.credentials.filter((c) => c.type === 'rpaControlApi');
+  const ADVICE = '--control-key-file: other users of this computer may read the file (mode 644): make it readable by you alone (chmod 600).';
 
-  it('makes the credential from the address and the key file, n8n tests it, and the closing lines say so; a second run keeps it', async () => {
+  it('makes the credential with the key stored for the --control address, n8n tests it, and the closing lines say so; a second run keeps it', async () => {
     const fake = await n8n();
     const key = newKey();
     const { cert } = selfSignedCert('rpa.example.com');
@@ -3434,22 +3442,25 @@ describe('--control: the RPA Control credential from a key file, tested as the n
     const r = await run(withControl(fake.url, keyFile(`${key}\n`), '--control-ca-file', join(caDir, 'ca.pem')), ENV);
     expect(r.code, r.out).toBe(0);
     const [control] = controlOf(fake);
-    expect(control).toMatchObject({ name: 'RPA Control', projectId: HOME, data: { url: 'https://rpa.example.com', clientKey: key, ca: cert.trim() } });
+    expect(control).toMatchObject({ name: 'RPA Control', projectId: HOME, data: { url: 'https://rpa.example.com', clientKey: `${key}@rpa.example.com:443`, ca: cert.trim() } });
     expect(fake.state.requests.filter((q) => q.path === `/api/v1/credentials/${control.id}/test`)).toHaveLength(1);
     expect(r.out).toContain(`testing  credential "RPA Control" (id ${control.id}): n8n connects to RPA Control`);
     expect(r.stdout).toContain(`RPA Control is connected (credential "RPA Control" (id ${control.id})). The test said: ${CONTROL_CONNECTED}\n`);
     // The machines connect to RPA Control: no line about connecting one directly.
     expect(r.stdout).not.toContain('run this again with --windows');
+    expect(r.out).not.toContain('other users of this computer may read the file');
     expectNoSecrets(r.out, [key]);
 
-    const again = await run(withControl(fake.url, keyFile(newKey())), ENV);
+    // A key file others may read: one line of advice, and the run goes on.
+    const again = await run(withControl(fake.url, keyFile(newKey(), 0o644)), ENV);
     expect(again.code, again.out).toBe(0);
+    expect(again.out.split(ADVICE)).toHaveLength(2);
     expect(controlOf(fake)).toEqual([control]);
     expect(again.stdout).toContain(`Your project has the RPA Control credential "RPA Control" (id ${control.id}): it was kept as it is, so https://rpa.example.com:443 and the key in --control-key-file were not used. To use them, change its RPA Control URL and Client Key in n8n.`);
     expectNoSecrets(again.out, [key]);
   });
 
-  it('a key RPA Control refuses: the reason in the closing lines, and the form is ready all the same', async () => {
+  it('a key RPA Control refuses: the reason in the closing lines, and the run ends with 0', async () => {
     const fake = await n8n({ controlTest: 'error' });
     const key = newKey();
     const r = await run(withControl(fake.url, keyFile(key)), ENV);
@@ -3459,42 +3470,67 @@ describe('--control: the RPA Control credential from a key file, tested as the n
     expectNoSecrets(r.out, [key]);
   });
 
-  it('refuses before anything is sent: a missing flag, a key given in a flag, a file it cannot read, a file over 64 KiB or no file, what the node would refuse; never shows the key or the path', async () => {
+  it('an n8n that echoes the credential it was sent shows neither the key nor the value stored with its address', async () => {
+    const fake = await n8n({ echo: 'rpaControlApi' });
+    const key = newKey();
+    const r = await run(withControl(fake.url, keyFile(key)), ENV);
+    expect(r.code, r.out).not.toBe(0);
+    // The echo reached the output, within the part the command shows: only the redactor keeps the key out of it.
+    expect(r.out).toContain('invalid clientKey: ');
+    expectNoSecrets(r.out, [key, `${key}@rpa.example.com:443`, key.slice(0, 24)]);
+  });
+
+  it('refuses before anything is sent: a missing flag, a key on the command line (also in a repeated flag), a file it cannot read, over 64 KiB or not a regular file, what the node would refuse; never shows the key or the path', async () => {
     const fake = await n8n();
     const key = newKey();
-    const cases: [string[], RegExp, string[]][] = [
-      [setup(fake.url, '--control', 'https://rpa.example.com'), /--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n\./, []],
-      [setup(fake.url, '--control-key-file', keyFile(key)), /--control-key-file applies only with --control, RPA Control's address\./, []],
-      [setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key), /An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one/, [key]],
-      [setup(fake.url, '--control', `https://rpa.example.com/?key=${key}`, '--control-key-file', keyFile(key)), /An RPA Control secret was given in a flag/, [key]],
-      [withControl(fake.url, '/nonexistent/rpa-secret-path/client.key'), /--control-key-file: the file could not be read \(ENOENT\)\. Nothing was sent to n8n\./, ['rpa-secret-path']],
-      [withControl(fake.url, keyFile(`${key}\n${' '.repeat(65_536)}`)), /--control-key-file: give a file of at most 64 KiB\. Nothing was sent to n8n\./, [key]],
-      [withControl(fake.url, tmpdir()), /--control-key-file: give a file of at most 64 KiB\. Nothing was sent to n8n\./, []],
-      [setup(fake.url, '--control', 'http://rpa.example.com', '--control-key-file', keyFile(key)), /The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:\/\/ or wss:\/\//, [key]],
-      [withControl(fake.url, keyFile(newKey('rpa_ak_'))), /is RPA Control's admin key, which never goes into n8n/, []],
-      [withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters\./, [key]],
-      [withControl(fake.url, keyFile(key), '--control-ca-file', keyFile(selfSignedCert('x').key)), /The CA Certificate in the RPA Control credential holds a private key/, [key]],
+    const fifoDir = mkdtempSync(join(tmpdir(), 'rpa-control-fifo-'));
+    cliRoots.push(fifoDir);
+    // A named pipe nobody writes to: opened without blocking, so it is refused at once instead of waited on.
+    execFileSync('mkfifo', [join(fifoDir, 'client.key')]);
+    const keyInFlag = /An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one/;
+    const notRegular = /--control-key-file: not a regular file \(a pipe, a device or a folder\): give the file itself\. Nothing was sent to n8n\./;
+    const cases: [string, string[], RegExp, string[]][] = [
+      ['no key file', setup(fake.url, '--control', 'https://rpa.example.com'), /--control needs --control-key-file: the file that holds the client key RPA Control made for this n8n\./, []],
+      ['key file alone', setup(fake.url, '--control-key-file', keyFile(key)), /--control-key-file applies only with --control, RPA Control's address\./, []],
+      ['CA file alone', setup(fake.url, '--control-ca-file', keyFile('x')), /--control-ca-file applies only with --control, RPA Control's address\./, []],
+      ['key as the key file', setup(fake.url, '--control', 'https://rpa.example.com', '--control-key-file', key), keyInFlag, [key]],
+      ['key in the address', setup(fake.url, '--control', `https://rpa.example.com/?key=${key}`, '--control-key-file', keyFile(key)), keyInFlag, [key]],
+      ['key in a repeated flag', setup(fake.url, '--control', key, '--control', 'https://rpa.example.com', '--control-key-file', keyFile(key)), keyInFlag, [key]],
+      ['key as the CA file', withControl(fake.url, keyFile(key), '--control-ca-file', key), keyInFlag, [key]],
+      ['no such file', withControl(fake.url, '/nonexistent/rpa-secret-path/client.key'), /--control-key-file: the file could not be read \(ENOENT\)\. Nothing was sent to n8n\./, ['rpa-secret-path']],
+      ['65,537 bytes', withControl(fake.url, keyFile(padTo(`${key}\n`, 65_537))), /--control-key-file: give a file of at most 64 KiB\. Nothing was sent to n8n\./, [key]],
+      // 65,536 bytes are read: the refusal is the node's, for the address the key is stored with.
+      ['65,536 bytes, another address', withControl(fake.url, keyFile(padTo(`${key}@other.example.com\n`, 65_536))), /This client key belongs to other\.example\.com:443, not to rpa\.example\.com:443 \(the RPA Control URL\)/, [key]],
+      ['a folder', withControl(fake.url, tmpdir()), notRegular, []],
+      ['a named pipe', withControl(fake.url, join(fifoDir, 'client.key')), notRegular, []],
+      ['http to another host', setup(fake.url, '--control', 'http://rpa.example.com', '--control-key-file', keyFile(key)), /The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:\/\/ or wss:\/\//, [key]],
+      ['an admin key', withControl(fake.url, keyFile(newKey('rpa_ak_'))), /is RPA Control's admin key, which never goes into n8n/, []],
+      ['two keys', withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters\./, [key]],
+      ['a CA file with a private key', withControl(fake.url, keyFile(key), '--control-ca-file', keyFile(selfSignedCert('x').key)), /The CA Certificate in the RPA Control credential holds a private key/, [key]],
     ];
-    for (const [args, message, secrets] of cases) {
+    for (const [name, args, message, secrets] of cases) {
       const r = await run(args, ENV);
-      expect(r.code, r.out).toBe(2);
-      expect(r.out).toMatch(message);
+      expect(r.code, `${name}: ${r.out}`).toBe(2);
+      expect(r.out, name).toMatch(message);
       expectNoSecrets(r.out, secrets);
     }
     expect(fake.state.requests).toEqual([]);
   });
 
-  it("through n8n's command line: made, then tested here with the installed node's own test; one it keeps is not tested", async () => {
+  it("through n8n's command line: made with a key file that already holds its address, then tested here with the installed node's own test; one it keeps is not tested", async () => {
     const f = await cliN8n();
     const key = newKey();
-    const args = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com', '--control', 'https://rpa.example.com', '--control-key-file', keyFile(key)];
+    const { cert } = selfSignedCert('rpa.example.com');
+    const ca = keyFile(cert);
+    const args = ['setup', '--verbose', '--url', f.url, '--approver', 'ops@example.com', '--control', 'https://rpa.example.com', '--control-key-file', keyFile(`${key}@RPA.example.com\n`), '--control-ca-file', ca];
     const r = await run(args, f.env);
     expect(r.code, r.out).toBe(0);
     const control = cliCreds(f).find((c) => c.type === 'rpaControlApi')!;
-    expect(control.data).toEqual({ url: 'https://rpa.example.com', clientKey: key });
+    expect(control.data).toEqual({ url: 'https://rpa.example.com', clientKey: `${key}@RPA.example.com`, ca: cert.trim() });
     expect(r.out).toContain(`testing  credential "RPA Control" (id ${control.id}): this computer connects to RPA Control with the RPA node's own test`);
     expect(r.stdout).toContain(`RPA Control is connected (credential "RPA Control" (id ${control.id})). The test said: ${CONTROL_CONNECTED}\n`);
-    expect(f.controls()).toEqual(['https://rpa.example.com']);
+    // The installed test got the address, the stored key and the CA (compared by SHA-256: the fake never writes a value).
+    expect(f.controls()).toEqual([{ url: 'https://rpa.example.com', clientKey: sha(`${key}@RPA.example.com`), ca: sha(cert.trim()) }]);
     for (const c of f.state().calls) expect(c.secretsInEnv).toEqual([]);
     const again = await run(args, f.env);
     expect(again.code, again.out).toBe(0);

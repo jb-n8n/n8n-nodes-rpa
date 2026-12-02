@@ -39,7 +39,7 @@ describe('the n8n image (docker/n8n.Dockerfile)', () => {
 
   it('finds the root paths the build reads (the check below is not empty)', () => {
     expect(copies).toContain('packages');
-    expect(reads).toEqual(expect.arrayContaining(['AGENTS.md', 'skills']));
+    expect(reads).toEqual(expect.arrayContaining(['AGENTS.md', 'skills', 'images/control/protocol']));
   });
 
   it('copies every repository root path the package build reads into its build stage', () => {

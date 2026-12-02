@@ -4,12 +4,17 @@
 // parseSecret), which scripts/copy-assets.mjs ships in dist/control, so the node, RPA Control and the Windows machines
 // accept the same addresses. It is loaded on first use, as the engine is (engine.ts).
 //
-// The client key goes to the RPA Control URL only: no proxy (agent: false), no redirect followed, TLS verified (with
-// the credential's CA Certificate alone when it is filled), plain http only for localhost and 127.0.0.1. It is never in
-// a message, and the endpoint holds it as a property JSON and logs do not show.
+// The Client Key field holds the key with the address of the RPA Control it belongs to (rpa_ck_…@host[:port]), and the
+// key goes to that address only: a credential whose RPA Control URL is another address is refused before any request.
+// Both requests of the test go to one resolved address, with no proxy (agent: false), no redirect followed and TLS
+// verified (with the credential's CA Certificate alone when it is filled); plain http only for localhost and 127.0.0.1.
+// The key is never in a message, and the endpoint holds it as a property JSON and logs do not show. A message shows a
+// word of an answer only when it is one of the protocol's error codes.
 import { randomBytes, X509Certificate } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import type { LookupFunction } from 'node:net';
 import { ConfigError, type CredentialData } from './config.js';
 
 /** The credential type (a stored identifier). */
@@ -25,6 +30,8 @@ export interface ControlProtocol {
   parseErrorAnswer(text: unknown): { error: string; message: string };
   /** The protocol's paths: `connect` is the worker leg. */
   paths: { readonly connect: string };
+  /** The protocol's error codes (CONTROL_ERRORS): the only words of an answer a message shows. */
+  errors: ReadonlySet<string>;
 }
 
 /** Where the module is beside this file once built (dist/nodes/Playwright → dist/control). A constant, as in engine.ts. */
@@ -43,6 +50,7 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
       parseSecret: messages.parseSecret,
       parseErrorAnswer: messages.parseErrorAnswer,
       paths: { connect: limits.CONTROL_PATHS.connect },
+      errors: new Set(Object.keys(limits.CONTROL_ERRORS)),
     }));
     // A failed import is not kept: the next call tries again.
     protocol.catch(() => loaded.delete(dir));
@@ -61,14 +69,22 @@ export interface RpaControlEndpoint {
   readonly audience: string;
   /** The CA Certificate's PEM certificates, when it is filled: then they are the only authorities trusted. */
   readonly ca?: string;
-  /** Not enumerable: JSON, logs and copies of the endpoint do not show it. */
+  /** The client key alone (without the address it belongs to), as it goes in Authorization. Not enumerable: JSON, logs and copies of the endpoint do not show it. */
   readonly clientKey: string;
 }
 
 export const RPA_CONTROL_URL_REFUSED =
-  "The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:// or wss://, such as https://rpa.example.com. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IPv6 address, path, query or fragment.";
+  "The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:// or wss://, such as https://rpa.example.com. Plain http:// and ws:// only for localhost and 127.0.0.1; no user name or password, IP address in another form than four decimal numbers, IPv6 address, path, query or fragment.";
 export const RPA_CONTROL_URL_MISSING = 'The RPA Control credential needs the RPA Control URL, such as https://rpa.example.com.';
-export const RPA_CONTROL_KEY_MISSING = 'The RPA Control credential needs the Client Key that RPA Control made for this n8n.';
+export const RPA_CONTROL_KEY_MISSING =
+  'The RPA Control credential needs the Client Key that RPA Control made for this n8n, with the address it belongs to: rpa_ck_…@rpa.example.com.';
+export const RPA_CONTROL_KEY_UNBOUND =
+  'The Client Key in the RPA Control credential needs the address of the RPA Control it belongs to after it: write it as rpa_ck_…@rpa.example.com (with :port when the port is not 443), or let npx n8n-nodes-rpa setup --control write it. The credential sends the key to that address only.';
+export const RPA_CONTROL_KEY_ADDRESS_REFUSED =
+  'The address after the @ in the Client Key of the RPA Control credential is not a host name with an optional port, such as rpa.example.com or rpa.example.com:8443.';
+/** A client key stored for another address than the RPA Control URL's: nothing is sent. */
+export const rpaControlKeyElsewhere = (bound: string, audience: string) =>
+  `This client key belongs to ${bound}, not to ${audience} (the RPA Control URL): the credential sends a client key only to the address it belongs to. Give that address, or the client key made for ${audience}.`;
 export const RPA_CONTROL_CA_REFUSED =
   "The CA Certificate in the RPA Control credential is not a PEM certificate: paste the certificate authority's certificate, from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----.";
 export const RPA_CONTROL_CA_PRIVATE_KEY =
@@ -95,6 +111,8 @@ function attempt<T>(fn: () => T): T | undefined {
 }
 
 const LABELS = { url: 'RPA Control URL', clientKey: 'Client Key', ca: 'CA Certificate' } as const;
+/** What may follow the @ of a stored client key: a host name and an optional port (the audience rule reads the rest). */
+const BOUND_ADDRESS = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
 const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
 /** The CA Certificate's certificates as PEM, each one read as an X.509 certificate, or a ConfigError. */
@@ -110,6 +128,10 @@ function caCertificates(text: string): string {
  * The RPA Control credential (rpaControlApi) → endpoint, or a ConfigError that names the field and never shows its
  * value. The fields take no expression (noDataExpression): n8n drops the "=" of such a field on a run, so an expression
  * arrives as its own text and is refused by name. Item data never chooses where the client key goes.
+ *
+ * The Client Key is stored as rpa_ck_…@host[:port] (no port: 443). Its address, read with the same audience rule,
+ * must be the RPA Control URL's audience, so a key goes only to the address it was stored for: changing the URL alone
+ * gives a credential that sends nothing. Every caller gets its endpoint here.
  */
 export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol): RpaControlEndpoint {
   for (const [field, label] of Object.entries(LABELS)) {
@@ -125,12 +147,23 @@ export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol
   // The address alone: a path would be dropped silently (the protocol's paths are absolute), so it is refused.
   const after = /^[^:]+:\/\/[^/?#]*(.*)$/s.exec(url)?.[1];
   if (after !== '' && after !== '/') throw new ConfigError(RPA_CONTROL_URL_REFUSED);
+  // The host connected to is the host checked: a numeric form the URL parser reads as another address (0x7f000001 is
+  // 127.0.0.1) is refused.
+  const host = audience.slice(0, audience.lastIndexOf(':'));
+  if (attempt(() => new URL(`http://${audience}`).hostname) !== host) throw new ConfigError(RPA_CONTROL_URL_REFUSED);
   const scheme = url.slice(0, url.indexOf(':')).toLowerCase();
   const tls = scheme === 'https' || scheme === 'wss';
 
-  const key = typeof data.clientKey === 'string' ? data.clientKey.trim() : '';
-  if (!key) throw new ConfigError(RPA_CONTROL_KEY_MISSING);
+  const stored = typeof data.clientKey === 'string' ? data.clientKey.trim() : '';
+  if (!stored) throw new ConfigError(RPA_CONTROL_KEY_MISSING);
+  const at = stored.indexOf('@');
+  const key = at < 0 ? stored : stored.slice(0, at);
   if (attempt(() => protocol.parseSecret('clientKey', key)) === undefined) throw new ConfigError(clientKeyRefused(key));
+  if (at < 0) throw new ConfigError(RPA_CONTROL_KEY_UNBOUND);
+  const address = stored.slice(at + 1);
+  const bound = BOUND_ADDRESS.test(address) ? attempt(() => protocol.audienceOf(`https://${address}`)) : undefined;
+  if (bound === undefined) throw new ConfigError(RPA_CONTROL_KEY_ADDRESS_REFUSED);
+  if (bound !== audience) throw new ConfigError(rpaControlKeyElsewhere(bound, audience));
 
   const caText = typeof data.ca === 'string' ? data.ca.trim() : '';
   const ca = caText ? caCertificates(caText) : undefined;
@@ -147,16 +180,46 @@ export function rpaControlConfig(data: CredentialData, protocol: ControlProtocol
 export const RPA_CONTROL_TEST_TIMEOUT_MS = 10_000;
 /** How many times the test asks when a replica that does not lead answers (503 not_leader, Retry-After: 1). */
 export const RPA_CONTROL_TEST_TRIES = 3;
-const MAX_ANSWER_BYTES = 65_536;
+/** The most of an answer's body read: the timer covers the body too, so a slow or endless body ends either way. */
+export const MAX_ANSWER_BYTES = 65_536;
+/** The longest Retry-After the test waits (a credential test is waited for), and the wait when it says nothing usable. */
+export const RETRY_AFTER_MAX_MS = 3000;
+export const RETRY_AFTER_DEFAULT_MS = 1000;
+
+export interface RpaControlCheckOptions {
+  /** How long each request waits for its whole answer, body included. */
+  timeoutMs?: number;
+  /** How many times the worker leg is asked while RPA Control answers 503 not_leader. */
+  tries?: number;
+  /** Waits between the tries (tests give their own clock). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Resolves the host name once for both requests (tests count the calls). */
+  resolve?: (host: string) => Promise<{ address: string; family: number }>;
+}
 
 interface Answer { status: number; retryAfter?: string; body: string }
 
+/**
+ * A lookup that resolves the host name once and gives that address to every request that asks: both requests of the
+ * test reach the same address. The name still decides SNI, the certificate check and Host.
+ */
+function pinnedLookup(resolve: NonNullable<RpaControlCheckOptions['resolve']>): LookupFunction {
+  let pinned: Promise<{ address: string; family: number }> | undefined;
+  return ((hostname: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
+    pinned ??= resolve(hostname);
+    pinned.then(
+      ({ address, family }) => (options?.all ? callback(null, [{ address, family }]) : callback(null, address, family)),
+      (error) => callback(error),
+    );
+  }) as unknown as LookupFunction;
+}
+
 /** One GET to the endpoint's own address: no proxy, no redirect followed, at most MAX_ANSWER_BYTES of body read. */
-function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number): Promise<Answer> {
+function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number, lookup: LookupFunction): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const url = new URL(path, endpoint.origin);
     const tls = url.protocol === 'https:';
-    const options = { method: 'GET', headers, agent: false as const, ...(tls ? { rejectUnauthorized: true, ...(endpoint.ca ? { ca: endpoint.ca } : {}) } : {}) };
+    const options = { method: 'GET', headers, agent: false as const, lookup, ...(tls ? { rejectUnauthorized: true, ...(endpoint.ca ? { ca: endpoint.ca } : {}) } : {}) };
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('no answer'), { code: 'TIMEOUT' })), timeoutMs);
     const done = <T>(settle: (v: T) => void) => (v: T) => {
       clearTimeout(timer);
@@ -183,7 +246,11 @@ function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHe
       socket.destroy();
       done(resolve)({ status: res.statusCode ?? 101, body: '' });
     });
-    req.on('error', done(reject));
+    req.on('error', (error) => {
+      // Nothing more is read or sent on a request that failed: its socket is closed at once.
+      req.destroy();
+      done(reject)(error);
+    });
     req.end();
   });
 }
@@ -193,25 +260,35 @@ const TLS_UNTRUSTED = new Set([
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_UNTRUSTED', 'CERT_SIGNATURE_FAILURE', 'CERT_CHAIN_TOO_LONG',
 ]);
 
-/** Why the endpoint could not be reached, from the error's code only (an error's own message is never shown). */
-function unreachable(error: unknown, at: string, timeoutMs: number): string {
-  const raw = (error as { code?: unknown } | undefined)?.code;
-  const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : undefined;
-  if (code === 'TIMEOUT') return `Could not reach RPA Control at ${at}: no answer within ${Math.round(timeoutMs / 1000)} s. Is it running, and is the address right?`;
-  if (code && TLS_UNTRUSTED.has(code)) {
+/**
+ * Why the endpoint could not be reached, from the error's code only (an error's own message is never shown). A TLS
+ * failure keeps its code, which tells an admin what to fix; anything before TLS (refused, no answer in time, reset, not
+ * HTTP) is one message.
+ */
+function unreachable(error: unknown, at: string): string {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  if (typeof code === 'string' && TLS_UNTRUSTED.has(code)) {
     return `RPA Control at ${at} has a certificate n8n does not trust (${code}). If your own certificate authority made it, paste that authority's certificate in CA Certificate.`;
   }
   if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return `RPA Control at ${at} has a certificate for another host name (${code}): use the host name its certificate names.`;
   if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return `RPA Control at ${at} has a certificate that is expired or not valid yet (${code}).`;
-  return `Could not reach RPA Control at ${at}${code ? ` (${code})` : ''}. Is it running, and is the address right?`;
+  return `Could not reach RPA Control at ${at}: is it running, and is the address right?`;
 }
 
-/** The code of an error answer (its format allows only a-z, 0-9 and _), or undefined. */
-const codeOf = (body: string, protocol: ControlProtocol): string | undefined => attempt(() => protocol.parseErrorAnswer(body).error);
+/** What is said of an answer that is not one of RPA Control's: never its status or its text. */
+const notRpaControl = (at: string) =>
+  `The service at ${at} did not answer as RPA Control: is this the RPA Control address, and does a proxy in front of it pass WebSocket upgrades? The test follows no redirect.`;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** Retry-After as whole seconds, at most 3 s here (a credential test is waited for); 1 s when it says nothing usable. */
-const retryAfterMs = (value: string | undefined) => (value !== undefined && /^\d{1,4}$/.test(value) ? Math.min(Number(value), 3) : 1) * 1000;
+/** The code of an error answer when it is one of the protocol's codes, or undefined: no other word of an answer is shown. */
+const codeOf = (body: string, protocol: ControlProtocol): string | undefined => {
+  const code = attempt(() => protocol.parseErrorAnswer(body).error);
+  return code !== undefined && protocol.errors.has(code) ? code : undefined;
+};
+
+const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Retry-After in whole seconds, at most RETRY_AFTER_MAX_MS; RETRY_AFTER_DEFAULT_MS when it says nothing usable. */
+const retryAfterMs = (value: string | undefined) =>
+  value !== undefined && /^\d{1,4}$/.test(value) ? Math.min(Number(value) * 1000, RETRY_AFTER_MAX_MS) : RETRY_AFTER_DEFAULT_MS;
 
 export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
 
@@ -219,26 +296,29 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * The credential test: GET /healthz without the key (is RPA Control up, with its database), then the authenticated
  * no-op: the worker leg's upgrade request with the client key and without a machine or a pool. RPA Control checks the
  * key before anything else of a worker's request (the protocol's "Checks, in order"), so 400 invalid_message means it
- * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved. 401 is
- * a refused key. A 503 from a replica that does not lead is asked again (RPA_CONTROL_TEST_TRIES).
+ * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved.
+ * Only RPA Control's own answers count: 400 invalid_message, or 429 rate_limited (a key at one of its caps), pass;
+ * 401 unauthorized is a refused key; 429 too_many_connections, and 503 not_leader after every try, mean busy, with the
+ * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown.
  */
-export async function checkRpaControl(
-  endpoint: RpaControlEndpoint, protocol: ControlProtocol, { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS, tries = RPA_CONTROL_TEST_TRIES } = {},
-): Promise<RpaControlCheck> {
+export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
+  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS, tries = RPA_CONTROL_TEST_TRIES, sleep = realSleep } = options;
+  const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
   const at = endpoint.origin;
   const fail = (message: string): RpaControlCheck => ({ status: 'Error', message: message.split(endpoint.clientKey).join('[client key]') });
   let health: Answer;
   try {
-    health = await get(endpoint, '/healthz', {}, timeoutMs);
+    health = await get(endpoint, '/healthz', {}, timeoutMs, lookup);
   } catch (error) {
-    return fail(unreachable(error, at, timeoutMs));
+    return fail(unreachable(error, at));
   }
-  if (health.status >= 300 && health.status < 400) {
-    return fail(`RPA Control at ${at} answered with a redirect (HTTP ${health.status}), which this test does not follow: give the address RPA Control answers at itself. The client key was not sent.`);
+  if (health.status !== 200) {
+    const code = codeOf(health.body, protocol);
+    return fail(`${code ? `RPA Control at ${at} is not ready (${code}).` : notRpaControl(at)} The client key was not sent.`);
   }
-  if (health.status !== 200) return fail(`RPA Control at ${at} is not ready: /healthz answered HTTP ${health.status}. The client key was not sent.`);
 
   let answer: Answer | undefined;
+  let code: string | undefined;
   for (let attempt = 1; attempt <= tries; attempt++) {
     if (answer) await sleep(retryAfterMs(answer.retryAfter));
     const headers = {
@@ -246,24 +326,22 @@ export async function checkRpaControl(
       Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
     };
     try {
-      answer = await get(endpoint, protocol.paths.connect, headers, timeoutMs);
+      answer = await get(endpoint, protocol.paths.connect, headers, timeoutMs, lookup);
     } catch (error) {
-      return fail(unreachable(error, at, timeoutMs));
+      return fail(unreachable(error, at));
     }
-    if (answer.status !== 503) break;
+    code = codeOf(answer.body, protocol);
+    if (!(answer.status === 503 && code === 'not_leader')) break;
   }
-  const { status, body } = answer as Answer;
-  const code = codeOf(body, protocol);
-  const said = code ? ` (${code})` : '';
-  if (status === 400) return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
-  if (status === 429) {
-    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now${said}. Runs through it wait and try again.` };
+  const status = (answer as Answer).status;
+  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
+  if (status === 429 && code === 'rate_limited') {
+    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
   }
-  if (status === 401) return fail(`RPA Control at ${at} refused the client key${said}. Check the Client Key: it may be revoked or expired, or made by another RPA Control.`);
-  if (status === 503) return fail(`RPA Control at ${at} answered HTTP 503${said} ${tries} times: none of its replicas that answered leads. Test again in a minute.`);
-  if (status >= 300 && status < 400) {
-    return fail(`RPA Control at ${at} answered with a redirect (HTTP ${status}), which this test does not follow: give the address RPA Control answers at itself.`);
+  if (status === 401 && code === 'unauthorized') return fail(`RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`);
+  if ((status === 429 && code === 'too_many_connections') || (status === 503 && code === 'not_leader')) {
+    return fail(`RPA Control at ${at} is busy (${code}): test again in a minute. The client key was not checked.`);
   }
-  if (status === 101) return fail(`The service at ${at} accepted a worker's connection without a machine or a pool, which RPA Control refuses: is this the address of RPA Control?`);
-  return fail(`The service at ${at} answered HTTP ${status}${said} to a worker's request: is this the address of RPA Control's service, not its admin address?`);
+  if (code) return fail(`RPA Control at ${at} answered ${code} instead of checking the client key: test again, and if it stays, RPA Control's log says why.`);
+  return fail(notRpaControl(at));
 }

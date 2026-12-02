@@ -1,7 +1,7 @@
 // --control: the RPA Control credential (rpaControlApi), so the RPA node reaches the Windows machines through RPA Control.
-// The address comes from --control, the client key from the file --control-key-file names (never from a flag), the
-// optional CA certificate from --control-ca-file. They are checked as the node checks them (control.ts, with RPA
-// Control's own address rule) before anything is sent to n8n. The credential is made in this run's project, or the one
+// The address comes from --control, the client key from the file --control-key-file names (never from a flag; it is
+// stored with the address it belongs to, rpa_ck_…@host:port), the optional CA certificate from --control-ca-file. They
+// are checked as the node checks them (control.ts, with RPA Control's own address rule) before anything is sent to n8n. The credential is made in this run's project, or the one
 // the project has is kept as it is; then it is tested as the node tests it: by n8n (POST /credentials/{id}/test) on the
 // API key way, or on n8n's command line way by the installed node's own test, run here. The client key is never
 // printed: the redactor knows it from the moment it is read.
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadControlProtocol, rpaControlConfig } from '../nodes/Playwright/control.js';
 import { clean, type Client } from './n8n-api.mjs';
-import { detail, redactor, say, Stop } from './io.mjs';
+import { detail, redactor, say, Stop, warn } from './io.mjs';
 import { CONTROL, type Inputs, type Options } from './options.mjs';
 import { credential, type Ref } from './ownership.mjs';
 import { oneLine, type RunnerTest } from './runner.mjs';
@@ -22,13 +22,6 @@ import { oneLine, type RunnerTest } from './runner.mjs';
 const PROTOCOL_DIR = new URL('./control/', import.meta.url).href;
 /** The most a key or CA certificate file may hold. */
 const MAX_FILE_BYTES = 65_536;
-
-/**
- * Whether a value given in a flag looks like it holds an RPA Control secret (a type prefix such as rpa_ck_, then
- * base64url): a key typed where a file or address belongs.
- */
-const holdsSecret = (value: string | undefined) => value !== undefined && /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(value);
-const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
 
 /** At most `max` bytes from an open file, and whether there was more. */
 function readAtMost(fd: number, max: number): { bytes: Buffer; more: boolean } {
@@ -45,10 +38,10 @@ function readAtMost(fd: number, max: number): { bytes: Buffer; more: boolean } {
 /**
  * A file's text, at most MAX_FILE_BYTES. One open file is checked and read, so the limit holds even when the file
  * changes meanwhile; it is opened without blocking, so a pipe is refused rather than waited on. Its path is never
- * printed: a key may have been typed in its place.
+ * printed: a key may have been typed in its place. A secret's file that others may read gets one line of advice, not a
+ * refusal: a secret mounted into a container is often readable by all.
  */
-function readFile(path: string, flag: string): string {
-  const tooBig = () => new Stop(`${flag}: give a file of at most 64 KiB. Nothing was sent to n8n.`, 2);
+function readFile(path: string, flag: string, secret: boolean): string {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -57,9 +50,13 @@ function readFile(path: string, flag: string): string {
     throw new Stop(`${flag}: the file could not be read${typeof code === 'string' && /^[A-Z]{1,16}$/.test(code) ? ` (${code})` : ''}. Nothing was sent to n8n.`, 2);
   }
   try {
-    if (!fstatSync(fd).isFile()) throw tooBig();
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Stop(`${flag}: not a regular file (a pipe, a device or a folder): give the file itself. Nothing was sent to n8n.`, 2);
     const { bytes, more } = readAtMost(fd, MAX_FILE_BYTES);
-    if (more) throw tooBig();
+    if (more) throw new Stop(`${flag}: give a file of at most 64 KiB. Nothing was sent to n8n.`, 2);
+    if (secret && process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+      warn(`${flag}: other users of this computer may read the file (mode ${(st.mode & 0o777).toString(8)}): make it readable by you alone (chmod 600).`);
+    }
     return bytes.toString('utf8');
   } finally {
     closeSync(fd);
@@ -68,23 +65,30 @@ function readFile(path: string, flag: string): string {
 
 /**
  * --control, --control-key-file and --control-ca-file read and checked: undefined without --control. Stops (exit 2)
- * before anything is sent on a key given in a flag, a file that cannot be read, or a value the node would refuse.
+ * before anything is sent on a file that cannot be read or a value the node would refuse (a key in a flag is refused
+ * earlier, by readOptions). The key file holds the client key; it is stored with the --control address it belongs to
+ * (rpa_ck_…@host:port). A key file that already holds that form is taken as it is, and the node refuses it when its
+ * address is not the --control address.
  */
 export async function readControl(options: Options, dir: string = PROTOCOL_DIR): Promise<Inputs['control']> {
   if (options.control === undefined) return undefined;
-  for (const value of [options.control, options.controlKeyFile, options.controlCaFile]) {
-    if (holdsSecret(value)) {
-      redactor.add(value);
-      throw new Stop(KEY_IN_FLAG, 2);
-    }
+  const key = readFile(options.controlKeyFile as string, '--control-key-file', true).trim();
+  redactor.add(key);
+  const ca = options.controlCaFile !== undefined ? readFile(options.controlCaFile, '--control-ca-file', false).trim() : '';
+  const url = options.control.trim();
+  const protocol = await loadControlProtocol(dir);
+  let audience: string | undefined;
+  try {
+    audience = protocol.audienceOf(url);
+  } catch {
+    // The node's check below names the refused address.
   }
-  const clientKey = readFile(options.controlKeyFile as string, '--control-key-file').trim();
+  const clientKey = key.includes('@') || audience === undefined ? key : `${key}@${audience}`;
   redactor.add(clientKey);
-  const ca = options.controlCaFile !== undefined ? readFile(options.controlCaFile, '--control-ca-file').trim() : '';
-  const data = { url: options.control.trim(), clientKey, ...(ca ? { ca } : {}) };
+  const data = { url, clientKey, ...(ca ? { ca } : {}) };
   let origin: string;
   try {
-    origin = rpaControlConfig(data, await loadControlProtocol(dir)).origin;
+    origin = rpaControlConfig(data, protocol).origin;
   } catch (err) {
     // The node's own message: it names the field, never its value.
     throw new Stop(`${(err as Error).message} (This run fills it from --control, --control-key-file and --control-ca-file.) Nothing was sent to n8n.`, 2);

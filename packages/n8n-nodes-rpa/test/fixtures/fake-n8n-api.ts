@@ -42,7 +42,7 @@ export const FIELDS: Record<string, string[]> = {
 export interface Cred { id: string; name: string; type: string; data: Record<string, any>; projectId?: string; sharedWith?: string[] }
 export interface Wf { id: string; name: string; active: boolean; versionId: string; nodes: any[]; connections: unknown; settings: unknown; projectId?: string; updatedAt?: string }
 export interface Options {
-  teamName?: string; knowsNode?: boolean; echo?: 'credentials' | 'activate'; credentials?: Cred[]; workflows?: Wf[]; patch?: boolean; ownership?: boolean;
+  teamName?: string; knowsNode?: boolean; echo?: 'credentials' | 'activate' | 'rpaControlApi'; credentials?: Cred[]; workflows?: Wf[]; patch?: boolean; ownership?: boolean;
   /** GET /users/{id}: false answers 403 (a key whose owner may not read users). */
   users?: boolean;
   /** POST /credentials/{id}/test: the node's own message, a failed test, or 403 (a key without credential:read). */
@@ -74,7 +74,8 @@ export const HOME = 'P-owner'; // the owner's personal project: where a call wit
  * what (credential list items: shared[] { id, name, role }; workflow list items: shared[] { role, workflowId,
  * projectId }; GET /workflows/{id}: shared[].project { id, type, creatorId }; `ownership: false` leaves all of it out),
  * the form (401 without the login once its workflow is active), and a request log. `echo` makes a call fail with the
- * request body in its message, as a careless proxy or server might.
+ * request body in its message, as a careless proxy or server might: every credential, the activation, or the Client Key
+ * of an RPA Control credential it is asked to create ('rpaControlApi').
  */
 export async function fakeN8n(o: Options = {}) {
   const own = o.ownership !== false;
@@ -132,8 +133,10 @@ export async function fakeN8n(o: Options = {}) {
       }
       if (route === 'GET /api/v1/credentials') return send(200, page(state.credentials.map(credItem)));
       if (route === 'POST /api/v1/credentials') {
-        if (o.echo === 'credentials') return send(400, { message: `request.body.data is not valid: ${body}` });
         const c = JSON.parse(body);
+        if (o.echo === 'credentials') return send(400, { message: `request.body.data is not valid: ${body}` });
+        // The Client Key first, so that it is within the part of the message the command shows.
+        if (o.echo === 'rpaControlApi' && c.type === 'rpaControlApi') return send(400, { message: `invalid clientKey: ${c.data?.clientKey}` });
         const created = { id: `c${++n}`, name: c.name, type: c.type, data: c.data, projectId: c.projectId ?? HOME };
         state.credentials.push(created);
         return send(200, { id: created.id, name: created.name, type: created.type });

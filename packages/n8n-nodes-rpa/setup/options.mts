@@ -6,7 +6,14 @@ import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import type { Client } from './n8n-api.mjs';
 import type { Ownership } from './n8n-cli.mjs';
-import { Stop } from './io.mjs';
+import { redactor, Stop } from './io.mjs';
+
+/**
+ * Whether a command-line word holds an RPA Control secret (a type prefix such as rpa_ck_, then base64url): a key typed
+ * where a file, an address or a name belongs.
+ */
+const holdsSecret = (word: string) => /rpa_[a-z]{2}_[A-Za-z0-9_-]{16}/.test(word);
+const KEY_IN_FLAG = 'An RPA Control secret was given in a flag, where it stays in your shell history and the process list: make a new client key in RPA Control, revoke this one, and put the new one in a file for --control-key-file. Nothing was sent to n8n.';
 
 const DEFAULT_URL = 'http://localhost:5678';
 export const WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.name;
@@ -78,7 +85,8 @@ export const USAGE = [
   '                         with the client key from --control-key-file, and tests it. With one your project has, it',
   '                         keeps that one as it is. https:// with a host name; http:// only for localhost and 127.0.0.1.',
   '  --control-key-file <file>  with --control: the file that holds the client key RPA Control made for this n8n',
-  '                         (rpa_ck_…). The key itself never goes in a flag.',
+  '                         (rpa_ck_…). The credential stores it with the --control address, and sends it nowhere else.',
+  '                         The key itself never goes in a flag.',
   "  --control-ca-file <file>   with --control: the PEM certificate of the certificate authority that made RPA Control's",
   '                         certificate, when n8n does not trust it already. Then only that authority is trusted for it.',
   '  --sample-site          for the compose stack\'s sample site: makes the RPA Site Login "RPA Site Login (sample site)" with',
@@ -271,6 +279,12 @@ export interface Options {
 }
 
 export function readOptions(argv: string[]): Options | 'help' {
+  // Every word, before parsing: a flag given twice keeps only its last value, and a positional is no flag at all.
+  const secret = argv.find(holdsSecret);
+  if (secret !== undefined) {
+    redactor.add(secret);
+    throw new Stop(KEY_IN_FLAG, 2);
+  }
   let parsed;
   try {
     parsed = parseArgs({
