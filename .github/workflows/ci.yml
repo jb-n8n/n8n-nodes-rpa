@@ -74,6 +74,9 @@ jobs:
         if: github.event_name != 'push'
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
@@ -116,6 +119,9 @@ jobs:
       - name: Install Chromium
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
@@ -146,6 +152,9 @@ jobs:
       - name: Install Chromium
         timeout-minutes: 16
         run: |
+          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
+          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
+          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
           for attempt in 1 2 3; do
             timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
             echo "::warning::Chromium install attempt $attempt failed or timed out"
