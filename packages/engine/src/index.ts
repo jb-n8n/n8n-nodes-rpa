@@ -6,6 +6,13 @@ export {
   IMPORT_REFUSES_WRITES, IMPORT_UNSUPPORTED_TARGET, GROUP_VAR_INVALID_WORDS, groupVarInvalid, networkSentence, notHttp, TOTP_CODE_REFUSED, TOTP_SECRET_NOT_BASE32, TOTP_SECRET_TOO_SHORT, runnerConnected, STEPS_HASH_MISMATCH, USE_CASE_WORDS, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES,
 } from './messages.js';
 export * from './sign.js';
+// pw-steps/3, approvals signed with Ed25519. keyFingerprintOf names a signing key; desktop/client's fingerprintOf a TLS pin.
+export {
+  CLOCK_SKEW_SECONDS, ENVELOPE_PREFIX, KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_CANDIDATE_KEYS, MAX_ENVELOPE_LENGTH, MAX_KID, MAX_SECONDS,
+  MAX_STATEMENT_BYTES, MAX_TRUSTED_KEYS, portableHash, signStatement, STATEMENT_DOMAIN, StatementError, statementFor, verifySignedSteps, verifyStatement,
+  type KeyInputErrorCode, type PrivateKeyInput, type PublicKeyInput, type StatementCheck, type StatementErrorCode, type StatementFields, type StatementRefusal,
+  type StepsStatement, type TrustedKeys, type VerifyOptions, type VerifyStepsOptions,
+} from './sign3.js';
 export * from './secrets/totp.js';
 export { createMasker, type Masker } from './secrets/mask.js';
 export * from './secrets/render.js';
@@ -68,6 +75,16 @@ export {
   type Lease, type RunnerAddress, type RunnerEndpoint,
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
+// RPA Control (rpa-control/1): only what the worker leg needs (its request and answer, the codes, a worker's limits).
+// The other parsers and the service's limits stay in the module for the contract tests.
+export {
+  CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, CONTROL_PROTOCOL, ControlProtocolError, controlConnectRequest,
+  controlReconnectAction, controlReconnectDelayMs, parseControlErrorAnswer, parseControlWorkerMessage,
+} from './desktop/control-protocol.js';
+export type {
+  ControlConnectOptions, ControlConnectTarget, ControlErrorAnswer, ControlErrorCode, ControlReconnectAction, ControlReconnectInput,
+  ControlRunMetadata, ControlRunMode, ControlWorkerMessage,
+} from './desktop/control-protocol.js';
 // Browser steps that go to approval without a replay (a step document that writes or types a secret).
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';
 export * from './proposal/choices.js';

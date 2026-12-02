@@ -3,6 +3,7 @@ import { PRESS_PASSWORD_REFUSED } from '../../messages.js';
 import type { Step } from '../../types.js';
 import { toPlaywrightKey } from '../browser-keys.js';
 import { resolveUnique } from '../locator.js';
+import { evaluateWhileOpen } from '../page-evaluate.js';
 import { settle, type Handler } from '../run.js';
 import { passwordControl, refusePassword } from './basic.js';
 import { registerHandlers } from './index.js';
@@ -16,11 +17,13 @@ type S<K extends string> = Extract<Step, Record<K, unknown>>;
 async function focusedElement(page: Page): Promise<ElementHandle<Element> | null> {
   let frame = page.mainFrame();
   for (;;) {
-    const handle = await frame.evaluateHandle(() => {
+    const current = frame;
+    // A press right after a click that navigates: the frame may be between two documents (see evaluateWhileOpen).
+    const handle = await evaluateWhileOpen(page, () => current.evaluateHandle(() => {
       let el = document.activeElement;
       while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
       return el;
-    });
+    }));
     const el = handle.asElement() as ElementHandle<Element> | null;
     if (!el) { await handle.dispose(); return null; }
     const inner = await el.contentFrame();

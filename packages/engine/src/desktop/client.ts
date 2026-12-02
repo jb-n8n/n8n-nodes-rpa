@@ -37,7 +37,7 @@ const CALL_MARGIN_MS = 5_000;
 /** Calls without a timeout of their own (hello, run.begin, run.end, app.launch, snapshot) wait this long. */
 export const DEFAULT_CALL_MS = 30_000;
 /** Largest message the client accepts: a 50 MiB file in base64, plus room. */
-const MAX_MESSAGE_BYTES = 72 * 1024 * 1024;
+export const MAX_MESSAGE_BYTES = 72 * 1024 * 1024;
 const MAX_RESPONSE_HEAD = 16 * 1024;
 
 /** A fingerprint as the runner prints it: uppercase hex pairs joined by colons. Throws RUNNER_FINGERPRINT_INVALID. */

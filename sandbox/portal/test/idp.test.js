@@ -244,7 +244,7 @@ test('in SSO mode the SAP password logon is off', async () => {
   assert.equal(sapCookie(res), undefined);
 });
 
-test('light mode untouched', async () => {
+test('in light mode the SAP routes use the portal login and the identity provider routes do not exist', async () => {
   const prev = process.env.SANDBOX_SAP;
   delete process.env.SANDBOX_SAP;
   try {
@@ -396,7 +396,7 @@ test('sso2 refuses oversized bodies with 403', async () => {
   });
 });
 
-test('sso and sap modes are unchanged by sso2', async () => {
+test('sso mode has a one-page identity provider sign-in and sap mode shows the SAP logon form', async () => {
   // sso: one page with email and password; the sso2 pages do not exist
   const login = await (await get('/idp/login')).text();
   assert.match(login, /name="passwd"/);
