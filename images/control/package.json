@@ -1,0 +1,15 @@
+{
+  "name": "n8n-rpa-control",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "RPA Control: the service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package so far holds the Postgres schema and the migration runner.",
+  "exports": { "./db": "./src/db.mjs" },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}
