@@ -101,8 +101,8 @@ already: the node's guides name the image, and the Windows package needs that no
 ## The community package scan
 
 The package is unverified on purpose: it drives a browser through `playwright-core`, which n8n's verification rules do
-not allow. `pnpm -r lint` runs the plugin's `recommendedWithoutN8nCloudSupport` set over the node's TypeScript, with two
-rules off (runtime dependencies, `usableAsTool`). n8n's scanner (`npx @n8n/scan-community-package n8n-nodes-rpa`)
+not allow. `pnpm -r lint` runs the plugin's `recommendedWithoutN8nCloudSupport` set over the node's TypeScript, with three
+rules off (runtime dependencies, `usableAsTool`, the `n8n-workflow` peer range). n8n's scanner (`npx @n8n/scan-community-package n8n-nodes-rpa`)
 applies the full `recommended` set to the published package. Run over the packed `dist/` from the code, that set
 reports these, which are expected; anything else is a regression. The scanner's own file set may differ: run it once
 after each release and update this list.
@@ -110,6 +110,8 @@ after each release and update this list.
 - `no-runtime-dependencies` (package.json): `playwright-core`, `fflate` and `redis`.
 - `node-usable-as-tool` (Playwright.node.ts): left out on purpose; tool conversion would drop the model input and the
   extra outputs.
+- `valid-peer-dependencies` (package.json): the `n8n-workflow` peer is the range of n8n versions the node supports
+  ([Compatibility](docs/reference/compatibility.md)), not `*`.
 - In the node (`dist/nodes/`): `no-restricted-imports` for `redis` (redis-store.js, the shared breaker and lock in
   queue mode) and `node:fs` (guard-store.js, to read `EXECUTIONS_MODE_FILE`); `no-restricted-globals` for `process`
   (guard-store.js, to detect queue mode) and `setTimeout`/`clearTimeout` (redis-store.js, to bound every Redis command).

@@ -4,6 +4,30 @@ All notable changes to `n8n-nodes-rpa`, the `rpa-browser` image and the Windows 
 [Semantic Versioning](https://semver.org/); until 1.0, a minor version may change behavior. The node is released with
 `v<version>` tags, the image with `browser-v<version>` tags, the Windows package with `desktop-v<version>` tags.
 
+## Unreleased
+
+### Changed
+
+- **The workflows that ship with the package have names that say what they do, and no numbers.** Required workflows keep
+  `RPA:`, examples start with `RPA example:`. Their files in `templates/` are renamed to match.
+
+  | Up to 0.2.0 | Now | File |
+  |---|---|---|
+  | RPA: 5 Import a bot | RPA: Import and approve a bot | `import-and-approve-a-bot.json` |
+  | RPA: 3 Approve steps | RPA: Approve by email | `approve-by-email.json` |
+  | RPA: 7 Agent entry | RPA: Coding agent access | `coding-agent-access.json` |
+  | RPA: 6 One-time code | RPA: One-time sign-in code | `one-time-sign-in-code.json` |
+  | RPA: 2 Data feed | RPA example: Scheduled bot with self-repair | `example-scheduled-bot.json` |
+  | RPA: 0 Connection check | RPA example: Connection check | `example-connection-check.json` |
+  | RPA: Hello world | RPA example: Hello world | `example-hello-world.json` |
+
+  The setup command finds the import form and the agent entry under either name, and when you run it after the upgrade
+  it gives them their new names in place (the same workflow, id, address and settings), saying so in one line. It never
+  makes a second one beside an old-named one. The workflows you imported yourself (approval by email, the one-time
+  sign-in code and the examples) keep their old names: you may rename them in n8n, and nothing breaks if you don't,
+  because every lookup by name accepts both. Form and webhook addresses, node names, credential types and Data Tables
+  do not change.
+
 ## 0.2.0 (2026-12-01)
 
 The node `n8n-nodes-rpa` 0.2.0, the image `ghcr.io/jb-n8n/rpa-browser:0.2.0` (Playwright 1.63.0), and the first

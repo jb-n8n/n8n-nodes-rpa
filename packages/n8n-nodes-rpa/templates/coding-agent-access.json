@@ -1,0 +1,1496 @@
+{
+  "name": "RPA: Coding agent access",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "### RPA: Coding agent access (grey: leave as is)\nThe one RPA workflow a coding agent sees through the **n8n MCP** (Available in MCP is on here and off on the approval workflows). The agent starts it with `execute_workflow` (trigger **Agent request**, webhook data `{ body: { action, name, document, startUrl } }`) and reads the one item of **Result** with `get_workflow_execution`. Actions:\n- **try**: the step document up to the first step a try may not run, once, every write blocked; nothing goes to approval\n- **approve**: the import of the steps at the next version, handed to **RPA: Approve by email** (approval by email) without waiting, only when it signs for the Site Login they were imported with; one open approval a bot\n- **status**, **list**, **steps**: what `playwright_steps` holds, the signature checked with **Check Only**\n- **doctor**: what is set up and what is missing\n\n**Nothing here signs.** Its only Sign Steps node, **Check the active version**, has Check Only on: keep it on. The address of **Agent request** answers only a header whose random value the setup command made and nobody keeps.\n\n**npx n8n-nodes-rpa setup** makes and updates this workflow, its credentials and **Set by setup**. **Try steps** and **Import for approval** sign in at most 10 times an hour per account (Options → Sign-Ins Per Hour). For another site, a copy needs its own webhook path and that site's Site Login on Try steps, Import for approval and Check the active version.",
+        "height": 620,
+        "width": 500,
+        "color": 7
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000001",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -760
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rpa-agent",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000002",
+      "name": "Agent request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "7a9e4c10-2b3d-4f5e-8a61-0000000000aa",
+      "notes": "Started by the n8n MCP's execute_workflow, which hands it the request as this node's data: { action, name?, document?, startUrl? } in body. Its own address answers only a call with the header of its Header Auth credential, whose random value the setup command made and nobody keeps."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((b) => ({ action: typeof b.action === 'string' ? b.action.trim() : '', name: typeof b.name === 'string' ? b.name.trim() : '', document: b.document, startUrl: typeof b.startUrl === 'string' ? b.startUrl.trim() : '' }))($json.body !== null && typeof $json.body === 'object' && !Array.isArray($json.body) ? $json.body : { }) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000003",
+      "name": "Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "The action, the name, the step document and the start address from the request: nothing else."
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000004",
+              "name": "emailApproval",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000005",
+              "name": "approver",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000006",
+              "name": "notifyApprovers",
+              "value": false,
+              "type": "boolean"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000048",
+              "name": "approvalSiteLoginId",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000049",
+              "name": "approvalSiteLogin",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000053",
+              "name": "importSiteLoginId",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000054",
+              "name": "importSiteLogin",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000007",
+      "name": "Set by setup",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "Written by npx n8n-nodes-rpa setup each time it runs: whether approval by email is set up (RPA: Approve by email, published, with a mail account and an approver), its approver, whether Notify approvers of the import form mails the approvers, the RPA Site Login the Sign steps of RPA: Approve by email signs for (id and name; empty for none), and the RPA Site Login on Import for approval (id and name; empty for none; npx n8n-nodes-rpa workflow copy-entry writes a copy's). doctor and approve read it."
+    },
+    {
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "playwright_steps",
+        "columns": {
+          "column": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "number"
+            },
+            {
+              "name": "steps",
+              "type": "string"
+            },
+            {
+              "name": "hash",
+              "type": "string"
+            },
+            {
+              "name": "signature",
+              "type": "string"
+            },
+            {
+              "name": "approvedBy",
+              "type": "string"
+            },
+            {
+              "name": "approvedAt",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "expiresAt",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000008",
+      "name": "Create steps table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ],
+      "notes": "Makes playwright_steps when this n8n has none yet, so status, list and steps find a table. Never writes a row."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000009",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "try",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "try"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000010",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approve"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000011",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "status"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000012",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "list",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "list"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000013",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "steps",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "steps"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "7a9e4c10-2b3d-4f5e-8a61-000000000014",
+                    "leftValue": "={{ $('Request').first().json.action }}",
+                    "rightValue": "doctor",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "doctor"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "unknown"
+        }
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000015",
+      "name": "Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        0
+      ],
+      "notes": "One output per action; any other action goes to unknown."
+    },
+    {
+      "parameters": {
+        "operation": "importSteps",
+        "source": "steps",
+        "inputFrom": "text",
+        "runsOn": "browser",
+        "sourceText": "={{ ((r) => (r.action === 'try' && r.document !== undefined && r.document !== null ? JSON.stringify(r.document) : ''))($('Request').first().json) }}",
+        "stepsName": "={{ $('Request').first().json.name || String($('Request').first().json.document?.name ?? '').trim() || 'tried steps' }}",
+        "startUrl": "={{ $('Request').first().json.startUrl }}",
+        "aiRepair": false,
+        "idPattern": "",
+        "options": {
+          "tryOnly": true,
+          "signInsPerHour": 10,
+          "saveTrace": "never"
+        }
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000016",
+      "name": "Try steps",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -520
+      ],
+      "onError": "continueErrorOutput",
+      "notes": "Options → Try Only: the steps up to the first one a try may not run, once, with every write blocked and AI repair off; nothing goes to approval. Allow Private Network applies as set here (off by default), and only to the Site Login's sites or to Also Allow These Sites, never to the start URL the agent sends. Debug Trace: Never here; set it to keep a try's trace as binary trace. The setup command keeps what you set on this node. Sign-Ins Per Hour: at most 10 sign-ins of one account an hour, successful ones included. For doctor (no step document) it runs nothing and says which credentials it has. Outputs: Data (0), Repaired Steps (1, empty with Try Only), error (2)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000017",
+              "leftValue": "={{ $('Request').first().json.action === 'doctor' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000018",
+      "name": "Doctor?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        -600
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((s, f, wf) => ({ envelope: { ok: true, command: 'doctor', data: [{ item: 'n8n MCP connection', ok: true, fix: '', decidedBy: 'person' }, { item: 'browser service', ok: Boolean(s.browser), fix: s.browser ? '' : 'Ask the person to connect a browser service: npx n8n-nodes-rpa setup --browser-url <ws-url> with the token in RPA_BROWSER_TOKEN makes the RPA Browser credential and picks it here.', decidedBy: 'person' }, { item: 'Site Login', ok: Boolean(s.siteLogin), fix: s.siteLogin ? '' : 'Ask the person to make an RPA Site Login for the site in n8n (they type the password), then run npx n8n-nodes-rpa setup --site-login \"<its name>\" to pick it here.', decidedBy: 'person' }, { item: 'One-Time Code Workflow', ok: s.codeWorkflow === true, fix: s.codeWorkflow === true ? '' : 'Only for a site that sends a one-time code at sign-in. First choice: the account\\'s authenticator key in the Site Login\\'s TOTP Secret, which needs no workflow. Otherwise the person imports RPA: One-time sign-in code, sets up its mailbox, publishes it and runs npx n8n-nodes-rpa setup --code-workflow \"RPA: One-time sign-in code\".', decidedBy: 'person' }, { item: 'approval by email', ok: f.emailApproval === true && wf !== '', fix: f.emailApproval === true && wf !== '' ? '' : 'Ask the person to set up approval by email: import RPA: Approve by email, follow its Set once note (a mail account on its email nodes), publish it, then run npx n8n-nodes-rpa setup again. Until then approve answers needsForm, and the person approves on the import form.', decidedBy: 'person' }, { item: 'approver', ok: String(f.approver ?? '') !== '', fix: String(f.approver ?? '') !== '' ? '' : 'Ask the person to put the approver\\'s address in the Settings node of RPA: Approve by email, publish it, then run npx n8n-nodes-rpa setup again.', decidedBy: 'person' }, { item: 'mail to the approvers for every signed version', ok: f.notifyApprovers === true, fix: f.notifyApprovers === true ? '' : 'Ask the person to pick a mail account on Notify approvers in RPA: Import and approve a bot, turn that node on, publish it, then run npx n8n-nodes-rpa setup again.', decidedBy: 'person' }] } }))($json.setup ?? { }, $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? '')) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000019",
+      "name": "Doctor result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1560,
+        -700
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((r) => ({ envelope: r.refused ? { ok: false, command: 'try', error: r.refused } : r.try ? { ok: true, command: 'try', data: r.try } : { ok: false, command: 'try', error: { code: 'NO_DOCUMENT', message: 'try needs a step document in document.', fix: 'Pass the browser step document as document, as Run Steps takes it.', decidedBy: 'agent' } } }))($json) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000020",
+      "name": "Try result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1560,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((e) => ({ envelope: { ok: false, command: $('Request').first().json.action, error: { code: 'SETTING', message: String(e.message ?? e.error ?? ''), fix: String(e.details?.guidance ?? '') || 'Ask the person to correct the settings of Try steps in this workflow, as the message says.', decidedBy: 'person' } } }))($json) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000021",
+      "name": "Try failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        -380
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "name",
+              "condition": "eq",
+              "keyValue": "={{ $('Request').first().json.name }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000022",
+      "name": "Rows of the bot",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        -200
+      ],
+      "alwaysOutputData": true,
+      "notes": "The rows of playwright_steps with the bot's name: its versions, and whether one waits for the approver."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((r, rows, f, wf) => ((waiting) => ({ name: r.name, version: Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))) + 1, waiting, approver: String(f.approver ?? ''), reason: r.name === '' ? 'NO_NAME' : r.document === undefined || r.document === null ? 'NO_DOCUMENT' : waiting.length ? 'APPROVAL_OPEN' : f.emailApproval !== true || wf === '' ? 'NEEDS_FORM' : '', ...(String(f.importSiteLoginId ?? '') !== '' ? { siteLogin: { id: String(f.importSiteLoginId), name: String(f.importSiteLogin ?? '') } } : {}) }))(rows.filter((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis())).map((x) => Number(x.version))))($('Request').first().json, $('Rows of the bot').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name), $('Set by setup').first().json, String($('Send for approval').params.workflowId?.value ?? '')) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000023",
+      "name": "Approval facts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        -200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000024",
+              "leftValue": "={{ $json.reason === '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000025",
+      "name": "Send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        -200
+      ],
+      "notes": "Sent only with a name and a step document, no approval of this bot waiting, and approval by email set up."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((x, name) => ({ envelope: x.reason === 'NEEDS_FORM' ? { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: x.approver, needsForm: true, reason: 'Approval by email is not set up in this n8n.', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: approval by email is not set up in this n8n. The person uploads the step document on the import form, RPA: Import and approve a bot, and approves it there.' } } : { ok: false, command: 'approve', error: x.reason === 'APPROVAL_OPEN' ? { code: 'APPROVAL_OPEN', message: 'Version ' + Math.max(...x.waiting) + ' of \"' + name + '\" waits for the approver: one approval of a bot is open at a time.', fix: 'Ask the person to answer the open approval first (or let it expire), then send the steps again.', decidedBy: 'person' } : x.reason === 'NO_NAME' ? { code: 'NO_NAME', message: 'approve needs the bot\\'s name in name.', fix: 'Pass name: the name the steps run under.', decidedBy: 'agent' } : { code: 'NO_DOCUMENT', message: 'approve needs the step document in document.', fix: 'Pass the step document you tried as document.', decidedBy: 'agent' } } }))($json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name)) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000026",
+      "name": "Not sent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1780,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000056",
+              "leftValue": "={{ ((id) => id === '' || id === String($('Set by setup').first().json.approvalSiteLoginId ?? ''))(String($json.siteLogin?.id ?? '')) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000055",
+      "name": "Same Site Login as approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        -260
+      ],
+      "notes": "Before Import for approval, so the answer costs no sign-in and no replay: RPA: Approve by email signs for one RPA Site Login, and Set by setup names the one this workflow imports with (the setup command writes the entry's, npx n8n-nodes-rpa workflow copy-entry a copy's). Another one answers needsForm (Other Site Login) and nothing is imported or sent. Not named: on to the import, where Signs for this Site Login? checks the one it used."
+    },
+    {
+      "parameters": {
+        "operation": "importSteps",
+        "source": "steps",
+        "inputFrom": "text",
+        "runsOn": "browser",
+        "sourceText": "={{ JSON.stringify($('Request').first().json.document) }}",
+        "stepsName": "={{ $('Request').first().json.name }}",
+        "startUrl": "={{ $('Request').first().json.startUrl }}",
+        "aiRepair": false,
+        "idPattern": "",
+        "options": {
+          "version": "={{ $('Approval facts').first().json.version }}",
+          "signInsPerHour": 10,
+          "saveTrace": "never"
+        }
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000027",
+      "name": "Import for approval",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        -260
+      ],
+      "onError": "continueErrorOutput",
+      "notes": "The import, as the import form makes it: the run and its replay with every write blocked, at the next version. What passes comes out on Repaired Steps (1) for approval. Outputs: Data (0), Repaired Steps (1), error (2)."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000028",
+              "leftValue": "={{ !(Array.isArray($json.drafts) ? $json.drafts : []).some((d) => d.adopted === true || d.forApproval === true) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000029",
+      "name": "Nothing to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        -440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((drafts) => ({ envelope: { ok: false, command: 'approve', error: { code: 'NOT_IMPORTED', message: drafts.length ? drafts.map((d) => String(d.reason ?? '')).filter((s) => s !== '').join(' ') || 'The import gave no step list to approve.' : 'The import gave no step list to approve.', fix: 'Correct the step document as the message says, try it, then send it again.', decidedBy: 'agent' } } }))(Array.isArray($json.drafts) ? $json.drafts : []) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000030",
+      "name": "Not imported",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2440,
+        -440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000031",
+              "leftValue": "={{ $json.evidence?.stoppedAt !== undefined || [].concat($json.evidence?.blocked ?? []).length > 0 || Number($json.evidence?.blockedMore ?? 0) > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000032",
+      "name": "Partly replayed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        -260
+      ],
+      "notes": "RPA: Approve by email refuses steps whose test run stopped at a request they send, or blocked one: only the import form lets the approver allow it."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((x, name, n) => ((what, them) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'The test run ' + what + ': only the import form lets the approver allow ' + them + '.', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: the import\\'s test run ' + what + ', and only the import form, RPA: Import and approve a bot, lets the approver allow ' + them + '. The person uploads the step document there.' } } }))(x.evidence?.stoppedAt !== undefined ? 'stopped at step ' + x.evidence.stoppedAt + ', at a request the steps send' : 'blocked ' + (n === 1 ? 'a request' : n + ' requests') + ' the steps send', x.evidence?.stoppedAt === undefined && n > 1 ? 'them' : 'it'))($json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), [].concat($json.evidence?.blocked ?? []).length + Number($json.evidence?.blockedMore ?? 0)) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000033",
+      "name": "Needs the form",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2440,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000050",
+              "leftValue": "={{ String($json.siteLogin?.id ?? '') === String($('Set by setup').first().json.approvalSiteLoginId ?? '') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000051",
+      "name": "Signs for this Site Login?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        -160
+      ],
+      "notes": "RPA: Approve by email signs for one RPA Site Login (Set by setup). Steps imported with another one (a copy of this workflow for another site) would fail script_untrusted once approved there: they are not sent, and the person approves them on that Site Login's import form. Same Site Login as approval? answers so before the import when Set by setup names this workflow's Site Login; this is the check on the one the import used."
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "RPA: Approve by email"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000034",
+      "name": "Send for approval",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2660,
+        -200
+      ],
+      "disabled": true,
+      "notes": "RPA: Approve by email, picked by the setup command when it finds it (off until then). Fire and forget: it mails the approver and waits for them; this run finishes now. The approval link stays in the approver's mail."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((x, approver, name, started) => ({ envelope: started ? { ok: true, command: 'approve', data: { sent: true, version: x.version, approver, message: 'Version ' + x.version + ' of \"' + name + '\" was sent for approval by email to ' + (approver || 'the approver set in RPA: Approve by email') + ' at ' + $now.toISO() + '. Nothing runs until they approve it: status says when it is approved.' } } : { ok: true, command: 'approve', data: { sent: false, version: x.version, approver, needsForm: true, reason: 'Send for approval is turned off in this workflow.', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: Send for approval is turned off in RPA: Coding agent access. The person turns it on (or runs npx n8n-nodes-rpa setup again), or uploads the step document on the import form, RPA: Import and approve a bot, and approves it there.' } } }))($json, String($('Set by setup').first().json.approver ?? ''), ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), Boolean($('Send for approval').first()?.metadata?.subExecution)) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000035",
+      "name": "Approval sent",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2880,
+        -200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((x, f, name, e) => ((signsFor, importedWith) => ({ envelope: { ok: true, command: 'approve', data: { sent: false, version: x.version, approver: $('Approval facts').first().json.approver, needsForm: true, reason: 'RPA: Approve by email signs for ' + signsFor + ', and this workflow imports steps with ' + importedWith + ': a bot it approved would fail script_untrusted.', fix: x.siteLogin?.id ? 'Ask the person to approve the bots of ' + importedWith + ' on that Site Login\\'s own import form: they run npx n8n-nodes-rpa setup --new-workflow --site-login \"<its name>\" once, then upload the step document there.' : 'Ask the person to approve these steps on an import form whose RPA Site Login is the one the bot runs with (RPA: Import and approve a bot).', decidedBy: 'person', message: 'Version ' + x.version + ' of \"' + name + '\" was not sent: RPA: Approve by email signs for ' + signsFor + ', and this workflow imports steps with ' + importedWith + '. The person approves them on an import form with the Site Login the bot runs with.' } } }))(String(f.approvalSiteLoginId ?? '') !== '' ? 'the Site Login \"' + e(f.approvalSiteLogin) + '\"' : 'no RPA Site Login', x.siteLogin?.id ? '\"' + e(x.siteLogin.name) + '\"' : 'no RPA Site Login'))($json, $('Set by setup').first().json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($json.name), ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000052",
+      "name": "Other Site Login",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2660,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((e, code) => ({ envelope: { ok: false, command: 'approve', error: { code: code === '' ? 'SETTING' : code.toUpperCase(), message: String(e.message ?? e.error ?? ''), fix: String(e.details?.guidance ?? ''), decidedBy: e.details?.decidedBy === 'agent' ? 'agent' : 'person' } } }))($json, String($json.details?.code ?? '')) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000036",
+      "name": "Import failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2220,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "name",
+              "condition": "eq",
+              "keyValue": "={{ $('Request').first().json.name }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000037",
+      "name": "Approved rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        200
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((rows) => ((active) => (active ? { name: active.name, version: active.version, steps: active.steps, signature: active.signature, approvedBy: active.approvedBy } : { }))(rows.filter((x) => x.status === 'active').sort((a, b) => Number(b.version) - Number(a.version))[0]))($('Approved rows').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name)) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000038",
+      "name": "Active row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "signSteps",
+        "approverAllowlist": "not used with Check Only",
+        "checkOnly": true
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000039",
+      "name": "Check the active version",
+      "type": "n8n-nodes-rpa.playwright",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ],
+      "notes": "Check Only: signs and records nothing. Says whether the active version's signature fits this workflow's RPA Step Signing key and Site Login, as a run checks it. Keep Check Only on: this workflow never signs."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7a9e4c10-2b3d-4f5e-8a61-000000000040",
+              "leftValue": "={{ $('Request').first().json.action === 'steps' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000041",
+      "name": "Steps asked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((a, check, name) => ({ envelope: a.version === undefined ? { ok: false, command: 'steps', error: { code: 'NOT_APPROVED', message: 'No version of \"' + name + '\" is approved.', fix: 'Send the steps for approval (approve), then ask the person to approve them.', decidedBy: 'agent' } } : check.approvedVersion?.signatureFits !== true ? { ok: false, command: 'steps', error: { code: 'SIGNATURE', message: 'The signature of version ' + a.version + ' of \"' + name + '\" does not fit the signing key and Site Login of this workflow, so its steps are not returned.', fix: 'Ask the person: the approved row was changed, or signed with another key or Site Login. They approve the steps again on the import form.', decidedBy: 'person' } } : { ok: true, command: 'steps', data: JSON.parse(a.steps) } }))($('Active row').first().json, $json, ((s) => ((a) => (a.length > 80 ? a.slice(0, 79).join('') + '…' : a.join('')))(Array.from(String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+/g, ' ').trim().replace(/\"/g, \"'\").replace(/</g, '‹').replace(/>/g, '›'))))($('Request').first().json.name)) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000042",
+      "name": "Steps result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2000,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((a, rows, check) => ((waiting) => ({ envelope: { ok: true, command: 'status', data: { state: waiting.length ? 'waiting' : a.version !== undefined ? 'active' : 'none', ...(a.version !== undefined ? { version: Number(a.version) } : { }), signatureFits: check.approvedVersion?.signatureFits === true, ...(waiting.length ? { waitingVersion: Math.max(...waiting) } : { }) } } }))(rows.filter((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis())).map((x) => Number(x.version))))($('Active row').first().json, $('Approved rows').all().map((i) => i.json).filter((x) => x.name === $('Request').first().json.name), $json) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000043",
+      "name": "Status result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "playwright_steps"
+        },
+        "returnAll": true
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000044",
+      "name": "Every row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        480
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ ((rows) => ({ envelope: { ok: true, command: 'list', data: [...new Set(rows.map((x) => x.name))].sort().map((name) => ((mine) => ((active, waiting) => ({ name, version: active.length ? Math.max(...active) : Math.max(0, ...mine.map((x) => Number(x.version)).filter((v) => Number.isInteger(v))), state: waiting.length ? 'waiting' : active.length ? 'active' : 'none' }))(mine.filter((x) => x.status === 'active').map((x) => Number(x.version)), mine.filter((x) => x.status === 'pending' && !(Date.parse(String(x.expiresAt ?? '')) <= $now.toMillis())).map((x) => Number(x.version))))(rows.filter((x) => x.name === name))) } }))($('Every row').all().map((i) => i.json).filter((x) => typeof x.name === 'string' && x.name !== '')) }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000045",
+      "name": "List result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1340,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ { envelope: { ok: false, command: $('Request').first().json.action, error: { code: 'UNKNOWN_ACTION', message: 'The action must be try, approve, status, list, steps or doctor.', fix: 'Pass one of these as action in the body.', decidedBy: 'agent' } } } }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000046",
+      "name": "Unknown action",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1120,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ { envelope: $json.envelope } }}",
+        "options": {}
+      },
+      "id": "7a9e4c10-2b3d-4f5e-8a61-000000000047",
+      "name": "Result",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3140,
+        0
+      ],
+      "executeOnce": true,
+      "notes": "The one item to read: { envelope } with ok, command and data, or error { code, message, fix, decidedBy }. Read it with get_workflow_execution, narrowed to this node."
+    }
+  ],
+  "connections": {
+    "Agent request": {
+      "main": [
+        [
+          {
+            "node": "Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request": {
+      "main": [
+        [
+          {
+            "node": "Set by setup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set by setup": {
+      "main": [
+        [
+          {
+            "node": "Create steps table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create steps table": {
+      "main": [
+        [
+          {
+            "node": "Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action": {
+      "main": [
+        [
+          {
+            "node": "Try steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rows of the bot",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approved rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Every row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Approved rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Try steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unknown action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try steps": {
+      "main": [
+        [
+          {
+            "node": "Doctor?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [
+          {
+            "node": "Try failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doctor?": {
+      "main": [
+        [
+          {
+            "node": "Doctor result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Try result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Doctor result": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try result": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Try failed": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows of the bot": {
+      "main": [
+        [
+          {
+            "node": "Approval facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval facts": {
+      "main": [
+        [
+          {
+            "node": "Send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send?": {
+      "main": [
+        [
+          {
+            "node": "Same Site Login as approval?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Same Site Login as approval?": {
+      "main": [
+        [
+          {
+            "node": "Import for approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Other Site Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not sent": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Import for approval": {
+      "main": [
+        [
+          {
+            "node": "Nothing to send?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Partly replayed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Import failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nothing to send?": {
+      "main": [
+        [
+          {
+            "node": "Not imported",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Not imported": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Partly replayed?": {
+      "main": [
+        [
+          {
+            "node": "Needs the form",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Signs for this Site Login?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signs for this Site Login?": {
+      "main": [
+        [
+          {
+            "node": "Send for approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Other Site Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs the form": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send for approval": {
+      "main": [
+        [
+          {
+            "node": "Approval sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval sent": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Other Site Login": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Import failed": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved rows": {
+      "main": [
+        [
+          {
+            "node": "Active row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Active row": {
+      "main": [
+        [
+          {
+            "node": "Check the active version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the active version": {
+      "main": [
+        [
+          {
+            "node": "Steps asked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Steps asked?": {
+      "main": [
+        [
+          {
+            "node": "Steps result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Status result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Steps result": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status result": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every row": {
+      "main": [
+        [
+          {
+            "node": "List result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List result": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unknown action": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {}
+}

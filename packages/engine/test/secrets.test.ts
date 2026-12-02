@@ -111,7 +111,7 @@ describe('renderVars', () => {
       .toBe('/r?from=2026-01-01&to=2026-02-01');
   });
   it('throws on a missing input instead of rendering undefined', () => {
-    expect(() => renderVars('{{var.dealer}}', {}, m)).toThrow('missing input "dealer"');
+    expect(() => renderVars('{{var.partner}}', {}, m)).toThrow('missing input "partner"');
   });
   it('refuses secret templates and unknown templates', () => {
     expect(() => renderVars('{{secret.password}}', {}, m)).toThrow(/only be used by signIn/);

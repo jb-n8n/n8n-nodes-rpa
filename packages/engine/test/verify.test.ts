@@ -67,10 +67,10 @@ describe('verifyRows', () => {
     expect(c.reasons[0]).toMatch(/conflicting totals 7, 8/);
   });
   it('grounding needs every field of a row inside one evidence chunk, with whole-word IDs', () => {
-    const planted = [{ id: 'N26-0417', title: 'Rear seat belt buckle may not latch' }];
-    const split = [ev('N26-0417 something'), ev('Rear seat belt buckle may not latch')];
+    const planted = [{ id: 'N26-0417', title: 'Lid latch may not close fully' }];
+    const split = [ev('N26-0417 something'), ev('Lid latch may not close fully')];
     expect(verifyRows({ rows: planted, evidence: split, output, requireGrounding: true }).reasons[0]).toMatch(/not found together/);
-    const together = [ev('N26-0417  Rear seat\nbelt buckle may not latch')];
+    const together = [ev('N26-0417  Lid latch\nmay not close fully')];
     expect(verifyRows({ rows: planted, evidence: together, output, requireGrounding: true }).ok).toBe(true);
     const sub = verifyRows({ rows: rows('N26-041'), evidence: [ev('N26-0417')], output: {}, requireGrounding: true });
     expect(sub.ok).toBe(false);

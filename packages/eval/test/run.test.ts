@@ -7,7 +7,7 @@ let portal: SandboxPortal;
 beforeAll(async () => { portal = await startPortal(); });
 afterAll(async () => { await portal.close(); });
 
-const LABELS = ['Field Actions', 'Safety Campaigns', 'Compliance Notices', 'Recalls & Stop-Sales'];
+const LABELS = ['Field Actions', 'Safety Campaigns', 'Compliance Notices', 'Notices & Holds'];
 function refOf(text: string, names: string[]): string {
   for (const m of text.slice(text.lastIndexOf('<page_content>')).matchAll(/^\[(e\d+)\] link ("(?:[^"\\]|\\.)*")/gm)) {
     if (names.includes(JSON.parse(m[2]) as string)) return m[1];

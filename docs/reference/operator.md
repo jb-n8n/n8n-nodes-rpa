@@ -147,13 +147,14 @@ docker run -d --name browser --init -p 127.0.0.1:3000:3000 mcr.microsoft.com/pla
 Server**. Vendors that only speak the Chrome DevTools Protocol connect in mode **Chrome DevTools Protocol (CDP)**. In
 both, the endpoint must allow a browser-level DevTools session, which the engine uses to check redirects.
 
-**Deploy at scale.** `deploy/` runs the same `rpa-browser` image as a scaled service next to an n8n in queue mode,
-so Chromium does not run in an n8n pod or task. Each replica serves a fixed number of sessions. The service scales on session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in.
-The Helm chart is `deploy/helm/rpa-browser`. The Terraform modules are `deploy/terraform/modules/k8s-browser` and
+**Deploy at scale.** `deploy/` runs the same `rpa-browser` image as a scaled service next to an n8n in queue mode, so
+Chromium does not run in an n8n pod or task. Each replica serves a fixed number of sessions. The service scales on
+session use (ECS, or Kubernetes with KEDA and Prometheus) or on CPU, and drains open sessions on scale-in. The Helm
+chart is `deploy/helm/rpa-browser`. The Terraform modules are `deploy/terraform/modules/k8s-browser` and
 `deploy/terraform/modules/aws-ecs-browser`, and `deploy/terraform/examples/` has examples. After `terraform apply`,
 `deploy/scripts/configure-n8n.mjs` creates the RPA Browser credential through n8n's public API and imports the
-templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `0-connection-check.json` against
-your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:
+templates, with `N8N_API_KEY` and `RPA_BROWSER_TOKEN` in the environment. Then run `example-connection-check.json`
+against your login page. `deploy/test/kind-e2e.sh` runs the chart on a throwaway kind cluster. The runbooks:
 [`docs/deploy/kubernetes.md`](../deploy/kubernetes.md) and [`docs/deploy/aws-ecs.md`](../deploy/aws-ecs.md).
 
 **Traces and Slow Motion.** The `trace` binary is a Playwright trace: open it with
@@ -215,7 +216,7 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
   filesystem or S3 binary data mode.
 - **Who can roll a bot back**: anyone who can edit the `playwright_steps` Data Table can switch a bot back to an
   earlier approved version. They cannot make it run steps nobody approved. Limit who can edit Data Tables.
-- **A second site with its own Site Login** in the data feed needs a copy of workflow 3 too, with the new Site Login on
-  its **Sign steps**: steps signed by the original are bound to the original Site Login.
+- **A second site with its own Site Login** in the data feed needs a copy of **RPA: Approve by email** too, with the new
+  Site Login on its **Sign steps**: steps signed by the original are bound to the original Site Login.
 - **Support**: best effort, through [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report security
   issues as [`SECURITY.md`](../../SECURITY.md) describes.

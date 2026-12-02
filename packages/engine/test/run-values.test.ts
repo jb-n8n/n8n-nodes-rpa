@@ -10,7 +10,7 @@ const loc = (g: ReturnType<typeof generalLocator>) => {
 };
 
 describe('a variable value matches whole words only, in its own case', () => {
-  const rv = runValuesOf({ vars: { currency: 'EUR', account: 'Northfield Cars' }, urls: [] });
+  const rv = runValuesOf({ vars: { currency: 'EUR', account: 'Northfield Trading' }, urls: [] });
 
   it('"EUR" in "Europe" stays "Europe"', () => {
     expect(loc(generalLocator({ role: 'link', name: 'Europe' }, rv))).toEqual({ role: 'link', name: 'Europe' });
@@ -19,10 +19,10 @@ describe('a variable value matches whole words only, in its own case', () => {
   });
 
   it('a real per-login value is still generalised', () => {
-    expect(loc(generalLocator({ role: 'link', name: 'Login as Northfield Cars' }, rv))).toEqual({ role: 'link', name: 'Login as {{var.account}}' });
+    expect(loc(generalLocator({ role: 'link', name: 'Login as Northfield Trading' }, rv))).toEqual({ role: 'link', name: 'Login as {{var.account}}' });
     expect(loc(generalLocator({ role: 'option', name: 'EUR (€)' }, rv))).toEqual({ role: 'option', name: '{{var.currency}} (€)' });
     // In a label (not rendered from a variable) the value drops the candidate.
-    expect(generalLocator({ label: 'Account Northfield Cars' }, rv)).toEqual({ named: 'Northfield Cars' });
+    expect(generalLocator({ label: 'Account Northfield Trading' }, rv)).toEqual({ named: 'Northfield Trading' });
   });
 
   it("a step's intent keeps other words that contain the value", () => {
@@ -47,7 +47,7 @@ describe('flags and optional groups are not values of the login', () => {
 
   it("a variable driving an approved step's optional group is skipped, whatever its value", () => {
     const approved = { version: 1, steps: [{ intent: 'Tick archive', runIf: 'archive', click: { css: '#archive' } }] } as unknown as Script;
-    const rv = runValuesOf({ vars: { archive: 'yes', account: 'Northfield Cars' }, urls: [], approved });
+    const rv = runValuesOf({ vars: { archive: 'yes', account: 'Northfield Trading' }, urls: [], approved });
     expect(rv.values.map((v) => v.varName)).toEqual(['account']);
   });
 });
@@ -57,16 +57,16 @@ describe("the approved steps' own strings exempt a value, not the document's tex
     const approved = { version: 1, steps: [
       { intent: 'Open the stock', click: { role: 'link', name: 'Stock' }, optional: true },
     ] } as unknown as Script;
-    const rv = runValuesOf({ vars: { page: 'Stock', mode: 'optional', account: 'Northfield Cars' }, urls: [], approved });
+    const rv = runValuesOf({ vars: { page: 'Stock', mode: 'optional', account: 'Northfield Trading' }, urls: [], approved });
     // "Stock" is in an approved name: approved by a person. "optional" is only a key of the document: still a value.
-    expect(rv.values.map((v) => v.value).sort()).toEqual(['Northfield Cars', 'optional']);
+    expect(rv.values.map((v) => v.value).sort()).toEqual(['Northfield Trading', 'optional']);
   });
 });
 
 describe('a value in capitals', () => {
   it('drops the candidate (a styled heading names this login) but is never templated', () => {
-    const rv = runValuesOf({ vars: { account: 'Northfield Cars', currency: 'EUR' }, urls: [] });
-    expect(loc(generalLocator({ role: 'link', name: 'Login as Northfield Cars', fallbacks: [{ text: 'LOGIN AS NORTHFIELD CARS' }, { text: 'EUROPE' }] }, rv)))
+    const rv = runValuesOf({ vars: { account: 'Northfield Trading', currency: 'EUR' }, urls: [] });
+    expect(loc(generalLocator({ role: 'link', name: 'Login as Northfield Trading', fallbacks: [{ text: 'LOGIN AS NORTHFIELD TRADING' }, { text: 'EUROPE' }] }, rv)))
       .toEqual({ role: 'link', name: 'Login as {{var.account}}', fallbacks: [{ text: 'EUROPE' }] });
   });
 });

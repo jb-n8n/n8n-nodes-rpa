@@ -55,9 +55,9 @@ variable "n8n_license_key" {
 }
 
 variable "n8n_image_tag" {
-  description = "n8n version to run: 2.41.0 or later (the RPA node's minimum; worker pools need 2.39 or later)."
+  description = "n8n version to run: 2.45.0 or later (the RPA node's minimum; worker pools need 2.39 or later)."
   type        = string
-  default     = "2.41.0"
+  default     = "2.45.3"
 }
 
 variable "n8n_chart_version" {

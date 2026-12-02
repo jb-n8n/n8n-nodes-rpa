@@ -49,7 +49,7 @@ describe('Chrome Recorder JSON', () => {
     expect(parseScript(r.drafts[0].script)).toEqual(r.drafts[0].script);
 
     const signIn = (steps[1] as S<'signIn'>).signIn;
-    expect(signIn.username).toEqual({ label: 'Dealer user ID', exact: true, fallbacks: [{ text: 'Dealer user ID', exact: true }, { css: '#username' }] });
+    expect(signIn.username).toEqual({ label: 'Partner user ID', exact: true, fallbacks: [{ text: 'Partner user ID', exact: true }, { css: '#username' }] });
     expect(signIn.password).toEqual({ label: 'Password', exact: true, fallbacks: [{ text: 'Password', exact: true }, { css: '#password' }] });
     expect(signIn.submit).toEqual({ text: 'Sign in', exact: true, fallbacks: [{ label: 'Sign in', exact: true }, { text: 'Sign in' }, { css: '#sign-in' }] });
     expect(signIn.totp).toEqual({
@@ -83,7 +83,7 @@ describe('Chrome Recorder JSON', () => {
       'Viewport changes (1)', 'Scrolls (1)', 'Clicks into a field before typing (6)', 'XPath selectors (11)', 'Pierce selectors (11)',
     ]);
     expect(items.filter((i) => (i.kind === 'untranslated' || i.kind === 'dropped') && !i.notNeeded).map((i) => i.what)).toEqual(['Wait for a JavaScript condition']);
-    expect(items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Dealer user ID', 'Password', 'Authentication code']);
+    expect(items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Partner user ID', 'Password', 'Authentication code']);
     expect(r.report.steps).toBe(9);
   });
 

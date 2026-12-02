@@ -1,18 +1,41 @@
-// The template "RPA: 5 Import a bot": its nodes with this run's settings and credentials, the form's address and
-// name, and how a workflow in n8n differs from this version's template. No request is made here.
+// The template "RPA: Import and approve a bot" (the import form): its nodes with this run's settings and credentials,
+// the form's address and name, and how a workflow in n8n differs from this version's template. No request is made here.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
+import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { clean } from './n8n-api.mjs';
 import { Stop } from './io.mjs';
 import { BROWSER, type Options, RUNNER, SIGNING, WORKFLOW_NAME } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { TEMPLATE_010 } from './template-010.mjs';
 
-// The template's name, or the dated name --new-workflow gives.
-export const WORKFLOW_NAMES = /^RPA: 5 Import a bot(?: \(\d{4}-\d{2}-\d{2}(?: \d{2}-\d{2})?\))?$/;
+/** A workflow name as an exact pattern, with the date --new-workflow may add. */
+const DATED = String.raw`(?: \(\d{4}-\d{2}-\d{2}(?: \d{2}-\d{2})?\))?$`;
+const exactly = (name: string) => name.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`);
+/** Any of these names as an exact pattern, each with the date --new-workflow may add. */
+export const namesFor = (...bases: string[]) => new RegExp(`^(?:${bases.map(exactly).join('|')})${DATED}`);
 
-const TEMPLATE_URL = new URL('../templates/5-import-a-bot.json', import.meta.url);
+/** The form's name up to 0.2.0: still found, and given WORKFLOW_NAME when this command writes the form (renamedForm). */
+export const OLD_WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.was;
+// The template's name, or the dated name --new-workflow gives; or the same with the name up to 0.2.0.
+export const WORKFLOW_NAMES = namesFor(WORKFLOW_NAME, OLD_WORKFLOW_NAME);
+/** n8n's longest workflow name. */
+const MAX_NAME = 128;
+/**
+ * The name a form of the name up to 0.2.0 gets (that name, a Site Login's or a dated one, with the new name in front),
+ * or undefined: for a form of another name, and for one whose new name n8n would refuse as too long (it keeps its
+ * name).
+ */
+export function renamedForm(name: string): string | undefined {
+  if (name !== OLD_WORKFLOW_NAME && !name.startsWith(`${OLD_WORKFLOW_NAME} (`)) return undefined;
+  const renamed = `${WORKFLOW_NAME}${name.slice(OLD_WORKFLOW_NAME.length)}`;
+  return renamed.length <= MAX_NAME ? renamed : undefined;
+}
+/** Whether a workflow's name starts with the form's name, or the form's name up to 0.2.0. */
+export const startsAsForm = (name: string) => name.startsWith(WORKFLOW_NAME) || name.startsWith(OLD_WORKFLOW_NAME);
+
+const TEMPLATE_URL = new URL('../templates/import-and-approve-a-bot.json', import.meta.url);
 
 // The template's nodes that take what this command makes.
 export const NODE = { form: 'Import a bot', importSteps: 'Import steps', signSteps: 'Sign steps' };
@@ -64,20 +87,23 @@ export function formPathTaken(workflows: any[], path: string): string | undefine
 }
 
 /**
- * A Site Login's own form (--new-workflow --site-login): the workflow "RPA: 5 Import a bot (<Site Login>)", its form
- * titled for that Site Login, at /form/rpa-import-<slug>. n8n's workflow names are at most 128 characters: the Site
- * Login's name is cut so that the dated name still fits.
+ * A Site Login's own form (--new-workflow --site-login): the workflow "RPA: Import and approve a bot (<Site Login>)",
+ * its form titled for that Site Login, at /form/rpa-import-<slug>. n8n's workflow names are at most 128 characters: the
+ * Site Login's name is cut so that the dated name still fits.
  */
-export const siteFormName = (siteLogin: string) => `${WORKFLOW_NAME} (${siteLogin.length > 80 ? `${siteLogin.slice(0, 79)}…` : siteLogin})`;
+const siteNamed = (base: string, siteLogin: string, cut: number) => `${base} (${siteLogin.length > cut ? `${siteLogin.slice(0, cut - 1)}…` : siteLogin})`;
+export const siteFormName = (siteLogin: string) => siteNamed(WORKFLOW_NAME, siteLogin, 70);
+/**
+ * A Site Login's own form by its name, or by the name it had up to 0.2.0, with the Site Login's name cut at 80 as it
+ * was then (renamedForm keeps that cut).
+ */
+export const siteFormNames = (siteLogin: string) => namesFor(siteFormName(siteLogin), siteNamed(WORKFLOW_NAME, siteLogin, 80), siteNamed(OLD_WORKFLOW_NAME, siteLogin, 80));
 export const siteFormTitle = (siteLogin: string) => `Import a bot for ${siteLogin}`;
 /** The Site Login's name as the last part of an address: lowercase letters and digits joined by "-", at most 40; '' when none. */
 export function siteSlug(siteLogin: string): string {
   const words = siteLogin.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
   return words.join('-').slice(0, 40).replace(/-+$/, '');
 }
-/** A workflow name as an exact pattern, with the date --new-workflow may add. */
-const DATED = String.raw`(?: \(\d{4}-\d{2}-\d{2}(?: \d{2}-\d{2})?\))?$`;
-export const namesFor = (base: string) => new RegExp(`^${base.replace(/[\\^$.*+?()[\]{}|/-]/g, (c) => `\\${c}`)}${DATED}`);
 
 /** The form trigger's Authentication for each --form-login. */
 export const FORM_AUTH = { n8n: 'n8nUserAuth', basic: 'basicAuth' } as const;
@@ -149,12 +175,12 @@ export function codeWorkflowRef(workflows: any[], name: string, home: string | u
   const named = workflows.filter((w) => w?.isArchived !== true && w?.name === name);
   const ours = home ? named.filter((w) => ownerProject(w, 'workflow') === home) : named;
   if (!ours.length) {
-    throw new Stop(`--code-workflow: your project has no workflow named "${clean(name)}"${named.length ? ' (another project has one, which is not used)' : ''}. Import packages/n8n-nodes-rpa/templates/6-one-time-code.json, set it up as its notes say, publish it, and give its name. Nothing was changed.`, 2);
+    throw new Stop(`--code-workflow: your project has no workflow named "${clean(name)}"${named.length ? ' (another project has one, which is not used)' : ''}. Import packages/n8n-nodes-rpa/templates/one-time-sign-in-code.json, set it up as its notes say, publish it, and give its name. Nothing was changed.`, 2);
   }
   if (ours.length > 1) throw new Stop(`--code-workflow: your project has ${ours.length} workflows named "${clean(name)}". Rename all but one. Nothing was changed.`, 2);
   const w = ours[0];
   if (Array.isArray(w.nodes) && !w.nodes.some((n: any) => n?.type === 'n8n-nodes-base.executeWorkflowTrigger')) {
-    throw new Stop(`--code-workflow: "${clean(name)}" has no Execute Workflow Trigger, so the RPA node cannot run it for a code. Give the name of your One-Time Code Workflow (template 6). Nothing was changed.`, 2);
+    throw new Stop(`--code-workflow: "${clean(name)}" has no Execute Workflow Trigger, so the RPA node cannot run it for a code. Give the name of your One-Time Code Workflow (imported from RPA: One-time sign-in code). Nothing was changed.`, 2);
   }
   return { ref: { id: String(w.id), name: String(w.name) }, published: w.active === true };
 }
@@ -301,9 +327,10 @@ export function templateChanges(workflow: any, template: { nodes: Record<string,
 }
 
 /**
- * A form RPA 0.1.0 made from its template "RPA: 5 Import a bot": its form trigger "Import a bot", "Import steps" (an RPA
- * node at version 1, which 0.1.0 had) and "Approve steps" (a sub-workflow call), and no "Sign steps" (0.1.0 signed in
- * template 3). A form this command made always has "Sign steps" (isOwnForm), so the two never overlap.
+ * A form RPA 0.1.0 made from its template "RPA: Import and approve a bot": its form trigger "Import a bot", "Import
+ * steps" (an RPA node at version 1, which 0.1.0 had) and "Approve steps" (a sub-workflow call), and no "Sign steps"
+ * (0.1.0 signed in the approval-by-email workflow). A form this command made always has "Sign steps" (isOwnForm), so
+ * the two never overlap.
  */
 const NODES_010: [string, RegExp][] = [[NODE.form, /\.formTrigger$/], [NODE.importSteps, /^n8n-nodes-rpa\.playwright$/], ['Approve steps', /\.executeWorkflow$/]];
 export const isForm010 = (w: any) => Array.isArray(w?.nodes)
@@ -333,10 +360,10 @@ export function handChanges010(workflow: any): Changes | undefined {
 }
 
 /**
- * A form 0.1.0 made, brought up to date (updatedNodes): its new Sign steps signs with this run's key, for the Site Login
- * picked on Import steps (0.1.0's guide had people pick the same one on Sign steps in template 3, which bots were
- * signed with), with the approver on its Approver Allowlist; Import steps passes the key on to the workflow file. With
- * toN8nSignIn its form moves from Basic Auth to n8n's sign-in, as the run sets up.
+ * A form 0.1.0 made, brought up to date (updatedNodes): its new Sign steps signs with this run's key, for the Site
+ * Login picked on Import steps (0.1.0's guide had people pick the same one on Sign steps in the approval-by-email
+ * workflow, which bots were signed with), with the approver on its Approver Allowlist; Import steps passes the key on
+ * to the workflow file. With toN8nSignIn its form moves from Basic Auth to n8n's sign-in, as the run sets up.
  */
 export function wire010(nodes: Record<string, any>[], signing: Ref, approver: string, toN8nSignIn: boolean, login?: Ref): Record<string, any>[] {
   const site = nodes.find((n) => n.name === NODE.importSteps)?.credentials?.[CREDENTIALS.siteLogin];

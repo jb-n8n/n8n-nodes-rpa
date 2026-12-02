@@ -6,22 +6,26 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 
 | File | Workflow | What it does |
 |---|---|---|
-| `hello-world.json` | `RPA: Hello world` | A first screenshot and a table from the sandbox site ([Browser bot guide](../guides/browser-bot.md)) |
-| `0-connection-check.json` | `RPA: 0 Connection check` | One screenshot of the URL in **Site to check**: shows the browser reaches your site before anyone writes steps |
-| `2-data-feed.json` | `RPA: 2 Data feed` | Runs every 6 hours: the newest approved steps, a run log, your destination, an alert. A chat model builds the first version from a Goal and repairs the steps when the site changes |
-| `3-approve-steps.json` | `RPA: 3 Approve steps` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
-| `5-import-a-bot.json` | `RPA: 5 Import a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
-| `6-one-time-code.json` | `RPA: 6 One-time code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
-| `7-agent-entry.json` | `RPA: 7 Agent entry` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
+| `example-hello-world.json` | `RPA example: Hello world` | A first screenshot and a table from the sandbox site ([Browser bot guide](../guides/browser-bot.md)) |
+| `example-connection-check.json` | `RPA example: Connection check` | One screenshot of the URL in **Site to check**: shows the browser reaches your site before anyone writes steps |
+| `example-scheduled-bot.json` | `RPA example: Scheduled bot with self-repair` | Runs every 6 hours: the newest approved steps, a run log, your destination, an alert. A chat model builds the first version from a Goal and repairs the steps when the site changes |
+| `approve-by-email.json` | `RPA: Approve by email` | Approval by email: emails the evidence, waits for a person's answer, signs the steps |
+| `import-and-approve-a-bot.json` | `RPA: Import and approve a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
+| `one-time-sign-in-code.json` | `RPA: One-time sign-in code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
+| `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
 
-Templates 2, 3 and 5, and the workflow the import form hands over, create the two Data Tables when they are missing,
-first, before anything reads or writes them.
+Workflows imported from 0.2.0 or earlier keep the numbered names they had until you rename them. The setup command
+renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
+name accepts the old name too ([Changelog](../../CHANGELOG.md)).
 
-## RPA: 5 Import a bot
+The import form, **RPA: Approve by email**, the scheduled bot example and the workflow the import form hands over create
+the two Data Tables when they are missing, first, before anything reads or writes them.
+
+## RPA: Import and approve a bot
 
 - **Settings**: `approval` is `on this form` (the default) or `by email`. `showDetails` (false) puts each step list's
   safety flags, evidence and change list on the review page.
-- **By email**, **Approval by email?** sends each step list to **Approve steps** (RPA: 3 Approve steps), except one
+- **By email**, **Approval by email?** sends each step list to **Approve steps** (RPA: Approve by email), except one
   that needs a request allowed: its test run stopped at a request it sends (partly replayed) or blocked one. By email
   no request can be allowed, so the last page says that list was not sent, why, and to approve it on this form. The
   last page counts as waiting only the step lists **Approve steps** started an approval for: with the node turned
@@ -208,7 +212,7 @@ first, before anything reads or writes them.
 The setup command, `n8n-nodes-rpa setup`, does this in one command ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
 By hand:
 
-1. Import `packages/n8n-nodes-rpa/templates/5-import-a-bot.json` and follow its green **Set once** note.
+1. Import `packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json` and follow its green **Set once** note.
 2. **Import a bot** opens with your n8n sign-in: nothing to pick. For approvers with no n8n account, set its
    **Authentication** to **Basic Auth** and create a Basic Auth credential with a user name and password of your choice.
 3. On **Sign steps**, create an **RPA Step Signing** credential with a key of 32 or more random characters, for
@@ -222,11 +226,11 @@ By hand:
    has them picked. Left empty, you pick them on that workflow's **Run steps**.
 7. Click **Publish**. The form's address is the production URL on **Import a bot**.
 
-## RPA: 2 Data feed
+## RPA example: Scheduled bot with self-repair
 
 The self-healing data feed reads data from a site that has no API (sign-in, second factor, filters) on a schedule.
 When the signed steps stop matching, the chat model repairs the run on the same browser session, a fresh browser
-proves the repaired steps with no model, and **RPA: 3 Approve steps** asks a person. The next run uses the new steps
+proves the repaired steps with no model, and **RPA: Approve by email** asks a person. The next run uses the new steps
 with no model call.
 
 - **Settings** holds `name`, the step list's name. Every Data Table filter and the Run Steps **Name** option use it.
@@ -234,7 +238,7 @@ with no model call.
   **Expected Version** from the row, the Site Login, **ID Pattern** `N26-\d{4}` and **Stated Total Pattern**
   `Showing \d+-\d+ of (\d+)` (the sandbox's "Showing <first>-<last> of <total>" line). Change both for your site.
 - **AI Repair** is on only when no unexpired `pending` row exists, so a waiting approval is not repaired again, and
-  no `failed` row newer than the version in use: an approval that **RPA: 3 Approve steps** could not sign, which a new
+  no `failed` row newer than the version in use: an approval that **RPA: Approve by email** could not sign, which a new
   repair would meet again. **Get pending** reads both.
 - **The first run.** With no active row, the model builds version 1 from the **Goal**, and the only output is the
   Repaired steps item, which goes to approval. Nothing reads the site's data until version 1 is approved. Each such run
@@ -250,48 +254,47 @@ with no model call.
 - **A new site**: copy the feed and change `name`, the Site Login, the **Goal** and the **ID Pattern**. With another
   Site Login, copy workflow 3 too and pick the new Site Login on its **Sign steps**.
 
-## RPA: 3 Approve steps
+## RPA: Approve by email
 
-Called by the data feed, by template 5 with `approval` set to `by email`, or by **RPA: 7 Agent entry**'s `approve`.
-With several in a project (one per site), the setup command puts on the entry's **Send for approval** the one the
-import form's **Approve steps** picks, else the one **Send for approval** names already, else the one whose **Sign
-steps** signs for the entry's Site Login, else the only one; when several still fit, it picks none and names them,
-and you pick one there and run the setup command again.
-It first refuses steps whose name and version another row already holds (active, superseded or waiting) with other
-steps: **Version taken** stops the run, and nothing is written or mailed. The same steps sent again as the same version
-reuse their row (every write finds its row by hash, name and version, so the same steps as another version get a row
-of their own and leave the row of the version in use as it is), and every write after **Mark pending** changes the row
-only while it is `pending`, so an approval never changes a row another one made `active`;
-when they are already the `active` row of that version, **Version taken** answers `Not sent for approval: these steps
-of <name> are already approved as version N, and they are the ones in use. Nothing changed.` and the row stays
-`active`. While they still wait for the approver, a second approval of them is refused the same way (`Not sent for
-approval: these steps of <name> already wait for the approver as version N.`). A rejected, expired or failed version may
-be proposed again. Then it writes a `pending` row that expires after
+Called by the scheduled bot example, by the import form with `approval` set to `by email`, or by **RPA: Coding agent
+access**'s `approve`. With several in a project (one per site), the setup command puts on the entry's **Send for
+approval** the one the import form's **Approve steps** picks, else the one **Send for approval** names already, else the
+one whose **Sign steps** signs for the entry's Site Login, else the only one; when several still fit, it picks none and
+names them, and you pick one there and run the setup command again. It first refuses steps whose name and version
+another row already holds (active, superseded or waiting) with other steps: **Version taken** stops the run, and nothing
+is written or mailed. The same steps sent again as the same version reuse their row (every write finds its row by hash,
+name and version, so the same steps as another version get a row of their own and leave the row of the version in use as
+it is), and every write after **Mark pending** changes the row only while it is `pending`, so an approval never changes
+a row another one made `active`; when they are already the `active` row of that version, **Version taken** answers `Not
+sent for approval: these steps of <name> are already approved as version N, and they are the ones in use. Nothing
+changed.` and the row stays `active`. While they still wait for the approver, a second approval of them is refused the
+same way (`Not sent for approval: these steps of <name> already wait for the approver as version N.`). A rejected,
+expired or failed version may be proposed again. Then it writes a `pending` row that expires after
 `approvalTimeoutHours` (72), then:
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
-  as the review page words them (a description that says something else in grey, in red when it names another action or site), the evidence, the change list and the
-  before and after screenshots. Then an approval email with the same steps (⚠ before such a description), **Approve**
-  and **Reject**. The steps show when the item carries them (an import's step lists do): Sign Steps builds them again
-  and refuses to sign when they differ.
-  The emails show every value as text, with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it. The safety flags are the full list: every host, form submission, download and pop-up handler the steps have.
-  A repair's item carries its steps too, so the emails list the whole repaired bot. A description the chat model wrote
-  reads `(the AI describes it as: …)`, on the review page too; the red mark is the same whoever wrote it.
-  **What changed**: for a repair, **The approved version** reads the approved row (active or superseded, signed) of
-  the version it started from, and **Check the approved version** (Sign Steps with **Check Only**, with the same RPA
-  Step Signing and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails say
-  what changed from it in the import review page's words (removed, added, moved, and each changed step with its old
-  and new number). When no such row fits (none, or one edited in the table), they say the steps could not be compared
-  with an approved version, so every step must be read, and show the change list the repair reports about itself.
-  The change list compares the steps themselves, not their intents, so a step that clicks another element is listed
-  even when its intent reads the same. For an import, where every entry is a step added, the emails leave it out: it
-  would repeat the steps. Sign Steps builds the steps and that list again and refuses to sign when they differ; it
-  never reads the stored row the emails compare with.
-  By email no optional group and no allowed request is signed. So steps that need a request allowed are not sent for
-  approval: an import's test run stopped in them at a request they send (partly replayed), or blocked one or more
-  requests they send (a background save, for example), which approved by email would stop at that request on every run.
-  **Partly replayed?** marks the row rejected, **Email refusal** tells the approver why, and the run stops with
-  `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.` Template 5 and
-  RPA: 7 Agent entry do not send such steps: they say to approve them on the import form.
+  as the review page words them (a description that says something else in grey, in red when it names another action or
+  site), the evidence, the change list and the before and after screenshots. Then an approval email with the same steps
+  (⚠ before such a description), **Approve** and **Reject**. The steps show when the item carries them (an import's step
+  lists do): Sign Steps builds them again and refuses to sign when they differ. The emails show every value as text,
+  with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it.
+  The safety flags are the full list: every host, form submission, download and pop-up handler the steps have. A
+  repair's item carries its steps too, so the emails list the whole repaired bot. A description the chat model wrote
+  reads `(the AI describes it as: …)`, on the review page too; the red mark is the same whoever wrote it. **What
+  changed**: for a repair, **The approved version** reads the approved row (active or superseded, signed) of the version
+  it started from, and **Check the approved version** (Sign Steps with **Check Only**, with the same RPA Step Signing
+  and RPA Site Login as **Sign steps**) checks its signature as a run does. When it fits, the emails say what changed
+  from it in the import review page's words (removed, added, moved, and each changed step with its old and new number).
+  When no such row fits (none, or one edited in the table), they say the steps could not be compared with an approved
+  version, so every step must be read, and show the change list the repair reports about itself. The change list
+  compares the steps themselves, not their intents, so a step that clicks another element is listed even when its intent
+  reads the same. For an import, where every entry is a step added, the emails leave it out: it would repeat the steps.
+  Sign Steps builds the steps and that list again and refuses to sign when they differ; it never reads the stored row
+  the emails compare with. By email no optional group and no allowed request is signed. So steps that need a request
+  allowed are not sent for approval: an import's test run stopped in them at a request they send (partly replayed), or
+  blocked one or more requests they send (a background save, for example), which approved by email would stop at that
+  request on every run. **Partly replayed?** marks the row rejected, **Email refusal** tells the approver why, and the
+  run stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
+  The import form and RPA: Coding agent access do not send such steps: they say to approve them on the import form.
 - **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
   **Review and decide** button, to a form with **Decision** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
@@ -325,7 +328,7 @@ be proposed again. Then it writes a `pending` row that expires after
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.
 
-## RPA: 6 One-time code
+## RPA: One-time sign-in code
 
 The RPA node starts it when the site asks for a one-time code, with `{ requestedAt, account }` (`account` is the
 Site Login's user name). It returns one item with `code`. **Settings**:

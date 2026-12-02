@@ -1,0 +1,72 @@
+# CodeQL code scanning of the TypeScript and JavaScript (the node, the engine, the setup command, the browser gate and
+# host, the deploy scripts) and of the C# Windows package (desktop/), with the security-extended queries. Results go to
+# the repository's Security tab; a pull request shows new alerts in its checks. Runs on pull requests, on pushes to main,
+# weekly (new queries find old code) and on demand. The repository's code scanning "default setup" must stay off: GitHub
+# refuses this workflow's results while it is on.
+# The sample site (sandbox/) is a deliberately weak mock with attack pages for tests (SECURITY.md: out of scope), so
+# it is not scanned. Actions are pinned by full commit SHA.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "29 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # TypeScript and JavaScript need no build: CodeQL reads the sources.
+          - language: javascript-typescript
+            build-mode: none
+          # The solution builds on Linux (the Windows projects compile there, as in desktop.yml's core-tests job).
+          - language: csharp
+            build-mode: manual
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.language == 'csharp'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: desktop/global.json
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+          config: |
+            paths-ignore:
+              - sandbox/**
+              - "**/node_modules/**"
+              - "**/dist/**"
+      - if: matrix.build-mode == 'manual'
+        name: Build the Windows package's solution
+        run: dotnet build desktop/Rpa.Desktop.sln -c Release
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

@@ -123,12 +123,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: desktop/global.json
       - name: Build everything (the Windows projects compile on Linux)
         timeout-minutes: 10
         run: dotnet build desktop/Rpa.Desktop.sln -c Release
+      # NuGet's advisory data for every package the solution restores, direct and transitive. A package with a known
+      # high or critical vulnerability fails the job; lower ones are listed as warnings.
+      - name: No NuGet package with a known high or critical vulnerability
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/nuget-vulnerable.json"
+          dotnet list desktop/Rpa.Desktop.sln package --vulnerable --include-transitive --format json > "$report"
+          found="$(jq -r '[.projects[]? as $p | $p.frameworks[]? | (.topLevelPackages // []) + (.transitivePackages // []) | .[]
+            | select(.vulnerabilities) | .id as $id | .resolvedVersion as $v | .vulnerabilities[]
+            | "\(.severity)\t\($id) \($v)\t\(.advisoryurl)"] | unique | .[]' "$report")"
+          if [ -z "$found" ]; then echo "no NuGet package has a known vulnerability"; exit 0; fi
+          echo "$found" | while IFS=$'\t' read -r severity package advisory; do
+            case "$severity" in
+              High|Critical) echo "::error title=NuGet vulnerability::$package: $severity ($advisory)" ;;
+              *) echo "::warning title=NuGet vulnerability::$package: $severity ($advisory)" ;;
+            esac
+          done
+          if grep -Eq '^(High|Critical)'$'\t' <<<"$found"; then exit 1; fi
       - name: Core unit tests
         timeout-minutes: 10
         run: dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal"
@@ -161,7 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: desktop/global.json
 

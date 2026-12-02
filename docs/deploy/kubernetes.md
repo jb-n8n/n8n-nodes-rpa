@@ -17,7 +17,7 @@ What's in the repository:
 
 ## 1. Before you start
 
-- **n8n 2.41 or later, in queue mode.** Set `EXECUTIONS_MODE=queue` on the main pods and every worker. n8n's Helm chart and n8n's Terraform module do this already.
+- **n8n 2.45 or later ([Compatibility](../reference/compatibility.md)), in queue mode.** Set `EXECUTIONS_MODE=queue` on the main pods and every worker. n8n's Helm chart and n8n's Terraform module do this already.
 - **The RPA node package on the main pods and every worker.** The main pods need it to show the node and for the credential type that the public API checks; the workers need it to run.
   - **From npm:** install `n8n-nodes-rpa` once under **Settings → Community nodes**, and set `N8N_REINSTALL_MISSING_PACKAGES=true` (in n8n's module: `n8n_reinstall_missing_packages = true`) so every pod that starts later installs it too. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages. Loading it needs `N8N_COMMUNITY_PACKAGES_ENABLED=true`.
   - **Or a custom image** with the package baked in, from [`docker/n8n.Dockerfile`](../../docker/n8n.Dockerfile) (build context: the repository root): push it to your registry and run it as n8n's image for the main pods, the workers and the webhook processors. It keeps the npm install out of pod start. The package is in the image's `~/.n8n/nodes`, so it loads in the workers and webhook processors that n8n's chart starts with `command: ["n8n"]`, past the image's entrypoint; where a volume is mounted on `~/.n8n`, the entrypoint copies it into the volume on every start. If your image's tag is not an n8n version, set the task runner sidecar's tag to the n8n version inside it (2.45.3; in n8n's module: `n8n_task_runner_image_tag`). To build it from the release tarball instead of the source, download and check `n8n-nodes-rpa-<version>.tgz` from the [GitHub Release](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (`gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>`, and its SHA-256) and add `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding only the tarball>` to `docker build`.
@@ -152,7 +152,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
 
 ## 7. First day
 
-1. **Connection check.** Open **RPA: 0 Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the browser service, the browser's egress rules, DNS and TLS. If it fails:
+1. **Connection check.** Open **RPA example: Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the browser service, the browser's egress rules, DNS and TLS. If it fails:
 
    | Message | Cause |
    |---|---|
@@ -162,7 +162,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `... had no free browser session for 60 s ...` | Every session was busy for the engine's whole 60 s wait: add capacity (section 8). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, `egress_except_cidrs`, or DNS (NodeLocal DNSCache, section 9). The attach examples don't expose `egress_except_cidrs`; add it to the example's `module` block. |
 
-2. **Hello world.** Open **RPA: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your cluster doesn't have: point it at a table on a page of your own, or remove it.
+2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your cluster doesn't have: point it at a table on a page of your own, or remove it.
 3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
@@ -290,4 +290,4 @@ Settled while building, for reference:
 
 - **Image.** Change `image.tag` (or `digest`) and apply. New pods start first; old pods drain. Keep the image's Playwright version equal to the node package's `playwright-core`: upgrade both together (docs/reference/operator.md, "Version matching").
 - **Chart or module.** `terraform plan` shows chart template changes too: the module adds a digest of the chart's files to the values.
-- **n8n.** Keep n8n at 2.41 or later.
+- **n8n.** Keep n8n at 2.45 or later, and check [Compatibility](../reference/compatibility.md) before you upgrade it.

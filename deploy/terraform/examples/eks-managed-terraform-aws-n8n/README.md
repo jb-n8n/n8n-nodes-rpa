@@ -14,7 +14,7 @@ The example wires a worker pool named `rpa` for the projects that run RPA workfl
 - **Terraform** 1.11 or later, and the AWS CLI on the machine that runs it. The providers get cluster tokens from `aws eks get-token`.
 - **A VPC** with public and private subnets in at least two Availability Zones. The subnets need the EKS and load balancer tags that n8n's module documents.
 - **An n8n Enterprise license** with `feat:workerPools`. n8n's default multi-main topology also needs `feat:multipleMainInstances`. n8n's module writes the key into a Kubernetes Secret, so it is in Terraform state. n8n's module also accepts `n8n_license_key_secret_ref` instead.
-- **n8n 2.41 or later** (`n8n_image_tag`, default `2.41.0`). Pools themselves need 2.39 or later.
+- **n8n 2.45 or later** (`n8n_image_tag`, default `2.45.3`; [Compatibility](../../../../docs/reference/compatibility.md)). Pools themselves need 2.39 or later.
 - **Queue mode.** n8n's module always runs n8n in queue mode: `EXECUTIONS_MODE=queue` on every pod, and manual executions offloaded to workers.
 - **The node package on the main pods and every worker.**
   - **From npm:** install `n8n-nodes-rpa` once under **Settings → Community nodes**; `n8n_reinstall_missing_packages = true` makes each pod that starts later reinstall it, pool workers included. The example already sets `N8N_COMMUNITY_PACKAGES_ENABLED=true`. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages.
@@ -60,7 +60,7 @@ Then do these in order:
 
    `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The script creates the **RPA Browser** credential (Browser Server mode, Private Network Endpoint on) and imports the templates. Add `--project-id <id>` to create them in the project that will run RPA workflows instead of your personal project; the project id is in the project's URL in n8n (`/projects/<id>/...`).
 4. Assign each project that runs RPA workflows to the `rpa` pool: **Project → Settings → Worker Pools**. n8n lists a pool there only while one of its workers runs, which is why `rpa_pool_min_replicas` defaults to 1.
-5. Open **RPA: 0 Connection check** in that project (move it there if you ran step 3 without `--project-id`). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
+5. Open **RPA example: Connection check** in that project (move it there if you ran step 3 without `--project-id`). Pick the credential, replace the URL in **Site to check** with your login page, and run it. The screenshot proves the network path, the egress rules and TLS.
 
 ## What the example sets
 

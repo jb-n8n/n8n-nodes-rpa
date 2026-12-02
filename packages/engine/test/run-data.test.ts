@@ -32,7 +32,7 @@ async function loggedIn(): Promise<StepContext> {
   return ctx;
 }
 
-const NOTICES = '/acme/service/recalls-and-stop-sales';
+const NOTICES = '/acme/service/notices-and-holds';
 const readAll = (textMode: 'text' | 'textContent'): Step => ({
   intent: 'Read all pages',
   paginate: { next: { text: 'Next page' }, until: 'absent', max: 5, each: [{ intent: 'Read', extract: { scope: { css: 'main' }, idPattern: 'N26-\\d{4}', textMode } }] },
@@ -82,11 +82,11 @@ describe('data steps', () => {
     try {
       const r = await runSteps(ctx, [
         { intent: 'Open', goto: NOTICES },
-        { intent: 'Read cards', extract: { scope: { css: 'main' }, item: { css: '.card' }, idPattern: 'N26-\\d{4}', fields: { title: { locator: { css: 'h3' } }, type: { pattern: '(Recall|Stop-Sale)' } } } },
+        { intent: 'Read cards', extract: { scope: { css: 'main' }, item: { css: '.card' }, idPattern: 'N26-\\d{4}', fields: { title: { locator: { css: 'h3' } }, type: { pattern: '(Notice|Hold)' } } } },
       ]);
       expect(r.ok).toBe(true);
       expect(r.state.rows).toHaveLength(7);
-      expect(r.state.rows.find((x) => x.id === 'N26-0417')).toEqual({ id: 'N26-0417', title: 'Rear seat belt buckle may not latch', type: 'Stop-Sale' });
+      expect(r.state.rows.find((x) => x.id === 'N26-0417')).toEqual({ id: 'N26-0417', title: 'Lid latch may not close fully', type: 'Hold' });
     } finally { await session.close(); }
   });
   it('fails at max instead of looping forever on a Next control that never disappears', async () => {

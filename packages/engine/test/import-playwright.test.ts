@@ -76,7 +76,7 @@ describe('Playwright code', () => {
       'Download with Export',
     ]);
     expect((steps[1] as S<'signIn'>).signIn).toEqual({
-      username: { label: 'Dealer user ID' },
+      username: { label: 'Partner user ID' },
       password: { label: 'Password' },
       submit: { role: 'button', name: 'Sign in' },
       totp: { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } },
@@ -93,7 +93,7 @@ describe('Playwright code', () => {
     expect(items).toContainEqual({ at: 'line 21', kind: 'untranslated', what: 'Click #x', reason: expect.stringContaining('.nth()') });
     expect(items).toContainEqual(expect.objectContaining({ at: 'line 23', kind: 'converted', what: 'Click Export' }));
     expect(items).toContainEqual(expect.objectContaining({ kind: 'dropped', what: 'Clicks into a field before typing (3)', notNeeded: true }));
-    expect(items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Dealer user ID', 'Password', 'Authentication code']);
+    expect(items.filter((i) => i.kind === 'secret').map((i) => i.what)).toEqual(['Partner user ID', 'Password', 'Authentication code']);
     expect(r.report.source).toBe('playwright');
     expect(r.report.steps).toBe(10);
   });

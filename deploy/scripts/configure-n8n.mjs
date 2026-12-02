@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Configures an n8n for the RPA browser service through n8n's public API (n8n 2.41 or later): creates the RPA Browser
+// Configures an n8n for the RPA browser service through n8n's public API (n8n 2.45 or later): creates the RPA Browser
 // credential (Browser Server mode) and imports the templates. Node 22+, no dependencies.
 //
 //   read -rs N8N_API_KEY && export N8N_API_KEY      # paste the key, then Enter
@@ -35,7 +35,15 @@ const CREDENTIAL_NAME = 'RPA Browser';
 // Stored identifier (never renamed): the credential type.
 const CREDENTIAL_TYPE = 'playwrightBrowserApi';
 const NODE_PACKAGE = 'n8n-nodes-rpa';
-const TEMPLATE_FILES = ['0-connection-check.json', '2-data-feed.json', '3-approve-steps.json', 'hello-world.json'];
+const TEMPLATE_FILES = ['example-connection-check.json', 'example-scheduled-bot.json', 'approve-by-email.json', 'example-hello-world.json'];
+// The names these workflows had up to 0.2.0 (n8n keeps the name a workflow was imported with): one of the old name
+// counts as there, so a second run never imports a copy beside it.
+const OLD_NAMES = {
+  'RPA example: Connection check': 'RPA: 0 Connection check',
+  'RPA example: Scheduled bot with self-repair': 'RPA: 2 Data feed',
+  'RPA: Approve by email': 'RPA: 3 Approve steps',
+  'RPA example: Hello world': 'RPA: Hello world',
+};
 const DEFAULT_TEMPLATES = fileURLToPath(new URL('../../packages/n8n-nodes-rpa/templates/', import.meta.url));
 const USAGE = [
   'Usage: node deploy/scripts/configure-n8n.mjs --n8n-url <url> --endpoint <ws-url> [--templates <dir>] [--project-id <id>]',
@@ -110,7 +118,7 @@ async function configureCredential(cfg) {
     return { fatal: `n8n does not know the credential type ${CREDENTIAL_TYPE}: install the ${NODE_PACKAGE} community package on the main instance and every worker, restart n8n, then run this again.` };
   }
   if (schema.status === 401) return { fatal: `n8n refused the API key (${cfg.reason(schema)}). Check N8N_API_KEY.` };
-  if (schema.status !== 200) return { fatal: `Could not read the ${CREDENTIAL_TYPE} credential schema (${cfg.reason(schema)}). Is this n8n 2.41 or later with the public API on?` };
+  if (schema.status !== 200) return { fatal: `Could not read the ${CREDENTIAL_TYPE} credential schema (${cfg.reason(schema)}). Is this n8n 2.45 or later with the public API on?` };
   const data = browserCredentialData(cfg.endpoint, cfg.token);
   const known = Object.keys(schema.json?.properties ?? {});
   const unknown = Object.keys(data).filter((k) => !known.includes(k));
@@ -145,6 +153,11 @@ async function importTemplates(cfg) {
   for (const { file, template } of cfg.templates) {
     if (names.has(template.name)) {
       lines.push(`exists   workflow "${template.name}"`);
+      continue;
+    }
+    const was = OLD_NAMES[template.name];
+    if (was && names.has(was)) {
+      lines.push(`exists   workflow "${was}": "${template.name}" under its name up to 0.2.0 (rename it in n8n if you like)`);
       continue;
     }
     // Only the keys POST /workflows accepts; credentials are left for the user to pick.
@@ -195,8 +208,8 @@ async function main() {
 
   say();
   say('Next, in n8n:');
-  say(`1. Open "RPA: 0 Connection check", pick the "${CREDENTIAL_NAME}" credential on the RPA node, replace the URL in "Site to check" with your login page, and run it. The screenshot proves the browser service reaches the site.`);
-  say(`2. In "RPA: 2 Data feed", "RPA: 3 Approve steps" and "RPA: Hello world", pick the credentials on each node (the sticky notes list them). The imported workflows are inactive; the data feed creates the two Data Tables on its first run.`);
+  say(`1. Open "RPA example: Connection check", pick the "${CREDENTIAL_NAME}" credential on the RPA node, replace the URL in "Site to check" with your login page, and run it. The screenshot proves the browser service reaches the site.`);
+  say(`2. In "RPA example: Scheduled bot with self-repair", "RPA: Approve by email" and "RPA example: Hello world", pick the credentials on each node (the sticky notes list them). The imported workflows are inactive; the data feed creates the two Data Tables on its first run.`);
   if (failures.length) {
     say();
     for (const f of failures) warn(`NOT DONE: ${f}`);

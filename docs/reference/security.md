@@ -164,9 +164,9 @@ reaches that address, and over `http://` the n8n password crosses the network un
 approves it and Sign Steps signs it. Before that its steps run only in an import's test run, a try or a repair's proof,
 with every browser write blocked, and on the desktop only in the runner's repair and probe modes
 ([Desktop runs](#desktop-runs)).
-- **On the form (the default).** In **RPA: 5 Import a bot**, the person who imports reviews every step list on the next
-  page of the form and chooses **Approve and sign** or **Reject**. Who can approve depends on how the form signs
-  people in:
+- **On the form (the default).** In **RPA: Import and approve a bot**, the person who imports reviews every step list on
+  the next page of the form and chooses **Approve and sign** or **Reject**. Who can approve depends on how the form
+  signs people in:
   - **n8n's sign-in (the default).** The form opens only for n8n users who may run the workflow. Every later page
     asks for an n8n sign-in too, but any signed-in n8n user who has a page's address can open and submit it. A later
     page's address, such as the review page's `/form-waiting/<execution>?signature=…`, carries a signature n8n made,
@@ -190,16 +190,16 @@ with every browser write blocked, and on the desktop only in the runner's repair
 - **Values in the form's address.** n8n fills the fields of every page of a form, the review page too, from the
   address the form was opened with. So the import form refuses an address that carries values, before anything is
   read or imported, and an approval never arrives with its answer chosen by whoever made the link.
-- **By email (an option).** Set `approval` to `by email` in template 5's **Settings**, and each step list goes to
-  **RPA: 3 Approve steps**, which emails a named approver. The approval link is a bearer link: anyone who receives or
-  forwards it can approve. Send it to one person. The AI repairs of **RPA: 2 Data feed** use this path. In both
-  approval emails, each `<`, `>` and `&` from the steps or the page is shown as `‹`, `›` and `＆`, so that no text from
-  them is read as markup by the email. An address in that text has an invisible space inside `://` and after each dot,
-  so most mail programs do not make a link of it. A copied address carries those spaces: read the address on the
-  review page, or in the steps in n8n. When Sign Steps refuses to sign after the approver clicks Approve (the approver
-  not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the row is marked
-  `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed does not
-  repair that bot again while that row is newer than the version in use.
+- **By email (an option).** Set `approval` to `by email` in the import form's **Settings**, and each step list goes to
+  **RPA: Approve by email**, which emails a named approver. The approval link is a bearer link: anyone who receives or
+  forwards it can approve. Send it to one person. The AI repairs of **RPA example: Scheduled bot with self-repair** use
+  this path. In both approval emails, each `<`, `>` and `&` from the steps or the page is shown as `‹`, `›` and `＆`, so
+  that no text from them is read as markup by the email. An address in that text has an invisible space inside `://` and
+  after each dot, so most mail programs do not make a link of it. A copied address carries those spaces: read the
+  address on the review page, or in the steps in n8n. When Sign Steps refuses to sign after the approver clicks Approve
+  (the approver not on its Approver Allowlist, a missing credential), or a higher version was approved meanwhile, the
+  row is marked `failed`, not `rejected`, and the approver gets a mail saying it was not signed and why. The data feed
+  does not repair that bot again while that row is newer than the version in use.
 - **What each step says.** The review page builds each step's sentence from the step itself: what it does, where, and
   the value it types or chooses. A secret's or a variable's value is never shown. A variable is marked from what the step
   types or chooses, never from its description. A step's description comes from
@@ -233,11 +233,11 @@ with every browser write blocked, and on the desktop only in the runner's repair
     condition (`when`) on such a step is refused.
   - Steps the test run stopped in, at a form post that would load a new page, come to approval partly replayed: the
     steps from that one on were never run. Any other stop fails the import. Only POST, PUT, PATCH and DELETE are
-    learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: 3 Approve steps** refuses them, and an
-    approval by email signs no group and no allowed request. Steps whose test run blocked a request they send (a
-    background save, for example) are approved on the import form only too: approved by email they would stop at that
-    request on every run. RPA: 3 Approve steps refuses both kinds and mails its approver why; with approval by email the
-    import form does not send them, and its last page says why and to approve them on the form.
+    learned; a refused GET stops the import as before. They are approved on the import form only: **RPA: Approve by
+    email** refuses them, and an approval by email signs no group and no allowed request. Steps whose test run blocked a
+    request they send (a background save, for example) are approved on the import form only too: approved by email they
+    would stop at that request on every run. RPA: Approve by email refuses both kinds and mails its approver why; with
+    approval by email the import form does not send them, and its last page says why and to approve them on the form.
 - **Desktop writes.** The review page asks "Which of these steps save, send or submit?". The ticked steps are signed as
   writes. A write mark only matters where the runner's policy lists the control or key (see [Desktop runs](#desktop-runs)).
 - **A desktop AI repair** comes to approval as a whole new version, as an import does: every step is listed, none is
@@ -246,9 +246,9 @@ with every browser write blocked, and on the desktop only in the runner's repair
   it, both as the run reported them. "As approved" and the starting ticks come only from that version's row in
   `playwright_steps` when it is the active row and Sign Steps' check says its signature fits; otherwise the email says
   the steps could not be compared and no box starts ticked. Sign Steps signs only a version higher than its base (a
-  number) with a well-formed proof, refuses a proof that claims to have run past the first step that is a write or
-  looks like one, rebuilds the evidence line from the proof, and refuses an item that marks a write. Template 3 sends
-  a desktop AI repair for approval only as a higher version than the one in use.
+  number) with a well-formed proof, refuses a proof that claims to have run past the first step that is a write or looks
+  like one, rebuilds the evidence line from the proof, and refuses an item that marks a write. The approval-by-email
+  workflow sends a desktop AI repair for approval only as a higher version than the one in use.
 - **Changing or signing again on the form.** With **Bot file** left empty, the form's next page shows the steps of the
   `active` row of the name typed, and a name it does not find ends on a page that lists every approved bot's name.
   When that row's signature does not fit the form, the person first says why, on a page that shows no step: a bot
@@ -287,8 +287,8 @@ connection can sign, as with other RPA tools, where whoever runs the robot can a
 is a rule the agent is told to keep, not a lock: see [Accepted risks](#accepted-risks). These guards make a
 self-approval, by accident or on purpose, harder and visible:
 - **Signing only where approval happens.** Sign Steps signs, and records a decision, only in the two kinds of
-  execution the approval paths run in: the import form at its production address (n8n's `webhook` mode) and **RPA: 3
-  Approve steps** called as a sub-workflow (`integrated`). In any other execution it signs nothing and stops with
+  execution the approval paths run in: the import form at its production address (n8n's `webhook` mode) and **RPA:
+  Approve by email** called as a sub-workflow (`integrated`). In any other execution it signs nothing and stops with
   `Sign Steps does not sign in a test run (execution mode manual): approve on the import form or by email`, naming the
   mode. That covers a test run (**Execute workflow** in the editor, a form's test address, the MCP's `test_workflow`,
   where any node's output can be pinned), a retry or an evaluation that replays earlier data, a schedule, and any mode
@@ -297,23 +297,24 @@ self-approval, by accident or on purpose, harder and visible:
 - **Never in a workflow the MCP can see.** Sign Steps signs nothing, and records no decision, in a workflow with
   **Available in MCP** on, whatever the mode: it stops with `Sign Steps does not sign in a workflow the n8n MCP can see
   (Available in MCP is on in its settings): approve on the import form or by email`. **Check Only** still answers. An
-  agent can change and run such a workflow through the MCP, so neither **RPA: 7 Agent entry** nor a workflow an agent
-  builds and keeps visible to the MCP can sign, even with Check Only turned off. The approval workflows are hidden from
-  the MCP, and a sub-workflow reads its own settings, so they sign as before.
+  agent can change and run such a workflow through the MCP, so neither **RPA: Coding agent access** nor a workflow an
+  agent builds and keeps visible to the MCP can sign, even with Check Only turned off. The approval workflows are hidden
+  from the MCP, and a sub-workflow reads its own settings, so they sign as before.
 - **A mail for every signed version.** After each signed row, the approvers get one mail with the bot's name, the
-  version, who approved it as the row records it, and how. **RPA: 3 Approve steps** says it in **Email signed steps**,
-  the confirmation it already sends its approver (**Settings → approver**), with "approved by email". **RPA: 5 Import a
-  bot** sends it from **Notify approvers** to the addresses on **Sign steps → Approver Allowlist**, with "approved on
-  the import form", and no steps, signature, hash or link. That node comes turned off, because n8n publishes a workflow
-  only when each mail node it uses has a mail account: pick an SMTP credential on **Notify approvers** and turn the node
-  on (its note and the form's **Set once** say so). A mail that fails does not undo the signature, as the row is saved
-  first.
-- **Hidden from the MCP.** Templates 2, 3 and 5 come with **Available in MCP** off (`availableInMCP: false` in their
-  settings), and the setup command writes it on each form it makes or updates, through the API and through n8n's
-  command line. An agent connected through the MCP then cannot find, change or run them there. A form the setup
-  command reuses as it is keeps its settings: when the MCP may see it, the command says so. A workflow imported from
-  an older copy of these templates keeps its own setting: turn **Available in MCP** off in its settings by hand.
-- **One workflow for the agent.** The setup command makes **RPA: 7 Agent entry** with **Available in MCP** on: the
+  version, who approved it as the row records it, and how. **RPA: Approve by email** says it in **Email signed steps**,
+  the confirmation it already sends its approver (**Settings → approver**), with "approved by email". **RPA: Import and
+  approve a bot** sends it from **Notify approvers** to the addresses on **Sign steps → Approver Allowlist**, with
+  "approved on the import form", and no steps, signature, hash or link. That node comes turned off, because n8n
+  publishes a workflow only when each mail node it uses has a mail account: pick an SMTP credential on **Notify
+  approvers** and turn the node on (its note and the form's **Set once** say so). A mail that fails does not undo the
+  signature, as the row is saved first.
+- **Hidden from the MCP.** The scheduled bot example, the approval-by-email workflow and the import form come with
+  **Available in MCP** off (`availableInMCP: false` in their settings), and the setup command writes it on each form it
+  makes or updates, through the API and through n8n's command line. An agent connected through the MCP then cannot find,
+  change or run them there. A form the setup command reuses as it is keeps its settings: when the MCP may see it, the
+  command says so. A workflow imported from an older copy of these templates keeps its own setting: turn **Available in
+  MCP** off in its settings by hand.
+- **One workflow for the agent.** The setup command makes **RPA: Coding agent access** with **Available in MCP** on: the
   one RPA workflow the MCP shows. Its only Sign Steps node has **Check Only** on and only checks; as the MCP can see
   the workflow, Sign Steps signs nothing there even if that is turned off. Its `try` runs
   the steps up to the first one a try may not run, once, with every write blocked, AI repair off, and nothing sent
@@ -340,22 +341,22 @@ self-approval, by accident or on purpose, harder and visible:
   of the setup command brings the entry up to this version's template and keeps what the person set on **Try steps**
   and **Import for approval**: their credentials, options and switches. Only the template's own wiring is put back:
   the operation, the source and the expressions that read the agent's request, **Try Only** on **Try steps**, and
-  **Version** on **Import for approval**. Its `approve` hands the steps to **RPA: 3 Approve steps** and never returns
+  **Version** on **Import for approval**. Its `approve` hands the steps to **RPA: Approve by email** and never returns
   the approval link. The address of its trigger answers only a header whose random value the setup command made and
   never prints (the MCP's `execute_workflow` does not use that address). Import Steps' **Sign-Ins Per Hour**
   (10 on this workflow) limits how often one account signs in an hour, successful sign-ins included; the count is kept
   beside the login breaker (in Redis when the node shares it across workers). `approve` sends one approval of a bot at
-  a time, but two `approve` calls close together can both pass that check, because RPA: 3 Approve steps writes the
-  pending row a moment later. Both then take the same version. RPA: 3 Approve steps usually refuses the second one
+  a time, but two `approve` calls close together can both pass that check, because RPA: Approve by email writes the
+  pending row a moment later. Both then take the same version. RPA: Approve by email usually refuses the second one
   (**Version taken**), though the agent was already told it was sent. When the two truly overlap, both reach the
   approver as the same version, and the later approval supersedes the earlier one.
-- **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows,
-  never to add, edit or run a Sign Steps node or bind RPA Step Signing to one outside **RPA: 7 Agent entry** and its
+- **Rules for the agent.** AGENTS.md tells the agent never to sign, never to edit or copy the approval workflows, never
+  to add, edit or run a Sign Steps node or bind RPA Step Signing to one outside **RPA: Coding agent access** and its
   copies, whose Sign Steps node keeps **Check Only** on, and never to read the approver's mail.
 
 **A stricter layout (an option).** For approval that the agent cannot get around, its n8n user must not be able to use
 the RPA Step Signing credential. Connect the MCP as a separate n8n member instead of the owner, and keep RPA Step
-Signing, the import form and **RPA: 3 Approve steps** in the owner's project, not shared with that member. The key
+Signing, the import form and **RPA: Approve by email** in the owner's project, not shared with that member. The key
 both signs and checks signatures, so the member's workflows cannot hold a Run Steps node with it either: put Run Steps
 in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
 by**). The agent then builds and tests workflows, and only a person who can use the key approves.
@@ -409,11 +410,11 @@ same happens when workflows move to another n8n, because the Site Login's creden
 To sign the step lists again with the new key:
 1. Make a new key: run the setup command again with `--replace-signing-key`, the way you ran it first, and type
    `REPLACE` when it asks. In the compose stack that needs no API key:
-   `docker compose exec n8n /opt/n8n-rpa/node_modules/.bin/n8n-nodes-rpa setup --replace-signing-key`
+   `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --replace-signing-key`
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
    `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
-   create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in template
-   5 (and template 3) and on every **Run steps** node.
+   create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in the import
+   form (and in **RPA: Approve by email**) and on every **Run steps** node.
 2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page
    shows the steps of its `active` row. Choose **Sign the approved steps again, unchanged**, leave the box empty and
    click **Review**: the row's steps go to the import as a **Step document**.
@@ -516,7 +517,7 @@ the gated keys and the export folder. n8n cannot switch it off.
 - **The test-run and MCP refusals are tripwires, not walls.** They look at the mode of the execution Sign Steps runs
   in and at the settings of the workflow that holds it. An agent connected through the MCP as the owner can build a
   workflow that holds a Sign Steps node and turn **Available in MCP** off on it, then start it from a workflow the MCP
-  can see: as a sub-workflow, which runs in `integrated` mode, as RPA: 3 Approve steps does, or through a Webhook
+  can see: as a sub-workflow, which runs in `integrated` mode, as RPA: Approve by email does, or through a Webhook
   trigger, which runs in `webhook` mode, as the import form does. It signs there. The guard is then the rules the agent
   is told to keep and the mail to the approvers, which shows every signed version.
 - **GET side effects.** A page can change something when it is opened. During AI repair and its proof, an address that

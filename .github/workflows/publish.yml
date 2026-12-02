@@ -10,8 +10,9 @@
 # - pack (contents: read only, no environment, no secrets; beside test): the same tag checks, then only what the
 #   tarball needs: the install of n8n-nodes-rpa and its workspace dependencies, their build, and scripts/pack.mjs
 #   (devDependencies and scripts stripped from the manifest, which is checked). No test, lint or browser runs here. It
-#   also cuts the version's section out of CHANGELOG.md for the release notes, uploads the tarball and the notes, and
-#   reports each artifact's id and each file's SHA-256 as it computed them.
+#   also cuts the version's section out of CHANGELOG.md for the release notes, writes the package's CycloneDX SBOM (npm's
+#   own `npm sbom`, over the tarball's manifest and the dependency tree npm resolves for it, no third-party tool),
+#   uploads the tarball, the notes and the SBOM, and reports each artifact's id and each file's SHA-256 as it computed them.
 # - npm (needs test and pack; environment npm; id-token write): no checkout, no install, no repository code. It
 #   downloads the tarball by the pack job's artifact id (not by name: another job of the run could upload an artifact
 #   of the same name), checks that its SHA-256 is the one the pack job and the test job computed (the build is
@@ -20,8 +21,9 @@
 #   --tag).
 # - github-release (needs test, pack and npm, so a release appears only once npm has the version; environment
 #   release; contents/id-token/attestations write): no checkout, no install, no repository code. It downloads the same
-#   tarball and the notes by id, checks them the same way, attests the tarball and creates the GitHub Release v<version>
-#   with the tarball and its SHA-256. Check a tarball with
+#   tarball, the notes and the SBOM by id, checks them the same way, attests the tarball and the SBOM and creates the
+#   GitHub Release v<version> with the tarball, its SHA-256 and the SBOM (n8n-nodes-rpa-<version>.cdx.json). Check a
+#   tarball (or the SBOM) with
 #     gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa \
 #       --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>
 #   With those two flags, gh refuses an attestation made by another workflow of the repository or for another ref.
@@ -63,7 +65,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No dependency cache in a release run.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -118,13 +120,15 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
       notes-artifact-id: ${{ steps.notes-upload.outputs.artifact-id }}
       notes-sha256: ${{ steps.notes.outputs.sha256 }}
+      sbom-artifact-id: ${{ steps.sbom-upload.outputs.artifact-id }}
+      sbom-sha256: ${{ steps.sbom.outputs.sha256 }}
     steps:
       # Full history, so the main-ancestry check below can see origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No dependency cache in a release run.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -176,6 +180,38 @@ jobs:
         with:
           name: release-notes
           path: ${{ runner.temp }}/notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+      # The SBOM of what npm installs for the tarball: the package (from its packed manifest) and every dependency npm
+      # resolves for it now, with versions, licenses, package URLs and the registry's integrity hashes. Lockfile only:
+      # nothing is downloaded into node_modules and no install script can run. --omit=peer leaves out n8n-workflow, which
+      # n8n provides; the SBOM is then written without --omit peer, which would also drop @redis/client (a peer of the
+      # other @redis packages, installed as a dependency of redis). The engine is bundled inside dist/, so it is the
+      # package's own code.
+      - name: SBOM (CycloneDX)
+        id: sbom
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          work="$RUNNER_TEMP/sbom-work/n8n-nodes-rpa"
+          mkdir -p "$work" "$RUNNER_TEMP/sbom"
+          tar -xzf "$RUNNER_TEMP/pack/n8n-nodes-rpa-${version}.tgz" -C "$work" --strip-components=1
+          sbom="$RUNNER_TEMP/sbom/n8n-nodes-rpa-${version}.cdx.json"
+          (cd "$work" && npm install --package-lock-only --ignore-scripts --omit=dev --omit=peer --no-audit --no-fund >/dev/null \
+            && npm sbom --package-lock-only --omit dev --sbom-format cyclonedx --sbom-type library) > "$sbom"
+          jq -e --arg v "$version" '.bomFormat == "CycloneDX" and .metadata.component.name == "n8n-nodes-rpa" and .metadata.component.version == $v' "$sbom" >/dev/null \
+            || { echo "::error::the SBOM does not describe n8n-nodes-rpa ${version}"; exit 1; }
+          for dep in playwright-core fflate redis; do
+            jq -e --arg d "$dep" 'any(.components[]; .name == $d)' "$sbom" >/dev/null || { echo "::error::the SBOM lists no ${dep}"; exit 1; }
+          done
+          if jq -e 'any(.components[]; .name == "n8n-workflow")' "$sbom" >/dev/null; then echo "::error::the SBOM lists n8n-workflow, which n8n provides"; exit 1; fi
+          echo "$(jq '.components | length' "$sbom") components: $(jq -r '[.components[] | .name + "@" + .version] | join(", ")' "$sbom")"
+          echo "sha256=$(sha256sum "$sbom" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: sbom-upload
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/n8n-nodes-rpa-*.cdx.json
           if-no-files-found: error
           retention-days: 7
 
@@ -292,6 +328,14 @@ jobs:
           set -euo pipefail
           [[ "$NOTES_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the pack job's notes-artifact-id is '${NOTES_ID}', not an artifact id"; exit 1; }
           [[ "$NOTES_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the pack job's notes-sha256 is '${NOTES_SHA256}', not 64 lower-case hex digits"; exit 1; }
+      - name: The outputs name the SBOM
+        env:
+          SBOM_ID: ${{ needs.pack.outputs.sbom-artifact-id }}
+          SBOM_SHA256: ${{ needs.pack.outputs.sbom-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SBOM_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the pack job's sbom-artifact-id is '${SBOM_ID}', not an artifact id"; exit 1; }
+          [[ "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the pack job's sbom-sha256 is '${SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.pack.outputs.tarball-artifact-id }}
@@ -302,6 +346,11 @@ jobs:
           artifact-ids: ${{ needs.pack.outputs.notes-artifact-id }}
           path: ${{ runner.temp }}/notes
           digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.sbom-artifact-id }}
+          path: ${{ runner.temp }}/sbom
+          digest-mismatch: error
       # The same checks as the npm job, on the same artifact: this job must not rely on another job's checks alone.
       - name: Check the tarball and the notes
         id: check
@@ -309,6 +358,7 @@ jobs:
         env:
           PACK_SHA256: ${{ needs.pack.outputs.sha256 }}
           NOTES_SHA256: ${{ needs.pack.outputs.notes-sha256 }}
+          SBOM_SHA256: ${{ needs.pack.outputs.sbom-sha256 }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
@@ -331,17 +381,30 @@ jobs:
           test "$(jq -c '.dependencies | keys' <<<"$manifest")" = '["fflate","playwright-core","redis"]'
           if grep -Eq 'workspace:|n8n-rpa-(engine|eval|sandbox|gate)' <<<"$manifest"; then echo "::error::the manifest names a workspace package"; exit 1; fi
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes/release-notes.md"
+          sboms=("$RUNNER_TEMP"/sbom/*)
+          test "${#sboms[@]}" -eq 1 || { echo "::error::expected one file in the SBOM artifact, found ${#sboms[@]}"; exit 1; }
+          sbom="n8n-nodes-rpa-${GITHUB_REF_NAME#v}.cdx.json"
+          [ -f "$RUNNER_TEMP/sbom/$sbom" ] && [ ! -L "$RUNNER_TEMP/sbom/$sbom" ] || { echo "::error::the SBOM artifact holds no regular file $sbom"; exit 1; }
+          sbom_sha256="$(sha256sum "$RUNNER_TEMP/sbom/$sbom" | cut -d' ' -f1)"
+          test "$sbom_sha256" = "$SBOM_SHA256" || { echo "::error::$sbom has the SHA-256 ${sbom_sha256}, not ${SBOM_SHA256}, the hash the pack job computed"; exit 1; }
+          jq -e --arg v "${GITHUB_REF_NAME#v}" '.bomFormat == "CycloneDX" and .metadata.component.name == "n8n-nodes-rpa" and .metadata.component.version == $v' "$RUNNER_TEMP/sbom/$sbom" >/dev/null
+          # Beside the tarball, so the attestation and the release take both from one folder.
+          cp "$RUNNER_TEMP/sbom/$sbom" "$sbom"
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "sbom=$sbom" >> "$GITHUB_OUTPUT"
       # Storage records need an organization-owned repository and artifact-metadata: write; this posture grants neither.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/release/${{ steps.check.outputs.tarball }}
+          subject-path: |
+            ${{ runner.temp }}/release/${{ steps.check.outputs.tarball }}
+            ${{ runner.temp }}/release/${{ steps.check.outputs.sbom }}
           create-storage-record: false
       - name: Create the GitHub Release
         working-directory: ${{ runner.temp }}/release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARBALL: ${{ steps.check.outputs.tarball }}
+          SBOM: ${{ steps.check.outputs.sbom }}
         run: |
           set -euo pipefail
           sha256sum "$TARBALL" > "$TARBALL.sha256"
@@ -363,9 +426,11 @@ jobs:
             echo "${fence}"
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/packages/n8n-nodes-rpa/README.md#install"
+            echo
+            echo "${tick}${SBOM}${tick} is the package's software bill of materials (CycloneDX): the package and the dependencies npm installs with it. It has a build attestation too: check it with the same command."
           } > notes.md
           prerelease=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "$TARBALL" "$TARBALL.sha256" \
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" "$TARBALL.sha256" "$SBOM" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "n8n-nodes-rpa ${GITHUB_REF_NAME#v}" --notes-file notes.md \
             "${prerelease[@]}"

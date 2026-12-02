@@ -14,7 +14,7 @@ What's in the repository:
 
 ## 1. Before you start
 
-- **n8n 2.41 or later, in queue mode**, on ECS in a VPC with private subnets. Set `EXECUTIONS_MODE=queue` on the main task and every worker.
+- **n8n 2.45 or later ([Compatibility](../reference/compatibility.md)), in queue mode**, on ECS in a VPC with private subnets. Set `EXECUTIONS_MODE=queue` on the main task and every worker.
 - **The RPA node package on the main task and every worker.** The main task needs it to show the node and for the credential type that the public API checks; the workers need it to run.
   - **From npm:** install `n8n-nodes-rpa` under **Settings → Community nodes**, with `N8N_REINSTALL_MISSING_PACKAGES=true` on every task so tasks that start later install it too. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages. Loading it needs `N8N_COMMUNITY_PACKAGES_ENABLED=true`.
   - **Or a custom image** with the package baked in, from [`docker/n8n.Dockerfile`](../../docker/n8n.Dockerfile) (build context: the repository root): push it to ECR and use it in the task definitions of the main task and the workers. It keeps the npm install out of task start. The package is in the image's `~/.n8n/nodes`, so it loads even when a task definition overrides the entrypoint. To build it from the release tarball instead of the source, download and check `n8n-nodes-rpa-<version>.tgz` from the [GitHub Release](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (`gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>`, and its SHA-256) and add `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding only the tarball>` to `docker build`.
@@ -129,7 +129,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
 
 ## 7. First day
 
-1. **Connection check.** Open **RPA: 0 Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the load balancer, the browser's egress, DNS and TLS. If it fails:
+1. **Connection check.** Open **RPA example: Connection check**, pick the **RPA Browser** credential on the RPA node, replace the URL in **Site to check** with the login page of the site you'll automate, and run it. The screenshot proves the whole path: n8n to the load balancer, the browser's egress, DNS and TLS. If it fails:
 
    | Message | Cause |
    |---|---|
@@ -139,7 +139,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | `... had no free browser session for 60 s ...` | Every session was busy for the engine's whole 60 s wait: add capacity (section 8). |
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, or DNS (`vpc_dns_cidrs` for custom resolvers; the `ecs-attach` example doesn't expose it, so add it to the example's `module` block). |
 
-2. **Hello world.** Open **RPA: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
+2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
 3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
@@ -255,4 +255,4 @@ Settled while building, for reference:
 ## Upgrades
 
 - **Image.** Change `image` and apply. ECS starts new tasks before stopping old ones (100 % minimum healthy); old tasks with sessions stay protected. Keep the image's Playwright version equal to the node package's `playwright-core`: upgrade both together (docs/reference/operator.md, "Version matching").
-- **n8n.** Keep n8n at 2.41 or later.
+- **n8n.** Keep n8n at 2.45 or later, and check [Compatibility](../reference/compatibility.md) before you upgrade it.

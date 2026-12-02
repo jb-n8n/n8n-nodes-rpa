@@ -18,11 +18,13 @@ a bare `npx n8n-nodes-rpa` of the latest.
 These are rules, not locks: you are connected to n8n as its owner, and n8n does not stop you.
 
 - Never sign. Never add, edit or run the RPA node's Sign Steps operation in signing mode (Check Only off), and never
-  change the Sign Steps node of RPA: 7 Agent entry or of a copy of it. Running the entry and your copies is expected:
-  their Sign Steps node only checks signatures, and Sign Steps signs nothing in a workflow the n8n MCP can see.
-- Never edit or copy the approval workflows: RPA: 5 Import a bot (and every import form made from it) and RPA: 3
-  Approve steps. Do not update, copy, publish, unpublish, archive, run or test them.
-- Never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: 7 Agent entry and your
+  change the Sign Steps node of RPA: Coding agent access or of a copy of it. Running the entry and your copies is
+  expected: their Sign Steps node only checks signatures, and Sign Steps signs nothing in a workflow the n8n MCP can
+  see.
+- Never edit or copy the approval workflows: RPA: Import and approve a bot (and every import form made from it) and RPA:
+  Approve by email, also under the numbered names they had up to 0.2.0. Do not update, copy, publish, unpublish,
+  archive, run or test them.
+- Never add, edit or run a Sign Steps node, or bind RPA Step Signing to one, outside RPA: Coding agent access and your
   copies of it. The RPA Step Signing credential (type playwrightScriptSigningApi) belongs on Run Steps nodes, which
   need it to check signatures: bind it there by id. The one other place is the Check the active version node of a copy
   of the entry, which you leave as it is, with Check Only on.
@@ -34,29 +36,29 @@ These are rules, not locks: you are connected to n8n as its owner, and n8n does 
 - Keep the run's checks on: never turn off Require Signed Steps, never turn on Allow Unsigned Writes, and never put
   steps inline on a Run Steps node. Run Steps reads the approved row (the playwright_steps row whose status is active).
 - Never create, change or delete the playwright_steps and playwright_runs Data Tables or their rows.
-- Never run the setup command: the person runs it. Never change RPA: 7 Agent entry, nor a copy of it once made: their
-  settings (Sign-Ins Per Hour, Allow Private Network, the entry's Site Login) are the person's.
+- Never run the setup command: the person runs it. Never change RPA: Coding agent access, nor a copy of it once made:
+  their settings (Sign-Ins Per Hour, Allow Private Network, the entry's Site Login) are the person's.
 - For a bot on another site, copy the entry with `n8n-nodes-rpa workflow copy-entry` (from what get_workflow_details
   returned), never by hand: it changes only its name, the path of Agent request and that site's RPA Site Login bound by
   id; every other credential keeps the entry's id. Create it with create_workflow_from_code in the same project, check
   it has every node the command listed and each node exactly the credentials it listed (data.credentials, by type and
   id), keep it available in MCP and its Check Only on, then publish it (the guide:
-  Another site). RPA: 3 Approve steps signs for one Site Login: while it is another one, the copy's `approve` answers
+  Another site). RPA: Approve by email signs for one Site Login: while it is another one, the copy's `approve` answers
   needsForm and the person approves this site's bots on its own import form, which they make once.
 - You reach n8n only through the n8n MCP, never through its API, a webhook or a shell on its machine. The person
   decides what else you may use: use what they gave you, and ask before you use more.
 
 ## The work
 
-1. Ask RPA: 7 Agent entry for `doctor` (execute_workflow on the entry in production mode, trigger Agent request, the
-   action in the webhook body; then get_workflow_execution narrowed to its Result node, every 5 s or more: the MCP
+1. Ask RPA: Coding agent access for `doctor` (execute_workflow on the entry in production mode, trigger Agent request,
+   the action in the webhook body; then get_workflow_execution narrowed to its Result node, every 5 s or more: the MCP
    takes 100 requests in 5 minutes, so back off on a 429). Give the person what is missing, in the guide's order (What
    the person sets up). After a publish, wait 15 s before a production run: n8n may still run the previous version.
 2. Write the step document against the step reference and the schema: `npx n8n-nodes-rpa@<version> guide --steps`
    and `guide --schema` print them, no web access needed (the schema is dist/schema/steps.schema.json). Run
    `n8n-nodes-rpa steps check <file> --json` after every change, until it reports no error. Leave allow, runIf and
    desktop write out: the approver chooses them.
-3. `try` it through RPA: 7 Agent entry: it runs the steps up to the first one a try may not run, once, with every
+3. `try` it through RPA: Coding agent access: it runs the steps up to the first one a try may not run, once, with every
    write blocked. Fix what its trace and mismatch show and try again; one account signs in at most 10 times an hour,
    so never repeat a failing sign-in. A site on the person's own network is refused unless they turned on Allow
    Private Network on Try steps and, without a Site Login, named the site in Also Allow These Sites: ask them. When it returns siteLoginNeeds, give the person `n8n-nodes-rpa site-login sheet --from <file>`.
