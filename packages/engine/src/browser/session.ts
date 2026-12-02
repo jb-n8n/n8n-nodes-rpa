@@ -208,6 +208,8 @@ function blockedWriteMessage(method: string, u: URL): string {
 
 /** Why a session was closed. Only the first reason is kept. */
 export type CloseReason = 'budget' | 'violation' | 'disconnected' | 'caller';
+/** How long each part of Session.close() may take (the trace, the context, the redirect guard, the browser). */
+export const CLOSE_STEP_MS = 5000;
 /** Cookies and local storage of a context, as returned by `context.storageState()`. */
 export type StorageState = Exclude<BrowserContextOptions['storageState'], string | undefined>;
 
@@ -258,8 +260,18 @@ export interface Session {
   readonly closed: boolean;
   /** The first reason the session was closed, or null while it is open. */
   readonly closeReason: CloseReason | null;
-  /** Closes the context and browser. The reason defaults to 'caller'; a later call never overwrites the first reason. */
+  /**
+   * Closes the context and browser. The reason defaults to 'caller'; a later call never overwrites the first reason. It
+   * always ends: saving the trace, closing the context, detaching the redirect guard and closing the browser get
+   * CLOSE_STEP_MS each, and the browser is closed (for a remote endpoint: the connection dropped) even when an earlier
+   * part failed or ran out of time.
+   */
   close(reason?: CloseReason): Promise<void>;
+  /**
+   * The parts of close() that ran out of time, in order ('the trace', 'the browser context', 'the redirect guard', 'the
+   * browser'): what may be left behind (a browser process or a remote browser context). Empty while open or when all ended.
+   */
+  readonly closeUnfinished: readonly string[];
   /** The raw Playwright trace zip when tracing was on: stops tracing if the session is open, else returns what close() saved. */
   takeTrace(): Promise<Buffer | undefined>;
   /** Resolves when the pending checks (redirect hops, server addresses) are done, or after 2 s. */
@@ -528,7 +540,7 @@ export async function openSession(opts: {
    * to test that defence in depth.
    */
   resolveHost?: ResolveHost; isPrivate?: (ip: string) => boolean; sessionWait?: SessionWaitSeams; redirectGuard?: boolean;
-  connectServer?: ConnectServer;
+  connectServer?: ConnectServer; closeStepMs?: number;
 }): Promise<Session> {
   const { endpoint, policy, masker } = opts;
   // Defence in depth: the node refuses these entries already; a policy built some other way must not widen the reads.
@@ -573,6 +585,7 @@ export async function openSession(opts: {
       // A remote browser may serve other clients (a CDP endpoint, a Playwright server that shares one browser); Local
       // Browser is launched for this session alone.
       redirectGuard: opts.redirectGuard === false ? 'off' : endpoint.mode === 'local' ? 'own' : 'shared',
+      closeStepMs: opts.closeStepMs ?? CLOSE_STEP_MS,
     });
   } catch (err) {
     await browser.close().catch(() => undefined);
@@ -584,7 +597,7 @@ async function setup(
   browser: Browser, policy: PortalPolicy, scrub: (m: string) => string,
   options: {
     storageState?: StorageState; trace?: boolean; viewport?: { width: number; height: number }; guard: AddressGuard; seams: Seams; markers?: boolean;
-    redirectGuard: 'own' | 'shared' | 'off';
+    redirectGuard: 'own' | 'shared' | 'off'; closeStepMs: number;
   },
 ): Promise<Session> {
   const context = await browser.newContext({
@@ -656,6 +669,18 @@ async function setup(
   };
   let closing: Promise<void> | null = null;
   let redirects: RedirectGuard | null = null;
+  const closeUnfinished: string[] = [];
+  /**
+   * One part of close(), given closeStepMs: over a remote connection that went silent without closing (a dead network
+   * path), Playwright's calls never return. A part that fails counts as done; one that runs out of time is noted.
+   */
+  const closePart = async (what: string, part: () => Promise<unknown>): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), options.closeStepMs); });
+    const done = Promise.resolve().then(part).then(() => 'done' as const, () => 'done' as const);
+    if (await Promise.race([done, late]) === 'late') closeUnfinished.push(what);
+    clearTimeout(timer);
+  };
   // Requests are refused as soon as `closed` is set; the trace is saved before the context goes away.
   const close = (reason: CloseReason = 'caller'): Promise<void> => {
     if (closing) return closing;
@@ -663,11 +688,13 @@ async function setup(
     closeReason = reason;
     closeWindows();
     closing = (async () => {
-      await saveTrace();
+      await closePart('the trace', saveTrace);
       // The guard lets go of any paused request when it detaches: only once the context can send nothing more.
-      await context.close().catch(() => undefined);
-      await redirects?.detach();
-      await browser.close().catch(() => undefined);
+      await closePart('the browser context', () => context.close());
+      if (redirects) { const guard = redirects; await closePart('the redirect guard', () => guard.detach()); }
+      // Always, also when the parts above failed or ran out of time: it ends the browser process, or for a remote
+      // endpoint drops the connection, and with it every page (their evaluates settle on the page's close).
+      await closePart('the browser', () => browser.close());
     })();
     return closing;
   };
@@ -978,6 +1005,7 @@ async function setup(
     get closed() { return closed; },
     get closeReason() { return closeReason; },
     close,
+    get closeUnfinished() { return [...closeUnfinished]; },
     writeWindow: win?.handle ?? null,
     armSubmit(target: AllowedSubmit | null) {
       stepWin?.handle.close();
