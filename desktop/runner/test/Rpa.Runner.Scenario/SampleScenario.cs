@@ -59,6 +59,8 @@ internal sealed partial class Scenario
         [("webview2", Probe_CompanyByText)] = ([Works], ""),
         [("webview2", Probe_CompanyByPosition)] = ([Works], ""),
         [("webview2", Probe_FarRow)] = ([Not], ""),
+        // Seen once not to open its list in six runs: "the list has no item with the requested name".
+        [("webview2", Probe_Select)] = ([Works, Not], ""),
         [("webview2", Probe_ComboRead)] = ([Works], ""),
         [("webview2", Probe_CheckRead)] = ([Not], "#122"),
         // Varies between runs: the step reports success, and the page's box was seen unchecked after it (#120).
@@ -76,6 +78,7 @@ internal sealed partial class Scenario
     private const string Probe_CompanyByText = "grid cell: read the Company cell of a row, found by its text";
     private const string Probe_CompanyByPosition = "grid cell: read the Company cell of a row, found by its position";
     private const string Probe_FarRow = "grid: a row far down is found without scrolling";
+    private const string Probe_Select = "combo box: select an item (first attempt)";
     private const string Probe_ComboRead = "combo box: read the selection";
     private const string Probe_CheckRead = "check box: read whether it is checked";
     private const string Probe_CheckCheck = "check box: check";
@@ -165,12 +168,26 @@ internal sealed partial class Scenario
                 {
                     await Act(main(new { automationId = "txtName" }), "type", new { value = "Ada Lovelace" });
                     await Act(main(new { automationId = "txtEmail" }), "type", new { value = "ada@example.test" });
-                    await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                    if (s.Wpf) await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
                     var name = await Read(main(new { automationId = "txtName" }));
                     Expect(name == "Ada Lovelace", $"the name box reads back (got \"{name}\")");
                     await Act(main(new { automationId = "txtOutDir" }), "type", new { segments = new object[] { new { exportDir = true } } });
                 })) return;
 
+            if (!s.Wpf)
+            {
+                // The web page's list did not open for one run in six ("the list has no item with the requested name"): the
+                // first attempt is a probe, and a second attempt must work.
+                var firstTry = true;
+                await Probe(s, Probe_Select, async () =>
+                {
+                    await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                    return "the item was chosen";
+                });
+                firstTry = _findings.Last().Verdict.Result == Works;
+                if (!firstTry)
+                    if (!await Step($"WebView2: select Paused, second attempt", () => Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" }))) return;
+            }
             await Probe(s, Probe_ComboRead, async () =>
             {
                 var shown = await Read(main(new { automationId = "cmbStatus" }));
