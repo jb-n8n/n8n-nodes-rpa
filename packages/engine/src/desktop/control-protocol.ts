@@ -132,6 +132,7 @@ export const CONTROL_WORKER_LIMITS = Object.freeze({
   defaultWaitMs: CONTROL_LIMITS.defaultWaitMs,
   maxWaitMs: CONTROL_LIMITS.maxWaitMs,
   maxRetryAfterSeconds: CONTROL_LIMITS.maxRetryAfterSeconds,
+  maxRefusalBodyBytes: CONTROL_LIMITS.maxRefusalBodyBytes,
   backoffInitialMs: CONTROL_LIMITS.backoffInitialMs,
   backoffMaxMs: CONTROL_LIMITS.backoffMaxMs,
   maxRunHeaderChars: CONTROL_LIMITS.maxRunHeaderChars,

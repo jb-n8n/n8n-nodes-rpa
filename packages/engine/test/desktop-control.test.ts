@@ -407,7 +407,7 @@ describe('a desktop run through RPA Control', () => {
     expect(control.requests).toHaveLength(1);
   }, 20_000);
 
-  it('backs off from 503 not_leader with Retry-After as the floor, then connects', async () => {
+  it('backs off from 503 not_leader: a Retry-After longer than the backoff decides the wait, then connects', async () => {
     const { control } = await service(['win-01'], { notLeaderTimes: 2 });
     const { clock, delays } = manualClock(0);
     const t = new ControlTransport(endpoint(control), { hash: 'a'.repeat(64) }, clock);
@@ -425,8 +425,9 @@ describe('a desktop run through RPA Control', () => {
     const err = await t.open({ timeoutMs: 5_000 }).then(() => undefined, (e: unknown) => e);
     expect(err).toBeInstanceOf(ControlConnectError);
     expect((err as ControlConnectError).code).toBe('rate_limited');
-    // Attempt 0 and 1: jitter under the 1 s floor; attempt 2: 2 s; attempt 3 would end at 8 s, past 5 s.
-    expect(delays).toEqual([1000, 1000, 2000]);
+    // Attempt 0: 500 ms of backoff, so Retry-After: 1 decides, plus 0.5 of its random part (1,250 ms); attempt 1: the
+    // backoff's 1,000 ms is not shorter than 1 s, so it stands; attempt 2: 2 s; attempt 3 would end past 5 s.
+    expect(delays).toEqual([1250, 1000, 2000]);
     expect((err as Error).message).toContain('Gave up after 4 attempts');
   });
 
@@ -579,6 +580,19 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err.message).toContain('the wait for a free machine (3600 s) was over');
     expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['3600000', '3600000']);
     expect(s.upgrades.every((q) => !(q.url ?? '').includes('resume'))).toBe(true);
+  });
+
+  it('takes two Retry-After headers as none: the backoff alone decides', async () => {
+    const s = await scripted((u) => {
+      if (u.n === 1) refuse(u, 503, 'Retry-After: 5\r\nRetry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else if (u.n === 2) refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else { accept(u); send(u, OPCODE.text, READY); }
+    });
+    const { clock, delays } = manualClock(0.5);
+    const opened = await transportFor(s, clock, { waitMs: 30_000 }).open({ timeoutMs: 600_000 });
+    opened.socket.destroy();
+    // Attempt 0: half of the 1 s backoff; attempt 1: the one Retry-After, 5 s, plus 0.5 of its random part (2.5 s).
+    expect(delays).toEqual([500, 6250]);
   });
 
   it('sends the wait for a machine that is left on each later attempt, not the whole wait again', async () => {
@@ -799,6 +813,9 @@ describe('the worker leg against a scripted RPA Control', () => {
       ['the connection ends after the 101', (u) => { accept(u); u.socket.end(); }, 'retry'],
       ['the connection breaks after the 101', (u) => { accept(u); u.socket.destroy(); }, 'retry'],
       ['the connection breaks before an answer', (u) => u.socket.destroy(), 'retry'],
+      // A refusal that breaks off before its body ends is no answer, whatever its status.
+      ['a refusal that ends before its Content-Length', (u) => u.socket.end('HTTP/1.1 403 X\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{"error":"forb'), 'retry'],
+      ['a chunked refusal that ends before its last chunk', (u) => u.socket.end('HTTP/1.1 403 X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n40\r\n{"error":"forb'), 'retry'],
       ['a wrong Sec-WebSocket-Accept', (u) => { u.socket.write(`${[...ANSWER_101(u).slice(0, 3), 'Sec-WebSocket-Accept: x'].join('\r\n')}\r\n\r\n`); send(u, OPCODE.text, READY); }, 'stop'],
       ['a binary message', (u) => { accept(u); send(u, OPCODE.binary, READY); }, 'stop'],
       ['a ready without its channel', message(JSON.stringify({ type: 'ready', machine: 'win-01' })), 'stop'],

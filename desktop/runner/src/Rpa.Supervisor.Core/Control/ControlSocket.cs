@@ -56,7 +56,8 @@ public sealed class ControlRefusedException(int status, string? code, long? retr
     public int Status { get; } = status;
     public string? Code { get; } = code;
 
-    /// <summary>The answer's Retry-After in whole seconds, as given (ControlReconnect.DelayMs caps it).</summary>
+    /// <summary>The answer's Retry-After in whole seconds as ControlReconnect.RetryAfterSeconds reads every Retry-After
+    /// header (at most MaxRetryAfterSeconds; none when there were two or more); ControlReconnect.DelayMs caps it again.</summary>
     public long? RetryAfterSeconds { get; } = retryAfterSeconds;
 }
 

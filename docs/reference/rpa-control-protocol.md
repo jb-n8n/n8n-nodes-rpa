@@ -139,7 +139,9 @@ not know as it is. `message` is plain language, at most 2,000 characters, and na
 knows: never a secret, a value the caller sent, or anything about a machine or pool the caller may not see. A body
 that is not such an object (a proxy's error page) is not an error of the client: it goes by the HTTP status alone. A
 client reads at most **64 KiB** of a refusal's body; a longer one is not an error body of this protocol either (RPA
-Control's are far smaller).
+Control's are far smaller). A refusal that ends before its body does (the connection drops before the length it
+announced, or before its last chunk) is no answer at all: the client treats it as a broken connection, whatever its
+status.
 
 A WebSocket connection that a peer ends for a reason closes with the code's close code and the error code as the close
 reason. RPA Control never forwards a peer's close code: when one side of a joined connection (a worker and a machine's
