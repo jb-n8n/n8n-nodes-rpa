@@ -689,6 +689,17 @@ async function setup(
     clearTimeout(timer);
     return ended;
   };
+  /** The redirect guard's part of close(): detached when the context closed, else sealed and ended (sealAndEnd). */
+  const endGuard = async (guard: RedirectGuard, contextClosed: boolean) => {
+    if (contextClosed) {
+      await closePart('the redirect guard', () => guard.detach());
+      return;
+    }
+    let disposed = false;
+    // One deadline, half the guard part's time: Fetch.disable is sent by then, and its reply has the other half.
+    await closePart('the redirect guard', async () => { disposed = await guard.sealAndEnd(options.closeStepMs / 2); });
+    if (!disposed && options.redirectGuard === 'shared') unfinished('the browser context');
+  };
   // Requests are refused as soon as `closed` is set; the trace is saved before the context goes away.
   const close = (reason: CloseReason = 'caller'): Promise<void> => {
     if (closing) return closing;
@@ -701,20 +712,13 @@ async function setup(
       // close that ran out of time or failed leaves the context's pages possibly alive, so the guard is sealed instead
       // (sealAndEnd): it fails every request but those known for sure to be another browser context's. Local Browser:
       // it stays on until the browser part below ends the browser process. Shared browser: it must not outlive this
-      // client, so it closes the context from the browser side and then ends, before the browser part; when that close
-      // is not confirmed, the context may outlive the session for a moment and is named among the unfinished parts. On a
-      // Browser Server the disconnect below then closes this client's contexts too; a CDP endpoint has no such second net.
+      // client (a browser started with Playwright's launchServer() keeps a client's browser-level DevTools session after
+      // the client is gone, and every later request in it would hang), so it closes the context from the browser side
+      // and then turns interception off, before the browser part. When that close is not confirmed, the context may
+      // outlive the session for a moment and is named among the unfinished parts; the disconnect below then closes it
+      // too (a Browser Server closes a client's contexts, and a CDP endpoint disposes Playwright's contexts, on disconnect).
       const contextClosed = (await closePart('the browser context', () => context.close())) === 'done';
-      if (redirects) {
-        const guard = redirects;
-        if (contextClosed) await closePart('the redirect guard', () => guard.detach());
-        else {
-          let disposed = false;
-          // Within the guard part's own time: the dispose gets half of it, the rest is for detaching.
-          await closePart('the redirect guard', async () => { disposed = await guard.sealAndEnd(options.closeStepMs / 2); });
-          if (!disposed && options.redirectGuard === 'shared') unfinished('the browser context');
-        }
-      }
+      if (redirects) await endGuard(redirects, contextClosed);
       // Always, also when the parts above failed or ran out of time: it ends the browser process, or for a remote
       // endpoint drops the connection, and with it every page (their evaluates settle on the page's close).
       await closePart('the browser', () => browser.close());
@@ -974,8 +978,16 @@ async function setup(
       onLost: () => { void close('disconnected'); },
     });
   }
-  const page = await context.newPage();
-  await redirects?.adopt(page);
+  let page: Page;
+  try {
+    page = await context.newPage();
+    await redirects?.adopt(page);
+  } catch (err) {
+    // The session does not open: close it by close()'s own path, so the guard ends too (on a shared browser, interception
+    // must not outlive this client).
+    await close('caller');
+    throw err;
+  }
   /**
    * Over CDP or a Browser Server with Slow Motion on (someone is watching the run), a live view attached to the same page reads the step as a
    * console event (Runtime.consoleAPICalled): it is logged from an isolated world, so the page's own script can neither

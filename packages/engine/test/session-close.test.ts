@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { chromium, type BrowserServer } from 'playwright-core';
 import { startPortal } from 'n8n-rpa-sandbox/testing.js';
-import { openSession } from '../src/browser/session.js';
+import { BrowserUnavailableError, openSession } from '../src/browser/session.js';
 import { createMasker } from '../src/secrets/mask.js';
 import { evaluateWhileOpen } from '../src/steps/page-evaluate.js';
 import { PAGE_CLOSED } from '../src/messages.js';
@@ -73,29 +73,46 @@ describe('session close and the redirect guard', () => {
   beforeAll(async () => { server = await chromium.launchServer({ headless: true, host: '127.0.0.1', port: 0 }); });
   afterAll(async () => { await server.close(); });
 
-  /** A Browser Server session (guard on) whose guard's CDP calls and the browser's close are logged, in order. */
-  const loggedSession = async (log: string[]) => {
-    const session = await openSession({
-      endpoint: { mode: 'playwright', wsUrl: server.wsEndpoint() }, policy: publicPolicy(portal), masker: createMasker([]),
-      closeStepMs: 2000,
-      connectServer: async (url, options) => {
-        const browser = await chromium.connect(url, options);
-        const newSession = browser.newBrowserCDPSession.bind(browser);
-        browser.newBrowserCDPSession = async () => {
-          const cdp = await newSession();
-          const send = cdp.send.bind(cdp);
-          cdp.send = ((method: string, params?: object) => { log.push(method); return send(method as never, params as never); }) as typeof cdp.send;
-          return cdp;
-        };
-        const close = browser.close.bind(browser);
-        browser.close = async (o) => { log.push('browser.close'); return close(o); };
-        return browser;
-      },
-    });
+
+  /**
+   * How the guard's DevTools calls misbehave: `refuse` rejects a call without sending it; `hang` sends it and never
+   * hands back the reply. `noPage` makes the context's first page fail to open.
+   */
+  type Faults = { refuse?: string[]; hang?: string[]; noPage?: boolean };
+  /** Opens a Browser Server session (guard on) whose guard's CDP calls and the browser's close are logged, in order. */
+  const openLogged = (log: string[], faults: Faults = {}) => openSession({
+    endpoint: { mode: 'playwright', wsUrl: server.wsEndpoint() }, policy: publicPolicy(portal), masker: createMasker([]),
+    closeStepMs: 2000,
+    connectServer: async (url, options) => {
+      const browser = await chromium.connect(url, options);
+      const newSession = browser.newBrowserCDPSession.bind(browser);
+      browser.newBrowserCDPSession = async () => {
+        const cdp = await newSession();
+        const send = cdp.send.bind(cdp);
+        cdp.send = ((method: string, params?: object) => {
+          log.push(method);
+          if (faults.refuse?.includes(method)) return Promise.reject(new Error(`${method} refused`));
+          const sent = send(method as never, params as never);
+          return faults.hang?.includes(method) ? sent.then(() => new Promise(() => undefined)) : sent;
+        }) as typeof cdp.send;
+        return cdp;
+      };
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (o) => {
+        const context = await newContext(o);
+        if (faults.noPage) context.newPage = async () => { throw new Error('the page could not be opened'); };
+        return context;
+      };
+      const close = browser.close.bind(browser);
+      browser.close = async (o) => { log.push('browser.close'); return close(o); };
+      return browser;
+    },
+  });
+  const loggedSession = async (log: string[], faults: Faults = {}) => {
+    const session = await openLogged(log, faults);
     await session.page.goto(`${portal.url}/public/table`);
     return session;
   };
-  /** What the guard sent before the browser part began. */
   /** Where a call stands in the log; -1 when it was not made. */
   const at = (log: string[], call: string) => log.indexOf(call);
   /** A later session on the same Browser Server loads its page: nothing the closed session left behind holds its requests. */
@@ -103,6 +120,7 @@ describe('session close and the redirect guard', () => {
     const next = await loggedSession([]);
     await next.close();
   };
+  const refusedClose = () => Promise.reject(new Error('the context could not be closed'));
 
   it('a context close that runs out of time: the context is disposed from the browser side, the guard ends before the browser part, close ends, and a later session loads its page', async () => {
     const log: string[] = [];
@@ -111,7 +129,6 @@ describe('session close and the redirect guard', () => {
     const t0 = Date.now();
     expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
     expect(Date.now() - t0).toBeLessThan(15_000);
-    // The context part ran out of time; the dispose from the browser side was confirmed and adds nothing.
     expect(session.closeUnfinished).toEqual(['the browser context']);
     expect(at(log, 'Target.disposeBrowserContext')).toBeGreaterThanOrEqual(0);
     expect(at(log, 'Target.disposeBrowserContext')).toBeLessThan(at(log, 'Fetch.disable'));
@@ -122,7 +139,7 @@ describe('session close and the redirect guard', () => {
   it('a context close that fails: the context is disposed from the browser side, the guard ends before the browser part, close ends, and a later session loads its page', async () => {
     const log: string[] = [];
     const session = await loggedSession(log);
-    session.context.close = () => Promise.reject(new Error('the context could not be closed'));
+    session.context.close = refusedClose;
     const t0 = Date.now();
     expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
     expect(Date.now() - t0).toBeLessThan(15_000);
@@ -130,6 +147,42 @@ describe('session close and the redirect guard', () => {
     expect(at(log, 'Target.disposeBrowserContext')).toBeGreaterThanOrEqual(0);
     expect(at(log, 'Target.disposeBrowserContext')).toBeLessThan(at(log, 'Fetch.disable'));
     expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
+
+  it("a context close that fails and a dispose the browser refuses: the session's pages are closed before Fetch.disable, and the browser context is named unfinished", async () => {
+    const log: string[] = [];
+    const session = await loggedSession(log, { refuse: ['Target.disposeBrowserContext'] });
+    session.context.close = refusedClose;
+    expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
+    expect(session.closeUnfinished).toEqual(['the browser context']);
+    expect(at(log, 'Target.closeTarget')).toBeGreaterThan(at(log, 'Target.disposeBrowserContext'));
+    expect(at(log, 'Target.closeTarget')).toBeLessThan(at(log, 'Fetch.disable'));
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
+
+  it('a context close that fails and a dispose that never answers: Fetch.disable is sent before the browser part within its step, and the browser context is named unfinished', async () => {
+    const log: string[] = [];
+    const session = await loggedSession(log, { hang: ['Target.disposeBrowserContext'] });
+    session.context.close = refusedClose;
+    const t0 = Date.now();
+    expect(await outcome(session.close('budget'), 15_000)).toBe('resolved');
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(session.closeUnfinished).toEqual(['the browser context']);
+    expect(at(log, 'Fetch.disable')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
+
+  it('a guard part that runs out of time (Fetch.disable never answers): the browser part runs, close ends, and the guard is named unfinished', async () => {
+    const log: string[] = [];
+    const session = await loggedSession(log, { hang: ['Fetch.disable'] });
+    const t0 = Date.now();
+    expect(await outcome(session.close('caller'), 15_000)).toBe('resolved');
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(session.closeUnfinished).toEqual(['the redirect guard']);
+    expect(at(log, 'browser.close')).toBeGreaterThan(at(log, 'Fetch.disable'));
     await nextSessionLoads();
   }, 60_000);
 
@@ -142,6 +195,15 @@ describe('session close and the redirect guard', () => {
     expect(session.closeUnfinished).toEqual([]);
     expect(at(log, 'Target.disposeBrowserContext')).toBe(-1);
     expect(at(log, 'Fetch.disable')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
+    await nextSessionLoads();
+  }, 60_000);
+
+  it('a session whose first page fails to open after the guard started: the guard turns interception off before the browser is closed, and opening fails', async () => {
+    const log: string[] = [];
+    await expect(openLogged(log, { noPage: true })).rejects.toThrow(BrowserUnavailableError);
+    expect(at(log, 'Fetch.enable')).toBeGreaterThanOrEqual(0);
+    expect(at(log, 'Fetch.disable')).toBeGreaterThan(at(log, 'Fetch.enable'));
     expect(at(log, 'Fetch.disable')).toBeLessThan(at(log, 'browser.close'));
     await nextSessionLoads();
   }, 60_000);
