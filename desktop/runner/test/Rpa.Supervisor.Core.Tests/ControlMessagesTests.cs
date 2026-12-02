@@ -209,6 +209,7 @@ public sealed class ControlMessagesTests
                 ["welcomeTimeoutMs"] = ControlProtocol.WelcomeTimeoutMs,
                 ["openTimeoutMs"] = ControlProtocol.OpenTimeoutMs,
                 ["maxChannelAttemptsPerMinute"] = ControlProtocol.MaxChannelAttemptsPerMinute,
+                ["rememberedChannelIds"] = ControlProtocol.RememberedChannelIds,
                 ["maxUnauthenticatedPerAddress"] = ControlProtocol.MaxUnauthenticatedPerAddress,
                 ["maxUnauthenticatedTotal"] = ControlProtocol.MaxUnauthenticatedTotal,
                 ["ipv6PrefixBits"] = ControlProtocol.Ipv6PrefixBits,
@@ -221,6 +222,7 @@ public sealed class ControlMessagesTests
                 ["pingIntervalMs"] = ControlProtocol.PingIntervalMs,
                 ["silenceTimeoutMs"] = ControlProtocol.SilenceTimeoutMs,
                 ["connectTimeoutMs"] = ControlProtocol.ConnectTimeoutMs,
+                ["closeHandshakeTimeoutMs"] = ControlProtocol.CloseHandshakeTimeoutMs,
                 ["duplicateProbeMs"] = ControlProtocol.DuplicateProbeMs,
                 ["maxMachineMessages"] = ControlProtocol.MaxMachineMessages,
                 ["machineMessageWindowMs"] = ControlProtocol.MachineMessageWindowMs,
@@ -231,6 +233,7 @@ public sealed class ControlMessagesTests
                 ["backoffInitialMs"] = ControlProtocol.BackoffInitialMs,
                 ["backoffMaxMs"] = ControlProtocol.BackoffMaxMs,
                 ["pendingRetryMs"] = ControlProtocol.PendingRetryMs,
+                ["parkedRetryMs"] = ControlProtocol.ParkedRetryMs,
                 ["retryJitterPercent"] = ControlProtocol.RetryJitterPercent,
                 ["stableAfterMs"] = ControlProtocol.StableAfterMs,
                 ["maxStartDelayMs"] = ControlProtocol.MaxStartDelayMs,
@@ -470,7 +473,9 @@ public sealed class ControlMessagesTests
     [Fact]
     public void Reconnecting_backs_off_with_jitter_and_honours_one_Retry_After()
     {
-        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410, authSent: true));
+        // Nothing stops a machine: revoked after its auth parks it; a worker still stops.
+        Assert.Equal(ControlReconnect.Parked, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410, authSent: true));
+        Assert.Equal(ControlReconnect.Stop, ControlReconnect.Action("worker", ControlErrors.MachineRevoked, closeCode: 4410));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, closeCode: 4410));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", ControlErrors.MachineRevoked, status: 410, authSent: true));
         Assert.Equal(ControlReconnect.Pending, ControlReconnect.Action("machine", status: 404));
@@ -482,6 +487,8 @@ public sealed class ControlMessagesTests
         Assert.Equal(4_500_000, ControlReconnect.DelayMs(ControlReconnect.Retry, 0, 0.5, retryAfterSeconds: 99_999_999_999));
         Assert.Equal(60_000, ControlReconnect.DelayMs(ControlReconnect.Pending, 0, 0));
         Assert.Equal(89_999, ControlReconnect.DelayMs(ControlReconnect.Pending, 0, Math.BitDecrement(1.0)));
+        Assert.Equal(3_600_000, ControlReconnect.DelayMs(ControlReconnect.Parked, 0, 0));
+        Assert.Equal(5_399_999, ControlReconnect.DelayMs(ControlReconnect.Parked, 0, Math.BitDecrement(1.0)));
         // Task.Delay takes at most int.MaxValue milliseconds: the ceiling keeps every delay under it.
         Assert.True(ControlReconnect.DelayMs(ControlReconnect.Pending, 0, Math.BitDecrement(1.0), retryAfterSeconds: long.MaxValue) <= int.MaxValue);
         Assert.Equal(7L, ControlReconnect.RetryAfterSeconds(["7"]));

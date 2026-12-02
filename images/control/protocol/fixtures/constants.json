@@ -31,6 +31,7 @@
     "welcomeTimeoutMs": 30000,
     "openTimeoutMs": 10000,
     "maxChannelAttemptsPerMinute": 10,
+    "rememberedChannelIds": 1024,
     "maxUnauthenticatedPerAddress": 64,
     "maxUnauthenticatedTotal": 4096,
     "ipv6PrefixBits": 64,
@@ -43,6 +44,7 @@
     "pingIntervalMs": 20000,
     "silenceTimeoutMs": 60000,
     "connectTimeoutMs": 60000,
+    "closeHandshakeTimeoutMs": 1000,
     "duplicateProbeMs": 5000,
     "maxMachineMessages": 30,
     "machineMessageWindowMs": 20000,
@@ -53,6 +55,7 @@
     "backoffInitialMs": 1000,
     "backoffMaxMs": 60000,
     "pendingRetryMs": 60000,
+    "parkedRetryMs": 3600000,
     "retryJitterPercent": 50,
     "stableAfterMs": 60000,
     "maxStartDelayMs": 5000,
@@ -670,7 +673,7 @@
       "http": 410,
       "close": 4410,
       "sender": "service",
-      "machine": "stop",
+      "machine": "parked",
       "worker": "stop"
     },
     "machine_pending": {
@@ -684,7 +687,7 @@
       "http": null,
       "close": 4404,
       "sender": "service",
-      "machine": "stop",
+      "machine": "parked",
       "worker": "stop"
     },
     "auth_timeout": {

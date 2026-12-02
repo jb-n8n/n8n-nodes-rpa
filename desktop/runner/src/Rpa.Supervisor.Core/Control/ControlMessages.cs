@@ -66,6 +66,9 @@ public static class ControlProtocol
     public const int OpenTimeoutMs = 10_000;
     /// <summary>A machine tries at most this many data channels in any minute; it ignores an open beyond that.</summary>
     public const int MaxChannelAttemptsPerMinute = 10;
+    /// <summary>A machine remembers at least this many channel ids it acted on (across machine legs and minutes) and
+    /// ignores an open for any of them.</summary>
+    public const int RememberedChannelIds = 1024;
     public const int MaxUnauthenticatedPerAddress = 64;
     public const int MaxUnauthenticatedTotal = 4096;
     public const int Ipv6PrefixBits = 64;
@@ -85,6 +88,9 @@ public static class ControlProtocol
     public const int SilenceTimeoutMs = 60_000;
     /// <summary>A machine gives up a connection attempt whose upgrade got no answer within this long, and backs off.</summary>
     public const int ConnectTimeoutMs = 60_000;
+    /// <summary>After a close frame was sent or received, an end waits at most this long for the peer to end the TCP
+    /// connection, then ends it itself.</summary>
+    public const int CloseHandshakeTimeoutMs = 1000;
     public const int DuplicateProbeMs = 5000;
     /// <summary>After authentication, at most MaxMachineMessages control messages in any MachineMessageWindowMs.</summary>
     public const int MaxMachineMessages = 30;
@@ -100,8 +106,12 @@ public static class ControlProtocol
     /// <summary>A machine waiting for approval, or refused by something that is not RPA Control, connects again after
     /// this long plus a random part of it (RetryJitterPercent).</summary>
     public const int PendingRetryMs = 60_000;
-    /// <summary>The pending wait, and a Retry-After that decides a wait, are lengthened by a random 0 to this percent of
-    /// themselves, so a fleet refused together does not come back together.</summary>
+    /// <summary>A machine told it is revoked or released connects again after this long plus a random part of it
+    /// (RetryJitterPercent), for as long as the answer repeats: no answer stops a machine for good in version 1.</summary>
+    public const int ParkedRetryMs = 3_600_000;
+    /// <summary>The pending and parked waits, and a Retry-After that decides a wait, are lengthened by a random 0 to this
+    /// percent of themselves (one random number in [0, 1) per wait, so never by the whole percent), so a fleet refused
+    /// together does not come back together.</summary>
     public const int RetryJitterPercent = 50;
     /// <summary>The backoff starts again only after the machine leg stayed authenticated (after welcome) this long.</summary>
     public const int StableAfterMs = 60_000;
@@ -145,7 +155,8 @@ public static class ControlProtocol
 
     /// <summary>Every error code: its HTTP status, its WebSocket close code (null where it is never sent that way), who
     /// sends it (service, worker, any; null for unknown_type, a parser's result only), and what a machine and a worker do
-    /// when they get it (ControlReconnect): retry, pending or stop; null where that side never gets it.</summary>
+    /// when they get it (ControlReconnect): retry, pending, parked (a machine only) or stop (a worker only); null where
+    /// that side never gets it.</summary>
     public static readonly IReadOnlyDictionary<string, (int? Http, int? Close, string? Sender, string? Machine, string? Worker)> Errors =
         new Dictionary<string, (int?, int?, string?, string?, string?)>(StringComparer.Ordinal)
     {
@@ -160,9 +171,9 @@ public static class ControlProtocol
         [ControlErrors.NameTaken] = (409, null, "service", "pending", "stop"),
         [ControlErrors.NoFreeMachine] = (409, 4503, "service", "pending", "stop"),
         [ControlErrors.LockLost] = (409, null, "service", "pending", "stop"),
-        [ControlErrors.MachineRevoked] = (410, 4410, "service", "stop", "stop"),
+        [ControlErrors.MachineRevoked] = (410, 4410, "service", "parked", "stop"),
         [ControlErrors.MachinePending] = (null, 4403, "service", "pending", "stop"),
-        [ControlErrors.MachineReleased] = (null, 4404, "service", "stop", "stop"),
+        [ControlErrors.MachineReleased] = (null, 4404, "service", "parked", "stop"),
         [ControlErrors.AuthTimeout] = (null, 4408, "service", "retry", "retry"),
         [ControlErrors.MachineDuplicate] = (null, 4409, "service", "retry", "retry"),
         [ControlErrors.RunnerBusy] = (null, 4423, "worker", null, "retry"),
@@ -175,7 +186,7 @@ public static class ControlProtocol
 
 /// <summary>The close codes a machine sends on its machine leg for reasons of its own, besides an error code's close
 /// code (invalid_message, too_large) and the WebSocket frame rules' 1002 and 1007. No peer decides anything on them;
-/// after each the machine backs off and connects again, except after a revoked message, when it stops.</summary>
+/// after each the machine backs off and connects again, except after a revoked message, when it is parked.</summary>
 public static class MachineCloses
 {
     /// <summary>Nothing (ping or message) received for SilenceTimeoutMs.</summary>
@@ -1129,24 +1140,29 @@ public static class ControlReconnect
 {
     public const string Retry = "retry";
     public const string Pending = "pending";
+    /// <summary>A machine only: connect again after ParkedRetryMs plus a random part of it, keeping its key and its
+    /// enrollment, and report that it is parked until its next welcome.</summary>
+    public const string Parked = "parked";
+    /// <summary>A worker only: the run fails and the worker does not connect again by itself.</summary>
     public const string Stop = "stop";
 
     /// <summary>The code of each close code the table knows (the close codes are unique).</summary>
     private static readonly Dictionary<int, string> CodeOfClose = ControlProtocol.Errors
         .Where(e => e.Value.Close is not null).ToDictionary(e => e.Value.Close!.Value, e => e.Key);
 
-    /// <summary>retry (back off, then connect again), pending (connect again after PendingRetryMs) or stop. Fed only with
-    /// what the peer sent, never with a close the caller sent itself. side is "machine" or "worker"; code the error code
-    /// (the JSON body's error, or the close reason); status the HTTP status; closeCode the WebSocket close code; ready:
-    /// the worker had its ready; authSent: the machine had sent its auth on that connection. The code's row of
-    /// ControlProtocol.Errors decides; without a usable code, the row of a close code the table knows; without either,
-    /// the class (the status, or a close code 4000 to 4999 as the status it ends in). A machine stops only on a close
-    /// after its auth whose code decides machine_revoked or machine_released. An HTTP refusal (status) never stops a
-    /// machine, whatever its body: the upgrade carries no credential, so anything on the path (a TLS-inspecting proxy, a
-    /// cache) could give every machine that answer; it is at most pending, as is a proxy's 4xx. A worker after ready
-    /// stops (the outcome of the run is
-    /// unknown) unless the code is runner_busy, which it passes only when the runner refused run.begin before any
-    /// step.</summary>
+    /// <summary>retry (back off, then connect again), pending (connect again after PendingRetryMs plus up to
+    /// RetryJitterPercent of it), parked (a machine only: connect again after ParkedRetryMs plus up to RetryJitterPercent
+    /// of it) or stop (a worker only). Fed only with what the peer sent, never with a close the caller sent itself. side
+    /// is "machine" or "worker"; code the error code (the JSON body's error, or the close reason); status the HTTP status;
+    /// closeCode the WebSocket close code; ready: the worker had its ready; authSent: the machine had sent its auth on that
+    /// connection. The code's row of ControlProtocol.Errors decides; without a usable code, the row of a close code the
+    /// table knows; without either, the class (the status, or a close code 4000 to 4999 as the status it ends in; any
+    /// status below 400 retries). Nothing stops a machine for good: in version 1 RPA Control's answers are authenticated
+    /// by TLS only. A machine is parked only by a close after its auth whose code decides machine_revoked or
+    /// machine_released. An HTTP refusal (status) never parks a machine, whatever its body: the upgrade carries no
+    /// credential, so anything on the path (a TLS-inspecting proxy, a cache) could give every machine that answer; it is
+    /// at most pending, as is a proxy's 4xx. A worker after ready stops (the outcome of the run is unknown) unless the code
+    /// is runner_busy, which it passes only when the runner refused run.begin before any step.</summary>
     public static string Action(string side, string? code = null, int? status = null, int? closeCode = null, bool ready = false, bool authSent = false)
     {
         if (side is not ("machine" or "worker")) throw ControlMessages.Invalid("side");
@@ -1155,7 +1171,7 @@ public static class ControlReconnect
             : closeCode is { } cc && CodeOfClose.TryGetValue(cc, out var byClose) ? byClose
             : null;
         var row = known is null ? null : side == "machine" ? ControlProtocol.Errors[known].Machine : ControlProtocol.Errors[known].Worker;
-        if (row == Stop && side == "machine") return status is null && closeCode is not null && authSent ? Stop : Pending;
+        if (row == Parked) return status is null && closeCode is not null && authSent ? Parked : Pending;
         if (row is not null) return row;
         var klass = status ?? (closeCode is >= 4000 and <= 4999 ? closeCode - 4000 : null);
         if (klass is null || klass == 429 || klass is >= 500 and <= 599) return Retry;
@@ -1163,19 +1179,26 @@ public static class ControlReconnect
         return Retry;
     }
 
-    /// <summary>How long to wait before the next attempt. retry: full jitter, random (0 &lt;= random &lt; 1) times
-    /// min(BackoffMaxMs, BackoffInitialMs * 2^attempt), attempt counting from 0 (it starts again only after the leg stayed
-    /// authenticated for StableAfterMs); pending: PendingRetryMs plus random times half of it (60 s to just under 90 s).
-    /// A Retry-After the answer carried (any refusal), read as at most MaxRetryAfterSeconds, decides when it is longer
-    /// than that wait: the wait is then a random time from it up to 1.5 times it. Whole milliseconds, rounded down; always
-    /// under 1.5 times MaxRetryAfterSeconds, so Task.Delay takes the result.</summary>
+    /// <summary>How long to wait before the next attempt, from one random number per wait (0 &lt;= random &lt; 1). retry:
+    /// full jitter, random times min(BackoffMaxMs, BackoffInitialMs * 2^attempt), attempt counting from 0 (it starts again
+    /// only after the leg stayed authenticated for StableAfterMs); pending: PendingRetryMs plus random times half of it
+    /// (60 s to just under 90 s); parked: ParkedRetryMs plus random times half of it (60 to just under 90 minutes). A
+    /// Retry-After the answer carried (any refusal), read as at most MaxRetryAfterSeconds, decides when it is longer than
+    /// that wait: the wait is then a random time from it up to (not including) 1.5 times it. Whole milliseconds, rounded
+    /// down; always under 1.5 times MaxRetryAfterSeconds (90 minutes), so no answer keeps a machine away longer and
+    /// Task.Delay takes the result.</summary>
     public static long DelayMs(string action, int attempt, double random, long? retryAfterSeconds = null)
     {
-        if (action is not (Retry or Pending)) throw ControlMessages.Invalid("action");
+        if (action is not (Retry or Pending or Parked)) throw ControlMessages.Invalid("action");
         if (attempt < 0) throw ControlMessages.Invalid("attempt");
         if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
         var ceiling = Math.Min(ControlProtocol.BackoffMaxMs, ControlProtocol.BackoffInitialMs * Math.Pow(2, Math.Min(attempt, 30)));
-        var wait = action == Pending ? Jittered(ControlProtocol.PendingRetryMs, random) : (long)Math.Floor(random * ceiling);
+        var wait = action switch
+        {
+            Parked => Jittered(ControlProtocol.ParkedRetryMs, random),
+            Pending => Jittered(ControlProtocol.PendingRetryMs, random),
+            _ => (long)Math.Floor(random * ceiling),
+        };
         long asked = retryAfterSeconds is > 0 ? Math.Min(retryAfterSeconds.Value, ControlProtocol.MaxRetryAfterSeconds) * 1000L : 0;
         return asked > wait ? Jittered(asked, random) : wait;
     }

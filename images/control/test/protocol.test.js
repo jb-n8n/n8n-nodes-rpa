@@ -293,10 +293,10 @@ test('reconnecting: the flags must be booleans', () => {
   assert.deepEqual(outcome(() => reconnectAction({ side: 'worker', ready: 'yes' })), { error: { code: 'invalid_message', field: 'ready' } });
 });
 
-test('every error code names a machine and a worker action', () => {
+test('every error code names a machine and a worker action; nothing stops a machine, only a worker', () => {
   for (const [code, e] of Object.entries(CONTROL_ERRORS)) {
     if (code === 'unknown_type') continue;
-    assert.ok(e.machine === null || ['retry', 'pending', 'stop'].includes(e.machine), code);
+    assert.ok(e.machine === null || ['retry', 'pending', 'parked'].includes(e.machine), code);
     assert.ok(['retry', 'stop'].includes(e.worker), code);
   }
   assert.equal(CONTROL_LIMITS.maxRetryAfterSeconds, 3600);

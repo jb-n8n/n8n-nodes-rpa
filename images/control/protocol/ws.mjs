@@ -16,8 +16,13 @@ import { CONTROL_LIMITS } from './limits.mjs';
 
 /** An answer other than 101 is read up to this many bytes (a longer one is not an error body of the protocol). */
 export const MAX_REFUSAL_BODY_BYTES = CONTROL_LIMITS.maxRefusalBodyBytes;
-/** The handshake must be answered within this long (the protocol's connect timeout). */
+/**
+ * The handshake must be over within this long from the dial (the protocol's connect timeout): a 101, or a refusal with
+ * the whole of its body read.
+ */
 export const HANDSHAKE_TIMEOUT_MS = CONTROL_LIMITS.connectTimeoutMs;
+/** After a close frame was sent or received, the socket is destroyed if the peer has not ended it within this long. */
+export const CLOSE_HANDSHAKE_TIMEOUT_MS = CONTROL_LIMITS.closeHandshakeTimeoutMs;
 /** Pongs (and other frames) waiting for a peer that does not read; more closes the connection. */
 const MAX_QUEUED_FRAMES = 256;
 
@@ -191,6 +196,7 @@ export class WsConnection extends EventEmitter {
   #started = false;
   #queue = [];
   #waiting = false;
+  #endTimer;
 
   /** `paused`: nothing is read (and no event emitted) until start(), so the caller can attach its listeners first. */
   constructor(socket, { client, head, maxMessageBytes = CONTROL_LIMITS.maxControlMessageBytes, paused = false }) {
@@ -305,8 +311,19 @@ export class WsConnection extends EventEmitter {
     }
     this.#closeInfo = info;
     if (!this.#closing) this.#send(OPCODE.close, payload.subarray(0, 2), true);
+    this.#endSocket();
+  }
+
+  /**
+   * Ends this side of the socket and gives the peer CLOSE_HANDSHAKE_TIMEOUT_MS to end its side: a peer that sends a
+   * close frame and holds the connection open would otherwise keep this end waiting for ever.
+   */
+  #endSocket() {
     this.#closing = true;
+    if (this.#endTimer) return;
     this.#socket.end();
+    this.#endTimer = setTimeout(() => this.#socket.destroy(), CLOSE_HANDSHAKE_TIMEOUT_MS);
+    this.#endTimer.unref?.();
   }
 
   /** Writes a frame, or queues it while the socket's buffer is full (it is sent on "drain"). */
@@ -350,9 +367,7 @@ export class WsConnection extends EventEmitter {
     payload.writeUInt16BE(code, 0);
     r.copy(payload, 2);
     this.#send(OPCODE.close, payload, true);
-    this.#closing = true;
-    this.#socket.end();
-    setTimeout(() => this.#socket.destroy(), 1000).unref();
+    this.#endSocket();
   }
 
   destroy() {
@@ -415,58 +430,78 @@ export class UpgradeRefusedError extends Error {
 /**
  * The client side: opens `url` (ws:, wss:, http: or https:) as a WebSocket with `headers`. `tls` is passed to the TLS
  * connection (ca, servername). Resolves with the connection, paused (attach listeners, then call start()), and the
- * 101's headers; rejects with UpgradeRefusedError (its body read up to MAX_REFUSAL_BODY_BYTES), when no answer came
- * within handshakeTimeoutMs, or when the 101 is not a valid answer: a wrong Sec-WebSocket-Accept, or a sub-protocol or
- * an extension, which this client never offers (RFC 6455 section 4.1: the client then fails the connection).
+ * 101's headers; rejects with UpgradeRefusedError (its body read up to MAX_REFUSAL_BODY_BYTES), or with an Error when
+ * the handshake was not over within handshakeTimeoutMs of the dial (a 101, or a refusal with its whole body: a refusal
+ * whose body trickles in counts), when a refusal ended before its body did (the connection broke: no answer), or when
+ * the 101 is not a valid answer: a wrong Sec-WebSocket-Accept, or a sub-protocol or an extension, which this client
+ * never offers (RFC 6455 section 4.1: the client then fails the connection).
  */
 export function openWebSocket(url, { headers = {}, tls = {}, maxMessageBytes, handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS } = {}) {
   const u = new URL(url);
   const secure = u.protocol === 'wss:' || u.protocol === 'https:';
   const key = newKey();
-  let timer;
   return new Promise((resolve, reject) => {
     headerLines(headers);
+    let settled = false;
+    let timer;
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const fail = (e) => settle(reject, e);
     const req = (secure ? httpsRequest : httpRequest)({
       host: u.hostname, port: u.port || (secure ? 443 : 80), path: `${u.pathname}${u.search}`, method: 'GET',
       headers: { ...headers, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Key': key, 'Sec-WebSocket-Version': '13' },
       ...(secure ? tls : {}),
     });
-    timer = setTimeout(() => req.destroy(new Error(`no answer to the WebSocket handshake within ${handshakeTimeoutMs} ms`)), handshakeTimeoutMs);
+    // From the dial until a 101 or the end of a refusal's body.
+    timer = setTimeout(() => {
+      const e = new Error(`no answer to the WebSocket handshake within ${handshakeTimeoutMs} ms`);
+      fail(e);
+      req.destroy(e);
+    }, handshakeTimeoutMs);
     req.on('upgrade', (res, socket, head) => {
-      clearTimeout(timer);
+      if (settled) {
+        socket.destroy();
+        return;
+      }
       if (res.headers['sec-websocket-accept'] !== acceptKey(key)) {
         socket.destroy();
-        reject(new Error('the answer is not a valid WebSocket upgrade'));
+        fail(new Error('the answer is not a valid WebSocket upgrade'));
         return;
       }
       if (res.headers['sec-websocket-protocol'] !== undefined || res.headers['sec-websocket-extensions'] !== undefined) {
         socket.destroy();
-        reject(new Error('the answer names a sub-protocol or an extension the client did not offer'));
+        fail(new Error('the answer names a sub-protocol or an extension the client did not offer'));
         return;
       }
-      resolve({ conn: new WsConnection(socket, { client: true, head, maxMessageBytes, paused: true }), headers: res.headers });
+      settle(resolve, { conn: new WsConnection(socket, { client: true, head, maxMessageBytes, paused: true }), headers: res.headers });
     });
     req.on('response', (res) => {
-      clearTimeout(timer);
       const chunks = [];
       let bytes = 0;
-      const done = () => reject(new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers, res.rawHeaders));
+      const done = () => settle(reject, new UpgradeRefusedError(res.statusCode, Buffer.concat(chunks).toString('utf8'), res.headers, res.rawHeaders));
+      const broken = () => fail(new Error('the refusal ended before its body did'));
       res.on('data', (c) => {
+        if (settled) return;
         const room = MAX_REFUSAL_BODY_BYTES - bytes;
         chunks.push(c.subarray(0, room));
         bytes += Math.min(c.length, room);
         // Enough read: stop reading the rest of a large body.
         if (bytes >= MAX_REFUSAL_BODY_BYTES) {
-          res.destroy();
           done();
+          res.destroy();
         }
       });
       res.on('end', done);
+      res.on('aborted', broken);
+      res.on('error', broken);
+      // After "end" this changes nothing; before it, the connection broke.
+      res.on('close', broken);
     });
-    req.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
+    req.on('error', fail);
     req.end();
   });
 }

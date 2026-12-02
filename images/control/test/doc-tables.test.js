@@ -14,7 +14,7 @@ const section = (title) => {
   const end = doc.indexOf('\n## ', start + 1);
   return doc.slice(start, end < 0 ? undefined : end);
 };
-const ACTION = { B: 'retry', P: 'pending', S: 'stop', '': null };
+const ACTION = { B: 'retry', P: 'pending', L: 'parked', S: 'stop', '': null };
 
 test('the error table has every code of constants.json once, with its status, close code, sender and actions', () => {
   const rows = [...section('Errors').matchAll(/^\| `([a-z_]+)` \|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|/gm)];
@@ -33,42 +33,56 @@ test('the limits table names every limit of constants.json, and nothing that is 
   const table = section('Limits');
   const named = new Set([...table.matchAll(/`(\w+)`/g)].map((m) => m[1]));
   for (const name of Object.keys(k.limits)) assert.ok(named.has(name), `${name} is in the limits table`);
-  for (const name of ['queueNext', 'queueLimits', 'auditLimits']) assert.ok(named.has(name), `${name} is in the limits table`);
+  for (const name of WHOLE_SECTIONS) assert.ok(named.has(name), `${name} is in the limits table`);
   const unknown = [...named].filter((n) => !Object.hasOwn(k.limits, n) && !Object.hasOwn(k, n) && !/^(?:X-RPA-Run|Retry-After|open|welcome|version)$/.test(n));
   assert.deepEqual(unknown, []);
 });
 
-/** A value of the limits table in the unit of its key: "30 s" is 30000 for a key in ms and 30 for one in seconds. */
+/**
+ * A value of the limits table in the unit of its key: "30 s" is 30000 for a key in ms and 30 for one in seconds;
+ * undefined when the text is not a number in a unit the key can have.
+ */
 function limitValue(text, key) {
-  const m = /^(?:up to )?([0-9][0-9,]*) ?(s|bytes|KiB|MiB|characters|levels|%)?$/.exec(text.trim());
+  const m = /^(?:up to )?([0-9][0-9,]*) ?(s|bytes|bits|KiB|MiB|characters|levels|hours|%)?$/.exec(text.trim());
   if (!m) return undefined;
   const n = Number(m[1].replaceAll(',', ''));
   switch (m[2]) {
     case 's': return key.endsWith('Ms') ? n * 1000 : key.endsWith('Seconds') ? n : undefined;
+    case 'hours': return key.endsWith('Hours') ? n : undefined;
+    case 'bits': return key.endsWith('Bits') ? n : undefined;
     case 'KiB': return n * 1024;
     case 'MiB': return n * 1024 * 1024;
     default: return n;
   }
 }
 
-test('each limits row that gives one value per key gives the value of constants.json', () => {
-  const rows = [...section('Limits').matchAll(/^\| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/gm)].slice(2);
-  const checked = [];
-  for (const [, label, values, names] of rows) {
-    const keys = [...names.matchAll(/`(\w+)`/g)].map((m) => m[1]);
+/** The sections of constants.json besides limits that the limits table names as a whole (their values are in their own rows). */
+const WHOLE_SECTIONS = ['queueNext', 'queueLimits', 'auditLimits'];
+
+test('every limit of constants.json has its value in the limits table, and every row of it can be read', () => {
+  const table = section('Limits');
+  const lines = table.split('\n').filter((line) => line.startsWith('|'));
+  assert.equal(lines[0], '| Limit | Value | Name in `constants.json` |', 'the header row, found by its text');
+  assert.match(lines[1], /^\|(?:---\|)+$/, 'the separator row');
+  const checked = new Map();
+  for (const line of lines.slice(2)) {
+    const m = /^\| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/.exec(line);
+    assert.ok(m, `a row of three cells: ${line}`);
+    const [, label, values, names] = m;
+    const keys = [...names.matchAll(/`(\w+)`/g)].map((n) => n[1]);
+    if (keys.length === 1 && WHOLE_SECTIONS.includes(keys[0])) continue;
+    assert.ok(keys.length > 0 && keys.every((key) => Object.hasOwn(k.limits, key)), `${label.trim()}: every name is a limit`);
     const parts = values.split(';');
-    if (!keys.every((key) => Object.hasOwn(k.limits, key)) || parts.length !== keys.length) continue;
+    assert.equal(parts.length, keys.length, `${label.trim()}: one value per key`);
     keys.forEach((key, i) => {
       const value = limitValue(parts[i], key);
-      if (value === undefined) return;
+      assert.notEqual(value, undefined, `${label.trim()}: "${parts[i].trim()}" can be read as ${key}`);
       assert.equal(value, k.limits[key], `${label.trim()}: ${parts[i].trim()} is ${key}`);
-      checked.push(key);
+      assert.ok(!checked.has(key), `${key} has one row`);
+      checked.set(key, value);
     });
   }
-  for (const key of ['welcomeTimeoutMs', 'connectTimeoutMs', 'maxChannelAttemptsPerMinute', 'pendingRetryMs', 'retryJitterPercent', 'maxStartDelayMs',
-    'maxRefusalBodyBytes', 'maxPreAuthMessageBytes', 'maxRetryAfterSeconds', 'heartbeatIntervalMs', 'minHeartbeatGapMs']) {
-    assert.ok(checked.includes(key), `${key} has its value in the limits table`);
-  }
+  assert.deepEqual([...checked.keys()].sort(), Object.keys(k.limits).sort(), 'every limit is held to its value');
 });
 
 test('the table of the closes a machine sends itself has every one of constants.json, with its code', () => {
@@ -76,6 +90,6 @@ test('the table of the closes a machine sends itself has every one of constants.
   assert.deepEqual(Object.fromEntries(rows.map((r) => [r[2], Number(r[1])])), k.machineCloses);
 });
 
-test('the document tells RPA Control to answer every request with Cache-Control: no-store', () => {
+test('the wording: RPA Control is told to answer every request with Cache-Control: no-store', () => {
   assert.match(section('Connections RPA Control accepts'), /every request of this protocol with `Cache-Control: no-store`, refusals\s+included/);
 });

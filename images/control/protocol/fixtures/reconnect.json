@@ -1,5 +1,5 @@
 {
-  "description": "What a machine's RPA Supervisor (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending or stop. reconnectAction(input), fed only with what the peer sent; authSent: the machine had sent its auth on that connection; ready: the worker had its ready. How long they wait: reconnectDelayMs(input), with random the injected random number (0 <= random < 1). And the Retry-After a client reads from the values of every Retry-After header of an answer: retryAfterSeconds(values), null for none.",
+  "description": "What a machine's RPA Supervisor (side machine) and a worker (side worker) do when a connection ends or is refused: retry, pending, parked (a machine only) or stop (a worker only). reconnectAction(input), fed only with what the peer sent; authSent: the machine had sent its auth on that connection; ready: the worker had its ready. How long they wait: reconnectDelayMs(input), with random the injected random number (0 <= random < 1). And the Retry-After a client reads from the values of every Retry-After header of an answer: retryAfterSeconds(values), null for none.",
   "cases": [
     {
       "name": "machine: an HTTP refusal never stops a machine, also with authSent",
@@ -84,7 +84,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -96,7 +96,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -132,7 +132,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -145,7 +145,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -1323,7 +1323,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -1335,7 +1335,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -1477,7 +1477,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -1489,7 +1489,7 @@
         "authSent": true
       },
       "expect": {
-        "value": "stop"
+        "value": "parked"
       }
     },
     {
@@ -2184,6 +2184,65 @@
       }
     },
     {
+      "name": "machine: close 4410 whose reason says machine_pending, after the auth, is pending (the reason decides)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4410,
+        "code": "machine_pending",
+        "authSent": true
+      },
+      "expect": {
+        "value": "pending"
+      }
+    },
+    {
+      "name": "machine: close 4404 whose reason says machine_duplicate, after the auth, retries (the reason decides)",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "closeCode": 4404,
+        "code": "machine_duplicate",
+        "authSent": true
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: a 302 (a captive portal) backs off and retries",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 302
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "machine: a 302 (a captive portal) backs off and retries",
+      "op": "action",
+      "input": {
+        "side": "machine",
+        "status": 302
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
+      "name": "worker: a 200 without a code backs off and retries",
+      "op": "action",
+      "input": {
+        "side": "worker",
+        "status": 200
+      },
+      "expect": {
+        "value": "retry"
+      }
+    },
+    {
       "name": "a Retry-After longer than the backoff decides: between it and 1.5 times it",
       "op": "delay",
       "input": {
@@ -2411,6 +2470,67 @@
       },
       "expect": {
         "value": 4500000
+      }
+    },
+    {
+      "name": "parked, random 0: 60 minutes",
+      "op": "delay",
+      "input": {
+        "action": "parked",
+        "attempt": 0,
+        "random": 0
+      },
+      "expect": {
+        "value": 3600000
+      }
+    },
+    {
+      "name": "parked waits 60 minutes plus a random half of it, random 0.5",
+      "op": "delay",
+      "input": {
+        "action": "parked",
+        "attempt": 0,
+        "random": 0.5
+      },
+      "expect": {
+        "value": 4500000
+      }
+    },
+    {
+      "name": "parked, random just under 1: just under 90 minutes",
+      "op": "delay",
+      "input": {
+        "action": "parked",
+        "attempt": 0,
+        "random": 0.9999999999999999
+      },
+      "expect": {
+        "value": 5399999
+      }
+    },
+    {
+      "name": "parked at a later attempt has the same bounds",
+      "op": "delay",
+      "input": {
+        "action": "parked",
+        "attempt": 12,
+        "random": 0.9999999999999999
+      },
+      "expect": {
+        "value": 5399999
+      }
+    },
+    {
+      "name": "a Retry-After never lengthens the parked wait (both are at most just under 90 minutes)",
+      "op": "delay",
+      "input": {
+        "action": "parked",
+        "attempt": 0,
+        "random": 0,
+        "retryAfterSeconds": 3600
+      },
+      "expect": {
+        "value": 3600000
       }
     },
     {

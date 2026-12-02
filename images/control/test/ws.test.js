@@ -6,8 +6,8 @@ import { once } from 'node:events';
 import { EventEmitter } from 'node:events';
 import { createServer, request } from 'node:http';
 import {
-  acceptUpgrade, CLOSE, encodeFrame, FrameReader, HANDSHAKE_TIMEOUT_MS, MAX_REFUSAL_BODY_BYTES, OPCODE, openWebSocket, refuseUpgrade,
-  UpgradeRefusedError, WsConnection,
+  acceptKey, acceptUpgrade, CLOSE, CLOSE_HANDSHAKE_TIMEOUT_MS, encodeFrame, FrameReader, HANDSHAKE_TIMEOUT_MS, MAX_REFUSAL_BODY_BYTES, OPCODE,
+  openWebSocket, refuseUpgrade, UpgradeRefusedError, WsConnection,
 } from '../protocol/ws.mjs';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 
@@ -320,6 +320,51 @@ test('a handshake that gets no answer fails after the timeout, by default the pr
   const started = Date.now();
   await assert.rejects(openWebSocket(`${url}/x`, { handshakeTimeoutMs: 100 }), /no answer to the WebSocket handshake/);
   assert.ok(Date.now() - started < 2000);
+});
+
+test('a refusal whose body ends before its Content-Length is no answer, at once', { timeout: 10_000 }, async () => {
+  const url = await serve((_req, socket) => {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 100\r\n\r\n0123456789');
+    setTimeout(() => socket.destroy(), 20);
+  });
+  const started = Date.now();
+  const e = await openWebSocket(`${url}/x`, { handshakeTimeoutMs: 5000 }).catch((x) => x);
+  assert.ok(!(e instanceof UpgradeRefusedError), 'not read as a refusal');
+  assert.match(e.message, /the refusal ended before its body did/);
+  assert.ok(Date.now() - started < 2000, 'not left to the timeout');
+});
+
+test('the connect timeout runs from the dial to the end of a refusal\'s body: a body that trickles in fails', { timeout: 10_000 }, async () => {
+  const url = await serve((_req, socket) => {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 1000\r\n\r\n');
+    const drip = setInterval(() => (socket.destroyed ? clearInterval(drip) : socket.write('x')), 20);
+    socket.on('close', () => clearInterval(drip));
+  });
+  const started = Date.now();
+  await assert.rejects(openWebSocket(`${url}/x`, { handshakeTimeoutMs: 200 }), /no answer to the WebSocket handshake within 200 ms/);
+  const took = Date.now() - started;
+  assert.ok(took >= 150 && took < 2000, `${took} ms`);
+});
+
+test('a peer that sends a close frame and holds the connection is cut off after the close handshake limit', { timeout: 10_000 }, async () => {
+  assert.equal(CLOSE_HANDSHAKE_TIMEOUT_MS, CONTROL_LIMITS.closeHandshakeTimeoutMs);
+  const url = await serve((req, socket) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`);
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(1012, 0);
+    socket.write(encodeFrame(OPCODE.close, payload, false));
+    // Never ends its side and never reads.
+    socket.pause();
+  });
+  const { conn } = await openWebSocket(`${url}/x`);
+  cleanup.push(() => conn.destroy());
+  const started = Date.now();
+  const closed = once(conn, 'close');
+  conn.start();
+  const [info] = await closed;
+  const took = Date.now() - started;
+  assert.equal(info.code, 1012);
+  assert.ok(took >= CLOSE_HANDSHAKE_TIMEOUT_MS - 100 && took < CLOSE_HANDSHAKE_TIMEOUT_MS + 2000, `${took} ms`);
 });
 
 test('a 101 that names a sub-protocol or an extension the client did not offer is refused', async () => {
