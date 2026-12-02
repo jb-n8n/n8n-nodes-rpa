@@ -38,20 +38,37 @@ public sealed class HostWindow : Window
         _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
         _web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
         _web.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
-        _web.CoreWebView2.WebMessageReceived += (_, e) => Save(e.TryGetWebMessageAsString());
+        // NavigateToString loads the page as about:blank (a data: URL in some versions); any other navigation is cancelled.
+        _web.CoreWebView2.NavigationStarting += (_, e) =>
+        {
+            if (!e.Uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && e.Uri != "about:blank") e.Cancel = true;
+        };
+        _web.CoreWebView2.WebMessageReceived += (_, e) =>
+        {
+            // Only the app's own page (loaded from a string: about:blank or a data: URL) may ask for a save.
+            if (e.Source != "about:blank" && !e.Source.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+            Save(e.TryGetWebMessageAsString());
+        };
         using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Page.html")!;
         using var r = new StreamReader(s);
         _web.NavigateToString(r.ReadToEnd());
     }
 
-    /// <summary>The page's Save: {"dir": "...", "customer": {...}}. The file name is fixed.</summary>
-    private void Save(string message)
+    /// <summary>The page's Save: {"dir": "...", "customer": {...}}. The file name is fixed.
+    /// Sample only: a real host must not take a file path from the page. It would pick the folder itself (a save dialog, or a
+    /// folder of its own), because a page, or anything that gets into it, would otherwise write where it likes.</summary>
+    private void Save(string? message)
     {
-        using var doc = JsonDocument.Parse(message);
-        var dir = doc.RootElement.GetProperty("dir").GetString() ?? "";
-        if (dir.Length == 0 || !Path.IsPathFullyQualified(dir)) return;
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "customer.json"), doc.RootElement.GetProperty("customer").GetRawText());
-        _web.CoreWebView2.PostWebMessageAsString("saved");
+        if (message is null) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            if (!doc.RootElement.TryGetProperty("dir", out var d) || d.GetString() is not { Length: > 0 } dir || !Path.IsPathFullyQualified(dir)) return;
+            if (!doc.RootElement.TryGetProperty("customer", out var customer)) return;
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "customer.json"), customer.GetRawText());
+            _web.CoreWebView2.PostWebMessageAsString("saved");
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
     }
 }

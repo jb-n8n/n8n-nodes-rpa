@@ -299,32 +299,23 @@ jobs:
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
 
-      # The WebView2 sample needs the Evergreen WebView2 Runtime. Hosted Windows images normally have it (it comes with
-      # Edge); when it is missing, the Evergreen bootstrapper from Microsoft installs it, after its signature is checked.
-      - name: The WebView2 Runtime (Evergreen) is installed
-        timeout-minutes: 10
+      # The WebView2 sample needs the Evergreen WebView2 Runtime, which the hosted Windows image carries (it comes with Edge).
+      # This step only checks for it and prints its version.
+      - name: The WebView2 Runtime (Evergreen) is on the image
+        timeout-minutes: 3
         run: |
           $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
-          if ($version) { Write-Host "the WebView2 Runtime $version is installed on this image"; exit 0 }
-          Write-Host '::notice title=WebView2::this image has no WebView2 Runtime; installing the Evergreen runtime'
-          $dir = Join-Path $env:RUNNER_TEMP 'webview2-setup'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $setup = Join-Path $dir 'MicrosoftEdgeWebview2Setup.exe'
-          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
-          $sig = Get-AuthenticodeSignature -FilePath $setup
-          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw "the WebView2 setup is not signed by Microsoft (status $($sig.Status))" }
-          $p = Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -Wait -PassThru
-          Write-Host "setup exit code $($p.ExitCode)"
-          $version = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).pv
-          if (-not $version) { throw 'the WebView2 Runtime is still not installed' }
-          Write-Host "the WebView2 Runtime $version is installed"
+          if (-not $version) { throw 'The hosted Windows image no longer carries the WebView2 Runtime. The WebView2 sample cannot run, and this step needs a decision (how the runtime gets onto the machine) before it is changed.' }
+          Write-Host "the WebView2 Runtime $version is on this image"
 
       # The WPF and the WebView2 sample apps (built with the solution) driven through the runner: sign in, search, read a
-      # grid, fill a detail form, Save, and read the file the app wrote. The scenario prints a FINDING line for each
-      # control it probes; the support page (docs/reference/desktop-support.md) records them. The policy of the protocol
-      # scenario is put back afterwards, as later steps expect.
+      # grid, click a row, fill a detail form, check and uncheck, Save, and read the file the app wrote. Each scenario
+      # fails when a control does not have the verdict its table expects (SampleScenario.cs). The step does not block the
+      # steps after it: its outcome is checked by the last step of the job. The policy of the protocol scenario is put back.
       - name: Start the runner and drive the WPF and WebView2 sample apps
+        id: samples
+        continue-on-error: true
         timeout-minutes: 15
         run: |
           $data = Join-Path $env:ProgramData 'RPA Runner'
@@ -357,21 +348,37 @@ jobs:
             $fingerprint = $Matches[1]
             $failed = 0
             foreach ($sample in @(@('wpf', $wpf), @('webview2', $web))) {
+              $dir = "$env:OUT\samples\$($sample[0])"
+              New-Item -ItemType Directory -Force $dir | Out-Null
               Write-Host "::group::sample scenario $($sample[0])"
               dotnet desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
                 --url wss://127.0.0.1:8765/rpa/v1 --fingerprint $fingerprint `
-                --sample $sample[0] --app $sample[1] --out "$env:OUT\samples\$($sample[0])"
+                --sample $sample[0] --app $sample[1] --out $dir 2>&1 | Tee-Object -FilePath "$dir\scenario.txt"
               if ($LASTEXITCODE) { $failed++ }
               Write-Host '::endgroup::'
+              if (Test-Path "$dir\findings-$($sample[0]).md") { Get-Content "$dir\findings-$($sample[0]).md" | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
             }
             if ($p.HasExited) { Write-Host "::error::the runner exited during the scenarios (code $($p.ExitCode))"; $failed++ }
+            $hello = Get-Content -Raw "$env:OUT\samples\wpf\hello.json" -ErrorAction SilentlyContinue | ConvertFrom-Json
+            [ordered]@{
+              measuredAt     = (Get-Date).ToUniversalTime().ToString('o')
+              windows        = [Environment]::OSVersion.VersionString
+              windowsBuild   = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion
+              uiCulture      = (Get-UICulture).Name
+              culture        = (Get-Culture).Name
+              webview2       = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue).pv
+              dotnetRuntime  = (dotnet --list-runtimes | Where-Object { $_ -like 'Microsoft.WindowsDesktop.App*' } | Select-Object -Last 1)
+              runnerVersion  = $hello.runner.version
+              runnerOs       = $hello.runner.os
+            } | ConvertTo-Json | Set-Content -Encoding utf8 "$env:OUT\samples\environment.json"
             exit $failed
           } finally {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $p.WaitForExit(15000) | Out-Null
             Set-Content -Encoding utf8 -LiteralPath $policyFile -Value $saved
           }
 
-      - name: Upload the sample scenarios' snapshots and screenshots
+      - name: Upload the sample scenarios' output, findings, snapshots and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -553,6 +560,8 @@ jobs:
           }
           $browserInMain = @($entries['rpa-windows-x64'] | Where-Object { $_ -like 'rpa-windows-x64/browser/*' -or $_ -eq 'rpa-windows-x64/scripts/start-browser.ps1' })
           if ($browserInMain.Count -gt 0) { throw "rpa-windows-x64.zip holds browser files: $(($browserInMain | Select-Object -First 5) -join ', ')" }
+          $samplesInZips = @($entries.Values | ForEach-Object { $_ } | Where-Object { $_ -match 'WpfDemo|WebView2Demo|(^|/)samples/' })
+          if ($samplesInZips.Count -gt 0) { throw "a package zip holds a sample app: $(($samplesInZips | Select-Object -First 5) -join ', ')" }
           $outside = @($entries['rpa-browser-windows-x64'] | Where-Object { $_ -notlike 'browser/*' -and $_ -ne 'scripts/start-browser.ps1' })
           if ($outside.Count -gt 0) { throw "rpa-browser-windows-x64.zip holds more than browser\ and its start script: $(($outside | Select-Object -First 5) -join ', ')" }
           if (@($entries['rpa-browser-windows-x64']) -notcontains 'browser/VERSION') { throw 'rpa-browser-windows-x64.zip holds no browser\VERSION' }
@@ -1295,3 +1304,8 @@ jobs:
           path: out/erp-demo
           retention-days: 30
           if-no-files-found: error
+
+      - name: The sample scenarios passed
+        if: always()
+        run: |
+          if ('${{ steps.samples.outcome }}' -ne 'success') { Write-Host "::error::the WPF and WebView2 sample scenarios did not pass (outcome: ${{ steps.samples.outcome }}); see the step, its summary and the desktop-samples artifact"; exit 1 }

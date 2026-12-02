@@ -38,8 +38,9 @@ public partial class MainWindow : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        // Sample only: a real app must not write where a text box says. It would pick the folder itself.
         var dir = txtOutDir.Text.Trim();
-        if (dir.Length == 0)
+        if (dir.Length == 0 || !Path.IsPathFullyQualified(dir))
         {
             lblSaved.Text = "Enter a folder in Save to.";
             return;
