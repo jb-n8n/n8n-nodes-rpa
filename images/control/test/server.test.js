@@ -1,0 +1,462 @@
+// The service process: the database pool, start, close, the listeners' addresses, and main (settings, signals, exit
+// codes, one log line on a failed start). The stand-in Postgres server of pg-stub.js plays the database, in this
+// process or for a child process; the last test needs Postgres: it is skipped, with a message, when
+// RPA_CONTROL_TEST_DATABASE_URL is not set, and runs in CI's control-db job (Postgres 16 and 17, direct and through
+// PgBouncer), where RPA_CONTROL_REQUIRE_DB=1 makes a missing database a failure. The signal tests send POSIX signals to
+// a child process; they are skipped on Windows, and the CI jobs that run this file are on Linux.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
+import { loadMigrations, migrate, MigrationError } from '../src/db.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { createControl, createPool, runMain, start } from '../src/server.mjs';
+import { dbSkip, withDatabase } from './helpers.js';
+import { startPgStub } from './pg-stub.js';
+import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
+
+const SERVER = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
+const POSIX = process.platform !== 'win32';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A port that was free a moment ago. */
+async function freePort() {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+test('the pool: a connection the server ends while it is checked out is logged by code and does not crash the process', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub();
+  const { log, text, waitFor } = memoryLog();
+  const pool = createPool(testConfig({}, stub.url()).database, { log });
+  try {
+    const client = await pool.connect();
+    stub.kill();
+    await waitFor((lines) => lines.some((l) => l.includes('database connection error')));
+    client.release(true);
+    assert.match(text(), /"code":"57P01"/);
+    assert.ok(!text().includes(TEST_PASSWORD));
+    assert.equal((await pool.query('SELECT 1')).rows[0]['?column?'], '1', 'a new connection works');
+  } finally {
+    await pool.end(1000);
+    await stub.close();
+  }
+});
+
+test('the pool shows no password: util.inspect at any depth, JSON.stringify, the control around it', async () => {
+  const stub = await startPgStub();
+  const { log } = memoryLog();
+  const config = testConfig({}, stub.url());
+  const pool = createPool(config.database, { log });
+  try {
+    await pool.query('SELECT 1');
+    const control = createControl({ config, pool, log });
+    for (const text of [inspect(pool, { depth: Infinity, showHidden: true }), JSON.stringify(pool), inspect(control.pool, { depth: Infinity }), JSON.stringify({ pool: control.pool, config: control.config })]) {
+      assert.ok(!text.includes(TEST_PASSWORD), `no password in ${text.slice(0, 200)}`);
+    }
+  } finally {
+    await pool.end(1000);
+    await stub.close();
+  }
+});
+
+test('start: a database that never answers fails the start within its bound', { timeout: 10_000 }, async () => {
+  for (const mode of ['hang', 'silent']) {
+    const stub = await startPgStub({ mode });
+    const { log } = memoryLog();
+    const t0 = Date.now();
+    try {
+      await assert.rejects(
+        start(testConfig({}, stub.url()), { log, listen: LOOPBACK, startTimeoutMs: 500, timeouts: { connectMs: 300, closeMs: 300 } }),
+        (err) => err.code === 'ETIMEDOUT' || /timeout/i.test(err.message),
+      );
+      assert.ok(Date.now() - t0 < 2000, `${mode}: failed after ${Date.now() - t0} ms`);
+    } finally {
+      await stub.close();
+    }
+  }
+});
+
+test('start: with a database at the schema of this build, both listeners serve /healthz', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub();
+  const { log, entries } = memoryLog();
+  let control;
+  try {
+    control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
+    for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+    const started = entries().find((e) => e.msg === 'started');
+    assert.equal(started.schema, (await loadMigrations()).at(-1).version, 'the last migration of this build');
+    assert.deepEqual(started.publicHosts, ['rpa.example.com']);
+  } finally {
+    await control?.close(100);
+    await stub.close();
+  }
+});
+
+test('listen: a listener that cannot bind names its setting, and the other one is closed', async () => {
+  const blocker = createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const taken = blocker.address().port;
+  try {
+    for (const [addresses, re] of [
+      [{ service: { host: '127.0.0.1', port: taken }, admin: { host: '127.0.0.1', port: 0 } }, /service listener cannot listen on RPA_CONTROL_SERVICE_LISTEN \(EADDRINUSE\)/],
+      [{ service: { host: '127.0.0.1', port: 0 }, admin: { host: '192.0.2.1', port: 0 } }, /admin listener cannot listen on RPA_CONTROL_ADMIN_LISTEN \(EADDRNOTAVAIL\)/],
+    ]) {
+      const control = createControl({ config: testConfig(), pool: fakePool(), log: memoryLog().log });
+      await assert.rejects(control.listen(addresses), re);
+      assert.equal(control.service.server.listening, false);
+      assert.equal(control.admin.server.listening, false);
+    }
+  } finally {
+    blocker.close();
+  }
+});
+
+test('close: health fails at once, requests in progress get the grace period, then onClose runs last first, bounded, past a failure', { timeout: 10_000 }, async () => {
+  const { log, text } = memoryLog();
+  const control = createControl({ config: testConfig(), pool: fakePool(), log, closeTimeoutMs: 200 });
+  await control.listen(LOOPBACK);
+  const order = [];
+  control.onClose(() => order.push('first'));
+  control.onClose(() => {
+    order.push('throws');
+    throw new Error('close step failed');
+  });
+  control.onClose(() => new Promise(() => order.push('hangs')));
+  control.onClose(() => order.push('last'));
+  // A request whose head never ends holds the grace period.
+  const held = raw(control.address('service'), [[0, 'GET /healthz HTTP/1.1\r\n']], { waitMs: 5000 });
+  await sleep(50);
+  const t0 = Date.now();
+  const closing = control.close(300);
+  assert.equal(control.close(300), closing, 'a second close is the same close');
+  assert.equal((await control.health.check()).ok, false, 'health fails from the first moment');
+  await closing;
+  const took = Date.now() - t0;
+  assert.ok(took >= 250 && took < 1500, `grace 300 ms plus a 200 ms close step: ${took} ms`);
+  assert.equal((await held).closedBy, 'server');
+  assert.deepEqual(order, ['last', 'hangs', 'throws', 'first']);
+  assert.match(text(), /"msg":"error while stopping","error":\{"code":"ETIMEDOUT"/);
+  assert.match(text(), /close step failed/);
+});
+
+test('close: returns within its bound while a database query hangs', { timeout: 10_000 }, async () => {
+  const stub = await startPgStub();
+  const { log } = memoryLog();
+  try {
+    const control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK, timeouts: { closeMs: 300 } });
+    stub.mode = 'hang';
+    const stuck = control.pool.query({ text: 'SELECT 1', query_timeout: 60_000 });
+    stuck.catch(() => {});
+    await sleep(50);
+    const t0 = Date.now();
+    await control.close(100);
+    assert.ok(Date.now() - t0 < 1500, `closed after ${Date.now() - t0} ms (grace 100 ms, pool close at most 300 ms)`);
+  } finally {
+    await stub.close();
+  }
+});
+
+/** A process stand-in for runMain: records exit codes; signals are emitted on it. */
+function fakeProcess() {
+  const proc = new EventEmitter();
+  proc.exits = [];
+  proc.exitCode = undefined;
+  proc.exited = new Promise((resolve) => {
+    proc.exit = (code) => {
+      proc.exits.push(code);
+      resolve(code);
+    };
+  });
+  return proc;
+}
+
+test('main: a failed start exits 1 with exactly one log line that names no secret', { timeout: 15_000 }, async () => {
+  const hang = await startPgStub({ mode: 'hang' });
+  const urlFile = join(mkdtempSync(join(tmpdir(), 'rpa-control-main-')), 'db-url');
+  const cases = [
+    ['an inline secret', { RPA_CONTROL_ADMIN_KEY: TEST_PASSWORD }, undefined, /RPA_CONTROL_ADMIN_KEY is a secret/],
+    ['a database that refuses', {}, 'postgres://rpa_control_app:wrong-pass-123@127.0.0.1:1/rpa_control', /"cannot start","error":\{"code":"ECONNREFUSED"/],
+    ['a database that never answers', {}, hang.url(), /"cannot start","error":\{"code":"ETIMEDOUT"/],
+    ['a port in the URL that is not one', {}, 'postgres://rpa_control_app:wrong-pass-123@127.0.0.1:5432/rpa_control?port=abc', /RPA_CONTROL_DATABASE_URL_FILE must hold/],
+  ];
+  try {
+    for (const [name, env, url, re] of cases) {
+      if (url) writeFileSync(urlFile, url);
+      const { log, lines } = memoryLog();
+      const proc = fakeProcess();
+      runMain({
+        env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: urlFile, ...env },
+        log,
+        proc,
+        startControl: (config, options) => start(config, { ...options, listen: LOOPBACK, startTimeoutMs: 500 }),
+      });
+      assert.equal(proc.exitCode, 1, `${name}: exit code 1 from the start`);
+      assert.equal(await proc.exited, 1, name);
+      assert.equal(lines.length, 1, `${name}: one line, got ${lines.join('\n')}`);
+      assert.match(lines[0], re, name);
+      assert.ok(!lines[0].includes(TEST_PASSWORD), `${name}: no secret`);
+    }
+  } finally {
+    await hang.close();
+  }
+});
+
+test('main: a start that ends without a result (a lost promise) exits 1 with one log line', async () => {
+  const { log, lines } = memoryLog();
+  const proc = fakeProcess();
+  runMain({ env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'postgres://u@127.0.0.1/d' }, log, proc, startControl: () => new Promise(() => {}) });
+  proc.emit('beforeExit', 1);
+  assert.equal(await proc.exited, 1);
+  assert.deepEqual(lines.map((l) => JSON.parse(l).msg), ['cannot start: the start ended without a result']);
+});
+
+test('main: a stop signal during the start stops the service once it has started, with exit code 0', { timeout: 5_000 }, async () => {
+  const { log, entries } = memoryLog();
+  const proc = fakeProcess();
+  let finishStart;
+  let closed = false;
+  runMain({
+    env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'postgres://u@127.0.0.1/d' },
+    log,
+    proc,
+    startControl: () => new Promise((resolve) => (finishStart = resolve)),
+  });
+  proc.emit('SIGTERM', 'SIGTERM');
+  assert.equal(closed, false);
+  finishStart({ close: async () => (closed = true) });
+  assert.equal(await proc.exited, 0);
+  assert.equal(closed, true, 'the control was closed');
+  assert.deepEqual(entries().map((e) => e.msg), ['stopping']);
+});
+
+test('main: unknown settings are logged at error level and the start goes on', async () => {
+  const { log, entries } = memoryLog();
+  const proc = fakeProcess();
+  let started = false;
+  runMain({
+    env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'postgres://u@127.0.0.1/d', RPA_CONTROL_QUEUE_SWEEP_SECONDS: '5' },
+    log,
+    proc,
+    startControl: async () => {
+      started = true;
+      return { close: async () => {} };
+    },
+  });
+  await sleep(10);
+  assert.equal(started, true);
+  assert.deepEqual(entries().map((e) => [e.level, e.msg]), [['error', 'RPA_CONTROL_QUEUE_SWEEP_SECONDS is not a setting of this version and is ignored']]);
+  proc.emit('SIGTERM', 'SIGTERM');
+  assert.equal(await proc.exited, 0);
+});
+
+/** Opens an upgraded connection: resolves with the socket and a promise of its close, once the 101 arrived. */
+function upgraded(base, path) {
+  const { hostname, port } = new URL(base);
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), hostname, () => socket.write(upgradeRequest(path)));
+    const closed = new Promise((r) => socket.on('close', () => r(Date.now())));
+    let data = '';
+    socket.on('error', () => {});
+    socket.setEncoding('latin1').on('data', (d) => {
+      data += d;
+      if (data.includes('\r\n\r\n')) (/^HTTP\/1\.1 101 /.test(data) ? resolve({ socket, closed }) : reject(new Error(data)));
+    });
+  });
+}
+
+test('stop: upgraded sockets held open do not hold it: the closers run, what is left is destroyed, the pool is closed, exit code 0', { timeout: 15_000 }, async () => {
+  const stub = await startPgStub();
+  const urlFile = join(mkdtempSync(join(tmpdir(), 'rpa-control-stop-')), 'db-url');
+  writeFileSync(urlFile, stub.url());
+  const { log, entries } = memoryLog();
+  const proc = fakeProcess();
+  const legSockets = [];
+  let control;
+  let closerRan = false;
+  let started;
+  const running = new Promise((resolve) => (started = resolve));
+  try {
+    runMain({
+      env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: urlFile },
+      log,
+      proc,
+      stopDeadlineMs: 5000,
+      startControl: async (config, options) => {
+        control = await start(config, { ...options, listen: LOOPBACK });
+        const accept = (track) => (req, socket) => {
+          if (track) legSockets.push(socket);
+          socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+        };
+        // A leg that closes its sockets at the stop, and one that forgets to.
+        control.service.upgrade('/v1/machine', accept(true));
+        control.service.upgrade('/v1/connect', accept(false));
+        control.onClose(() => {
+          closerRan = true;
+          for (const socket of legSockets) socket.destroy();
+        });
+        started();
+        return control;
+      },
+    });
+    await running;
+    const closedByLeg = await upgraded(control.address('service'), '/v1/machine');
+    const forgotten = await upgraded(control.address('service'), '/v1/connect');
+    assert.ok(stub.connections >= 1, 'the pool holds a connection');
+    assert.equal(proc.listenerCount('SIGTERM'), 1, 'running: the stop signals are handled');
+    const t0 = Date.now();
+    proc.emit('SIGTERM', 'SIGTERM');
+    assert.equal(await proc.exited, 0, entries().map((e) => e.msg).join(', '));
+    const took = Date.now() - t0;
+    assert.ok(took < 3000, `stopped after ${took} ms (no requests in progress; 1 s for the connections left)`);
+    assert.equal(closerRan, true, 'the closer ran');
+    assert.ok((await closedByLeg.closed) - t0 < 500, 'the closer closed its socket at once');
+    assert.ok((await forgotten.closed) - t0 < took + 100, 'the socket no closer closed was destroyed');
+    for (let i = 0; i < 50 && stub.connections > 0; i++) await sleep(20);
+    assert.equal(stub.connections, 0, 'the pool was closed');
+    assert.deepEqual(entries().map((e) => e.msg), ['started', 'stopping']);
+  } finally {
+    await control?.close(100); // the same close when the stop ran; a stop for a test that failed before it
+    await stub.close();
+  }
+});
+
+// ---- The real process, in a child ----
+
+/** Starts `node --disable-sigusr1 src/server.mjs` with the stub as its database; resolves once it logged "started". */
+async function child(stub, env = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'rpa-control-child-'));
+  writeFileSync(join(dir, 'db-url'), stub ? stub.url() : 'postgres://rpa_control_app:wrong-pass-123@127.0.0.1:1/rpa_control');
+  const servicePort = await freePort();
+  const adminPort = await freePort();
+  const p = spawn(process.execPath, ['--disable-sigusr1', SERVER], {
+    env: {
+      RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
+      RPA_CONTROL_DATABASE_URL_FILE: join(dir, 'db-url'),
+      RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${servicePort}`,
+      RPA_CONTROL_ADMIN_LISTEN: `127.0.0.1:${adminPort}`,
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const out = { stdout: '', stderr: '' };
+  p.stdout.setEncoding('utf8').on('data', (d) => (out.stdout += d));
+  p.stderr.setEncoding('utf8').on('data', (d) => (out.stderr += d));
+  let gone = false;
+  const exited = new Promise((resolve) =>
+    p.on('exit', (code, signal) => {
+      gone = true;
+      resolve({ code, signal });
+    }),
+  );
+  const lines = () => out.stdout.split('\n').filter((l) => l !== '');
+  // Started, or exited, or 8 s passed: whichever is first.
+  const deadline = Date.now() + 8000;
+  while (!out.stdout.includes('"started"') && !gone && Date.now() < deadline) await sleep(20);
+  const ready = out.stdout.includes('"started"');
+  return { p, out, exited, lines, ready, service: `http://127.0.0.1:${servicePort}` };
+}
+
+test('process: SIGTERM, SIGINT and SIGHUP stop it with exit code 0', { skip: !POSIX && 'POSIX signals', timeout: 30_000 }, async () => {
+  const stub = await startPgStub();
+  try {
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+      const c = await child(stub);
+      assert.ok(c.ready, `started: ${c.out.stdout}${c.out.stderr}`);
+      c.p.kill(signal);
+      assert.deepEqual(await c.exited, { code: 0, signal: null }, signal);
+      assert.deepEqual(c.lines().map((l) => JSON.parse(l).msg), ['started', 'stopping'], signal);
+      assert.equal(c.out.stderr, '');
+    }
+  } finally {
+    await stub.close();
+  }
+});
+
+test('process: a second signal during the stop exits at once with code 1', { skip: !POSIX && 'POSIX signals', timeout: 20_000 }, async () => {
+  const stub = await startPgStub();
+  try {
+    const c = await child(stub);
+    assert.ok(c.ready);
+    const held = raw(c.service, [[0, 'GET /healthz HTTP/1.1\r\n']], { waitMs: 8000 }); // holds the 5 s grace
+    await sleep(100);
+    c.p.kill('SIGTERM');
+    await sleep(200);
+    const t0 = Date.now();
+    c.p.kill('SIGTERM');
+    assert.deepEqual(await c.exited, { code: 1, signal: null });
+    assert.ok(Date.now() - t0 < 2000, `exited ${Date.now() - t0} ms after the second signal`);
+    assert.match(c.out.stdout, /stopping now: a second signal arrived during the stop/);
+    await held;
+  } finally {
+    await stub.close();
+  }
+});
+
+test('process: SIGUSR1 neither opens the inspector nor ends the process', { skip: !POSIX && 'POSIX signals', timeout: 20_000 }, async () => {
+  const stub = await startPgStub();
+  try {
+    const c = await child(stub);
+    assert.ok(c.ready);
+    c.p.kill('SIGUSR1');
+    // Still serving after the signal, and it then stops normally on SIGTERM.
+    assert.equal((await get(c.service, '/healthz')).status, 200);
+    c.p.kill('SIGTERM');
+    assert.deepEqual(await c.exited, { code: 0, signal: null });
+    // Node announces an inspector it opens, or fails to open, on stderr; the port may be another process's.
+    assert.ok(!/Debugger listening|inspector/i.test(c.out.stderr), c.out.stderr);
+    assert.deepEqual(c.lines().map((l) => JSON.parse(l).msg), ['started', 'stopping']);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('process: a listener that cannot bind stops the start with one log line and exit code 1', { timeout: 20_000 }, async () => {
+  const stub = await startPgStub();
+  const blocker = createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  try {
+    const c = await child(stub, { RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${blocker.address().port}` });
+    assert.equal(c.ready, false);
+    assert.deepEqual(await c.exited, { code: 1, signal: null });
+    assert.equal(c.lines().length, 1, c.out.stdout);
+    assert.match(c.lines()[0], /"cannot start","error":\{"code":"EADDRINUSE","message":"the service listener cannot listen on RPA_CONTROL_SERVICE_LISTEN \(EADDRINUSE\)"/);
+    assert.ok(!c.out.stdout.includes(TEST_PASSWORD));
+  } finally {
+    blocker.close();
+    await stub.close();
+  }
+});
+
+/** A config for the database the test created: the test URL with the database name swapped. */
+function configFor(name) {
+  const u = new URL(process.env.RPA_CONTROL_TEST_DATABASE_URL);
+  u.pathname = `/${name}`;
+  return loadConfig({ RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url' }, { readFile: () => u.toString() });
+}
+
+test('start against Postgres: refuses a schema behind this build, then serves /healthz once migrated', { skip: dbSkip }, async () => {
+  await withDatabase(async (pool, name) => {
+    const { log, text } = memoryLog();
+    const config = configFor(name);
+    await assert.rejects(start(config, { log, listen: LOOPBACK }), (err) => err instanceof MigrationError && err.code === 'behind');
+    await migrate(pool, { log: () => {} });
+    const control = await start(config, { log, listen: LOOPBACK });
+    try {
+      for (const which of ['service', 'admin']) assert.equal((await get(control.address(which), '/healthz')).status, 200, which);
+    } finally {
+      await control.close(100);
+    }
+    const password = decodeURIComponent(new URL(process.env.RPA_CONTROL_TEST_DATABASE_URL).password);
+    if (password) assert.ok(!text().includes(password), 'the start log holds no password');
+  });
+});
