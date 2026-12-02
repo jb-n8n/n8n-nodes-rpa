@@ -4,6 +4,7 @@ import { ConfigError, CREDENTIALS, HIDDEN_BY_RUNS_ON, MAX_SECONDS, RUNS_ON_NAMES
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { configErrorItem } from '../output.js';
+import { allowedBrowser } from '../policy-gate.js';
 
 export const asString = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : v === undefined || v === null ? fallback : String(v));
 export const asBoolean = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : fallback);
@@ -28,7 +29,7 @@ export const BROWSER_CREDENTIAL_NEEDED = 'This operation runs in a browser: atta
  */
 export async function browserCredentials(ctx: NodeContext, i: number, missing = BROWSER_CREDENTIAL_NEEDED): Promise<Record<string, unknown>> {
   if (credentialId(ctx, CREDENTIALS.browser) === undefined) throw new ConfigError(`${missing}${slotNote(ctx, CREDENTIALS.browser)}`);
-  return await ctx.getCredentials(CREDENTIALS.browser, i);
+  return await allowedBrowser(ctx, await ctx.getCredentials(CREDENTIALS.browser, i));
 }
 
 /**

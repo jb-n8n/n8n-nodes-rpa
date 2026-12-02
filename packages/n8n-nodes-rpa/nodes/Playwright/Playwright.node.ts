@@ -13,6 +13,7 @@ import { executeQuickOp } from './operations/quick.js';
 import { executeImportSteps } from './operations/importSteps.js';
 import { executeRunSteps } from './operations/runSteps.js';
 import { executeSignSteps } from './operations/signSteps.js';
+import { underInstancePolicy } from './policy-gate.js';
 
 type Operation = (ctx: NodeContext, engine: Engine) => Promise<INodeExecutionData[][]>;
 
@@ -97,6 +98,7 @@ export class Playwright implements INodeType {
     const operation = this.getNodeParameter('operation', 0);
     const run = typeof operation === 'string' ? DISPATCH[operation] : undefined;
     if (!run) throw new NodeOperationError(this.getNode(), `Unknown operation "${String(operation)}"`);
-    return await run(this, await loadEngine());
+    // Every operation runs under the instance policy: one that is set but not valid stops the node before any item.
+    return await underInstancePolicy(this, async () => await run(this, await loadEngine()));
   }
 }
