@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { foldName, sameName, foldSql } from '../src/names.mjs';
 import { migrate, migrationsDir, MigrationError, loadMigrations } from '../src/db.mjs';
 import { dbSkip, dbMissing, appMissing, withSchema, withDatabase, inSchema, newPool, schemaName } from './helpers.js';
 
@@ -423,5 +424,196 @@ test('the default path works: no schema option, a fresh database', { skip: dbSki
     const t = await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1");
     assert.ok(t.rows.map((x) => x.table_name).includes('items'));
     assert.deepEqual((await migrate(pool)).applied, []);
+  });
+});
+
+// ---- 0003: names are unique without regard to ASCII case (A to Z only) ------------------------------------------
+
+const ALPHABET_UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** A folder with the shipped migrations up to and including `last`: what a previous release carried. */
+async function releaseUpTo(last) {
+  const files = {};
+  for (const m of await loadMigrations(migrationsDir)) {
+    if (m.version <= last) files[m.name] = await readFile(join(migrationsDir, m.name), 'utf8');
+  }
+  return tempDir(files);
+}
+
+test('the case rule is the third migration and spells out the same expression the helper builds', async () => {
+  const list = await loadMigrations(migrationsDir);
+  assert.equal(list[2].name, '0003_names_ascii_case.sql');
+  const fragment = foldSql('name');
+  assert.equal(fragment, `translate(name, '${ALPHABET_UP}', '${ALPHABET_UP.toLowerCase()}')`);
+  // Both unique indexes use exactly the helper's text, and the migration does not use lower().
+  const index = (table) => new RegExp(`CREATE UNIQUE INDEX \\w+ ON ${table} \\(\\(${fragment.replace(/[()]/g, '\\$&')}\\)\\);`);
+  assert.match(list[2].sql, index('machines'));
+  assert.match(list[2].sql, index('queues'));
+  assert.doesNotMatch(topLevelSql(list[2].sql).replace(/'[^']*'/g, ''), /\blower\s*\(/i);
+});
+
+test('foldName folds A to Z and nothing else', () => {
+  assert.equal(foldName('Finance-01 ZZ'), 'finance-01 zz');
+  for (const s of ['É', 'é', 'İ', 'ı', 'K', 'ß', 'Σ', 'ǅ', 'ＡＢＣ', '٣']) assert.equal(foldName(s), s, s);
+  assert.equal(sameName('Bot', 'bOT'), true);
+  assert.equal(sameName('Éa', 'éA'), false);
+  assert.equal(sameName('k', 'K'), false);
+  assert.throws(() => foldSql('name; DROP TABLE x'), TypeError);
+});
+
+const OLD_RELEASE_STATEMENTS = [
+  // What the previous release's code does with these tables (it has no knowledge of the case rule).
+  ["INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k', 'active') ON CONFLICT (name) DO NOTHING RETURNING id"],
+  ["INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k', 'active') ON CONFLICT ON CONSTRAINT machines_name_unique DO NOTHING RETURNING id"],
+  ["INSERT INTO queues (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING name"],
+];
+
+test('names differing only in ASCII case are refused for machines and queues; names read back as first written', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')";
+    await q(M, ['Finance-Bot']);
+    for (const dup of ['finance-bot', 'FINANCE-BOT', 'fINANCE-bOT', 'Finance-Bot']) {
+      await assert.rejects(q(M, [dup]), (e) => e.code === '23505', `machine ${dup}`);
+    }
+    // The case rule itself, not only the exact UNIQUE: the index is named in the refusal.
+    await assert.rejects(q(M, ['finance-bot']), (e) => e.constraint === 'machines_name_ascii_ci_key');
+    await q('INSERT INTO queues (name) VALUES ($1)', ['Invoices']);
+    for (const dup of ['invoices', 'INVOICES', 'iNvOiCeS']) {
+      await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', [dup]), (e) => e.code === '23505', `queue ${dup}`);
+    }
+    await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), (e) => e.constraint === 'queues_name_ascii_ci_key');
+    // Renaming a machine onto another's name in a different case is refused too; a case-only change of its own is not.
+    await q(M, ['Other-Bot']);
+    await assert.rejects(q("UPDATE machines SET name = 'FINANCE-BOT' WHERE name = 'Other-Bot'"), (e) => e.code === '23505');
+    await q("UPDATE machines SET name = 'OTHER-BOT' WHERE name = 'Other-Bot'");
+    // First written is what comes back, and a lookup by any case finds it through the index expression.
+    assert.deepEqual((await q("SELECT name FROM machines ORDER BY name")).rows.map((r) => r.name), ['Finance-Bot', 'OTHER-BOT']);
+    assert.deepEqual((await q('SELECT name FROM queues')).rows, [{ name: 'Invoices' }]);
+    const found = await q(`SELECT name FROM machines WHERE ${foldSql('name')} = $1`, [foldName('fInAnCe-BoT')]);
+    assert.deepEqual(found.rows, [{ name: 'Finance-Bot' }]);
+  });
+});
+
+test('only A to Z fold: other letters differing in case stay distinct whatever the collation', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    // lower() would merge several of these pairs under a UTF-8 locale (and 'I' with a dotless i under a Turkish one).
+    const pairs = [['É', 'é'], ['Σ', 'σ'], ['Ä', 'ä'], ['ı', 'I'], ['\u212A', 'k'], ['ǅ', 'ǆ'], ['Straße', 'STRASSE']];
+    for (const [a, b] of pairs) {
+      await q('INSERT INTO queues (name) VALUES ($1)', [`q-${a}`]);
+      await q('INSERT INTO queues (name) VALUES ($1)', [`q-${b}`]);
+      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')", [`m-${a}`]);
+      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')", [`m-${b}`]);
+    }
+    // ... while the ASCII letters around them still fold: 'q-É' clashes with 'Q-É', not with 'q-é'.
+    await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['Q-É']), (e) => e.code === '23505');
+    await assert.rejects(q("INSERT INTO machines (name, pool, public_key, status) VALUES ('M-é', 'p', 'k', 'active')"), (e) => e.code === '23505');
+    // The database's function and the JavaScript one agree on every one of these.
+    const samples = ['Finance-01', 'ÉÀÜ', 'İI', 'K', 'ß', 'áB', 'ＡＢＣ', 'Zz-Aa-0'];
+    for (const s of samples) {
+      const r = await q(`SELECT ${foldSql('v')} AS f FROM (SELECT $1::text AS v) t`, [s]);
+      assert.equal(r.rows[0].f, foldName(s), s);
+    }
+  });
+});
+
+test('the unique indexes serve a lookup written with the helper', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema });
+    await inSchema(pool, schema, async (c) => {
+      await c.query('SET LOCAL enable_seqscan = off');
+      for (const [table, index] of [['machines', 'machines_name_ascii_ci_key'], ['queues', 'queues_name_ascii_ci_key']]) {
+        const plan = (await c.query(`EXPLAIN SELECT 1 FROM ${table} WHERE ${foldSql('name')} = 'x'`)).rows.map((r) => r['QUERY PLAN']).join('\n');
+        assert.match(plan, new RegExp(`Index (Only )?Scan using ${index}`), plan);
+      }
+    });
+  });
+});
+
+test('the migration works with the previous release: its statements still run, before and after', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    const previous = await releaseUpTo(2);
+    await migrate(pool, { schema, dir: previous });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    // What the previous release wrote: names in mixed case, items pointing at a queue.
+    await q("INSERT INTO machines (name, pool, public_key, status) VALUES ('Alpha-Bot', 'Finance', 'k', 'active')");
+    await q("INSERT INTO queues (name) VALUES ('Invoices')");
+    await q("INSERT INTO items (queue, reference) VALUES ('Invoices', 'r1')");
+
+    // The previous release keeps running while the new one migrates: its connection is open across the migration.
+    const old = await pool.connect();
+    try {
+      await old.query('BEGIN');
+      await old.query(`SET LOCAL search_path TO "${schema}"`);
+      await old.query("UPDATE machines SET last_seen = now() WHERE name = 'Alpha-Bot'");
+      await old.query('COMMIT');
+
+      const r = await migrate(pool, { schema });
+      assert.deepEqual(r.applied.map((m) => m.version), [3]);
+
+      // Data survived as written, and the old statements run unchanged on the new schema.
+      assert.deepEqual((await q('SELECT name, pool FROM machines')).rows, [{ name: 'Alpha-Bot', pool: 'Finance' }]);
+      assert.deepEqual((await q('SELECT name FROM queues')).rows, [{ name: 'Invoices' }]);
+      await old.query('BEGIN');
+      await old.query(`SET LOCAL search_path TO "${schema}"`);
+      const [byColumn, byConstraint, queueInsert] = OLD_RELEASE_STATEMENTS.map(([s]) => s);
+      assert.equal((await old.query(byColumn, ['Beta-Bot'])).rowCount, 1);
+      assert.equal((await old.query(byColumn, ['Beta-Bot'])).rowCount, 0, 'ON CONFLICT (name) still arbitrates on the exact name');
+      assert.equal((await old.query(byConstraint, ['Beta-Bot'])).rowCount, 0, 'the old constraint name still exists');
+      assert.equal((await old.query(queueInsert, ['Orders'])).rowCount, 1);
+      assert.equal((await old.query(queueInsert, ['Orders'])).rowCount, 0);
+      await old.query("INSERT INTO items (queue, reference) VALUES ('Orders', 'r2')");
+      await old.query("UPDATE machines SET status = 'revoked' WHERE name = 'Beta-Bot'");
+      await old.query('COMMIT');
+    } finally {
+      old.release();
+    }
+    // Nothing the new rule adds took the old constraints away.
+    const names = (await q("SELECT conname FROM pg_constraint WHERE conrelid IN ('machines'::regclass, 'queues'::regclass) ORDER BY 1")).rows.map((x) => x.conname);
+    assert.ok(names.includes('machines_name_unique') && names.includes('queues_pkey') && names.includes('machines_name_valid'));
+    // The previous release started against the migrated database is refused as ahead, unless the operator allows it,
+    // and then it applies nothing.
+    await assert.rejects(migrate(pool, { schema, dir: previous }), { code: 'ahead' });
+    const quiet = await migrate(pool, { schema, dir: previous, allowAhead: true, log: () => {} });
+    assert.deepEqual([quiet.applied, quiet.ahead], [[], [3]]);
+  });
+});
+
+test('a database that already holds names differing only in case stops the migration, names them, and changes nothing', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    const previous = await releaseUpTo(2);
+    await migrate(pool, { schema, dir: previous });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')";
+    for (const n of ['Alpha', 'alpha', 'Beta', 'Gamma-É', 'Gamma-é']) await q(M, [n]); // only Alpha/alpha clash
+    for (const n of ['Invoices', 'INVOICES', 'Refunds']) await q('INSERT INTO queues (name) VALUES ($1)', [n]);
+    await q("INSERT INTO items (queue, reference) VALUES ('INVOICES', 'r1')");
+
+    await assert.rejects(migrate(pool, { schema }), (e) => {
+      assert.equal(e.code, '23505');
+      assert.match(e.message, /machine names that differ only in ASCII case: 'Alpha' and 'alpha'\./);
+      assert.doesNotMatch(e.message, /Beta|Gamma/);
+      return true;
+    });
+    // The queue check is reached once the machines are fixed, and names its own pair.
+    await q("DELETE FROM machines WHERE name = 'alpha'");
+    await assert.rejects(migrate(pool, { schema }), (e) => {
+      assert.match(e.message, /queue names that differ only in ASCII case: 'INVOICES' and 'Invoices'\./);
+      assert.doesNotMatch(e.message, /Refunds/);
+      return true;
+    });
+    // Refused as one unit: nothing recorded, no index, every row as it was.
+    assert.deepEqual((await q('SELECT version FROM schema_migrations ORDER BY 1')).rows.map((x) => x.version), [1, 2]);
+    assert.equal((await q("SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = current_schema() AND indexname LIKE '%ascii_ci_key'")).rows[0].n, 0);
+    assert.deepEqual((await q('SELECT name FROM machines ORDER BY name')).rows.map((x) => x.name), ['Alpha', 'Beta', 'Gamma-É', 'Gamma-é']);
+    assert.deepEqual((await q('SELECT name FROM queues ORDER BY name')).rows.map((x) => x.name), ['INVOICES', 'Invoices', 'Refunds']);
+    // The operator resolves it (move the items, delete the empty queue) and the next start succeeds.
+    await q("UPDATE items SET queue = 'Invoices'");
+    await q("DELETE FROM queues WHERE name = 'INVOICES'");
+    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), [3]);
+    await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), { code: '23505' });
   });
 });

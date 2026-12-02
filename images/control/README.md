@@ -23,6 +23,11 @@ Rules for writing a migration:
   returns them in `ahead`. The service will map `RPA_CONTROL_ALLOW_NEWER_SCHEMA=1` to that option (this package reads no
   environment variable). Use it only to run the previous release for a rollback, and turn it off again after you roll
   forward. A gap, a renamed file or a checksum mismatch is refused in both modes.
+- Machine and queue names are unique without regard to ASCII case (A to Z only; `0003_names_ascii_case.sql`), on
+  `translate(name, 'A..Z', 'a..z')` and not `lower()`, which follows the database's collation. The service compares
+  pool names the same way: use `foldName` and `foldSql` from `src/names.mjs`. A database that already holds two names
+  differing only in case makes that migration stop, name them and change nothing; rename or delete one of each pair
+  and start again.
 - Never edit a migration that has been released; add the next numbered file.
 - No `BEGIN`, `COMMIT`, `ROLLBACK`, session `SET` (use `SET LOCAL`), advisory lock or `LISTEN` at top level; the tests
   check this. They are allowed inside a dollar-quoted function body.
