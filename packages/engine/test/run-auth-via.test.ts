@@ -121,7 +121,7 @@ describe('parse, schema and signing: totp.via and totp.check', () => {
   it('the change list shows the via clicks and the ticked boxes', () => {
     expect(describeStep(signInStep({ via: VIA, check: [TRUST] }))).toBe('Sign in at the identity provider (sign in with label "Email", next role "button" name "Next", label "Password", submit role "button" name "Sign in"'
       + ', then click role "button" name "Use a verification code", then role "button" name "Send me the code" if shown, code in label "Code", tick label "Trust this browser", submit role "button" name "Verify")');
-    // Without them it reads as before.
+    // Without them it names neither.
     expect(describeStep(signInStep())).toBe('Sign in at the identity provider (sign in with label "Email", next role "button" name "Next", label "Password", submit role "button" name "Sign in", code in label "Code", submit role "button" name "Verify")');
   });
 

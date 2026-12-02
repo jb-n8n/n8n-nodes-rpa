@@ -100,7 +100,7 @@ describe('runSteps basics', () => {
       expect(r.failure.message).toContain('[secret]');
     } finally { await session.close(); }
   });
-  it('a value the field\'s type refuses (text in a date field) says which field and value, keeps the browser\'s text, and is not drift (IB-10)', async () => {
+  it('a value the field\'s type refuses (text in a date field) says which field and value, keeps the browser\'s text, and is not drift', async () => {
     const ctx = await ctxFor();
     try {
       await logIn(ctx.page);
@@ -116,7 +116,7 @@ describe('runSteps basics', () => {
       expect(shownFailure(r.failure.intent, r.failure.message, r.failure.index)).toMatch(/^Step 2 \(Type into From: "2026-09-01"\): the field "From" did not take the value "first of September"/);
     } finally { await session.close(); }
   });
-  it('a control a signed bot no longer finds: no Find-by advice, the two ways on (IB-7)', async () => {
+  it('a control a signed bot no longer finds: no Find-by advice, the two ways on', async () => {
     const ctx = await ctxFor();
     try {
       const step: Step = { intent: 'Click Line Item Report', timeoutMs: 300, click: { role: 'button', name: 'Line Item Report' } };

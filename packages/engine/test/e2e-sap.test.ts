@@ -65,7 +65,7 @@ describe('SAP look-alikes: read-only POSTs end to end', () => {
     expect(r.files[0]?.fileName).toBe('LINEITEMS_1000_2026-09-01_2026-09-30.csv');
     expect(r.submitted).toBeFalsy();
   });
-  it('a POST not on the list is still blocked', async () => {
+  it('a POST the list does not name is blocked, though the list names another', async () => {
     const policy = { ...policyFor(portal), readPosts: [{ host: portal.host, path: BATCH }] };
     const r = await run(webguiScript(portal.url), policy);
     expect(r).toMatchObject({ ok: false, code: 'policy_violation' });
@@ -110,11 +110,18 @@ describe('a renamed web GUI heals with the read-only POSTs in the evidence', () 
     });
     return runTask(input);
   };
-  it('carries the entries in the proposal evidence and the next run needs no model', async () => {
+  it('carries the entries in the proposal evidence, never session paths, and the next run needs no model', async () => {
     const healed = await heal();
     if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(JSON.stringify(healed).slice(0, 800));
     expect(healed.proposal.evidence.readPosts).toEqual([readPostLabel(sapPolicy(portal).readPosts![0])]);
     expect(JSON.stringify(healed)).not.toContain('after a write was sent');
+    // Evidence names entries, never session paths.
+    expect(JSON.stringify(healed.proposal.evidence)).not.toContain('sap(');
+    leakFree(healed);
+    // The session id never reaches a result or log field (only the model transcript and the trace may hold it).
+    const shown = JSON.stringify(healed, (k, v) => (['transcript', 'trace', 'screenshot', 'before', 'after'].includes(k) ? undefined : v));
+    expect(shown).toContain('sap(');
+    expect(shown).not.toMatch(/sap\((?!…)/);
     const signedRow = signSteps({ proposal: healed.proposal, key: TEST_KEY, approverId: APPROVER, policy: sapPolicy(portal), secrets: SECRETS, reviewedDigest: healed.digest ?? '' });
     if (!signedRow.ok) throw new Error(signedRow.reasons.join('; '));
     const row: SignedStepsRow = signedRow.row;
@@ -124,16 +131,6 @@ describe('a renamed web GUI heals with the read-only POSTs in the evidence', () 
       repair: { model: noModel, goal: 'Read the September line items.', deliverUnconfirmed: true },
     });
     expect(next).toMatchObject({ ok: true, lane: 'script' });
-  }, 120_000);
-  it('evidence names entries, never session paths', async () => {
-    const healed = await heal();
-    if (!healed.ok || healed.lane !== 'agent' || !healed.proposal) throw new Error(JSON.stringify(healed).slice(0, 800));
-    expect(JSON.stringify(healed.proposal.evidence)).not.toContain('sap(');
-    leakFree(healed);
-    // The session id never reaches a result or log field (only the model transcript and the trace may hold it).
-    const shown = JSON.stringify(healed, (k, v) => (['transcript', 'trace', 'screenshot', 'before', 'after'].includes(k) ? undefined : v));
-    expect(shown).toContain('sap(');
-    expect(shown).not.toMatch(/sap\((?!…)/);
   }, 120_000);
 });
 

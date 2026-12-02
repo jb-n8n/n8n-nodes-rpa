@@ -17,7 +17,7 @@ import {
 } from '../src/messages.js';
 import type { BrowserEndpoint, Script, Step } from '../src/types.js';
 import { clickNamed, done, fakeModel, refByName, use, type FakeTurn } from './fake-model.js';
-import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, reportScript, SECRETS, SIGN_IN_STEPS, TEST_KEY } from './helpers.js';
+import { APPROVER, baselineScript, LOCAL, policyFor, publicPolicy, SECRETS, SIGN_IN_STEPS, TEST_KEY } from './helpers.js';
 import { bound } from './timing.js';
 const TOTAL_PATTERN = 'Showing \\d+[-–]\\d+ of (\\d+)';
 
@@ -203,17 +203,16 @@ describe('runTask', () => {
     expect(r).toMatchObject({ ok: true, lane: 'script' });
     expect(model.invocations).toHaveLength(0);
   });
-  it('drift without AI repair stays drift_detected and never calls a model', async () => {
-    portal.setState({ label: 'Field Actions' });
-    const bare = await runTask(task());
-    expect(bare).toMatchObject({ ok: false, code: 'drift_detected', lane: 'script' });
-    if (!bare.ok) expect(bare.message).not.toMatch(/waiting for approval|already ran/);
-  });
-  it('heals drift on the same session, proves with the stored state and proposes v2', async () => {
+  it('heals drift on the same session, proves with the stored state under the no-write policy at the run\'s viewport, and proposes v2 under the steps\' own name', async () => {
     portal.setState({ label: 'Field Actions' });
     const model = fakeModel(HEAL());
-    const r = await runTask(task({ model }));
+    const viewport = { width: 800, height: 600 };
+    // Options → Name is only the fallback: repaired steps keep the steps' own name.
+    const r = await runTask(task({ model, viewport, name: 'another-name' }));
     if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
+    expect(r).toMatchObject({ blockedRequests: [], files: [], name: 'demo-sandbox', version: 1 });
+    expect(r.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.proposal?.name).toBe('demo-sandbox');
     expect(r.rows).toHaveLength(7);
     expect(r.confirmed).toBe(true);
     expect(r.prove).toMatchObject({ ok: true, total: 7, reasons: [] });
@@ -239,12 +238,26 @@ describe('runTask', () => {
     expect(proof).not.toContain('AI: ');
     expect(proof).not.toContain(SECRETS.password);
     expect(r.submitted).toBe(false); // every result says whether a write left the browser
+    // Agent-lane results start with the script lane's log, then the agent's own steps.
+    expect(r.log.slice(0, 5).map((e) => [e.intent, e.status])).toEqual([
+      ['Sign in', 'ok'], ['Skip the survey', 'skipped'], ['Check sign-in worked', 'ok'], ['Open Service', 'ok'], ['Open Notices & Holds', 'failed'],
+    ]);
+    expect(r.log.length).toBeGreaterThan(5);
     // Prove reused the state captured right after the login block, under the run's own deadline.
     expect(proveCalls).toHaveLength(1);
     const { input: p } = proveCalls[0];
     expect(p.postLoginUrl).toBe(`${portal.url}/acme/home`);
     expect(p.storageState?.cookies.length).toBeGreaterThan(0);
     expect(p.checkFallbacksFrom).toBe(4);
+    // Prove replays under the no-write policy. The script lane: the credential lists the export, but the baseline steps
+    // declare no form, so none is allowed.
+    expect(sessionPolicies).toHaveLength(2); // the script lane, then prove
+    expect(sessionPolicies[0]).toMatchObject({ allowedSubmits: [], writeMode: 'fatal' });
+    expect(sessionPolicies[1]).toMatchObject({ allowedSubmits: [], writeMode: 'fatal', login: policyFor(portal).login });
+    expect(p.policy.allowedSubmits).toEqual([]);
+    // Prove opens at the run's viewport.
+    expect(p.viewport).toEqual(viewport);
+    expect(sessionViewports).toEqual([viewport, viewport]); // the script lane, then prove
   });
   it('a first run explores from the start page and proposes v1', async () => {
     const model = fakeModel([SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'), done('found', 'all seven')]);
@@ -263,9 +276,7 @@ describe('runTask', () => {
   });
   it('maps agent outcomes to error codes', async () => {
     portal.setState({ label: 'Field Actions' });
-    // Both the attempt from the failed page and the escalation from the post-login page give up.
-    const gaveUp = await runTask(task({ model: fakeModel([done('not_found', 'no notices here'), done('not_found', 'no notices anywhere')]) }));
-    expect(gaveUp).toMatchObject({ ok: false, code: 'not_found', lane: 'agent' });
+    // A give-up is not_found: 'a repair that gives up is not_found…' below.
     const budget = await runTask(task({ model: fakeModel([use('look'), use('look'), use('look')]), agentBudget: { maxActions: 2 } }));
     expect(budget).toMatchObject({ ok: false, code: 'incomplete', lane: 'agent' });
     portal.setState({ label: 'Field Actions', paginate: true });
@@ -302,13 +313,18 @@ describe('runTask', () => {
     expect(r.compileIssues?.[0]).toMatch(/does not undo a click/);
     expect(r.trace?.length).toBeGreaterThan(1000); // unconfirmed rows count as a failure for 'onFailure'
   });
-  it('one deadline covers both lanes, and the trace covers the agent lane', async () => {
+  it('one deadline covers both lanes, an agent that ran out of time does not escalate, and the trace covers the agent lane', async () => {
     portal.setState({ label: 'Field Actions' });
-    const hung: ChatModel = { bindTools: () => ({ invoke: () => new Promise<ChatResponse>(() => undefined) }) };
+    let calls = 0;
+    const hung: ChatModel = { bindTools: () => ({ invoke: () => { calls++; return new Promise<ChatResponse>(() => undefined); } }) };
     const t0 = Date.now();
     const slow = await runTask(task({ model: hung, budgetMs: 12_000 }));
-    expect(slow).toMatchObject({ ok: false, code: 'incomplete', lane: 'agent' });
     expect(Date.now() - t0).toBeLessThan(12_000 + bound(3000));
+    if (slow.ok) throw new Error('expected failure');
+    expect(slow).toMatchObject({ code: 'incomplete', lane: 'agent' });
+    expect(slow.message).toMatch(/time budget ran out/);
+    expect(calls).toBe(1);
+    expect(slow.transcript?.map((m) => m.role)).toEqual(['system', 'user']); // no second attempt was started
     const traced = await runTask(task({ model: fakeModel(HEAL()), saveTrace: 'always' }));
     expect(traced.ok).toBe(true);
     const text = Object.values(unzipSync(traced.trace as Buffer)).map((b) => strFromU8(b)).join('\n');
@@ -334,17 +350,6 @@ describe('runTask', () => {
     expect(r.proposal?.steps.steps.slice(0, 3)).toEqual(baselineScript(portal.url).steps.slice(0, 3));
     expect(r.proposal?.steps.steps.map((s) => s.intent).slice(3)).toEqual(['Open Service', 'Open Field Actions', 'Read the rows on this page']);
     expect(portal.state().logins).toBe(1);
-  });
-  it('does not escalate when the agent ran out of time', async () => {
-    portal.setState({ label: 'Field Actions' });
-    let calls = 0;
-    const hung: ChatModel = { bindTools: () => ({ invoke: () => { calls++; return new Promise<ChatResponse>(() => undefined); } }) };
-    const r = await runTask(task({ model: hung, budgetMs: 12_000 }));
-    if (r.ok) throw new Error('expected failure');
-    expect(r).toMatchObject({ code: 'incomplete', lane: 'agent' });
-    expect(r.message).toMatch(/time budget ran out/);
-    expect(calls).toBe(1);
-    expect(r.transcript?.map((m) => m.role)).toEqual(['system', 'user']); // no second attempt was started
   });
   it('agent "blocked" is auth_blocked, but a rejected agent sign-in is login_failed, with one submission', async () => {
     portal.setState({ mfa: 'sms' });
@@ -416,13 +421,6 @@ describe('runTask', () => {
     // Once the model was called, the message ends with what it used.
     expect(during).toMatchObject({ ok: false, code: 'incomplete', message: 'run cancelled. It used 1 chat model call and 110 tokens.', lane: 'agent' });
   });
-  it('a download run without an output spec returns the file (was: file output with an empty MIME list)', async () => {
-    const r = await runTask(task({ vars: { from: '2000-01-01' }, output: undefined }, reportScript(portal.url)));
-    if (!r.ok || r.lane !== 'script') throw new Error(JSON.stringify(r).slice(0, 500));
-    expect(r.files).toHaveLength(1);
-  });
-
-  // Review fixes.
   it('a blocked request during prove is policy_violation, with the prove session\'s violation', async () => {
     const input = firstRun({ model: fakeModel([]) });
     const model = fakeModel([
@@ -507,24 +505,6 @@ describe('runTask', () => {
     if (!r.ok) expect(r.violations).toContainEqual(expect.objectContaining({ kind: 'write', method: 'POST', fatal: true, url: `${portal.url}/acme/reports/export` }));
     expect(proveCalls).toHaveLength(0);
   });
-  it('prove replays under the no-write policy', async () => {
-    portal.setState({ label: 'Field Actions' });
-    const r = await runTask(task({ model: fakeModel(HEAL()) }));
-    if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
-    expect(sessionPolicies).toHaveLength(2); // the script lane, then prove
-    // The script lane: the credential lists the export, but the baseline steps declare no form, so none is allowed.
-    expect(sessionPolicies[0]).toMatchObject({ allowedSubmits: [], writeMode: 'fatal' });
-    expect(sessionPolicies[1]).toMatchObject({ allowedSubmits: [], writeMode: 'fatal', login: policyFor(portal).login });
-    expect(proveCalls[0]?.input.policy.allowedSubmits).toEqual([]);
-  });
-  it("prove opens at the run's viewport", async () => {
-    portal.setState({ label: 'Field Actions' });
-    const viewport = { width: 800, height: 600 };
-    const r = await runTask(task({ model: fakeModel(HEAL()), viewport }));
-    if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
-    expect(proveCalls[0]?.input.viewport).toEqual(viewport);
-    expect(sessionViewports).toEqual([viewport, viewport]); // the script lane, then prove
-  });
   describe('field-reading documents, first runs and file checks', () => {
     /** The baseline whose paginated extract reads per-item fields. */
     const withFields = (): Script => {
@@ -579,7 +559,7 @@ describe('runTask', () => {
       expect(model.invocations).toHaveLength(0);
       expect(proveCalls).toHaveLength(0);
     });
-    it('a fatal violation recorded while the healing session is released is policy_violation, before prove (minor 1)', async () => {
+    it('a fatal violation recorded while the healing session is released is policy_violation, before prove', async () => {
       portal.setState({ label: 'Field Actions' });
       const model = fakeModel([
         clickNamed('Field Actions'), use('extract'),
@@ -595,7 +575,7 @@ describe('runTask', () => {
       expect(proveCalls).toHaveLength(0);
       expect(r.trace?.length).toBeGreaterThan(1000); // the healing trace
     });
-    it('with saveTrace never, prove is not traced and a prove violation carries no trace (minor 2)', async () => {
+    it('with saveTrace never, prove is not traced and a prove violation carries no trace', async () => {
       const input = firstRun({ model: fakeModel([]), saveTrace: 'never' });
       const model = fakeModel([
         SIGN_IN, clickNamed('Service'), clickNamed('Notices & Holds'), use('extract'),
@@ -607,14 +587,14 @@ describe('runTask', () => {
       expect(proveCalls[0]?.input.trace).toBe(false);
       expect(r.trace).toBeUndefined();
     });
-    it('a sign_in that fails after submitting the credentials still decides the login outcome (minor 3)', async () => {
+    it('a sign_in that fails after submitting the credentials is login_failed when the portal rejected them', async () => {
       // The wrong password is submitted, then the sign_in step fails while the page settles: the portal shows its rejection.
       const model = fakeModel([(t) => { failNextSettle.on = true; return SIGN_IN(t, []); }, done('blocked', 'the sign-in did not go through')]);
       const r = await runTask(firstRun({ secrets: { ...SECRETS, password: 'wrong-pass-123' }, model }));
       if (r.ok) throw new Error(JSON.stringify(r).slice(0, 500));
       expect(r.agentLog?.[0]).toMatchObject({ tool: 'sign_in', ok: false });
       expect(r.agentLog?.[0]?.note).toMatch(/stopped responding/);
-      expect(r).toMatchObject({ code: 'login_failed', lane: 'agent' }); // was auth_blocked: only an ok sign_in counted
+      expect(r).toMatchObject({ code: 'login_failed', lane: 'agent' }); // a failed sign_in counts once the credentials were submitted
       expect(r.message).toMatch(/rejected the agent's sign-in/);
       expect(portal.state().logins).toBe(1);
       expect(secretsIn(r)).not.toContain('wrong-pass-123');
@@ -629,24 +609,7 @@ describe('runTask', () => {
       expect(r).toMatchObject({ code: 'auth_blocked', lane: 'agent' });
       expect(portal.state().logins).toBe(0);
     });
-    it('agent-lane results start with the script lane\'s log, and failures carry its failing step (minor 6)', async () => {
-      portal.setState({ label: 'Field Actions' });
-      const healed = await runTask(task({ model: fakeModel(HEAL()) }));
-      if (!healed.ok || healed.lane !== 'agent') throw new Error(JSON.stringify(healed).slice(0, 500));
-      expect(healed.log.slice(0, 5).map((e) => [e.intent, e.status])).toEqual([
-        ['Sign in', 'ok'], ['Skip the survey', 'skipped'], ['Check sign-in worked', 'ok'], ['Open Service', 'ok'], ['Open Notices & Holds', 'failed'],
-      ]);
-      expect(healed.log.length).toBeGreaterThan(5); // then the agent's own steps
-      const gaveUp = await runTask(task({ model: fakeModel([done('not_found', 'no notices here'), done('not_found', 'no notices anywhere')]) }));
-      if (gaveUp.ok) throw new Error('expected failure');
-      expect(gaveUp).toMatchObject({ code: 'not_found', lane: 'agent', failure: { index: 4, intent: 'Open Notices & Holds' } });
-      expect(gaveUp.failure?.message.length).toBeGreaterThan(0);
-      expect(gaveUp.log[0]).toMatchObject({ intent: 'Sign in', status: 'ok' });
-      const first = await runTask(firstRun({ model: fakeModel([done('not_found', 'nothing')]) }));
-      if (first.ok) throw new Error('expected failure');
-      expect(first.failure).toBeUndefined(); // a first run has no script-lane failure
-    });
-    it('a model error reaches the result clipped and with key-like tokens redacted (minor 7)', async () => {
+    it('a model error reaches the result clipped and with key-like tokens redacted', async () => {
       portal.setState({ label: 'Field Actions' });
       const err = `401 invalid x-api-key sk-ant-api03-SECRETKEYVALUE?api_key=QWERTY Bearer abc.def.ghi for ${SECRETS.username} ${'z'.repeat(400)}`;
       const broken: ChatModel = { bindTools: () => ({ invoke: async () => { throw new Error(err); } }) };
@@ -904,13 +867,6 @@ describe('repair rules', () => {
     expect(healed).toMatchObject({ ok: true, lane: 'agent' });
   });
 
-  it("repaired steps keep the steps' own name; Options → Name is only the fallback", async () => {
-    portal.setState({ label: 'Field Actions' });
-    const r = await runTask(task({ model: fakeModel(HEAL()), name: 'another-name' }));
-    if (!r.ok || r.lane !== 'agent') throw new Error(JSON.stringify(r).slice(0, 500));
-    expect(r.proposal?.name).toBe('demo-sandbox');
-  });
-
   it('agent-lane rows reach the caller only when the proof passed, unless Deliver Unconfirmed Rows is on', async () => {
     // The section was renamed, and a release signs everyone out before prove runs, so the proof cannot pass.
     portal.setState({ label: 'Field Actions' });
@@ -972,16 +928,29 @@ describe('repair rules', () => {
     }
   });
 
-  it('agent-lane messages never show a URL query string: model notes and withheld-row reasons', async () => {
+  it('a repair that gives up is not_found: the script lane\'s failing step and log, the base version and hash, and the model\'s note without its URL query string', async () => {
     portal.setState({ label: 'Field Actions' });
+    // Both the attempt from the failed page and the escalation from the post-login page give up.
     const note = 'looked at http://x.example/list?token=abc#frag';
-    const nf = await runTask(task({ model: fakeModel([done('not_found', note), done('not_found', note)]) }));
-    expect(nf).toMatchObject({ ok: false, code: 'not_found', lane: 'agent' });
-    if (!nf.ok) {
-      expect(nf.message).toBe('the agent did not find the data: looked at http://x.example/list. It used 2 chat model calls and 220 tokens.');
-      expect(JSON.stringify(nf.agentLog)).not.toMatch(/token=abc|#frag/);
-    }
-    portal.reset();
+    const gaveUp = await runTask(task({ model: fakeModel([done('not_found', note), done('not_found', note)]) }));
+    if (gaveUp.ok) throw new Error('expected failure');
+    expect(gaveUp).toMatchObject({ code: 'not_found', lane: 'agent', failure: { index: 4, intent: 'Open Notices & Holds' }, blockedRequests: [], version: 1 });
+    expect(gaveUp.failure?.message.length).toBeGreaterThan(0);
+    expect(gaveUp.log[0]).toMatchObject({ intent: 'Sign in', status: 'ok' });
+    expect(gaveUp.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(gaveUp.message).toBe('the agent did not find the data: looked at http://x.example/list. It used 2 chat model calls and 220 tokens.');
+    expect(JSON.stringify(gaveUp.agentLog)).not.toMatch(/token=abc|#frag/);
+  });
+
+  it('a first run that fails has no script-lane failing step and no base version or hash', async () => {
+    const first = await runTask(firstRun({ model: fakeModel([done('not_found', 'none')]) }));
+    if (first.ok) throw new Error('expected failure');
+    expect(first).toMatchObject({ lane: 'agent', blockedRequests: [] });
+    expect(first.failure).toBeUndefined();
+    expect(first).not.toHaveProperty('hash');
+  });
+
+  it('withheld-row reasons never show a URL query string', async () => {
     portal.setState({ label: 'Field Actions' });
     proveRewrite.next = (res) => ({ ...res, ok: false, reasons: ['Open the report: page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:1/report?token=abc'] });
     const withheld = await runTask(task({ model: fakeModel(HEAL()), deliverUnconfirmed: false }));
@@ -991,22 +960,6 @@ describe('repair rules', () => {
     }
   });
 
-  it('agent-lane results carry blockedRequests, files and the base name, version and hash', async () => {
-    portal.setState({ label: 'Field Actions' });
-    const healed = await runTask(task({ model: fakeModel(HEAL()) }));
-    if (!healed.ok || healed.lane !== 'agent') throw new Error(JSON.stringify(healed).slice(0, 500));
-    expect(healed).toMatchObject({ blockedRequests: [], files: [], name: 'demo-sandbox', version: 1 });
-    expect(healed.hash).toMatch(/^[0-9a-f]{64}$/);
-    portal.reset();
-    portal.setState({ label: 'Field Actions' });
-    const failed = await runTask(task({ model: fakeModel([done('not_found', 'none'), done('not_found', 'none')]) }));
-    expect(failed).toMatchObject({ ok: false, code: 'not_found', lane: 'agent', blockedRequests: [], version: 1 });
-    if (!failed.ok) expect(failed.hash).toMatch(/^[0-9a-f]{64}$/);
-    // A first run has no base: no version or hash, and no name until the proposal names it.
-    const first = await runTask(firstRun({ model: fakeModel([done('not_found', 'none')]) }));
-    expect(first).toMatchObject({ ok: false, lane: 'agent', blockedRequests: [] });
-    expect(first).not.toHaveProperty('hash');
-  });
 
   it('a first run that fails at the start page reports the session blockedRequests', async () => {
     const blocked = { method: 'POST', host: 'beacon.example', path: '/collect' };

@@ -219,7 +219,7 @@ describe('signSteps with name and steps', () => {
       approvedBy: APPROVER, approvedAt: '2026-10-06T12:00:00.000Z', status: 'active',
     });
   });
-  it('each reworded refusal reason', () => {
+  it('signing refuses a renamed, renumbered, edited or re-reviewed proposal, each with its own reason', () => {
     const renamed = { ...mk(), name: 'other-steps' };
     expect(sign(renamed)).toEqual({ ok: false, reasons: [STEPS_NAME_MISMATCH] });
     const bumped = { ...mk(), version: 3 };
@@ -264,7 +264,7 @@ describe('a download\'s checks in the change list', () => {
     expect(describeStep(step)).toBe('Download the export (download with css "a.dl"; checks: type text/csv; name /^LINEITEMS_/; at least 100 bytes; columns "Document", "Posting Date"; at least 1 row)');
     expect(describeCheck({ mime: ['text/csv'], check: full })).toBe('type text/csv; name /^LINEITEMS_/; at least 100 bytes; columns "Document", "Posting Date"; at least 1 row');
   });
-  it('a download without check describes as before', () => {
+  it('a download without a check is described by its trigger alone', () => {
     expect(describeStep(dl())).toBe('Download the export (download with css "a.dl")');
   });
   it('stepChanges lists a changed check even when the trigger is the same', () => {

@@ -102,12 +102,12 @@ describe('every Data Table is made before anything reads or writes it, on every 
   it.each(Object.keys(FILES))('%s', (file) => {
     expect(tablesNotMadeFirst(load(file))).toEqual([]);
   });
-  it('the reads of the import form are covered: the check finds the round 12 wiring, where the tables were made late', () => {
+  it('the reads of the import form are covered: the check finds a Data Table that is made after a read', () => {
     const t = load('import-and-approve-a-bot.json');
     expect(t.nodes.filter((n) => used(n) !== undefined).map((n) => n.name).sort()).toEqual([
       'Approved bots', 'Record rejection', 'Running versions', 'Save signed steps', 'Supersede older versions', 'Versions now',
     ]);
-    // As at 1ac5167: Settings → Change an approved bot? only, and the tables made after Approve on this form?.
+    // A late wiring: Settings → Change an approved bot? only, and the tables made after Approve on this form?.
     const late = structuredClone(t);
     late.connections['Settings'] = { main: [[{ node: 'Change an approved bot?', type: 'main', index: 0 }]] };
     late.connections['Approve on this form?'].main[0] = [{ node: 'Create steps table', type: 'main', index: 0 }];

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A small WPF "customer desk" app (MIT) for the RPA desktop runner's tests: a sign-in window, a search box, a
+       virtualizing DataGrid of 500 customers and a detail form whose Save button writes a JSON file. The runner drives
+       it through UI Automation in CI (desktop.yml, the sample scenario for wpf). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>WpfDemo</AssemblyName>
+    <RootNamespace>WpfDemo</RootNamespace>
+  </PropertyGroup>
+</Project>

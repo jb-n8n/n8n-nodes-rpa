@@ -30,12 +30,6 @@ declare module 'n8n-rpa-sandbox/testing.js' {
 declare module 'n8n-rpa-sandbox/server.js' {
   export const server: import('node:http').Server;
 }
-declare module 'n8n-rpa-sandbox/xlsx.js' {
-  export function crc32(bytes: Uint8Array): number;
-  export function zipStored(files: { name: string; data: Uint8Array }[]): Uint8Array;
-  export function xlsxBytes(rows: (string | number)[][], sheetName?: string): Uint8Array;
-  export const XLSX_MIME: string;
-}
 declare module 'n8n-rpa-gate' {
   export const MIN_TOKEN_LENGTH: number;
   export interface GateStats {

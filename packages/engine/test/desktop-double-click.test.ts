@@ -107,7 +107,7 @@ describe('a doubleClick from a recording', () => {
     expect(r.desktopDrafts![0].script.steps[9]).toEqual({
       intent: 'Double-click Vendor Row 1', doubleClick: { uia: { window: { exe: 'erpdemo.exe', title: 'ERP Demo - Line items' }, path: [{ controlType: 'DataItem', name: 'Vendor Row 1' }] } },
     });
-    // The ERP fixture itself has none and imports as before.
+    // The ERP fixture itself has none and imports no double-click.
     const plain = importSource('recording', readFileSync(RECORDING), { name: 'erp', hasSiteLogin: false });
     expect(plain.desktopDrafts![0].script.steps.some((s) => 'doubleClick' in s)).toBe(false);
   });

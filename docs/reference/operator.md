@@ -180,10 +180,84 @@ host (**Options → Also Allow These Sites**, the Allowed Hosts of the run) to r
   Workers (RPA Redis)**: the credential's slot shows then. The breaker and the run lock are then shared by every worker, under
   keys that start with `playwrightGuard:`. Without Redis in queue mode, Run Steps with a Site Login is a configuration
   error. A lock left by a worker that died frees itself after the run budget plus one minute.
-- Give the node its own Redis ACL user: `ACL SETUSER rpa on >PASSWORD ~playwrightGuard:* +get +set +del +eval +select +ping +quit`.
-  Breaker keys never expire, so avoid the `allkeys-*` eviction policies. Redis Cluster is not supported: Run Steps
-  fails closed (an error item, no login). If Redis fails exactly while a trip is recorded, at most one more login can
-  happen before the next failed login trips it again.
+- Give the node its own Redis ACL user: `ACL SETUSER rpa on >PASSWORD ~playwrightGuard:* +get +set +del +eval +select +ping +quit`
+  (with Redis Sentinel, add `+role +wait +info`; see below). Breaker keys never expire, so avoid the `allkeys-*` eviction policies.
+  Redis Cluster is not supported: Run Steps fails closed (an error item, no login). If Redis fails exactly while a trip
+  is recorded, at most one more login can happen before the next failed login trips it again.
+
+### Redis Sentinel
+
+For a Redis that fails over, set the RPA Redis credential's **Connection Type** to **Redis Sentinel**:
+
+- **Sentinels**: every sentinel as `host:port`, separated by commas, for example
+  `sentinel-1:26379, sentinel-2:26379, sentinel-3:26379` (26379 when the port is left out, IPv6 in brackets, at most
+  16). List every sentinel: each run asks all of them at once and uses a master only when more than half of the listed
+  sentinels (each counted once) name the same host and port. A list of one sentinel is its own majority, and gives up
+  the protection below.
+- **Master Name**: the name in the sentinels' `sentinel monitor` line, for example `mymaster`.
+- **Allowed Master Hosts** (optional): the Redis password goes to whatever server the sentinels name as the master, so
+  list the hosts that may be (host names or IP addresses, separated by commas, compared without case) to refuse any
+  other before anything is sent to it. Empty: any host the sentinels name.
+- **User**, **Password** and **Database Number** are for the Redis servers, as with a single server. **Sentinel User**
+  and **Sentinel Password** are the sentinels' own (their `requirepass` or ACL user); leave them empty when the
+  sentinels have none.
+- **SSL** applies to the sentinels and the servers. **Disable TLS Verification** covers the Redis servers only,
+  **Disable Sentinel TLS Verification** the sentinels only; neither turns the other on. Keep the sentinels' one off:
+  whoever can stand in for a sentinel decides where the Redis password goes.
+- **Allow Writes Without a Replica** (off by default): see below.
+- **Test** names the master the sentinels agree on and how many replicas it has. It warns, without failing, when no
+  replica is connected and when the master does not enforce `min-replicas-to-write` (read from `INFO replication`).
+
+**How a run uses it.** Each Run Steps item asks the sentinels, connects to the master the majority names and checks
+with `ROLE` that it is the master. Asking the sentinels takes at most the connect timeout (5 s) plus the command
+timeout (5 s), whatever they do, and so does connecting to the master. Reads and writes go to the master only, on one connection, without reconnecting.
+
+**What a write needs.** A write that opens a breaker, takes the run lock, counts a sign-in or records a failed repair
+returns only after `WAIT` shows that one replica had it (within 2 s). That makes losing it in a failover unlikely, not
+impossible: with several replicas, the sentinels may promote one that had not received it yet, and a replica without
+persistence that restarts loses what it had. A master with no replica connected confirms nothing: the write fails, the
+run lock is given back, and the run stops with an error item and no login, until a replica is back. That is the state
+an old master is in right after a failover, and what it took then would be wiped when it rejoins as a replica.
+**Allow Writes Without a Replica** lets such writes count anyway: while no replica is connected, a failover can then
+lose an open breaker, a sign-in count or a run lock, and two runs can hold one account's lock. Deletes (a reset, a
+released lock) are not confirmed: if a failover loses one, the breaker stays open or the lock holds until it expires.
+
+During a failover, case by case:
+- **The master is down and the sentinels still name it**: a run that starts gets no answer from it and stops with an
+  error item and no login (`..., so no login was tried.`). Fails closed. Retry once the failover is over (n8n's
+  **Retry On Fail** works).
+- **The sentinels disagree** (some have not seen the failover, some cannot be reached, a partition): without a
+  majority on one master the run stops the same way, naming what each sentinel said. Fails closed.
+- **The named server is not the master yet**: `ROLE` says replica, and the run stops the same way. Fails closed.
+- **The old master is still alive** (a planned `SENTINEL FAILOVER`, a frozen master that comes back, the minority side
+  of a partition): it has no replica connected, so the writes of runs still connected to it fail. Fails closed, unless
+  **Allow Writes Without a Replica** is on: then this is where breakers, sign-in counts and locks are lost.
+- **A run under way loses its master**: its connection fails and the node does not reconnect. A breaker it trips is
+  kept in the workflow's static data and stops the rest of that execution; other workflows on the same account do not
+  see it. Its run lock had been confirmed on a replica, so the promoted one holds it until it expires (the run budget
+  plus one minute): runs on that account are `busy` until then. Fails closed.
+- **A replica lags or is cut off**: a write it does not confirm within 2 s fails as above. Fails closed.
+- **Limit**: an old master cut off together with one of several replicas still gets its writes confirmed by that
+  replica, and a run already connected to it keeps writing there until the partition heals and the failover wipes those
+  writes. New runs do not reach it: the majority of sentinels names the new master. The server settings below narrow
+  this; the node cannot close it alone.
+
+**Recommended server settings.** On every Redis server set `min-replicas-to-write 1` and `min-replicas-max-lag 10`. The
+old master then refuses writes itself (`NOREPLICAS`) as soon as it has no good replica, whoever writes to it. The price:
+a new master without a replica refuses writes too, so runs stop until a replica is back, the same as the node's own rule.
+Keep `replica-priority` equal (the default), so the sentinels prefer the replica with the newest data.
+
+**Announced addresses.** n8n connects to the address the sentinels name, as they name it. Make the Redis servers and
+sentinels announce addresses n8n can reach: `replica-announce-ip` (and `replica-announce-port`) on the servers,
+`sentinel announce-ip` on the sentinels, or host names with `sentinel resolve-hostnames yes` and
+`sentinel announce-hostnames yes`. When they do not, runs stop with `The Redis master the sentinels name, ADDRESS, could
+not be reached (...)`, and the credential test says the same.
+
+**ACL users.** On the Redis servers, the node's user needs
+`ACL SETUSER rpa on >PASSWORD ~playwrightGuard:* +get +set +del +eval +select +ping +quit +role +wait +info` (`+info`
+only for the credential test's check: without it the test warns). On the sentinels it sends only
+`SENTINEL GET-MASTER-ADDR-BY-NAME` after authenticating, so a sentinel user needs
+`ACL SETUSER rpa-sentinel on >PASSWORD +sentinel|get-master-addr-by-name` and nothing else.
 
 ## Login breaker and run lock
 

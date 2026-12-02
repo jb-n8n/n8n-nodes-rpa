@@ -477,7 +477,7 @@ describe('breaker and lock: only with a Site Login, keyed by its credential id a
   });
 });
 
-describe('a one-time code the site refused opens the login breaker for that login (ruling L6)', () => {
+describe('a one-time code the site refused opens the login breaker for that login', () => {
   const REJECTED = 'Sign in: detected:mfa_code: the site rejected the one-time code from the workflow twice';
   const SAME = 'Sign in: detected:mfa_code: the one-time code workflow returned the code the site rejected; it was not typed again';
   const AFTER = 'locked_out: A previous login of this account on example.com failed on a one-time code the site refused, so no login was tried.';
@@ -988,7 +988,7 @@ describe('a repair that failed does not try again until a person acts', () => {
     expect(held(engine)).toEqual([undefined, undefined, undefined, undefined]);
   });
 
-  it('a Goal that is an expression holds by its text as saved, not by the value it gives each run or item (launch review M8)', async () => {
+  it('a Goal that is an expression holds by its text as saved, not by the value it gives each run or item', async () => {
     // The Goal built from the time, an account or item data gives another text each run: keyed on that, every run would
     // pay for a repair that already failed. The record is keyed on the expression as written; changing it tries again.
     const staticData: IDataObject = {};
