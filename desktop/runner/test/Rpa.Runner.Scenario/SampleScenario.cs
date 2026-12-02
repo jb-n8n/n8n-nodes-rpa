@@ -110,14 +110,23 @@ internal sealed partial class Scenario
                 return $"combo box reads \"{combo}\", check box reads \"{check}\"";
             });
 
-            var renewal = false;
-            await Probe(s, "date picker: type a date", async () =>
+            var dateId = kind == "wpf" ? "dpRenewal" : "dtRenewal";
+            await Probe(s, kind == "wpf" ? "date picker: type a date" : "date input: type the whole date", async () =>
             {
-                await Act(main(new { automationId = kind == "wpf" ? "dpRenewal" : "dtRenewal" }), "type", new { value = kind == "wpf" ? "3/15/2026" : "03152026" }, timeoutMs: 5000);
-                var shown = await Read(main(new { automationId = kind == "wpf" ? "dpRenewal" : "dtRenewal" }));
-                renewal = true;
-                return $"typed; the control reads \"{shown}\"";
+                await Act(main(new { automationId = dateId }), "type", new { value = kind == "wpf" ? "3/15/2026" : "03152026" }, timeoutMs: 5000);
+                var shown = await Read(main(new { automationId = dateId }));
+                if (kind == "webview2" && shown != "2026-03-15") throw new InvalidOperationException($"the control reads \"{shown}\" (the typed digits went to the focused part of the field)");
+                return $"the control reads \"{shown}\"";
             });
+            if (kind == "webview2")
+                await Probe(s, "date input: type each part into its own field (month, day, year)", async () =>
+                {
+                    foreach (var (part, text) in new[] { ("Month", "03"), ("Day", "15"), ("Year", "2026") })
+                        await Act(main(new { automationId = dateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: 5000);
+                    var shown = await Read(main(new { automationId = dateId }));
+                    Expect(shown == "2026-03-15", $"the control reads \"{shown}\"");
+                    return $"the control reads \"{shown}\"";
+                });
 
             await Step($"{s.Tech}: Save to the run's export folder (type the folder, click Save with write: true)", async () =>
             {
@@ -136,9 +145,12 @@ internal sealed partial class Scenario
                 Expect(j["email"]?.GetValue<string>() == "ada@example.test", "email");
                 Expect(j["status"]?.GetValue<string>() == "Paused", "status");
                 Expect(j["vip"]?.GetValue<bool>() == vip, $"vip is {vip}");
-                Expect(j["renewal"]?.GetValue<string>() == "2026-03-15", "renewal");
-                Observe($"renewal in the file: {j["renewal"]?.ToJsonString() ?? "null"} (typed: {renewal})");
+                Observe($"renewal in the file: {j["renewal"]?.ToJsonString() ?? "null"}");
+                // The WPF date picker took the typed date in every run. The web date input depends on which part of the field has the focus, so it is a finding there.
+                if (kind == "wpf") Expect(j["renewal"]?.GetValue<string>() == "2026-03-15", "renewal");
             });
+
+            await ScrollProbe(s, kind);
 
             await Probe(s, "screenshot of the window", async () =>
             {
@@ -184,9 +196,11 @@ internal sealed partial class Scenario
             var cell = await Read(TW(s.MainTitle, grid, new { name = s.FirstRow }));
             return $"read \"{cell}\"";
         });
-        await Probe(s, "grid cell: read the Company cell of one row (row, then cell by its text)", async () =>
+        await Probe(s, "grid cell: read the Company cell of one row (the row, then the cell)", async () =>
         {
-            var cell = await Read(TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.FirstRow, index = 0 }, new { name = "Granite Tools" }));
+            // WPF rows are named by their item and have no id; HTML rows carry the page's id (row5) and no name.
+            var row = kind == "wpf" ? new { automationId = (string?)null, controlType = (string?)"DataItem", name = (string?)s.FirstRow } : new { automationId = (string?)"row5", controlType = (string?)null, name = (string?)null };
+            var cell = await Read(TW(s.MainTitle, grid, row, new { controlType = kind == "wpf" ? "Text" : "DataItem", name = "Granite Tools" }));
             return $"read \"{cell}\"";
         });
         await Probe(s, "grid row far down: reachable without scrolling", async () =>
@@ -194,9 +208,18 @@ internal sealed partial class Scenario
             await Call("resolve", new { runId = _runId, target = TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.LastRow }), timeoutMs = 1500 });
             return "found";
         });
+    }
+
+    /// <summary>Scrolls a grid with the keys a bot may press without write: true. After the form is saved: the realized
+    /// rows change.</summary>
+    private async Task ScrollProbe(Sample s, string kind)
+    {
+        var grid = new { automationId = kind == "wpf" ? "gridCustomers" : "tblCustomers" };
         await Probe(s, "grid: scroll to a row far down with PageDown (a key a bot may press without write: true)", async () =>
         {
-            await Act(TW(s.MainTitle, grid, new { controlType = "DataItem", name = s.FirstRow }), "click", timeoutMs: 5000);
+            // A WPF grid takes the keys only once a cell is the current one: a click through UI Automation selects a row
+            // without that, so the first cell is focused.
+            await Act(TW(s.MainTitle, grid, new { controlType = kind == "wpf" ? "Custom" : "DataItem", name = s.FirstRow }), kind == "wpf" ? "focus" : "click", timeoutMs: 5000);
             for (var presses = 1; presses <= 40; presses++)
             {
                 await Act(TW(s.MainTitle, grid), "key", new { value = "PageDown" }, timeoutMs: 5000);
