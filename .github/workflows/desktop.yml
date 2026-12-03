@@ -676,12 +676,13 @@ jobs:
         id: msi
         timeout-minutes: 10
         run: |
-          $package = "$env:OUT\package\rpa-windows-x64"
-          & desktop/installer/msi/Build-Msi.ps1 -Package $package -Out "$env:OUT\msi\rpa-windows-x64.msi"
+          # Dot-sourced first: the script's parameters (-Package among them) would otherwise reset this step's variables.
           . desktop/installer/msi/Build-Msi.ps1
-          $version = [version](ConvertTo-RpaMsiVersion (Get-Content -LiteralPath "$package\VERSION" -TotalCount 1).Trim())
+          $staged = "$env:OUT\package\rpa-windows-x64"
+          & desktop/installer/msi/Build-Msi.ps1 -Package $staged -Out "$env:OUT\msi\rpa-windows-x64.msi"
+          $version = [version](ConvertTo-RpaMsiVersion (Get-Content -LiteralPath "$staged\VERSION" -TotalCount 1).Trim())
           $next = '{0}.{1}.{2}' -f $version.Major, $version.Minor, ($version.Build + 1)
-          & desktop/installer/msi/Build-Msi.ps1 -Package $package -Out "$env:OUT\msi-next\rpa-windows-x64-next.msi" -MsiVersion $next
+          & desktop/installer/msi/Build-Msi.ps1 -Package $staged -Out "$env:OUT\msi-next\rpa-windows-x64-next.msi" -MsiVersion $next
           $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:OUT\msi\rpa-windows-x64.msi").Hash.ToLowerInvariant()
           $nextSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "$env:OUT\msi-next\rpa-windows-x64-next.msi").Hash.ToLowerInvariant()
           "rpa-windows-x64.msi (MSI version $version) SHA-256 $sha; rpa-windows-x64-next.msi (MSI version $next) SHA-256 $nextSha"
