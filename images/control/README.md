@@ -1,5 +1,7 @@
 # RPA Control
 
+**For:** the platform operator and the contributor who work with the RPA Control image. **What:** its settings, secret files, metrics, commands and how two replicas fail over.
+
 The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package holds its
 Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
 listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a

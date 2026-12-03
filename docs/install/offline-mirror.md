@@ -1,5 +1,7 @@
 # Installing and upgrading with no internet access
 
+**For:** the administrator of a site with no internet access. **What:** how to install and upgrade n8n, the browser service, RPA Control and the Windows machines from a mirror inside the site.
+
 This page is for a site where n8n, the browser service, RPA Control and the Windows machines cannot reach the
 internet. One machine that can (the mirror side) downloads each file of a release, checks it, and copies it into your
 own file share and image registry (the mirror). Everything else installs from there. The installers take files and

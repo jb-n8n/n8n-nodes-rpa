@@ -1,5 +1,7 @@
 # Windows machines behind a proxy, and RPA Control's pinned CA
 
+**For:** the Windows administrator whose machines reach RPA Control through a proxy or with a pinned CA. **What:** the `-Proxy` and `-ControlCa` options and how to change them after the install.
+
 A Windows machine that dials out to RPA Control ([Windows guide](windows.md#through-rpa-control)) opens three kinds of
 connection to RPA Control's `https://` address: the enrollment, the machine's own connection (it waits there for
 runs), and one data channel for each run. All three take the same route and check RPA Control's certificate the same
