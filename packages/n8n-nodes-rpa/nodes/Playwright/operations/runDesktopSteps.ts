@@ -16,7 +16,7 @@ import { aiPolicyFor, policyHashOf } from '../policy.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import {
-  approvalHints, approvalKeys, readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type ApprovalKeys, type DesktopConnection, type RunStepsParams,
+  approvalHints, approvalKeys, checkApprovalRequired, readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type ApprovalKeys, type DesktopConnection, type RunStepsParams,
 } from './runStepsParams.js';
 
 export const DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL =
@@ -105,6 +105,8 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   let connection: DesktopConnection;
   let keys: ApprovalKeys;
   try {
+    // Run Steps checked it already; checked here too, so no other way to this function skips it.
+    await checkApprovalRequired(ctx, p);
     connection = readDesktopConnection(ctx, i);
     if (connection.kind === 'direct' && credentialId(ctx, CREDENTIALS.desktopRunner) === undefined) {
       throw new ConfigError(`${DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL}${slotNote(ctx, CREDENTIALS.desktopRunner)}`);

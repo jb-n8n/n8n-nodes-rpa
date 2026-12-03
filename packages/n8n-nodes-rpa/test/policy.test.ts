@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, checkSigningRequired, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -51,7 +51,7 @@ describe('instance policy: where it comes from', () => {
   });
 
   it('reads RPA_POLICY_FILE, and RPA_POLICY as the JSON itself', async () => {
-    expect(policyOf(await read('{"version":1}'))).toEqual({ version: 1, trustedKeys: [], services: {}, desktopDirect: true });
+    expect(policyOf(await read('{"version":1}'))).toEqual({ version: 1, trustedKeys: [], signingRequired: false, services: {}, desktopDirect: true });
     expect(policyOf(await inline('{"version":1,"desktop":{"direct":false}}')).desktopDirect).toBe(false);
   });
 
@@ -315,6 +315,9 @@ describe('instance policy: the schema', () => {
       [{ version: 1, services: { browser: [{ url: 1 }] } }, 'services.browser[0].url must be text'],
       [{ version: 1, services: { browser: [{ url: 'wss://b', fingerprints: 'x' }] } }, 'services.browser[0].fingerprints must be a list'],
       [{ version: 1, desktop: { direct: 'false' } }, 'desktop.direct must be true or false'],
+      [{ version: 1, signing: { required: 'true' } }, 'signing.required must be true or false'],
+      [{ version: 1, signing: { required: 1 } }, 'signing.required must be true or false'],
+      [{ version: 1, signing: { required: null } }, 'signing.required must be true or false'],
       [{ version: 1, desktop: false }, 'desktop must be an object'],
     ] as const) {
       expect(reasonOf(await read(json(policy))), json(policy)).toContain(words);
@@ -416,10 +419,11 @@ describe('instance policy: the schema', () => {
       () => (first.services.browser![0].fingerprints as unknown as string[]).push('cd'.repeat(32)),
       () => ((first.services as Record<string, unknown>).control = []),
       () => ((first as { desktopDirect: boolean }).desktopDirect = false),
+      () => ((first as { signingRequired: boolean }).signingRequired = true),
     ];
     for (const attempt of attempts) expect(attempt).toThrow(TypeError);
     expect(policyOf(await inline(text))).toEqual({
-      version: 1, trustedKeys: [A.fp], services: { browser: [{ origin: 'wss://b.example.com', fingerprints: [FP_BROWSER] }] }, desktopDirect: true,
+      version: 1, trustedKeys: [A.fp], signingRequired: false, services: { browser: [{ origin: 'wss://b.example.com', fingerprints: [FP_BROWSER] }] }, desktopDirect: true,
     });
   });
 
@@ -461,8 +465,40 @@ describe('instance policy: the rules', () => {
     expect(aiPolicyFor(await valid({ ai: 'text' }))).toBe('text');
   });
 
+  it('signing.required: read with or without signing.trustedKeys; false or left out is as without it', async () => {
+    expect(policyOf(await valid({ signing: { required: true } }))).toMatchObject({ signingRequired: true, trustedKeys: [] });
+    const both = await valid({ signing: { required: true, trustedKeys: [A.fp] } });
+    expect(policyOf(both)).toMatchObject({ signingRequired: true, trustedKeys: [A.fp] });
+    expect(trustedKeysFor(both)).toEqual([A.fp]);
+    // Without trustedKeys every This Instance key still counts, as the table says.
+    expect(trustedKeysFor(await valid({ signing: { required: true } }))).toBe('any-candidate');
+    expect(policyOf(await valid({ signing: { required: false } })).signingRequired).toBe(false);
+    expect(policyOf(await valid({ signing: {} })).signingRequired).toBe(false);
+    expect(reasonOf(await read(json({ version: 1, signing: { required: true, mandatory: true } })))).toContain('this version of the RPA node knows "trustedKeys", "required" there');
+  });
+
+  it('refuses Require Signed Steps off or Allow Unsigned Writes on only under signing.required, with what to do', async () => {
+    const on = { requireSignedSteps: true, allowUnsignedWrites: false };
+    const off = { requireSignedSteps: false, allowUnsignedWrites: false };
+    const writes = { requireSignedSteps: true, allowUnsignedWrites: true };
+    for (const s of [unset, await valid({}), await valid({ signing: { required: false } })]) {
+      for (const settings of [on, off, writes]) expect(() => checkSigningRequired(s, settings)).not.toThrow();
+    }
+    const required = await valid({ signing: { required: true } });
+    expect(() => checkSigningRequired(required, on)).not.toThrow();
+    expect(() => checkSigningRequired(required, off)).toThrow(InstancePolicyError);
+    expect(() => checkSigningRequired(required, off)).toThrow(
+      'instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Require Signed Steps is off on this node. Turn on Require Signed Steps on this node, or have an administrator change the instance policy.',
+    );
+    expect(() => checkSigningRequired(required, writes)).toThrow(
+      "instance policy: signing.required is true on this n8n instance, so Run Steps runs only approved steps, and Allow Unsigned Writes is on in this node's Options. Turn off Allow Unsigned Writes on this node, or have an administrator change the instance policy.",
+    );
+    expect(() => checkSigningRequired(required, { requireSignedSteps: false, allowUnsignedWrites: true })).toThrow('Require Signed Steps is off on this node');
+  });
+
   it('every rule refuses on an invalid policy with policy_invalid', () => {
     for (const check of [
+      () => checkSigningRequired(invalid, { requireSignedSteps: true, allowUnsignedWrites: false }),
       () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
     ]) {

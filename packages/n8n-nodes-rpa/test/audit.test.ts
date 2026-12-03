@@ -490,6 +490,27 @@ describe('audit: Run Steps', () => {
     expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
   });
 
+  it('signing.required: a run with Require Signed Steps off or Allow Unsigned Writes on is policy.refuse (rule signing.required) alone, browser and desktop', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { signing: { required: true } }));
+    const { engine, desktopRuns } = engineFor();
+    await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    await exec(ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: RUNNER } }));
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true, options: { saveTrace: 'never', allowUnsignedWrites: true } }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(0);
+    expect(desktopRuns).not.toHaveBeenCalled();
+    expect(names()).toEqual(['policy.refuse:refused', 'policy.refuse:refused', 'policy.refuse:refused']);
+    for (const e of route.events) expect(e).toMatchObject({ code: 'policy_violation', rule: 'signing.required', operation: 'runSteps' });
+    // Without continue-on-fail the event is sent before the execution stops.
+    route.events.length = 0;
+    await failure(ctxOf(RUN_STEPS, { continueOnFail: false, credentials: { playwrightBrowserApi: LISTED } }));
+    expect(names()).toEqual(['policy.refuse:refused']);
+    expect(route.events[0]).toMatchObject({ rule: 'signing.required' });
+    // Require Signed Steps on: the run starts and ends as before.
+    route.events.length = 0;
+    await exec(ctxOf({ ...RUN_STEPS, requireSignedSteps: true }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
+  });
+
   it('with audit.required runs, a run whose start the receiver did not accept does not start', async () => {
     vi.stubEnv('RPA_POLICY', policyWith('runs'));
     route.answer = 'refuse';
