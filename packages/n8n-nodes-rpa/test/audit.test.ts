@@ -325,6 +325,19 @@ describe('audit: through RPA Control', () => {
     wrong.close();
     expect(await lost).toBe(false);
   });
+
+  it('a stop while a request is in flight drops its events when the request ends: no send is left waiting', async () => {
+    const slow = await receiver(() => 'hang');
+    // The request is held well past the stop: the stop always meets it in flight.
+    const sender = new DirectRoute({ ca: slow.ca, requestTimeoutMs: 400, minBackoffMs: 10, maxBackoffMs: 10 });
+    const lost = sender.send(control(slow), event(1));
+    await vi.waitFor(() => expect(slow.held.length).toBeGreaterThan(0), { interval: 5 });
+    sender.close();
+    expect(await lost).toBe(false);
+    expect(sender.stats.dropped).toBe(1);
+    expect(sender.waiting).toBe(0);
+    for (const res of slow.held) res.end();
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
