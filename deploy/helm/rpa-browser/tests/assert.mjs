@@ -75,7 +75,7 @@ const SETS = [
     image: 'ghcr.io/example/rpa-browser:1.63.0',
     control: {
       tls: 'proxy', image: 'ghcr.io/example/rpa-control@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      publicHosts: 'rpa.example.com,rpa.example.com:8443', trustedProxies: '10.42.0.0/16',
+      publicHosts: 'rpa.example.com,rpa.example.com:8443',
       databaseSecret: { name: 'rpa-control-db', key: 'database-url' }, databaseCa: null, migrateSecret: null,
       tlsSecret: null, adminKey: null, approveNewMachines: '0', serviceType: 'ClusterIP', servicePort: 80,
       serviceFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'ingress-nginx' } } }],
@@ -564,7 +564,7 @@ function controlChecks(set, all, t) {
     } else {
       assert.equal(e.RPA_CONTROL_TLS_CERT_FILE, undefined);
       assert.equal(e.RPA_CONTROL_TLS_KEY_FILE, undefined);
-      assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES.value, c.trustedProxies);
+      assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted unless control.trustedProxies names it');
     }
     if (c.databaseCa) {
       const ca = pod().volumes.find((v) => v.configMap);

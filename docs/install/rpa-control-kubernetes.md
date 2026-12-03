@@ -91,19 +91,14 @@ inside the pod, which reads the key from its own file, so you do not need a copy
 
 ## 4. The values
 
-Add a `control` section to the release's values file. Every value is documented in
-`deploy/helm/rpa-browser/values.yaml`; these are the ones every install sets:
+Add a `control` section to the release's values file, beside the browser service's values. Every value is documented
+in `deploy/helm/rpa-browser/values.yaml`, and every one this page does not set has a safe default. These are the ones
+every install sets:
 
 ```yaml
-networkPolicy:
-  enabled: true
-n8n:
-  podSelector:
-    app.kubernetes.io/component: worker
 control:
   enabled: true
   image:
-    repository: ghcr.io/jb-n8n/rpa-control
     tag: "<version>"
   publicHosts:
     - rpa.example.com
@@ -125,6 +120,8 @@ control:
             cidr: 10.0.20.0/24
 ```
 
+`control.image.tag` is the release, the same as the browser's. The admin key is there for day one (enrollment tokens
+and client keys need it); remove it when you are done ([6. Admin commands](#6-admin-commands)).
 `control.networkPolicy.database.to` is where the database is, the only place RPA Control may connect to besides DNS.
 The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
 stays 1 ([8. What is not there yet](#8-what-is-not-there-yet)).
@@ -173,8 +170,6 @@ TLS ends at your ingress controller (or another proxy in front), which forwards 
 control:
   tls:
     mode: proxy
-  trustedProxies:
-    - 10.244.0.0/16
   ingress:
     enabled: true
     className: nginx
@@ -193,11 +188,16 @@ control:
               app.kubernetes.io/name: ingress-nginx
 ```
 
-- `control.trustedProxies` lists the proxy's own addresses, here the ingress controller pods' range
-  (`RPA_CONTROL_TRUSTED_PROXIES`). RPA Control believes their `X-Forwarded-For` for its per-address limits.
-- `control.networkPolicy.service.from` must name the proxy and nothing else: the listener is plain HTTP and believes
-  the proxy's header, so it must not be reachable any other way. n8n's pods are not admitted here; n8n reaches RPA
-  Control through the ingress, at the one address.
+- `control.networkPolicy.service.from` must name the proxy and nothing else: the listener is plain HTTP, so it must not
+  be reachable any other way. n8n's pods are not admitted here; n8n reaches RPA Control through the ingress, at the one
+  address.
+- **Trusted proxies.** By default RPA Control trusts no `X-Forwarded-For`, and its per-address limits count the
+  ingress controller's own addresses, so the machines behind it share them. `control.trustedProxies`
+  (`RPA_CONTROL_TRUSTED_PROXIES`) makes the limits count each machine: RPA Control reads the header from the right and
+  takes the first address that is not listed. The trusted ranges must hold only the load balancer or ingress: a range
+  with anything else in it, such as the cluster's pod or node range where n8n runs user code, lets that thing choose
+  the address it is counted under. List the controller's addresses only if they are fixed, for example a dedicated
+  range or node pool.
 - The machines and n8n keep long-lived WebSockets open: raise the controller's read and send timeouts above RPA
   Control's 20 s pings, as in the annotations above for ingress-nginx.
 - `control.service.type` stays `ClusterIP`, and the chart refuses `control.ingress.enabled` with TLS in the pod.
@@ -234,7 +234,7 @@ module "rpa_browser" {
   n8n_pod_selector  = { "app.kubernetes.io/component" = "worker" }
 
   control = {
-    image           = { repository = "ghcr.io/jb-n8n/rpa-control", tag = "<version>" }
+    image           = { tag = "<version>" }
     public_hosts    = ["rpa.example.com"]
     tls_mode        = "pod"
     tls_secret_name = "rpa-control-tls"
@@ -343,9 +343,12 @@ module "rpa_control" {
 
 - **What reaches it.** Only TCP 443 on the load balancer, from `load_balancer.allowed_cidrs` (the machines) and n8n's
   security groups; the task's 8080 only from the load balancer. The admin listener is never behind the load balancer.
-- **Where TLS ends.** `type = "network"`: TLS passes through and RPA Control serves it with the certificate and key in
-  Secrets Manager, as TLS in the pod above. `type = "application"`: the load balancer ends TLS with an ACM
-  `certificate_arn`, and the module sets `RPA_CONTROL_TRUSTED_PROXIES` to the load balancer's subnets.
+- **Where TLS ends.** `type = "network"` (the default): TLS passes through and RPA Control serves it with the
+  certificate and key in Secrets Manager, as TLS in the pod above; client address preservation puts each machine's
+  address on the connection, and no proxy is trusted. `type = "application"`: the load balancer ends TLS with an ACM
+  `certificate_arn` and appends the address it saw to `X-Forwarded-For`, and the module trusts the load balancer's
+  subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
+  `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only

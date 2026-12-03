@@ -6,8 +6,11 @@
 # - network: a TCP listener passes TLS through to RPA Control, which serves it with the certificate in Secrets Manager.
 #   Client IP preservation is on, so RPA Control's per-address limits count each machine. The task's rule still
 #   references the load balancer's security group, which admits the traffic with client IP preservation on.
-# - application: an HTTPS listener ends TLS with the ACM certificate and forwards plain HTTP; RPA Control believes the
-#   X-Forwarded-For of the load balancer's subnets (main.tf), safe because nothing else reaches 8080.
+# - application: an HTTPS listener ends TLS with the ACM certificate and forwards plain HTTP. The load balancer appends
+#   the address it saw to X-Forwarded-For (xff_header_processing_mode append); RPA Control reads the header from the
+#   right and takes the first address outside its trusted ranges, which are the load balancer's own subnets (main.tf).
+#   Those subnets must hold the load balancer only (variables.tf refuses the task's subnets, and refuses none): a
+#   client inside them would count as a proxy, and the hops it wrote itself would be read. Nothing else reaches 8080.
 # Terraform removes the default allow-all outbound rule from the security groups it creates: the rules below are all.
 
 data "aws_vpc" "this" {
@@ -15,7 +18,7 @@ data "aws_vpc" "this" {
 }
 
 data "aws_subnet" "lb" {
-  for_each = local.tls_in_task ? toset([]) : toset(local.lb_subnet_ids)
+  for_each = local.tls_in_task ? toset([]) : toset(var.load_balancer.subnet_ids)
   id       = each.value
 }
 
@@ -163,9 +166,11 @@ resource "aws_lb" "this" {
   subnets                          = local.lb_subnet_ids
   security_groups                  = [aws_security_group.lb.id]
   enable_cross_zone_load_balancing = true
-  # application only (ignored for network): drop requests with header names a proxy might read differently, and allow
-  # the machines' and workers' WebSockets to idle between their 20 s pings.
+  # application only (ignored for network): drop requests with header names a proxy might read differently, append the
+  # client's address to X-Forwarded-For as its rightmost hop (the one RPA Control reads), and allow the machines' and
+  # workers' WebSockets to idle between their 20 s pings.
   drop_invalid_header_fields = local.tls_in_task ? null : true
+  xff_header_processing_mode = local.tls_in_task ? null : "append"
   idle_timeout               = local.tls_in_task ? null : 300
   tags                       = var.tags
 }

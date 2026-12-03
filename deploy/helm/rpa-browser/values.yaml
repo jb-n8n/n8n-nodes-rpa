@@ -161,8 +161,8 @@ priorityClassName: ""
 control:
   enabled: false
   image:
-    # Required with control.enabled, for example ghcr.io/jb-n8n/rpa-control (released with rpa-browser, same version).
-    repository: ""
+    # The published image, released with rpa-browser under the same version; set it for a mirror of your own.
+    repository: ghcr.io/jb-n8n/rpa-control
     # At least one of tag and digest, as for image above.
     tag: ""
     digest: ""
@@ -187,9 +187,11 @@ control:
     existingSecret: ""
     certKey: tls.crt
     keyKey: tls.key
-  # With tls.mode proxy (required there, refused with pod): addresses or CIDR ranges of the proxy in front
-  # (RPA_CONTROL_TRUSTED_PROXIES), whose X-Forwarded-For the per-address limits believe. For an ingress controller this
-  # is its pods' range; that is safe only because networkPolicy.service.from admits nothing else to the service listener.
+  # With tls.mode proxy only (refused with pod): the addresses of the proxy in front and nothing else
+  # (RPA_CONTROL_TRUSTED_PROXIES), whose X-Forwarded-For the per-address limits believe; RPA Control reads the header
+  # from the right and takes the first address that is not listed here. Never the cluster's pod or node range: n8n's
+  # pods are in it, run user code, and could set the header to choose the address they are counted under. Empty (the
+  # default): nothing is trusted and the limits count the proxy's own addresses, so many machines share them.
   trustedProxies: []
   database:
     # Required: an existing Secret whose key holds the runtime role's postgres:// URL, password included

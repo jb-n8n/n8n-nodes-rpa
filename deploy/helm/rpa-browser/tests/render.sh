@@ -130,7 +130,6 @@ must_fail 'control: TLS in the pod without a certificate secret' 'control.tls.ex
 must_fail 'control: an unknown TLS mode' 'control.tls.mode' "${CONTROL[@]}" --set control.tls.mode=passthrough
 must_fail 'control: trusted proxies while the pod serves TLS' 'control.trustedProxies .*tls.mode proxy' "${CONTROL[@]}" \
   --set 'control.trustedProxies={10.0.0.0/8}'
-must_fail 'control: TLS at a proxy without trusted proxies' 'control.trustedProxies is required' "${PROXY[@]}" --set control.trustedProxies=null
 must_fail 'control: TLS at a proxy with the plain listener on a load balancer' 'control.service.type must be ClusterIP' "${PROXY[@]}" \
   --set control.service.type=LoadBalancer
 must_fail 'control: an Ingress while the pod serves TLS' 'control.ingress.enabled .*tls.mode proxy' "${CONTROL[@]}" --set control.ingress.enabled=true
@@ -169,6 +168,11 @@ grep -q 'value: "127.0.0.1:8081"' "$WORK/control-nonp.yaml" && ! grep -q 'name: 
   || { echo "render.sh: without the NetworkPolicy the admin listener must stay on 127.0.0.1 with no admin Service" >&2; exit 1; }
 ! grep -q 'kind: NetworkPolicy' "$WORK/control-nonp.yaml" || { echo "render.sh: networkPolicy.enabled=false must render no NetworkPolicy" >&2; exit 1; }
 echo "ok: without the NetworkPolicy the admin listener stays on the loopback"
+# TLS at a proxy trusts no proxy by default; a range you give is passed on as it is.
+helm template rpa-browser "$CHART" --namespace automation "${PROXY[@]}" --set 'control.trustedProxies={10.42.7.0/28}' >"$WORK/control-trusted.yaml"
+grep -A1 'name: RPA_CONTROL_TRUSTED_PROXIES' "$WORK/control-trusted.yaml" | grep -q 'value: "10.42.7.0/28"' \
+  || { echo "render.sh: control.trustedProxies must reach RPA_CONTROL_TRUSTED_PROXIES" >&2; exit 1; }
+echo "ok: control.trustedProxies is passed on as given"
 # An existing release upgrades in place: control.enabled false (the default) renders no RPA Control object.
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }

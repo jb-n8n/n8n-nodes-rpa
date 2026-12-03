@@ -91,6 +91,17 @@ run "only_443_reaches_the_service_listener_and_nothing_reaches_the_admin_listene
     error_message = "The task admits 8080 from the load balancer only, and nothing on the admin listener by default."
   }
   assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_from_lb.cidr_ipv4 == null && aws_vpc_security_group_ingress_rule.task_from_lb.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.task_from_lb.prefix_list_id == null
+    )
+    error_message = "The service listener's rule names the load balancer's security group, never a CIDR or a prefix list."
+  }
+  assert {
+    condition     = !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : e.name == "RPA_CONTROL_TRUSTED_PROXIES"])
+    error_message = "network: no trusted proxy; client IP preservation puts the machine's own address on the socket."
+  }
+  assert {
     condition     = aws_lb_listener.this.port == 443 && aws_lb_listener.this.protocol == "TCP" && aws_lb_target_group.this.port == 8080 && aws_lb_target_group.this.preserve_client_ip == "true"
     error_message = "network: TCP 443 passed through to the service listener, with the machines' own addresses."
   }
@@ -228,6 +239,18 @@ run "tls_at_an_application_load_balancer" {
       !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "RPA_CONTROL_TLS_")])
     )
     error_message = "application: RPA Control believes the load balancer's subnets and serves no TLS itself."
+  }
+  assert {
+    condition     = aws_lb.this.xff_header_processing_mode == "append"
+    error_message = "application: the load balancer appends the address it saw to X-Forwarded-For, the rightmost hop RPA Control reads."
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_from_lb.referenced_security_group_id == "sg-0aaaaaaaaaaaaaaaa" &&
+      aws_vpc_security_group_ingress_rule.task_from_lb.cidr_ipv4 == null && aws_vpc_security_group_ingress_rule.task_from_lb.cidr_ipv6 == null &&
+      length(aws_vpc_security_group_ingress_rule.task_admin) == 0
+    )
+    error_message = "application: the service listener only from the load balancer's security group, the admin listener from nothing."
   }
   assert {
     condition     = aws_lb.this.internal == false
@@ -379,6 +402,35 @@ run "no_variable_takes_a_secret_value" {
     ])
     error_message = "A variable may name a secret by ARN only, never carry one."
   }
+}
+
+run "refuses_an_application_load_balancer_without_subnets_of_its_own" {
+  command = plan
+  variables {
+    load_balancer = {
+      type            = "application"
+      allowed_cidrs   = ["198.51.100.0/24"]
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+  }
+  expect_failures = [var.load_balancer]
+}
+
+run "refuses_an_application_load_balancer_in_the_task_subnets" {
+  command = plan
+  variables {
+    load_balancer = {
+      type            = "application"
+      subnet_ids      = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0bbbbbbbbbbbbbbb1"]
+      allowed_cidrs   = ["198.51.100.0/24"]
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+  }
+  expect_failures = [var.load_balancer]
 }
 
 run "refuses_both_database_choices" {

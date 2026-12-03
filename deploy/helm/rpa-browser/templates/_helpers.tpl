@@ -321,9 +321,6 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- fail "control.ingress.enabled needs control.tls.mode proxy: an Ingress ends TLS itself, in front of a plain service listener" -}}
 {{- end -}}
 {{- else -}}
-{{- if empty $c.trustedProxies -}}
-{{- fail "control.trustedProxies is required with control.tls.mode proxy: the addresses of the proxy in front (your ingress controller's pod range), so the per-address limits count each machine, not the proxy" -}}
-{{- end -}}
 {{- if ne $c.service.type "ClusterIP" -}}
 {{- fail "control.service.type must be ClusterIP with control.tls.mode proxy: the service listener serves plain HTTP there, for the proxy only" -}}
 {{- end -}}

@@ -101,8 +101,9 @@ spec:
               value: /run/secrets/rpa-control/tls/tls.crt
             - name: RPA_CONTROL_TLS_KEY_FILE
               value: /run/secrets/rpa-control/tls/tls.key
-            {{- else }}
-            # Plain HTTP for the proxy in front, whose X-Forwarded-For the per-address limits believe.
+            {{- else if $c.trustedProxies }}
+            # Plain HTTP for the proxy in front, whose X-Forwarded-For the per-address limits believe. None by default:
+            # then the proxy's own address is what they count.
             - name: RPA_CONTROL_TRUSTED_PROXIES
               value: {{ join "," $c.trustedProxies | quote }}
             {{- end }}

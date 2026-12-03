@@ -82,11 +82,13 @@ variable "load_balancer" {
   description = <<-EOT
     The machines' and n8n's HTTPS address on 443. Only 443 is open on it; the admin listener is never behind it.
     type: network (TLS in the task, with tls_certificate_secret_arn and tls_key_secret_arn; client addresses preserved)
-    or application (TLS at the load balancer with the ACM certificate_arn; RPA Control trusts its subnets'
-    X-Forwarded-For).
+    or application (TLS at the load balancer with the ACM certificate_arn; RPA Control trusts the X-Forwarded-For of
+    every address in its subnet_ids).
     internal: true keeps it inside the VPC (machines reach it over a VPN or Direct Connect); false makes it
     internet-facing in public subnet_ids.
-    subnet_ids: the load balancer's subnets (default: the task's subnet_ids).
+    subnet_ids: the load balancer's subnets. network: default the task's subnet_ids. application: required, subnets that
+    hold the load balancer only and none of the task's subnet_ids: anything else in them could choose the address
+    RPA Control counts it under.
     allowed_cidrs: the machines' address ranges that may reach 443. n8n_security_group_ids are admitted as well.
   EOT
   type = object({
@@ -105,6 +107,14 @@ variable "load_balancer" {
   validation {
     condition     = alltrue([for c in var.load_balancer.allowed_cidrs : can(cidrhost(c, 0))])
     error_message = "load_balancer.allowed_cidrs must be CIDRs, for example 198.51.100.0/24."
+  }
+  validation {
+    condition = var.load_balancer.type == "network" ? true : (
+      var.load_balancer.subnet_ids == null ? false : (
+        length(var.load_balancer.subnet_ids) > 0 && length(setintersection(toset(var.load_balancer.subnet_ids), toset(var.subnet_ids))) == 0
+      )
+    )
+    error_message = "load_balancer.subnet_ids is required with type application: give the load balancer subnets of its own, none of subnet_ids. RPA Control trusts the X-Forwarded-For of every address in them, so anything else there could choose the address it is counted under."
   }
   validation {
     condition     = var.load_balancer.type == "network" ? var.load_balancer.certificate_arn == null : can(regex("^arn:aws[a-z-]*:acm:", var.load_balancer.certificate_arn))

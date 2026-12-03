@@ -326,10 +326,12 @@ variable "control" {
     RPA Control, the service the Windows machines dial out to, installed by the same release (the chart's control
     section; docs/install/rpa-control-kubernetes.md). Null: not installed. One replica. Every secret is named by an
     existing Secret (or ConfigMap) and key, never given: the chart mounts it as a file.
-    image: the rpa-control image, repository plus tag and/or digest.
+    image: the rpa-control image: tag and/or digest; repository defaults to ghcr.io/jb-n8n/rpa-control.
     public_hosts: the host names the machines dial; the first is the one address, https://<first>.
     tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
-    ingress or load balancer in front: trusted_proxies lists its addresses, ingress renders an Ingress).
+    ingress or load balancer in front; ingress renders an Ingress). trusted_proxies: with proxy, the proxy's own
+    addresses and nothing else, never the cluster's pod or node range (n8n's pods could then choose the address they
+    are counted under); empty (the default) trusts none, and the limits count the proxy's addresses.
     database_url: the Secret holding the runtime role's postgres:// URL. migrate_url: the owner role's, for the migration
     Job (required while migrate is true). database_ca: a ConfigMap with the database server's CA certificate.
     admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
@@ -340,7 +342,7 @@ variable "control" {
   EOT
   type = object({
     image = object({
-      repository = string
+      repository = optional(string, "ghcr.io/jb-n8n/rpa-control")
       tag        = optional(string, "")
       digest     = optional(string, "")
     })
@@ -421,9 +423,9 @@ variable "control" {
   validation {
     condition = var.control == null ? true : (
       var.control.tls_mode == "pod" ? (var.control.tls_secret_name != "" && length(var.control.trusted_proxies) == 0 && var.control.ingress == null) :
-      var.control.tls_mode == "proxy" ? (length(var.control.trusted_proxies) > 0 && var.control.service_type == "ClusterIP") : false
+      var.control.tls_mode == "proxy" ? var.control.service_type == "ClusterIP" : false
     )
-    error_message = "control.tls_mode pod needs tls_secret_name, and takes no trusted_proxies or ingress; proxy needs trusted_proxies and service_type ClusterIP. No other mode."
+    error_message = "control.tls_mode pod needs tls_secret_name, and takes no trusted_proxies or ingress; proxy needs service_type ClusterIP. No other mode."
   }
   validation {
     condition     = var.control == null ? true : contains(["ClusterIP", "LoadBalancer"], var.control.service_type)

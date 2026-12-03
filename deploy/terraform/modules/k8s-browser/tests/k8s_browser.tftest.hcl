@@ -610,7 +610,7 @@ run "control_with_tls_at_an_ingress" {
       image           = { repository = "ghcr.io/example/rpa-control", digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
       public_hosts    = ["rpa.example.com"]
       tls_mode        = "proxy"
-      trusted_proxies = ["10.42.0.0/16"]
+      trusted_proxies = ["10.42.7.0/28"]
       ingress         = { class_name = "nginx", tls_secret_name = "rpa-control-tls" }
       database_url    = { secret_name = "rpa-control-db" }
       migrate         = false
@@ -622,12 +622,38 @@ run "control_with_tls_at_an_ingress" {
   assert {
     condition = (
       yamldecode(helm_release.this.values[0]).control.tls == { mode = "proxy", existingSecret = "" } &&
-      yamldecode(helm_release.this.values[0]).control.trustedProxies == ["10.42.0.0/16"] &&
+      yamldecode(helm_release.this.values[0]).control.trustedProxies == ["10.42.7.0/28"] &&
       yamldecode(helm_release.this.values[0]).control.ingress == { enabled = true, className = "nginx", annotations = {}, tlsSecretName = "rpa-control-tls" } &&
       yamldecode(helm_release.this.values[0]).control.database.migrate == { enabled = false, urlSecret = { name = "", key = "url" } } &&
       yamldecode(helm_release.this.values[0]).control.adminKey == { existingSecret = "", key = "admin-key", expires = "" }
     )
     error_message = "TLS at the ingress: trusted proxies, the Ingress, no migration Job, no admin key."
+  }
+}
+
+run "control_tls_at_an_ingress_trusts_no_proxy_by_default" {
+  command = plan
+
+  variables {
+    control = {
+      image        = { tag = "0.3.0" }
+      public_hosts = ["rpa.example.com"]
+      tls_mode     = "proxy"
+      ingress      = {}
+      database_url = { secret_name = "rpa-control-db" }
+      migrate      = false
+      service_from = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      database_to  = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).control.trustedProxies == []
+    error_message = "TLS at the ingress trusts no proxy unless trusted_proxies names it."
+  }
+  assert {
+    condition     = yamldecode(helm_release.this.values[0]).control.image.repository == "ghcr.io/jb-n8n/rpa-control"
+    error_message = "The image repository defaults to the published rpa-control image."
   }
 }
 

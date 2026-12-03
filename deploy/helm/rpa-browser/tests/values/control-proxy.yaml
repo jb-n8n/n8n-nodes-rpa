@@ -20,8 +20,6 @@ control:
     - rpa.example.com:8443
   tls:
     mode: proxy
-  trustedProxies:
-    - 10.42.0.0/16
   database:
     urlSecret:
       name: rpa-control-db

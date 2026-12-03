@@ -94,7 +94,7 @@ ConfigMap and its key, never given, so none enters Terraform state:
 
 ```hcl
   control = {
-    image           = { repository = "ghcr.io/jb-n8n/rpa-control", tag = "<version>" }
+    image           = { tag = "<version>" }
     public_hosts    = ["rpa.example.com"]
     tls_mode        = "pod"
     tls_secret_name = "rpa-control-tls"

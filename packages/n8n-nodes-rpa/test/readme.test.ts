@@ -395,6 +395,12 @@ describe('the RPA Control page for Kubernetes and Amazon ECS', () => {
     expect(section(page, '## 8. What is not there yet')).toContain('`control.replicas`');
   });
 
+  it('says that a trusted range holds only the load balancer or the ingress, on Kubernetes and on ECS', () => {
+    expect(section(page, '### TLS at the ingress')).toContain('The trusted ranges must hold only the load balancer or ingress');
+    expect(section(page, '## Amazon ECS')).toContain('The trusted ranges must hold only the load balancer');
+    expect(page).not.toMatch(/^ *- 10\.244\.0\.0\/16$/m);
+  });
+
   it('makes every secret from a file, never from a value on the command line', () => {
     expect(page).not.toMatch(/--from-literal|--set[^\n]*(?:password|admin-?key|token)=/i);
     for (const [, kind] of page.matchAll(/kubectl -n \S+ create (secret \S+|configmap) /g)) expect(['secret generic', 'secret tls', 'configmap']).toContain(kind);
