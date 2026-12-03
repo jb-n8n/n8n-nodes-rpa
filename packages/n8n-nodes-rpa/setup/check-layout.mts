@@ -24,6 +24,7 @@
 // makes a new version of every changed workflow and publishes a published one again (publishIfActive); a key that may not
 // publish leaves the change as a draft and the old version live, which is said per workflow.
 import { createInterface } from 'node:readline/promises';
+import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
 import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
@@ -44,7 +45,7 @@ const VERIFY = STEP_VERIFY_CREDENTIAL;
 /** The two credential types that hold secrets and carry Require Instance Policy, with the names a finding gives them. */
 const SECRET_TYPES: Record<string, string> = { [CREDENTIALS.siteLogin]: 'RPA Site Login', [CREDENTIALS.secretVariables]: 'RPA Secret Variables' };
 const SECRET_ON_ARGV = /n8n_api_|rpa_(?:ak|ck|et|cs|ch)_|^eyJ[A-Za-z0-9_-]{10,}\./;
-const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS };
+const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 /** The word the person types to let --fix-run-steps write. */
 const CONFIRM_WORD = 'CHANGE';
 const FIX_FLAG = '--fix-run-steps';
