@@ -225,6 +225,83 @@ describe('npx n8n-nodes-rpa control', () => {
     expect((await control('machines', ...auth())).code).toBe(EXIT.problems);
   });
 
+  it('key rotate: makes the second value, prints it once with the command that ends the old one', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const oldValue = '55555555-5555-4555-8555-555555555555';
+    const bound = `${CLIENT_KEY}@rpa.example.com`;
+    answer = (q) => ({ status: 201, body: {
+      id, name: 'n8n-prod', pools: ['finance'], queues: [], clientKey: bound, hash: CLIENT_HASH,
+      value: { id: '66666666-6666-4666-8666-666666666666', createdAt: '2026-12-03T00:00:00.000Z', expiresAt: (q.body as any)?.expiresAt ?? null, expired: false },
+      oldValue: { id: oldValue, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, expired: false },
+    } });
+    const r = await control('key', 'rotate', id.toUpperCase(), '--expires', '2027-06-30', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0]).toMatchObject({ method: 'POST', path: `/v1/admin/client-keys/${id}/rotate`, body: { expiresAt: '2027-06-30T00:00:00.000Z' } });
+    expect(count(r.out, CLIENT_KEY)).toBe(1);
+    expect(r.out).toContain('valid until 2027-06-30T00:00:00.000Z');
+    expect(r.out).toContain(`npx n8n-nodes-rpa control key revoke ${id} --value ${oldValue}`);
+    const json = await control('key', 'rotate', id, '--json', ...auth());
+    expect(seen[1].body).toEqual({});
+    expect(JSON.parse(json.out)).toMatchObject({ ok: true, command: 'control key rotate', data: { id, oldValue: { id: oldValue }, clientKey: bound } });
+    for (const shown of [r.out + r.err, json.out + json.err]) for (const s of [ADMIN_KEY, CLIENT_HASH]) expect(shown).not.toContain(s);
+    for (const args of [['key', 'rotate'], ['key', 'rotate', 'n8n-prod'], ['key', 'rotate', id, 'x'], ['key', 'rotate', id, '--expires', 'tomorrow']]) {
+      expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(2);
+    answer = () => ({ status: 409, body: { error: 'two_values', message: 'The client key has two values already.' } });
+    const two = await control('key', 'rotate', id, ...auth());
+    expect(two.code).toBe(EXIT.problems);
+    expect(two.out + two.err).toMatch(/two_values/);
+  });
+
+  it('key revoke --value ends one value; key list shows the old and the new value with their open connections', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const oldValue = '55555555-5555-4555-8555-555555555555';
+    const newValue = '66666666-6666-4666-8666-666666666666';
+    answer = (q) => q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [{ id, name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, revokedAt: null, createdBy: 'admin-key', values: [
+        { id: oldValue, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, expired: false, connections: 2, hash: CLIENT_HASH },
+        { id: newValue, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: '2027-06-30T00:00:00.000Z', expired: false, connections: 1 },
+      ] }] } }
+      : { status: 200, body: { id, name: 'n8n-prod', value: { id: oldValue, revokedAt: '2026-12-03T01:00:00.000Z' } } };
+    const list = await control('key', 'list', ...auth());
+    expect(list.code).toBe(EXIT.ok);
+    expect(list.out).toContain(`  old value ${oldValue}  made 2026-12-01T00:00:00.000Z  no expiry  2 open connections`);
+    expect(list.out).toContain(`  new value ${newValue}  made 2026-12-03T00:00:00.000Z  expires 2027-06-30T00:00:00.000Z  1 open connection`);
+    const json = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(json.out).data.clientKeys[0].values.map((v: any) => v.id)).toEqual([oldValue, newValue]);
+    expect(json.out).not.toContain(CLIENT_HASH);
+    const ended = await control('key', 'revoke', id, '--value', oldValue.toUpperCase(), ...auth());
+    expect(ended.code).toBe(EXIT.ok);
+    expect(ended.out).toContain(`Value ${oldValue} of client key n8n-prod (${id}) is revoked since 2026-12-03T01:00:00.000Z`);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /v1/admin/client-keys', 'GET /v1/admin/client-keys', `POST /v1/admin/client-keys/${id}/values/${oldValue}/revoke`]);
+    for (const args of [['key', 'revoke', id, '--value', 'old'], ['key', 'revoke', '--value', oldValue], ['key', 'revoke', id, '--value', CLIENT_KEY]]) {
+      const r = await control(...args, ...auth());
+      expect(r.code, args.join(' ')).toBe(EXIT.usage);
+      expect(r.out + r.err).not.toContain(CLIENT_KEY);
+    }
+    expect(seen).toHaveLength(3);
+  });
+
+  it('an admin key file with two keys (the key being changed): the first is sent, the second only when the first is refused', async () => {
+    const next = secret('rpa_ak_');
+    const both = join(dir, 'admin-keys');
+    writeFileSync(both, `${ADMIN_KEY}\r\n${next}\n`, { mode: 0o600 });
+    let accepted = [`Bearer ${ADMIN_KEY}`];
+    answer = (q) => (accepted.includes(q.authorization ?? '') ? { status: 200, body: { machines: [] } } : { status: 401, body: { error: 'unauthorized', message: 'no' } });
+    expect((await control('machines', '--admin-url', url, '--admin-key-file', both)).code).toBe(EXIT.ok);
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${ADMIN_KEY}`]);
+    accepted = [`Bearer ${next}`];
+    const r = await control('machines', '--admin-url', url, '--admin-key-file', both);
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen.map((s) => s.authorization)).toEqual([`Bearer ${ADMIN_KEY}`, `Bearer ${ADMIN_KEY}`, `Bearer ${next}`]);
+    for (const s of [ADMIN_KEY, next]) expect(r.out + r.err).not.toContain(s);
+    const three = join(dir, 'admin-keys-3');
+    writeFileSync(three, `${ADMIN_KEY}\n${next}\n${secret('rpa_ak_')}\n`, { mode: 0o600 });
+    expect((await control('machines', '--admin-url', url, '--admin-key-file', three)).code).toBe(EXIT.problems);
+    expect(seen).toHaveLength(3);
+  });
+
   it('sends the admin key over https, or http to this computer only; follows no redirect', async () => {
     const r = await control('machines', '--admin-url', 'http://rpa.example.com:8081', '--admin-key-file', KEY_FILE);
     expect(r.code).toBe(EXIT.usage);
