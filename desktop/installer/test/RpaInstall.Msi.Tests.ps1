@@ -152,6 +152,15 @@ Describe 'Get-RpaMsiParameters: the MSI properties as Install-Rpa.ps1 parameters
     $p.Force | Should -BeTrue
   }
 
+  # The plan judges the user, as it judges -User: the MSI neither creates nor refuses a domain user itself.
+  It 'a domain BOTUSER (DOMAIN\name) reaches -User as written, with its password' {
+    $password = New-Object Security.SecureString
+    $mapped = Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token; BOTUSER = ' CORP\rpa-bot '; BOTPASSWORD = $password } $null
+    $mapped.Refusals | Should -BeNullOrEmpty
+    $mapped.Parameters.User | Should -BeExactly 'CORP\rpa-bot'
+    [object]::ReferenceEquals($mapped.Parameters.UserPassword, $password) | Should -BeTrue
+  }
+
   It 'without BOTUSER: rpa-runner on a first install, and the user of the install on an upgrade' {
     (Get-Mapped @{ CONTROL_URL = 'https://rpa.example.com'; ENROLLMENT_TOKEN = $script:Token } $null).Parameters.User | Should -BeExactly 'rpa-runner'
     (Get-Mapped @{} $script:Outbound).Parameters.User | Should -BeExactly 'rpa-fleet'
