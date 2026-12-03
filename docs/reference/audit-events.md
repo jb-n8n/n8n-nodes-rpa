@@ -5,7 +5,10 @@ and the use of the admin key. Each record is an **audit event**, a JSON object. 
 database (the audit outbox) and, when you configure an address, delivered to your SIEM over HTTPS as signed JSON lines.
 
 This page is for the people who run the SIEM or answer an auditor: what each event means, its fields, how delivery
-works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up, see
+works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up: with compose,
+[the install page](../install/rpa-control.md#11-afterwards) (one setting in `.env`); with the Helm chart,
+[Audit delivery](../install/rpa-control-kubernetes.md#audit-delivery); on Amazon ECS,
+[the module's audit inputs](../install/rpa-control-kubernetes.md#amazon-ecs). The settings themselves:
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
 
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
@@ -138,8 +141,8 @@ runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now
 Events stored before an address is set are delivered once it is, oldest first.
 
 **Watching it.** `control audit` (in the image: `entrypoint.sh control audit`; from another computer:
-`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when, how
-many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
+`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when (not
+counting the `key.use` of that request itself, so an idle system shows none), how many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
 `ECONNREFUSED` or `ETIMEDOUT`; never the address, the answer or a key). The metrics on the admin listener:
 `rpa_control_audit_outbox_pending` (the backlog), `rpa_control_audit_outbox_lag_seconds` (the age of the oldest
 undelivered event), `rpa_control_audit_outbox_abandoned`, and per replica `rpa_control_audit_delivered_total` and

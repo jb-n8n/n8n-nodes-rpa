@@ -213,14 +213,16 @@ const iso = (d) => (d === null || d === undefined ? null : new Date(d).toISOStri
  * ones, and the last delivery and the last error (from any replica). Never the address's path or query.
  * @param {{ query: Function }} db
  * @param {{ endpoint?: { host: string } }} settings config.audit
+ * @param {{ except?: string }} [options] except: the id of an event to leave out (the key.use of the request asking)
  */
-export async function auditStatus(db, settings) {
+export async function auditStatus(db, settings, { except } = {}) {
   const counts = await db.query(
     `SELECT count(*) FILTER (WHERE abandoned_at IS NULL) AS backlog,
             count(*) FILTER (WHERE abandoned_at IS NOT NULL) AS abandoned,
             min(created_at) FILTER (WHERE abandoned_at IS NULL) AS oldest,
             extract(epoch FROM now() - min(created_at) FILTER (WHERE abandoned_at IS NULL)) AS age
-       FROM audit_outbox WHERE delivered_at IS NULL`,
+       FROM audit_outbox WHERE delivered_at IS NULL AND (event->>'id') IS DISTINCT FROM $1::text`,
+    [except ?? null],
   );
   const status = await db.query('SELECT value FROM settings WHERE key = $1', [STATUS_KEY]);
   const c = counts.rows[0] ?? {};

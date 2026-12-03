@@ -219,12 +219,32 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   health check validates it, as the machines and n8n do.
 - **Send the audit log to your SIEM**: RPA Control records every run (which client key ran which bot on which
   machine), every enrollment and every change an admin makes. Without more settings these events stay in its database.
-  To deliver them, make the key `openssl rand -hex 32 > control-secrets/audit_hmac_key`, set `RPA_CONTROL_AUDIT_URL`
-  (your collector's `https://` address) and `RPA_CONTROL_AUDIT_HMAC_KEY_FILE=/run/secrets/rpa-control/audit_hmac_key` in
-  `.env`, and run `docker compose --profile desktop up -d`. A collector that wants a token of its own takes the
-  `Authorization` value from a file in `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE`, and one whose
-  certificate a private CA issued needs that CA in `RPA_CONTROL_AUDIT_CA_FILE`, set the same way. `control audit` shows
-  the backlog and the last delivery error. The events, their fields and how to check their signature: [Audit events](../reference/audit-events.md).
+  To deliver them, make the key that signs each delivery, and give your collector the same key:
+
+  ```sh
+  openssl rand -hex 32 > control-secrets/audit_hmac_key
+  chmod 644 control-secrets/audit_hmac_key
+  ```
+
+  Then set one line in `.env`, your collector's `https://` address, and run `docker compose --profile desktop up -d`:
+
+  ```
+  RPA_CONTROL_AUDIT_URL=https://siem.example.com/rpa-audit
+  ```
+
+  RPA Control reads the key from `control-secrets/audit_hmac_key`; without that file it does not start, and
+  `docker compose logs control` names the file to make. A collector whose certificate a private CA issued: copy that
+  CA's certificate to `control-secrets/audit_ca.pem` (`chmod 644` it too); it is read when it is there. A collector on
+  the Docker host itself is `https://host.docker.internal:<port>/…` from RPA Control, and its certificate must name
+  `host.docker.internal`. A collector that wants a token of its own takes the `Authorization` value from a file in
+  `control-secrets/` named by `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE=/run/secrets/rpa-control/<file>`.
+  `RPA_CONTROL_AUDIT_HMAC_KEY_FILE` and `RPA_CONTROL_AUDIT_CA_FILE`, set the same way, name other files for the key
+  and the CA.
+
+  `up -d` replaces the running RPA Control even when a setting is wrong, and the new one does not start: no machine and
+  no run gets through until you fix the setting (the log says which) and run `docker compose --profile desktop up -d`
+  again. `control audit` shows the backlog and the last delivery error. The events, their fields and how to check
+  their signature: [Audit events](../reference/audit-events.md).
 - **Sign administrators in with your identity provider**: the console on the admin listener, with single sign-on and
   the roles admin, operator and viewer, is off until you give RPA Control four settings. Setting it up with Entra ID or
   Keycloak: [The RPA Control console with single sign-on](rpa-control-console.md).

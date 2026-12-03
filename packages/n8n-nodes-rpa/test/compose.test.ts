@@ -1,7 +1,8 @@
 // The compose stacks as files: what a live proof showed and no other test reads. Read as text, the way readme.test.ts reads docker-compose.yml; no Docker is started.
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = new URL('../../../', import.meta.url);
@@ -25,6 +26,28 @@ function substitute(value: string, env: Record<string, string>): string {
   }
   return text;
 }
+
+/**
+ * RPA Control's entrypoint list: each item as written (a block scalar as `|`), and the script of that block, its lines
+ * without their indent and with compose's $$ as $.
+ */
+function controlEntrypoint(control: string): { args: string[]; script: string } {
+  const lines = control.split('\n');
+  const start = lines.findIndex((l) => l === '    entrypoint:');
+  expect(start, 'an entrypoint').toBeGreaterThan(-1);
+  const args: string[] = [];
+  const script: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith('      - ')) args.push(line.slice(8));
+    else if (line.startsWith('        ') && args.at(-1) === '|') script.push(line.slice(8));
+    else break;
+  }
+  return { args, script: `${script.join('\n')}\n`.replaceAll('$$', '$') };
+}
+
+/** Runs that script as the container does (sh -c <script> rpa-control <host> <secrets folder> migrate-and-serve), with only PATH and `env`. */
+const runControlEntrypoint = (script: string) => (host: string, env: Record<string, string>) =>
+  spawnSync('sh', ['-c', script, 'rpa-control', host, './control-secrets', 'migrate-and-serve'], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', ...env } });
 
 /** The address another machine reaches n8n at, and the address of this computer n8n is published on (desktop-bot.md). */
 const PUBLIC_URL = /^\$\{RPA_N8N_PUBLIC_URL:-(.+)\}$/;
@@ -248,17 +271,57 @@ describe('the compose stacks', () => {
     // A required variable (${RPA_CONTROL_HOST:?...}) would stop every `docker compose` command, with or without the profile.
     expect(compose).not.toMatch(/RPA_CONTROL_HOST:\?/);
     expect(compose).not.toMatch(/localhost:\$\{RPA_CONTROL_PORT/);
-    // The check runs first in the container: sh -c <script> rpa-control <host>, then the image's entrypoint and command.
-    const entrypoint = /^ {4}entrypoint:\n((?: {6}- .*\n)+)/m.exec(control)?.[1].split('\n').filter(Boolean).map((l) => l.replace(/^ {6}- /, '')) ?? [];
-    expect(entrypoint.slice(0, 2)).toEqual(['/bin/sh', '-c']);
-    expect(entrypoint.slice(3)).toEqual(['rpa-control', '${RPA_CONTROL_HOST:-}']);
+    // The check runs first in the container: sh -c <script> rpa-control <host> <secrets folder>, then the image's
+    // entrypoint and command.
+    const { args, script } = controlEntrypoint(control);
+    expect(args).toEqual(['/bin/sh', '-c', '|', 'rpa-control', '${RPA_CONTROL_HOST:-}', '${RPA_CONTROL_SECRETS_DIR:-./control-secrets}']);
     expect(control).toMatch(/^ {4}command: \["migrate-and-serve"\]$/m);
-    const script = entrypoint[2].replace(/^'|'$/g, '').replaceAll("''", "'").replaceAll('$$', '$').replace('exec /opt/rpa-control/entrypoint.sh', 'exec echo started');
-    const missing = spawnSync('sh', ['-c', script, 'rpa-control', '', 'migrate-and-serve'], { encoding: 'utf8' });
+    const run = runControlEntrypoint(script.replace('exec /opt/rpa-control/entrypoint.sh "$@"', 'exec echo started "$@"'));
+    const missing = run('', {});
     expect(missing.status).toBe(1);
     expect(missing.stderr).toMatch(/^cannot start: set RPA_CONTROL_HOST in \.env/);
-    const set = spawnSync('sh', ['-c', script, 'rpa-control', 'rpa.example.com', 'migrate-and-serve'], { encoding: 'utf8' });
+    const set = run('rpa.example.com', {});
     expect([set.status, set.stdout.trim()]).toEqual([0, 'started migrate-and-serve']);
+  });
+
+  it('audit delivery takes one setting, RPA_CONTROL_AUDIT_URL: the key is audit_hmac_key and the CA audit_ca.pem of the secrets folder, and a missing key file stops the start with a line that names it', () => {
+    const compose = read('docker-compose.yml');
+    const control = service(compose, 'control');
+    const secrets = mkdtempSync(join(tmpdir(), 'rpa-control-secrets-'));
+    const { script } = controlEntrypoint(control);
+    // The script with the secrets folder of the container at a folder of the test, and the image's entrypoint replaced
+    // by a line that shows which files RPA Control would read (paths only; no file is read).
+    expect(script).toContain('secrets=/run/secrets/rpa-control\n');
+    const run = runControlEntrypoint(
+      script
+        .replace('secrets=/run/secrets/rpa-control\n', `secrets=${secrets}\n`)
+        .replace('exec /opt/rpa-control/entrypoint.sh "$@"', 'exec echo "started $* key=${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-} ca=${RPA_CONTROL_AUDIT_CA_FILE:-}"'),
+    );
+    const ADDRESS = { RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/rpa-audit' };
+    // No address: nothing changes, whatever files are there.
+    writeFileSync(join(secrets, 'audit_ca.pem'), 'not read here');
+    expect(run('rpa.example.com', {}).stdout.trim()).toBe('started migrate-and-serve key= ca=');
+    // An address and no key file: RPA Control does not start, and the line names the file to make on the host.
+    const missing = run('rpa.example.com', ADDRESS);
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe('');
+    expect(missing.stderr).toMatch(/^cannot start: RPA_CONTROL_AUDIT_URL is set, and RPA Control signs every delivery with the key in \.\/control-secrets\/audit_hmac_key, which does not exist\. Make it with openssl rand -hex 32 > \.\/control-secrets\/audit_hmac_key/);
+    // With the key file: the key and the CA from the folder.
+    writeFileSync(join(secrets, 'audit_hmac_key'), 'not read here');
+    const both = run('rpa.example.com', ADDRESS);
+    expect([both.status, both.stdout.trim()]).toEqual([0, `started migrate-and-serve key=${secrets}/audit_hmac_key ca=${secrets}/audit_ca.pem`]);
+    // The CA only when its file exists.
+    unlinkSync(join(secrets, 'audit_ca.pem'));
+    expect(run('rpa.example.com', ADDRESS).stdout.trim()).toBe(`started migrate-and-serve key=${secrets}/audit_hmac_key ca=`);
+    // The two _FILE settings, when set in .env, still name the files.
+    const own = run('rpa.example.com', { ...ADDRESS, RPA_CONTROL_AUDIT_HMAC_KEY_FILE: '/run/secrets/rpa-control/siem_key', RPA_CONTROL_AUDIT_CA_FILE: '/run/secrets/rpa-control/company_ca.pem' });
+    expect(own.stdout.trim()).toBe('started migrate-and-serve key=/run/secrets/rpa-control/siem_key ca=/run/secrets/rpa-control/company_ca.pem');
+    // The container gets the address and the two settings from .env, empty when unset; no secret is in its environment.
+    for (const name of ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_CA_FILE']) {
+      expect(control).toMatch(new RegExp(`^ {6}${name}: \\$\\{${name}:-\\}$`, 'm'));
+    }
+    // A collector on the Docker host is host.docker.internal, on Docker Engine for Linux too.
+    expect(control).toMatch(/^ {4}extra_hosts:\n {6}- host\.docker\.internal:host-gateway$/m);
   });
 
   it('the queue-mode stack takes RPA Control\'s database URL from RPA_CONTROL_DATABASE_URL and puts n8n and its workers on RPA Control\'s network', () => {

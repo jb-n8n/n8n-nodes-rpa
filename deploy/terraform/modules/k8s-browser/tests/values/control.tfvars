@@ -1,5 +1,5 @@
 # RPA Control beside the browser service: TLS in the pod behind a LoadBalancer Service, the migration Job, the admin
-# key, a ServiceMonitor admitted by the admin NetworkPolicy.
+# key, a ServiceMonitor admitted by the admin NetworkPolicy, audit delivery to a collector with a private CA.
 namespace         = "rpa"
 token_secret_name = "rpa-browser-token"
 image             = { repository = "ghcr.io/example/rpa-browser", tag = "1.63.0" }
@@ -17,4 +17,10 @@ control = {
   admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "monitoring" } }]
   database_to     = [{ cidr = "10.20.0.0/24" }]
   service_monitor = { enabled = true }
+  audit = {
+    url      = "https://siem.example.com:8443/rpa-audit"
+    hmac_key = { secret_name = "rpa-control-audit" }
+    ca       = { config_map_name = "rpa-control-audit-ca" }
+    to       = [{ cidr = "192.0.2.10/32" }]
+  }
 }

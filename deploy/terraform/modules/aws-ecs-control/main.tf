@@ -37,7 +37,9 @@ locals {
     put tls_cert.pem "$${RPA_ECS_TLS_CERT:-}"
     put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
     put admin_key "$${RPA_ECS_ADMIN_KEY:-}"
-    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY
+    put audit_hmac_key "$${RPA_ECS_AUDIT_HMAC_KEY:-}"
+    put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
+    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_CA
     exec /opt/rpa-control/entrypoint.sh "$@"
   EOT
 
@@ -123,6 +125,15 @@ locals {
         { name = "RPA_CONTROL_ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
         { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
       ],
+      # Audit delivery: the address, the HMAC key a file from its secret, the collector's CA (not a secret) a file too.
+      var.audit_url == null ? [] : [
+        { name = "RPA_CONTROL_AUDIT_URL", value = var.audit_url },
+        { name = "RPA_CONTROL_AUDIT_HMAC_KEY_FILE", value = "${local.secrets_dir}/audit_hmac_key" },
+      ],
+      var.audit_ca_pem == null ? [] : [
+        { name = "RPA_CONTROL_AUDIT_CA_FILE", value = "${local.secrets_dir}/audit_ca.pem" },
+        { name = "RPA_ECS_AUDIT_CA", value = var.audit_ca_pem },
+      ],
     )
     secrets = concat(
       local.database_secrets.app,
@@ -131,6 +142,7 @@ locals {
         { name = "RPA_ECS_TLS_KEY", valueFrom = var.tls_key_secret_arn },
       ] : [],
       var.admin_key_secret_arn == null ? [] : [{ name = "RPA_ECS_ADMIN_KEY", valueFrom = var.admin_key_secret_arn }],
+      var.audit_url == null ? [] : [{ name = "RPA_ECS_AUDIT_HMAC_KEY", valueFrom = var.audit_hmac_key_secret_arn }],
     )
     dependsOn   = local.migrate ? [{ containerName = "migrate", condition = "SUCCESS" }] : []
     mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]

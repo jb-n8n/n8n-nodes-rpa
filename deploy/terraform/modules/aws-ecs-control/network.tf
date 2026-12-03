@@ -23,6 +23,8 @@ data "aws_subnet" "lb" {
 }
 
 locals {
+  # The port of audit_url (https://host[:port]/path), 443 when it names none.
+  audit_port    = var.audit_url == null ? null : tonumber(try(regex("^https://[^/:]+:([0-9]+)", var.audit_url)[0], "443"))
   vpc_dns_cidrs = var.vpc_dns_cidrs != null ? var.vpc_dns_cidrs : ["${cidrhost(data.aws_vpc.this.cidr_block, 2)}/32"]
   dns_egress = {
     for pair in setproduct(local.vpc_dns_cidrs, ["tcp", "udp"]) : "${pair[0]} ${pair[1]}" => {
@@ -119,6 +121,20 @@ resource "aws_vpc_security_group_egress_rule" "task_database" {
   from_port                    = var.database_port
   to_port                      = var.database_port
   tags                         = var.tags
+}
+
+resource "aws_vpc_security_group_egress_rule" "task_audit" {
+  # Only with audit_url: the collector's ranges, on the address's port.
+  for_each = var.audit_url == null ? toset([]) : toset(var.audit_cidrs)
+
+  security_group_id = aws_security_group.task.id
+  description       = "The audit collector (audit_url)"
+  cidr_ipv4         = strcontains(each.value, ":") ? null : each.value
+  cidr_ipv6         = strcontains(each.value, ":") ? each.value : null
+  ip_protocol       = "tcp"
+  from_port         = local.audit_port
+  to_port           = local.audit_port
+  tags              = var.tags
 }
 
 resource "aws_vpc_security_group_egress_rule" "task_platform" {

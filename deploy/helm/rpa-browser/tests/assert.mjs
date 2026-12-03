@@ -65,6 +65,10 @@ const SETS = [
       adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
       databaseTo: [{ ipBlock: { cidr: '10.20.0.0/24' } }],
       serviceMonitor: true, ingress: false,
+      audit: {
+        url: 'https://siem.example.com:8443/rpa-audit', port: 8443, secret: { name: 'rpa-control-audit', key: 'hmac-key' },
+        ca: { name: 'rpa-control-audit-ca', key: 'ca.crt' }, to: [{ ipBlock: { cidr: '192.0.2.10/32' } }],
+      },
       console: {
         issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0', clientId: '11111111-1111-1111-1111-111111111111',
         secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', ca: { name: 'rpa-console-idp-ca', key: 'ca.crt' }, identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
@@ -86,6 +90,7 @@ const SETS = [
       adminFrom: [],
       databaseTo: [{ podSelector: { matchLabels: { app: 'rpa-control-db' } } }],
       serviceMonitor: false, ingress: { host: 'rpa.example.com', className: 'nginx', tlsSecret: 'rpa-control-tls' },
+      audit: null,
     },
   },
 ];
@@ -548,6 +553,18 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
+    // Audit delivery: the address as given, the HMAC key a file from its Secret, the collector's CA a file from its
+    // ConfigMap. Without control.audit.url nothing of it is rendered.
+    const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
+    if (c.audit) {
+      assert.equal(e.RPA_CONTROL_AUDIT_URL.value, c.audit.url);
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_HMAC_KEY_FILE.value), { kind: 'Secret', ...c.audit.secret, mode: 0o440 });
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_CA_FILE.value), { kind: 'ConfigMap', ...c.audit.ca, mode: 0o444 });
+    } else {
+      for (const name of auditSettings) assert.equal(e[name], undefined, `${name}: no audit delivery without control.audit.url`);
+      assert.ok(!pod().volumes.some((v) => v.name.startsWith('audit')), 'no audit volume without control.audit.url');
+    }
+    if (job()) for (const name of auditSettings) assert.equal(env(job().spec.template.spec.containers[0])[name], undefined, `the migration Job delivers nothing: no ${name}`);
     if (c.console) {
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_OIDC_CLIENT_SECRET_FILE.value), { kind: 'Secret', name: c.console.secret.name, key: c.console.secret.key, mode: 0o440 });
       assert.equal(e.RPA_CONTROL_OIDC_ISSUER.value, c.console.issuer);
@@ -660,8 +677,9 @@ function controlChecks(set, all, t) {
     assert.deepEqual(service.spec.egress, [
       { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
       { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
+      ...(c.audit ? [{ to: c.audit.to, ports: [{ port: c.audit.port, protocol: 'TCP' }] }] : []),
       ...(c.console ? [{ to: c.console.identityProviderTo, ports: [{ port: 443, protocol: 'TCP' }] }] : []),
-    ], 'egress: DNS, the database and (with the console) the identity provider on 443, nothing else');
+    ], 'egress: DNS, the database, with control.audit.url the collector on its port, and with the console the identity provider on 443, nothing else');
     const admin = named('NetworkPolicy', `${base}-admin`);
     assert.deepEqual(admin.spec.policyTypes, ['Ingress']);
     if (c.adminFrom.length === 0) {
