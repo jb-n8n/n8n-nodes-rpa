@@ -631,8 +631,13 @@ function Get-RpaInstallPlan {
         $refusals.Add(('The password given for {0} is not correct.' -f $user))
       }
     }
-    # A domain user's password is known to your directory and its owners: only the stored copy is gone.
-    if ($Facts.UserIsDomain) {
+    # A domain user's password is known to your directory and its owners: only the stored copy is gone. Under the MSI
+    # (msiexec /x ran the uninstaller) the ways out are its properties.
+    if ($Parameters.FromMsi -and $Facts.UserIsDomain) {
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password as BOTPASSWORD.' -f $user)
+    } elseif ($Parameters.FromMsi) {
+      $afterUnattendedRefusal = ('{0} was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of {0} as BOTPASSWORD. When the installer made {0}, nobody knows its password: set a new one for {0} on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD.' -f $user)
+    } elseif ($Facts.UserIsDomain) {
       $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended, and Uninstall-Rpa.ps1 removed the password stored for it. To have the RPA Supervisor sign {0} in again, run this again with -Unattended -UserPassword (Read-Host ''Password of {0}'' -AsSecureString). To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
     } else {
       $afterUnattendedRefusal = ('{0} was the bot user of an install with -Unattended. Uninstall-Rpa.ps1 removed the password stored for it, and the password the installer generated is not known to anyone, so this install cannot sign {0} in unattended. Either set a new password for {0} and run this again with -Unattended -UserPassword <that password> (the runner then cannot read its certificate: remove it and put the new fingerprint into the n8n credential, docs/install/windows.md, section 10); or run Uninstall-Rpa.ps1 -RemoveData, remove {0} and install again, which makes new tokens and Connection Lines. To have a person sign {0} in instead, add -Unattended:$false.' -f $user)
