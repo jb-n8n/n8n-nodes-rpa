@@ -45,8 +45,8 @@ public sealed class DataChannelRefusedException(int status) : IOException($"RPA 
 }
 
 /// <summary>Opens a data channel to RPA Control (GET /v1/data/&lt;channel id&gt;, upgraded) with the open's
-/// Authorization header, through a handler like the machine leg's (ControlWebSocketFactory.DefaultHandler: no redirect,
-/// TLS checked against the Windows trust store).</summary>
+/// Authorization header, through the machine leg's handler rules (ControlHttp.Handler: no redirect, the route of the
+/// proxy settings, the certificate checked against the Windows trust store or only the CA pinned at enrollment).</summary>
 public sealed class ControlDataChannelDialer(HttpMessageHandler handler) : IDataChannelDialer
 {
     private readonly HttpMessageInvoker _invoker = new(handler, disposeHandler: false);

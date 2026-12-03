@@ -341,10 +341,22 @@ if ($install.mode -eq 'unattended' -and -not $Short) {
 if ($Status) {
   $connectionFile = Join-Path $dataDir 'connection.json'
   if (Test-Path -LiteralPath $connectionFile) {
+    $connection = $null
     try {
       $connection = [IO.File]::ReadAllText($connectionFile) | ConvertFrom-Json
       Write-Output ('RPA Control: {0}, machine id {1}. Its connection errors are in {2}' -f $connection.url, $connection.machineId, (Join-Path (Join-Path $dataDir 'supervisor') 'supervisor.log'))
     } catch { Write-Output ('RPA Control: {0} can be read by administrators only; run this from an administrator PowerShell.' -f $connectionFile) }
+    # The way the RPA Supervisor goes to it (directly, through the proxy given at the enrollment, or through the
+    # machine's WinHTTP proxy) and the rule for its certificate, as RpaSupervisor.exe route reads them from
+    # connection.json now: without a credential, and a PAC file's URL without its query.
+    if ($connection) {
+      $routeTool = Join-Path (Join-Path $installDir 'runner') 'RpaSupervisor.exe'
+      $ErrorActionPreference = 'Continue'
+      try { $said = @(& $routeTool route 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) } catch { $said = @($_.Exception.Message) }
+      $ErrorActionPreference = 'Stop'
+      if ($LASTEXITCODE -eq 0) { foreach ($line in $said) { Write-Output $line } }
+      else { Write-Output ('The way to RPA Control could not be found: {0}' -f ($said -join ' ')) }
+    }
   }
   elseif ($install.connection -eq 'outbound') { Write-Output 'RPA Control: this machine is not enrolled. Run: rpa enroll -ControlUrl <RPA Control''s URL>' }
 }
