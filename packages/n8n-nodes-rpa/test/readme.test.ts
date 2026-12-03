@@ -266,7 +266,7 @@ describe('the desktop bot guide and the Windows guide', () => {
 
 describe('the fleet guide (the MSI)', () => {
   const wxs = read('desktop/installer/msi/Rpa.wxs');
-  const build = read('desktop/installer/msi/Build-Msi.ps1');
+  const build = read('desktop/installer/msi/RpaMsi.Version.ps1');
 
   it('lists exactly the public properties the MSI declares, the hidden ones as hidden', () => {
     const declared = [...wxs.matchAll(/<Property Id="([A-Z_]+)" Secure="yes"( Hidden="yes")? \/>/g)];

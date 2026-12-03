@@ -10,7 +10,8 @@
 #                the desktop workflow gives it, to build a second, newer MSI of the same package for its upgrade test.
 #
 # The MSI copies the package to C:\Program Files\RPA package\msi and runs Install-Rpa.ps1 -FromMsi from there; see
-# msi\Rpa.wxs. Dot-sourced (. .\Build-Msi.ps1) it only defines ConvertTo-RpaMsiVersion, for the tests.
+# msi\Rpa.wxs. The version mapping is in RpaMsi.Version.ps1 beside it. Run this script as a command (&), never
+# dot-sourced: its parameters would land in the caller's scope.
 [CmdletBinding()]
 param(
   [string]$Package,
@@ -19,30 +20,8 @@ param(
   [string]$MsiVersion
 )
 
-# The numeric version of an MSI (major.minor.build, at most 255.255.65535) for a release version. A release X.Y.Z is
-# X.Y.Z. A pre-release X.Y.0-beta.N comes before X.Y.0 and after every X.(Y-1).Z, so it is X.(Y-1).(9000+N):
-# 0.3.0-beta.1 is 0.2.9001, 0.3.0-beta.12 is 0.2.9012, and 0.3.0 itself is 0.3.0. (X.0.0-beta.N is
-# (X-1).255.(9000+N).) So the version rises with each build a fleet gets, as MajorUpgrade needs, and a release keeps
-# its patch number below 9000. Any other form is refused.
-function ConvertTo-RpaMsiVersion([string]$Version) {
-  if ($Version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-    $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
-    if ($major -gt 255 -or $minor -gt 255 -or $patch -ge 9000) { throw ('{0} is outside what an MSI version can carry (at most 255.255.8999 for a release).' -f $Version) }
-    return '{0}.{1}.{2}' -f $major, $minor, $patch
-  }
-  if ($Version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0-beta\.([1-9][0-9]{0,2})$') {
-    $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $beta = [int]$Matches[3]
-    if ($major -gt 255 -or $minor -gt 255) { throw ('{0} is outside what an MSI version can carry.' -f $Version) }
-    if ($minor -gt 0) { return '{0}.{1}.{2}' -f $major, ($minor - 1), (9000 + $beta) }
-    if ($major -gt 0) { return '{0}.255.{1}' -f ($major - 1), (9000 + $beta) }
-  }
-  throw ('{0} is not a version the MSI takes: X.Y.Z, or X.Y.0-beta.N with N from 1 to 999.' -f $Version)
-}
-
-# Dot-sourced: the function only.
-if ($MyInvocation.InvocationName -eq '.') { return }
-
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'RpaMsi.Version.ps1')
 if (-not $Package -or -not $Out) { throw 'Give -Package <staged rpa-windows-x64 folder> and -Out <file.msi>.' }
 $Package = (Resolve-Path -LiteralPath $Package).Path.TrimEnd('\')
 foreach ($name in 'Install-Rpa.ps1', 'Uninstall-Rpa.ps1', 'RpaInstall.psd1', 'VERSION') {

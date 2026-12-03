@@ -8,7 +8,7 @@ BeforeAll {
   $script:InstallerDir = Split-Path -Parent $PSScriptRoot
   $script:MsiDir = Join-Path $script:InstallerDir 'msi'
   Import-Module (Join-Path $script:InstallerDir 'RpaInstall.psd1') -Force
-  . (Join-Path $script:MsiDir 'Build-Msi.ps1')
+  . (Join-Path $script:MsiDir 'RpaMsi.Version.ps1')
   [xml]$script:Wxs = Get-Content -Raw -LiteralPath (Join-Path $script:MsiDir 'Rpa.wxs')
   $script:WixNs = @{ w = 'http://wixtoolset.org/schemas/v4/wxs' }
   $script:Properties = InModuleScope RpaInstall { $script:MsiProperties }
@@ -243,6 +243,23 @@ Describe 'ConvertTo-RpaMsiVersion: the numeric version an MSI carries' {
     @{ Version = '0.3.0-rc.1' }, @{ Version = '0.3.1-beta.1' }, @{ Version = '0.3.0-beta.0' }, @{ Version = '0.3.0-beta.1000' },
     @{ Version = '0.0.0-beta.1' }, @{ Version = '0.3.9000' }, @{ Version = '256.0.0' }, @{ Version = '0.3' }, @{ Version = 'v0.3.0' }
   ) { { ConvertTo-RpaMsiVersion $Version } | Should -Throw }
+
+  # Dot-sourcing a script runs its param block in the caller's scope: it resets the caller's variables of the same
+  # names and leaves their [string] type on them. So Build-Msi.ps1 runs as a command only, and what others need of it
+  # is in RpaMsi.Version.ps1, which holds functions only.
+  It 'is in a file of functions only, and nothing dot-sources Build-Msi.ps1' {
+    $repo = Split-Path -Parent (Split-Path -Parent $script:InstallerDir)
+    $files = @(Get-ChildItem -LiteralPath $script:InstallerDir -Recurse -File | Where-Object { '.ps1', '.psm1', '.psd1' -contains $_.Extension }) +
+      @(Get-ChildItem -LiteralPath (Join-Path $repo '.github/workflows') -File -Filter '*.yml')
+    $files.Count | Should -BeGreaterThan 10
+    $dotSourced = @($files | Where-Object { (Get-Content -Raw -LiteralPath $_.FullName) -match '(?m)^[^#\r\n]*(^|[\s;{(])\.\s+[^\r\n]*Build-Msi\.ps1' } | ForEach-Object { $_.Name })
+    $dotSourced | Should -BeNullOrEmpty
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:MsiDir 'RpaMsi.Version.ps1'), [ref]$tokens, [ref]$errors)
+    $errors | Should -BeNullOrEmpty
+    $ast.ParamBlock | Should -BeNullOrEmpty
+    @($ast.EndBlock.Statements | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] }) | Should -BeNullOrEmpty
+  }
 }
 
 Describe 'Rpa.wxs' {
