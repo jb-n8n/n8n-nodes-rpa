@@ -94,8 +94,9 @@ runs its bot and completes the item. Every field is in the
 
 An RPA Control administrator:
 
-1. Makes the queue with the admin API (`POST /v1/admin/queues` with `{"name": "invoices"}`,
-   [Admin API](../../images/control/README.md#admin-api)).
+<!-- Waits for `control queue create` in both admin command lines. -->
+1. Makes the queue: `control queue create invoices`, or with the admin API (`POST /v1/admin/queues` with
+   `{"name": "invoices"}`, [Admin API](../../images/control/README.md#admin-api)).
 2. Makes a client key that names the queue: `control key create --queues invoices`. A key reaches only the queues it
    names. A queue it does not name, and a queue that does not exist, both fail `forbidden`.
 3. If n8n has an instance policy with `services.control`, adds the RPA Control URL to it
@@ -152,17 +153,22 @@ answered, the item fails `outcome_unknown`: do not run its work again from this 
 
 ### Long items: extend and defer
 
-An item is locked for **Lock Time (Seconds)**, 900 by default. RPA Control grants at most the queue's lock setting,
-which is 900 seconds in this version ([Claiming items](../reference/rpa-control-protocol.md#claiming-items)). One
-run of Run Steps fits in it.
+Treat one queue item as one piece of work that ends in under an hour: claimed, worked and completed.
 
-- **Extend Queue Item Lock**: when the workflow works one item for longer than its lock, for example with several
-  runs, extend the lock before it runs out. A lock that ran out cannot be extended: the extend fails `lock_lost`.
-- **Defer Queue Item**: gives the item back, not to be claimed before **Defer Until**, for example while a system it
+<!-- Waits for #294: a queue's lock cap of 3,600 seconds. -->
+- **Lock Time (Seconds)** on the trigger (or on Get Next Queue Item) is how long the item stays locked: 900 by
+  default, up to 3,600. Set it for the longest item you expect, the wait for a free machine included. RPA Control
+  grants at most its queue's lock, 3,600 seconds, and the item says what was granted in `lockSeconds`
+  ([Claiming items](../reference/rpa-control-protocol.md#claiming-items)).
+- **Extend Queue Item Lock** sets the lock again from now, up to 3,600 seconds: for example between two runs of
+  Run Steps for one item. Extend before the lock runs out. A lock that ran out cannot be extended: the extend fails
+  `lock_lost`.
+- **Defer Queue Item** gives the item back, not to be claimed before **Defer Until**, for example while a system it
   needs is closed. The attempt is given back too.
 
-An item whose lock runs out with no complete goes to `review`, whatever its attempts. Nobody reported a result, so a
-write may have gone out, and the item may still be at work on a slow machine.
+An item whose work outlasts its lock goes to `review`, whatever its attempts. Nobody reported a result, so a write may
+have gone out, and the item may still be at work on a slow machine. Work that takes longer than an hour belongs in
+several queue items.
 
 ### Review: who decides
 
@@ -170,30 +176,35 @@ An item is in `review` after a System Failure where a write may have gone out, o
 never moves it on by itself, with one exception: the workflow whose lock ran out can still complete it with its lock
 token ([Statuses](../reference/rpa-control-protocol.md#statuses)).
 
-An RPA Control administrator decides it with the admin API and the admin key
-([Admin API](../../images/control/README.md#admin-api)):
+An RPA Control administrator decides it:
 
-1. Lists a queue's items in review: `GET /v1/admin/queues/<queue>/items?status=review`.
-2. Reads one item, with its payload and result: `GET /v1/admin/items/<id>`.
-3. Checks in the app or system whether the write went through.
-4. Resolves it: `POST /v1/admin/items/<id>/resolve` with `{"to": "done"}`, `{"to": "failed"}`, or `{"to": "new"}`
-   to have it claimed again.
+1. Finds the item and reads what it was for, its payload and its error text.
+2. Checks in the app or system whether the write went through.
+3. Decides: **done** when the work was done, **failed** when it must not be done, or **new** to have it claimed and
+   worked again.
 
-The `control` command line has no queue command in this version.
+<!-- Waits for the console's Queues page and `control item resolve` in both admin command lines. -->
+There are three ways to decide it: the console's **Queues** page; the command `control item resolve <id> --to done`
+(or `--to failed`, `--to new`); or the admin API with the admin key: `GET /v1/admin/queues/<queue>/items?status=review`
+lists a queue's items in review, `GET /v1/admin/items/<id>` reads one, and `POST /v1/admin/items/<id>/resolve` with
+`{"to": "done"}` decides it ([Admin API](../../images/control/README.md#admin-api)).
 
 ### The limits that matter
 
+<!-- Waits for #294: a queue's lock cap of 3,600 seconds. -->
 The [protocol's limits](../reference/rpa-control-protocol.md#limits-1) are the contract. The ones a builder meets
 first: a payload or a result of at most 256 KiB, an error text cut at 8,192 characters, at most 100 items per add
-(the node splits larger adds), 3 attempts and a lock of at most 900 seconds per queue. One client key serves about
+(the node splits larger adds), 3 attempts and a lock of at most 3,600 seconds. One client key serves about
 100 published queue triggers ([RPA Queue Trigger](../reference/operations.md#rpa-queue-trigger)).
 
 ### One Session for All Items and a queue
 
 The RPA Queue Trigger starts one execution per item, so One Session for All Items has one item there. With **Get
-Next Queue Item** and **Max Items** above 1, a session can work several claimed items. In this version, the error
-items of a session never say `nothingWritten`, so Complete Queue Item's default sends every failed and `not_started`
-item of a session to review.
+Next Queue Item** and **Max Items** above 1, a session can work several claimed items. Its error items say whether
+anything was written as items run one by one do. Every `not_started` item has `details.nothingWritten: true`, so
+Complete Queue Item's default gives it back to the queue. The failed item has it only when its own run wrote nothing
+and its outcome is known; after a write, or when the connection ended during it, it goes to review. An item refused
+before the session started (a configuration error) does not have it, and goes to review.
 
 ## What the audit trail records
 
