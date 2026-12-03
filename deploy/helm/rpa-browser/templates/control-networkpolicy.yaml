@@ -51,7 +51,8 @@ spec:
           protocol: TCP
 ---
 # The admin listener (8081: admin API and /metrics): only control.networkPolicy.admin.from, named namespaces and pods.
-# Empty: nothing may reach it (the `control` commands run in the pod, on its loopback).
+# Empty: nothing else may reach it (the `control` commands run in the pod, on its loopback); the other RPA Control
+# pod does, by the policy below.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -73,4 +74,38 @@ spec:
         - port: 8081
           protocol: TCP
   {{- end }}
+---
+# The RPA Control pods reach each other's admin listener (8081), and no other port of each other: with two replicas
+# the one that does not lead passes admin requests on to the one that leads. Only the service's pods (component
+# control), not the migration Job.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}-replicas
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-replicas") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rpa-browser.controlSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "rpa-browser.controlSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8081
+          protocol: TCP
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "rpa-browser.controlSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8081
+          protocol: TCP
 {{- end }}

@@ -280,8 +280,11 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 - **The admin listener on the network.** With `networkPolicy.enabled` the admin listener (8081: admin API and
   `/metrics`) listens on the pod's address behind its own NetworkPolicy and the Service `rpa-browser-control-admin`.
   Only the pods and namespaces in `control.networkPolicy.admin.from` reach it, for example your Prometheus with
-  `control.serviceMonitor.enabled`; an address range is refused. Without `networkPolicy.enabled` it stays on the pod's
-  loopback. Never admit n8n: n8n runs user code.
+  `control.serviceMonitor.enabled`; an address range is refused. The RPA Control pods also reach each other's admin
+  listener (and no other port of each other): with two replicas the one that does not lead passes admin requests on to
+  the one that leads. That hop is encrypted and authenticated under a key the replicas share through the database, so
+  the caller's admin key or console cookie and the answers do not cross the network in the clear between the replicas.
+  Without `networkPolicy.enabled` it stays on the pod's loopback. Never admit n8n: n8n runs user code.
 
 ## 7. Upgrade and roll back
 
