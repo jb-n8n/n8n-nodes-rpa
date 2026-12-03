@@ -177,17 +177,62 @@ test('audit outbox: only delivery bookkeeping changes, and only a delivered row 
     }
     // seq is a GENERATED ALWAYS identity: the database itself refuses to update it.
     await assert.rejects(q(`UPDATE audit_outbox SET seq = 999 WHERE seq = ${seq}`), { code: '428C9' });
-    // Allowed: attempts, next_attempt_at, last_error, delivered_at, abandoned_at.
-    await q("UPDATE audit_outbox SET attempts = attempts + 1, next_attempt_at = now() + interval '1 minute', last_error = 'boom' WHERE seq = $1", [seq]);
+    // Allowed: the retry bookkeeping (attempts, next_attempt_at, last_error, failing_since) and the two marks, once.
+    await q("UPDATE audit_outbox SET attempts = attempts + 1, next_attempt_at = now() + interval '1 minute', last_error = 'boom', failing_since = now() WHERE seq = $1", [seq]);
     // Not allowed: deleting an undelivered row.
     await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /undelivered audit event cannot be deleted/);
     await q('UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [seq]);
+    // A delivered row is deleted only once it is a day old (the least RPA_CONTROL_AUDIT_RETENTION_DAYS allows).
+    await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /kept for at least a day/);
+    await age(q, seq, '25 hours');
     assert.equal((await q('DELETE FROM audit_outbox WHERE seq = $1', [seq])).rowCount, 1);
     const seq2 = await ins(2);
     await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq2], null);
     // An event given up after its days of retries (abandoned) is kept for good: it never reached the receiver.
     await q('UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [seq2]);
+    await age(q, seq2, '400 days');
     await guarded(q, 'DELETE FROM audit_outbox WHERE seq = $1', [seq2], /undelivered audit event cannot be deleted/);
+  });
+});
+
+/** Moves a row's times back, as time passing would: the owner turns the guard off for one transaction (tests only). */
+async function age(q, seq, interval) {
+  await q(`DO $$ BEGIN
+    ALTER TABLE audit_outbox DISABLE TRIGGER audit_outbox_guard_update;
+    UPDATE audit_outbox SET created_at = created_at - interval '${interval}', delivered_at = delivered_at - interval '${interval}',
+      abandoned_at = abandoned_at - interval '${interval}' WHERE seq = ${Number(seq)};
+    ALTER TABLE audit_outbox ENABLE TRIGGER audit_outbox_guard_update;
+  END $$`);
+}
+
+test('audit outbox: the delivery marks are written once, at the time of their transaction, and the table is never truncated', { skip: dbSkip }, async () => {
+  await fresh(async (q) => {
+    const ins = async (n) => (await q(OUTBOX, ['s', I1, n, '{"type":"t"}'])).rows[0].seq;
+    // Delivered: the mark cannot be moved, cleared or joined by an abandoned mark.
+    const d = await ins(1);
+    await guarded(q, "UPDATE audit_outbox SET delivered_at = now() - interval '2 days' WHERE seq = $1", [d], /time of its transaction/);
+    await guarded(q, "UPDATE audit_outbox SET delivered_at = now() + interval '1 hour' WHERE seq = $1", [d], /time of its transaction/);
+    await q('UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [d]);
+    await guarded(q, 'UPDATE audit_outbox SET delivered_at = NULL WHERE seq = $1', [d], /delivery mark of an audit event cannot be changed/);
+    await guarded(q, 'UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [d], /delivery mark of an audit event cannot be changed/);
+    await guarded(q, "UPDATE audit_outbox SET delivered_at = delivered_at - interval '2 days' WHERE seq = $1", [d], /delivery mark of an audit event cannot be changed/);
+    await guarded(q, 'UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [d], /delivered audit event cannot be marked abandoned/);
+    // Abandoned: the same, the other way round.
+    const a = await ins(2);
+    await guarded(q, "UPDATE audit_outbox SET abandoned_at = now() - interval '8 days' WHERE seq = $1", [a], /time of its transaction/);
+    await q('UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [a]);
+    await guarded(q, 'UPDATE audit_outbox SET abandoned_at = NULL WHERE seq = $1', [a], /abandoned mark of an audit event cannot be changed/);
+    await guarded(q, 'UPDATE audit_outbox SET abandoned_at = now() WHERE seq = $1', [a], /abandoned mark of an audit event cannot be changed/);
+    await guarded(q, 'UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [a], /abandoned audit event cannot be marked delivered/);
+    await guarded(q, 'UPDATE audit_outbox SET abandoned_at = NULL, delivered_at = now() WHERE seq = $1', [a], /abandoned/);
+    // An undelivered row cannot be marked delivered long ago, to be deleted at once.
+    const u = await ins(3);
+    await guarded(q, "UPDATE audit_outbox SET delivered_at = '2000-01-01' WHERE seq = $1", [u], /time of its transaction/);
+    // Both marks at once: the table's own rule.
+    await refuses(q, 'UPDATE audit_outbox SET delivered_at = now(), abandoned_at = now() WHERE seq = $1', [u], 'audit_outbox_one_outcome');
+    // The rows are all still there, and the table cannot be emptied at once.
+    await guarded(q, 'TRUNCATE audit_outbox', [], /cannot be truncated/);
+    assert.equal((await q('SELECT count(*)::int AS n FROM audit_outbox')).rows[0].n, 3);
   });
 });
 
@@ -395,6 +440,11 @@ test('the runtime role can work with rows but cannot change the schema or delete
       const seq = (await as(OUTBOX, ['s', I1, 1, '{"type":"t"}'])).rows[0].seq;
       await guarded(as, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /undelivered/);
       await as('UPDATE audit_outbox SET delivered_at = now() WHERE seq = $1', [seq]);
+      await guarded(as, 'DELETE FROM audit_outbox WHERE seq = $1', [seq], /kept for at least a day/);
+      await guarded(as, 'UPDATE audit_outbox SET delivered_at = NULL WHERE seq = $1', [seq], /cannot be changed/);
+      await assert.rejects(as('ALTER TABLE audit_outbox DISABLE TRIGGER audit_outbox_guard_update'), { code: '42501' });
+      await assert.rejects(as('TRUNCATE audit_outbox'), { code: '42501' });
+      await age((sql, params) => inSchema(pool, schema, (c) => c.query(sql, params)), seq, '2 days');
       assert.equal((await as('DELETE FROM audit_outbox WHERE seq = $1', [seq])).rowCount, 1);
     } finally {
       await app.end();

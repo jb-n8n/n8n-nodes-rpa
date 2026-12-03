@@ -25,10 +25,12 @@
 // minBackoffMs to maxBackoffMs, and the events behind it wait, so the events of each instance reach the receiver in
 // the order of their numbers. When delivery has failed for retryDays in a row (no request succeeded since), the events
 // that waited all that time are marked abandoned_at, counted (rpa_control_audit_outbox_abandoned) and kept: the
-// database refuses to delete an event that was not delivered. Events behind them are tried next. Delivery is at least once: an answer lost after the receiver stored a batch sends it again, and the
-// receiver drops a repeat by the event's `id` (or by source, instance and seq). A delivered event is deleted
-// retentionDays after its delivery. With no audit address nothing is delivered, abandoned or deleted: the outbox keeps
-// every event.
+// database refuses to delete an event that was not delivered. Events behind them are tried next. Delivery is at least
+// once: an answer lost after the receiver stored a batch sends it again, and the receiver drops a repeat by the event's
+// `id` (or by source, instance and seq). A delivered event is deleted retentionDays after its delivery, by the
+// database's clock. With no audit address nothing is delivered, abandoned or deleted: the outbox keeps every event.
+// The marks are written as now(): the outbox's guard (migration 0005) takes them only once, at the time of their
+// transaction, and deletes only a delivered row at least a day old.
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import { rootCertificates } from 'node:tls';
@@ -91,7 +93,6 @@ export const AUDIT_DELIVERY = Object.freeze({
   unwrittenRetryMs: 5_000,
 });
 
-const DAY_MS = 86_400_000;
 const STATUS_KEY = 'audit.delivery';
 
 /** A copy of the value with every string passed through redact(): no secret of this service's shape gets through. */
@@ -227,7 +228,7 @@ export async function auditStatus(db, settings) {
  */
 export function createAudit({ pool, settings, log, now = Date.now, random = Math.random, instance = AUDIT_INSTANCE, post = postBatch }) {
   const endpoint = settings?.endpoint;
-  const retentionMs = (settings?.retentionDays ?? 30) * DAY_MS;
+  const retentionDays = settings?.retentionDays ?? 30;
   const counters = { delivered: 0, failures: 0, abandoned: 0 };
   /** Events written outside a change that the database did not take yet: [name, fields, time]. */
   const unwritten = [];
@@ -349,7 +350,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     if (!(await lease())) return result;
     const at = new Date(now());
     const gaveUp = await pool.query(
-      `UPDATE audit_outbox SET abandoned_at = $1
+      `UPDATE audit_outbox SET abandoned_at = now()
         WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since < $1::timestamptz - make_interval(days => $2)`,
       [at, AUDIT_DELIVERY.retryDays],
     );
@@ -360,11 +361,14 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     }
     if (at.getTime() - lastRetention >= 3_600_000) {
       lastRetention = at.getTime();
-      const cutoff = new Date(at.getTime() - retentionMs);
+      // The database's clock, which the guard checks too (it refuses a delivered row younger than a day).
       await pool.query(
         `DELETE FROM audit_outbox WHERE seq IN (
-           SELECT seq FROM audit_outbox WHERE delivered_at IS NOT NULL AND created_at < $1 AND delivered_at < $1 LIMIT 10000)`,
-        [cutoff],
+           SELECT seq FROM audit_outbox
+            WHERE delivered_at IS NOT NULL AND abandoned_at IS NULL
+              AND created_at < now() - make_interval(days => $1) AND delivered_at < now() - make_interval(days => $1)
+            LIMIT 10000)`,
+        [retentionDays],
       );
     }
     const { rows } = await pool.query(
@@ -412,8 +416,8 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       return { ...result, failed: seqs.length, waitMs };
     }
     await pool.query(
-      'UPDATE audit_outbox SET attempts = attempts + 1, delivered_at = $2, failing_since = NULL WHERE seq = ANY($1::bigint[])',
-      [seqs, at],
+      'UPDATE audit_outbox SET attempts = attempts + 1, delivered_at = now(), failing_since = NULL WHERE seq = ANY($1::bigint[])',
+      [seqs],
     );
     // Delivery works again: the events still waiting start a new count of days (another replica may have failed too).
     if (failing) {

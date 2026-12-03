@@ -218,6 +218,27 @@ async function call(base, method, path, { key = ADMIN_KEY, body } = {}) {
 }
 
 /** The events in the outbox, oldest first, as stored. */
+/** Moves rows' times back by whole days, as time passing would: the owner turns the guard off for one transaction. */
+async function age(pool, seqs, days) {
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query('ALTER TABLE audit_outbox DISABLE TRIGGER audit_outbox_guard_update');
+    await c.query(
+      `UPDATE audit_outbox SET created_at = created_at - make_interval(days => $2), delivered_at = delivered_at - make_interval(days => $2),
+         abandoned_at = abandoned_at - make_interval(days => $2) WHERE seq = ANY($1::bigint[])`,
+      [seqs, days],
+    );
+    await c.query('ALTER TABLE audit_outbox ENABLE TRIGGER audit_outbox_guard_update');
+    await c.query('COMMIT');
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
 const outbox = async (pool, where = 'TRUE') => (await pool.query(`SELECT seq, source, source_instance, source_seq, event, delivered_at, abandoned_at FROM audit_outbox WHERE ${where} ORDER BY seq`)).rows;
 
 /**
@@ -507,6 +528,9 @@ test('the receiver down for an hour, then up: every event delivered once, signed
       assert.equal(down.backlog, 250);
       assert.equal(down.lastError, 'HTTP 503');
       assert.equal(down.lastDeliveredAt, null);
+      // What a failed attempt leaves in the outbox is a status or a code, never the address, the answer or a key.
+      const errors = (await pool.query('SELECT DISTINCT last_error FROM audit_outbox WHERE last_error IS NOT NULL')).rows.map((row) => row.last_error);
+      assert.deepEqual(errors, ['HTTP 503']);
       assert.ok(!mem.text().includes(HMAC_KEY) && !mem.text().includes(AUTHORIZATION) && !mem.text().includes('/collector'));
 
       r.status = 200;
@@ -572,6 +596,11 @@ test('delivery that fails for 7 days gives up the events that waited all that ti
       // The database keeps them, whoever asks.
       await assert.rejects(pool.query('DELETE FROM audit_outbox WHERE abandoned_at IS NOT NULL'), (e) => e.code === '23001');
       await assert.rejects(pool.query("UPDATE audit_outbox SET event = '{}' WHERE abandoned_at IS NOT NULL"), (e) => e.code === '23001');
+      await assert.rejects(pool.query('UPDATE audit_outbox SET abandoned_at = NULL WHERE abandoned_at IS NOT NULL'), (e) => e.code === '23001');
+      await assert.rejects(pool.query('UPDATE audit_outbox SET delivered_at = now() WHERE abandoned_at IS NOT NULL'), (e) => e.code === '23001');
+      await assert.rejects(pool.query('TRUNCATE audit_outbox'), (e) => e.code === '23001');
+      await age(pool, rows.map((row) => row.seq), 400);
+      await assert.rejects(pool.query('DELETE FROM audit_outbox WHERE abandoned_at IS NOT NULL'), (e) => e.code === '23001');
 
       // The receiver comes back: the day-3 event and new ones are delivered; the abandoned ones are not sent again.
       r.status = 200;
@@ -607,11 +636,17 @@ test('without an audit address nothing is delivered or given up; with one, deliv
       await on.tick();
       assert.equal(r.delivered().length, 3);
       await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: 'tokens.list', outcome: 'ok' });
-      clock.now += 11 * DAY;
+      await on.tick();
+      assert.equal(r.delivered().length, 4);
+      // The database's clock decides the age (the guard checks it too): two of the first three are 11 days old, one 9.
+      const [first, second, third] = (await outbox(pool)).map((row) => row.seq);
+      await age(pool, [first, second], 11);
+      await age(pool, [third], 9);
+      clock.now += DAY;
       await on.tick();
       const left = await outbox(pool);
-      assert.equal(left.length, 1, 'the three delivered 11 days ago are gone; the new one was just delivered');
-      assert.notEqual(left[0].delivered_at, null);
+      assert.deepEqual(left.map((row) => row.seq), [third, left[1].seq], 'the two delivered 11 days ago are gone; the 9-day-old and the new one are kept');
+      assert.ok(left.every((row) => row.delivered_at !== null));
       await on.close();
     });
   } finally {

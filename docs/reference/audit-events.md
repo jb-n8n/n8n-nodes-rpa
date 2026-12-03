@@ -103,6 +103,15 @@ sends the outbox to that address:
 - **No silent loss.** An event is deleted only after it was delivered: `RPA_CONTROL_AUDIT_RETENTION_DAYS` (default 30)
   days after its delivery. An event that was never delivered, abandoned ones included, is never deleted.
 
+**What the database guards, and what it does not.** A trigger on the outbox refuses, whoever asks: changing an event;
+deleting one that was not delivered, or was abandoned; deleting a delivered one less than a day old (the least
+`RPA_CONTROL_AUDIT_RETENTION_DAYS` allows); marking an event delivered or abandoned at any time but the moment of the
+change, or a second time, or both; clearing either mark; and emptying the table with `TRUNCATE`. RPA Control runs with a
+database role that cannot remove or turn off that trigger. This stops a mistake, or a compromised RPA Control process,
+from quietly dropping events or backdating them away. It does not stop the database's owner role or a superuser, who
+can remove the trigger, and a compromised process can still mark an event delivered that was not (the receiver then
+has a gap in `seq`). **The SIEM's copy is the record of truth**, and a gap in `seq` is worth an alert.
+
 **Without an address**, events are stored and nothing is delivered, given up or deleted: the outbox is then the
 record, and it grows by about one kilobyte per event (two per run). Read it with SQL as the database's owner or
 runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now() - interval '1 day' ORDER BY seq`.
