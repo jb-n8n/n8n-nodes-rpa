@@ -370,7 +370,13 @@ internal sealed partial class Scenario
         {
             foreach (var (part, text) in new[] { ("Month", "04"), ("Day", "20"), ("Year", "2027") })
                 await Act(TW(s.MainTitle, new { automationId = s.DateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: ActTimeoutMs);
+            // Each fill confirmed its own part; the page updates the whole field's value a moment after the last part.
             var shown = await Read(date);
+            for (var waited = 0; shown != "2027-04-20" && waited < PageShowsMs; waited += 250)
+            {
+                await Task.Delay(250);
+                shown = await Read(date);
+            }
             lastRead(shown);
             Expect(shown == "2027-04-20", $"the field reads \"{shown}\", not \"2027-04-20\"");
             return $"the field reads \"{shown}\"";
