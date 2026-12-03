@@ -151,6 +151,25 @@ describe('the backup and restore page', () => {
     expect(start).toBeGreaterThan(-1);
     const steps = doc.backup.slice(start).split('\n## ')[0].match(/^\d+\. /gm) ?? [];
     expect(steps.length).toBeGreaterThanOrEqual(6);
+    // The console has no action that ends every session: the step names the SQL, as the console page does.
+    expect(flat(doc.backup.slice(start))).toContain('The console has no action for that: run `DELETE FROM sessions`');
+  });
+});
+
+describe('the audit events page', () => {
+  it('says which of RPA Control\'s events wait in memory, how many, and that they are lost on a stop', () => {
+    const text = flat(read('docs/reference/audit-events.md'));
+    const max = constant('images/control/src/audit.mjs', 'maxUnwritten').toLocaleString('en-US');
+    expect(text).toContain(`wait in RPA Control's memory while the database does not take them, at most ${max}`);
+    expect(text).toContain('are lost if RPA Control stops before the database is back');
+    // Every event written on its own (emit, not in a change's transaction) is named there.
+    const own = new Set<string>();
+    for (const file of ['server.mjs', 'worker-leg.mjs', 'console/console.mjs', 'audit.mjs']) {
+      for (const m of read(`images/control/src/${file}`).matchAll(/\bemit\('([a-z.-]+)'/g)) own.add(m[1]);
+    }
+    expect([...own].sort()).toEqual(['bot.run', 'console.refused', 'console.sign-in-refused', 'key.use', 'machine.connect', 'machine.disconnect', 'machine.duplicate']);
+    const sentence = text.slice(text.indexOf('The others ('), text.indexOf('written with the change'));
+    for (const event of own) expect(sentence, event).toContain(`\`${event}\``);
   });
 });
 
@@ -181,5 +200,20 @@ describe('the threat model', () => {
     expect(risks).toContain('(security.md#accepted-risks)');
     expect(risks).toContain('(../../images/control/README.md#two-replicas)');
     expect(risks).toContain('(rpa-control-protocol.md#errors)');
+    // Reading RPA Control's database is enough to hold the key the replicas share.
+    expect(flat(risks)).toContain('Someone who can read RPA Control\'s database or a backup of it, and see the traffic between the two replicas, can read the admin requests');
+  });
+
+  it('says what a stolen enrollment token gives with approval of new machines off', () => {
+    const row = doc.threats.split('\n').find((l) => l.startsWith('| **A stolen enrollment token** |'))!;
+    const defaults = read('images/control/src/tokens.mjs');
+    expect(defaults).toMatch(/TOKEN_DEFAULTS = Object\.freeze\(\{ uses: 1, hours: 24 \}\)/);
+    expect(row).toContain('one use and 24 hours unless it was made wider');
+    expect(row).toContain('the machine is `active` at once and is given its pool\'s runs, with the values those runs send it');
+  });
+
+  it('says that Require Signed Steps is a node setting no event records', () => {
+    const row = doc.threats.split('\n').find((l) => l.startsWith('| **An editor avoiding the audit trail** |'))!;
+    expect(row).toContain('**Require Signed Steps** is a setting of the node, so whoever may edit the workflow can turn it off; no event records the setting');
   });
 });

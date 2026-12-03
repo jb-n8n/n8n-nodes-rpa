@@ -206,8 +206,9 @@ events your SIEM received after the backup tell you what changed: `machine.revok
    `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <address>`, with a new token of its pool
    ([The rpa command](../install/windows.md#5-the-rpa-command)); it makes a new key. When it answers `name_taken`, the
    restored database still holds that name with an older key: `control release <name>` first.
-7. If the restore came within 30 minutes of the backup, sign everyone out of the console: delete the rows of the
-   `sessions` table ([What the roles may do](../install/rpa-control-console.md#what-the-roles-may-do)).
+7. If the restore came within 30 minutes of the backup, sign everyone out of the console. The console has no action
+   for that: run `DELETE FROM sessions` in RPA Control's database
+   ([What the roles may do](../install/rpa-control-console.md#what-the-roles-may-do)).
 8. Check that the machines are back (`control machines`) and that the audit backlog goes down (`control audit`).
 
 Every command runs as `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>` in the compose

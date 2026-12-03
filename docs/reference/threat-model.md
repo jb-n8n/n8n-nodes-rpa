@@ -32,7 +32,7 @@ describes.
 | **A machine's local user** | Use the Windows machine | An ordinary user cannot read `connection.json` or the runner's token, or change the runner's policy. A local administrator can do all of it, and can use the machine key: not defended against |
 | **The bot user** | The Windows account the runner, and the apps it starts, run as | The runner starts only the apps its policy lists ([Desktop runs](security.md#desktop-runs)). Whatever Windows lets the bot user do, a run can |
 | **Someone on the network** | See and send traffic between the parts | TLS on every connection of a machine or of n8n to RPA Control, except to `localhost` (the admin listener is plain HTTP, on the loopback by default); the runner's and the browser's tokens and certificate fingerprints; `-AllowFrom` on a direct runner |
-| **Someone who can read a database** | Read n8n's or RPA Control's database, or a backup of either | n8n's credentials are encrypted; RPA Control keeps tokens, client keys and sessions only as SHA-256 hashes. The Data Tables, the run log and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
+| **Someone who can read a database** | Read n8n's or RPA Control's database, or a backup of either | n8n's credentials are encrypted; RPA Control keeps tokens, client keys and sessions only as SHA-256 hashes, but the key its replicas share is there as it is ([Accepted risks](#accepted-risks)). The Data Tables, the run log and the audit outbox are readable as they are ([Who may read a backup](backup-and-restore.md#the-stores)) |
 
 ## The boundaries
 
@@ -99,7 +99,9 @@ describes.
 - **Between two replicas:** the replica that does not lead passes admin requests to the leader, encrypted and
   authenticated under a key the replicas share through the database; the leader refuses an envelope it saw before, one
   for another term, or one more than 30 s off its clock ([Two replicas](../../images/control/README.md#two-replicas)).
-- **Not defended:** whoever can read and write RPA Control's database ([Two replicas](../../images/control/README.md#two-replicas)).
+- **Not defended:** whoever can write RPA Control's database ([Two replicas](../../images/control/README.md#two-replicas)).
+  Whoever can read it, or a backup of it, holds the key the replicas share, so with a view of the traffic between the
+  replicas they can read the admin requests passed on ([Accepted risks](#accepted-risks)).
 
 ### The identity provider and the console
 
@@ -153,12 +155,12 @@ describes.
 |---|---|---|
 | **A bot changed after approval** | The approval signs the steps, their name, version and start site, the Site Login and the n8n instance; Run Steps checks it before any step runs (`script_untrusted`, `bind_mismatch`), checks **Expected Version** when set, and refuses versions below **Revoked Versions** | [Signing and approval](security.md#signing-and-approval); `packages/engine/test/sign3.test.ts`, `packages/n8n-nodes-rpa/test/run-steps.test.ts` |
 | **A stolen client key** | Revoke the key or one of its values: refused at once, its connections ended; the key reaches only its pools; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
-| **A stolen enrollment token** | Stored as a hash, for one pool, with few uses and a short expiry; `control token revoke` ends it; every enrollment is an alert `machine.enroll`; `RPA_CONTROL_APPROVE_NEW_MACHINES=1` holds new machines for an admin | [Enrollment](../../images/control/README.md#enrollment); `images/control/test/enroll.test.js` |
+| **A stolen enrollment token** | Stored as a hash, for one pool; one use and 24 hours unless it was made wider (500 uses and 168 hours at most); `control token revoke` ends it; every enrollment is an alert `machine.enroll`. With approval of new machines off (the default), the machine is `active` at once and is given its pool's runs, with the values those runs send it; `RPA_CONTROL_APPROVE_NEW_MACHINES=1` holds it as `pending` until an admin approves it, as the fleet guide sets up ([Enrollment tokens](../install/windows-fleet.md#4-enrollment-tokens)) | [Enrollment](../../images/control/README.md#enrollment); `images/control/test/enroll.test.js` |
 | **A hostile machine** | It reaches only its pool's runs; `control revoke` refuses it and its key for good; a clone of an enrolled machine is refused while the original answers (`machine.duplicate`); its claims about a run are its own, and an approval is decided in n8n, not on the machine | [Desktop runs](security.md#desktop-runs), [Errors](rpa-control-protocol.md#errors); `images/control/test/machine-leg.test.js` |
 | **A hostile page or desktop app steering AI repair** | Nothing a repair makes runs as approved before a person approves it; until then every browser write is blocked and a desktop repair runs only in the runner's repair and probe modes; during a repair and its proof, an address that names a destructive action ends the run | [Approval](security.md#signing-and-approval), [Desktop runs](security.md#desktop-runs); `packages/engine/test/run-writes.test.ts`, `packages/engine/test/prove.test.ts`, `packages/engine/test/desktop-repair-marks.test.ts` |
 | **A secret reaching a log, an audit event or the model** | The engine masks every secret of a run in outputs, errors, logs and traces; screenshots paint over masked values; RPA Control's logs and events redact the shapes of its own secrets; no audit event holds a secret | [Browser runs](security.md#browser-runs), [Desktop runs](security.md#desktop-runs), [Event format](audit-events.md#event-format); `packages/engine/test/secrets.test.ts`, `packages/engine/test/desktop-repair-pictures.test.ts`, `images/control/test/log.test.js`, `images/control/test/secret-scan.test.js` |
 | **A replica impersonating the leader** | The lease row and its `epoch`, checked in the same transaction as every leader's write; requests passed between replicas are encrypted and authenticated, and refused when seen before, for another term or off in time; a takeover is the event `control.failover` | [Two replicas](../../images/control/README.md#two-replicas); `images/control/test/leader.test.js`, `images/control/test/admin-forward.test.js` |
-| **An editor avoiding the audit trail** | The node's audit settings live only in the instance policy: no parameter, credential, expression, **Continue On Fail** or error branch turns an event off; `audit.required` makes an approval or a run wait for the receiver; RPA Control writes `bot.run` for every data channel whatever the node is set to. Changes an editor makes in n8n itself (a workflow, a credential, a Data Table row) are not events of the RPA node; what they lead to is recorded | [Events of the RPA node](audit-events.md#events-of-the-rpa-node), [Audit events](instance-policy.md#audit-events); `packages/n8n-nodes-rpa/test/audit.test.ts`, `images/control/test/audit.test.js` |
+| **An editor avoiding the audit trail** | The node's audit settings live only in the instance policy: no parameter, credential, expression, **Continue On Fail** or error branch turns an event off; `audit.required` makes an approval or a run wait for the receiver; RPA Control writes `bot.run` for every data channel whatever the node is set to. Changes an editor makes in n8n itself (a workflow, a credential, a Data Table row) are not events of the RPA node; what they lead to is recorded. **Require Signed Steps** is a setting of the node, so whoever may edit the workflow can turn it off; no event records the setting. A run's `bot.run` names a `keyFingerprint` only when a key-pair approval verified, so a run whose events name none did not run on one: it ran unsigned or on a 0.2 approval, or was refused | [Events of the RPA node](audit-events.md#events-of-the-rpa-node), [Audit events](instance-policy.md#audit-events); `packages/n8n-nodes-rpa/test/audit.test.ts`, `images/control/test/audit.test.js` |
 
 ## Accepted risks
 
@@ -173,7 +175,11 @@ The risks the project accepts are written where they apply. This page does not r
 - [Who can reach the ports](../install/windows.md#who-can-reach-the-ports): the browser's token on a Windows machine
   acts as the bot user; a connection to the runner's port signs the bot user in before the token is checked.
 - [Errors](rpa-control-protocol.md#errors): RPA Control's answers to machines are authenticated by TLS only.
-- [Two replicas](../../images/control/README.md#two-replicas): whoever can read and write RPA Control's database.
+- [Two replicas](../../images/control/README.md#two-replicas): whoever can write RPA Control's database.
+- **A reader of RPA Control's database between two replicas.** Someone who can read RPA Control's database or a backup
+  of it, and see the traffic between the two replicas, can read the admin requests one replica passes on to the other:
+  the admin key, a console cookie, a key or token made in that request. Let only RPA Control's own roles read the database,
+  encrypt its backups, and let only the replicas reach each other's admin port (the chart's NetworkPolicy does that).
 - [Delivery](audit-events.md#delivery): the database's owner role or a superuser can remove the outbox's guard.
 - [Run metadata is declared, not verified](audit-events.md#events).
 - [Events of the RPA node](audit-events.md#events-of-the-rpa-node), under "What sends no event": changes a workflow
