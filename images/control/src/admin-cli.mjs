@@ -10,6 +10,7 @@
 //   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
 //   key list
 //   key revoke <id>
+//   audit
 // --json prints RPA Control's answer as it came. Exit codes (as npx n8n-nodes-rpa control): 0 done, 1 usage, 2 refused
 // or unreachable.
 import { realpathSync } from 'node:fs';
@@ -26,6 +27,7 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
                                                            make a client key for n8n (shown once)
   key list                                                 list the client keys (id, name, scope, state; never a key)
   key revoke <id>                                          turn a client key off at once and end its connections
+  audit                                                    the audit outbox: where events go, the backlog, the last error
 The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +98,7 @@ function request({ words, flags }) {
     return ['POST', '/v1/admin/tokens', body];
   }
   if (command === 'machines' && rest.length === 0) return ['GET', '/v1/admin/machines'];
+  if (command === 'audit' && rest.length === 0) return ['GET', '/v1/admin/audit'];
   if (['approve', 'release', 'revoke'].includes(command) && rest.length === 1) {
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(rest[0])) throw new UsageError('a machine name is 1 to 64 of A-Z a-z 0-9 . _ -');
     return ['POST', `/v1/admin/machines/${rest[0]}/${command}`];
@@ -119,8 +122,23 @@ function request({ words, flags }) {
   throw new UsageError(USAGE);
 }
 
+/** What `audit` prints: where events go (the host), the backlog and its oldest event, the abandoned ones, the last delivery and error. */
+export function auditText(a) {
+  const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  return [
+    a.endpoint ? `Audit events are delivered to ${a.endpoint}.` : 'No audit address is set (RPA_CONTROL_AUDIT_URL): events are kept in the outbox and not delivered.',
+    a.backlog === 0
+      ? 'Backlog: none.'
+      : `Backlog: ${n(a.backlog, 'event', 'events')} not yet delivered, the oldest from ${a.oldestUndeliveredAt} (${a.oldestUndeliveredSeconds} s ago).`,
+    `Abandoned: ${n(a.abandoned, 'event', 'events')} (not delivered within 7 days of failed delivery; kept in the outbox).`,
+    `Last delivery: ${a.lastDeliveredAt ?? 'none yet'}.`,
+    `Last delivery error: ${a.lastError ? `${a.lastError} at ${a.lastErrorAt}` : 'none'}.`,
+  ].join('\n');
+}
+
 /** What a successful answer prints. A token or client key appears once. */
 function text(method, path, json) {
+  if (path === '/v1/admin/audit') return auditText(json);
   if (method === 'GET' && path === '/v1/admin/tokens') {
     if (json.tokens.length === 0) return 'No enrollment token has been made yet.';
     return json.tokens

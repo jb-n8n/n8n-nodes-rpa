@@ -190,7 +190,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
       if (row.status !== 'active') return end(STATUS_CLOSE[row.status] ?? 'unauthorized');
 
       if (probing.has(row.id)) {
-        registry.record({ type: 'machine.duplicate', machineId: row.id });
+        registry.record({ type: 'machine.duplicate', machineId: row.id, name: row.name, pool: row.pool });
         return end('machine_duplicate');
       }
       const existing = registry.get(row.id);
@@ -204,7 +204,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
         }
         if (state !== 'checking') return undefined;
         if (alive && registry.get(row.id) === existing) {
-          registry.record({ type: 'machine.duplicate', machineId: row.id });
+          registry.record({ type: 'machine.duplicate', machineId: row.id, name: row.name, pool: row.pool });
           return end('machine_duplicate');
         }
         if (registry.get(row.id) === existing) {

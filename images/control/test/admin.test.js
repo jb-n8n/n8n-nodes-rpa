@@ -292,7 +292,8 @@ test('revoke and release write the row first, then drop the machine\'s leg in th
     assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-02/approve', { key: ADMIN_KEY })).status, 409);
     assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-09/revoke', { key: ADMIN_KEY })).status, 404);
 
-    const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' LIKE 'machine.%' ORDER BY seq");
+    // The admin's changes (the legs attached here also write machine.connect and machine.disconnect).
+    const { rows } = await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' IN ('machine.revoke', 'machine.release', 'machine.approve') ORDER BY seq");
     assert.deepEqual(rows.map((r) => r.event.event), ['machine.revoke', 'machine.release', 'machine.approve']);
   });
 });

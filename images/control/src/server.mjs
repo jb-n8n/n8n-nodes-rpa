@@ -35,6 +35,7 @@ import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes } from './admin.mjs';
+import { createAudit } from './audit.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
@@ -159,7 +160,8 @@ const LISTEN_SETTING = { service: 'RPA_CONTROL_SERVICE_LISTEN', admin: 'RPA_CONT
  *   health?: { timeoutMs?: number, cacheMs?: number }, metrics?: { timeoutMs?: number, cacheMs?: number },
  *   limits?: Partial<import('./http.mjs').DEFAULT_LIMITS>, closeTimeoutMs?: number, remainingMs?: number, closePool?: boolean }} options
  *   closeTimeoutMs: how long close() waits for each onClose function; remainingMs: how long it then waits for the
- *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own)
+ *   connections still open; closePool: close() ends the pool last (start() owns its pool; tests pass their own);
+ *   deliverAudit: listen() starts the delivery of the audit outbox when an audit address is set (tests drive it)
  */
 export function createControl({
   config,
@@ -171,6 +173,7 @@ export function createControl({
   closeTimeoutMs = STOP_LIMITS.closeStepMs,
   remainingMs = STOP_LIMITS.remainingMs,
   closePool = false,
+  deliverAudit = true,
 }) {
   const proxies = proxyList(config.trustedProxies);
   const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls });
@@ -186,18 +189,34 @@ export function createControl({
   admin.route('GET', '/metrics', metricsRoute(metrics));
 
   const closers = [];
+  // The audit outbox: closed last (registered first), so the records of what the stop ends are written.
+  const audit = createAudit({ pool, settings: config.audit, log });
+  closers.push(() => audit.close());
+  metrics.provide({ auditDelivered: () => audit.counters.delivered, auditFailures: () => audit.counters.failures });
   // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
-  const registry = createRegistry({ pool, log });
+  const machineOf = (e) => ({ id: e.machineId, name: e.name, pool: e.pool });
+  const registry = createRegistry({
+    pool,
+    log,
+    onEvent: (e) => {
+      if (e.type === 'machine.duplicate') audit.emit('machine.duplicate', { actor: `machine:${e.machineId}`, alert: true, machine: machineOf(e) });
+    },
+  });
+  registry.subscribe((change) => {
+    if (change.type === 'attach') audit.emit('machine.connect', { actor: `machine:${change.machineId}`, machine: machineOf(change) });
+    else if (change.type === 'detach') audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: 'closed' });
+    else if (change.type === 'drop' && change.held) audit.emit('machine.disconnect', { actor: `machine:${change.machineId}`, machine: machineOf(change), reason: change.code });
+  });
   const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
   service.upgrade('/v1/machine', machineLeg.upgrade);
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
   // The worker leg and the data channels.
   const workerLeg = createWorkerLeg({
-    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key),
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key), audit,
   });
   service.upgrade('/v1/connect', workerLeg.connect);
-  adminRoutes(admin, { pool, config, log, registry, workerLeg });
+  adminRoutes(admin, { pool, config, log, registry, workerLeg, audit });
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());
@@ -247,6 +266,7 @@ export function createControl({
     service,
     admin,
     registry,
+    audit,
     /**
      * Starts both listeners (config.service and config.admin unless given). If one cannot listen, neither does, and the
      * error names the setting.
@@ -258,6 +278,8 @@ export function createControl({
         await Promise.all(Object.values(servers).map((s) => (s.listening ? new Promise((resolve) => s.close(() => resolve())) : undefined)));
         throw failure.reason;
       }
+      // Delivery of the audit outbox runs while the service does (only with an audit address).
+      if (deliverAudit) audit.start();
     },
     /** http://host:port (https:// for the service listener with TLS) of a listener that is listening (for tests and the start log). */
     address(which) {
@@ -311,6 +333,7 @@ export async function start(config, { log = createLogger(), listen, startTimeout
       publicHosts: config.publicHosts,
       trustedProxies: config.trustedProxies.length,
       requirePolicy: config.requirePolicy,
+      auditEndpoint: config.audit.endpoint?.host ?? null,
       schema: schema.current,
     });
     return control;
