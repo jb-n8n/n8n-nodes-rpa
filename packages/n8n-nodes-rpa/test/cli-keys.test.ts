@@ -100,6 +100,19 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(trusted(file)).toEqual([fp(A), fp(B)]);
   });
 
+  it('reads a policy with the ai key as the node does: a known value is kept, an unknown one leaves the file as it is', async () => {
+    const file = policyFile({ version: 1, ai: 'text', signing: { trustedKeys: [fp(A)] } });
+    const r = await keys(['trust', fp(B), '--policy-file', file]);
+    expect(r.code, r.err).toBe(EXIT.ok);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, ai: 'text', signing: { trustedKeys: [fp(A), fp(B)] } });
+    const wrong = policyFile({ version: 1, ai: 'sometimes', signing: { trustedKeys: [fp(A)] } });
+    const before = readFileSync(wrong, 'utf8');
+    const refused = await keys(['trust', fp(B), '--policy-file', wrong]);
+    expect(refused.code).not.toBe(EXIT.ok);
+    expect(`${refused.out}${refused.err}`).toContain('ai must be one of "off", "text", "on"');
+    expect(readFileSync(wrong, 'utf8')).toBe(before);
+  });
+
   it('trust changes nothing when the policy lists no trusted keys: every key is trusted already, and one listed key would leave the rest out', async () => {
     const file = policyFile({ version: 1 });
     const before = readFileSync(file, 'utf8');

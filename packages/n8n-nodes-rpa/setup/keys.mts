@@ -13,6 +13,7 @@ import { chmodSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSyn
 import { hostname, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
 import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
 import { KeyInputError, keyFingerprintOf, MAX_APPROVAL_DAYS, MAX_TRUSTED_KEYS } from '../../engine/src/sign3.js';
 import { auditTarget, directRoute } from '../nodes/Playwright/audit/direct.js';
@@ -23,7 +24,7 @@ import { usageError, type Outcome } from './envelope.mjs';
 import { keyIdFor, newKeyPair } from './keypair.mjs';
 import { KEYS_USAGE } from './options.mjs';
 
-const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS };
+const ENGINE: PolicyEngine = { keyFingerprintOf, KeyInputError, MAX_TRUSTED_KEYS, ACCEPT_HMAC_UNTIL, MAX_APPROVAL_DAYS, AI_POLICY_VALUES };
 const FINGERPRINT = /^[0-9a-f]{64}$/i;
 
 /** What the operator must still do: always the Legacy HMAC Key sentence, last. */

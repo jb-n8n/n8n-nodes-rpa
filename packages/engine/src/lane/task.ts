@@ -29,8 +29,9 @@ import {
 import { openStartPage, startPageFailure } from './start-page.js';
 import type { DownloadTemplate } from '../steps/file-check.js';
 import type { SecretTargets } from '../secrets/secret-targets.js';
-import { isEmptySteps, type TrustInput } from './trust.js';
+import { approvalAi, isEmptySteps, type TrustInput } from './trust.js';
 import { learningTasks } from './learning.js';
+import { AI_OFF_FIRST_RUN, effectiveAi, type AiPolicy } from '../ai-setting.js';
 
 export { MAX_AGENT_ACTIONS, MAX_AGENT_TOKENS, PROVE_RESERVE_MS } from './agent-lane.js';
 export { MIN_PROVE_MS } from './prove-run.js';
@@ -56,6 +57,8 @@ export interface RepairInput {
   held?: string;
   /** A first run's expected file, from the node's Expected File; ignored when the steps are not empty. */
   download?: DownloadTemplate;
+  /** The instance policy's `ai` (effectiveAi): absent without a policy or without the key, which is "on". */
+  aiPolicy?: AiPolicy;
 }
 /** One run. Apart from the model and the abort signal, everything is JSON-serialisable. */
 export interface TaskInput {
@@ -240,6 +243,21 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
     ? { ...withoutName(input.repair), ...(name ? { name } : {}) }
     : undefined;
   const empty = isEmptySteps(input.script);
+  // What may go to a model: the strictest of the node (AI Repair is on, or there is no repair), the approval and the
+  // instance policy. Browser steps never send a picture. With AI off the steps run without repair, as below for steps
+  // repair cannot reach, and a drift says who turned it off; a first run, which is all repair, cannot run at all.
+  const ai = repair ? effectiveAi({ node: { repair: true, pictures: false }, approval: approvalAi(input.script, input.trust), policy: repair.aiPolicy }) : undefined;
+  if (ai?.repairOff) {
+    if (empty) {
+      return ai.repairOffBy.includes('policy')
+        ? { ...laneFailure(t0, maskerOf(input), 'policy_violation', AI_OFF_FIRST_RUN), lane: 'agent', configError: true }
+        : { ...laneFailure(t0, maskerOf(input), 'drift_detected', ai.repairOff), lane: 'agent' };
+    }
+    const { repair: _ai, ...withoutRepair } = input;
+    if (learningTasks.has(given)) learningTasks.add(withoutRepair);
+    const r = await runTask(withoutRepair);
+    return { ...r, repairOff: ai.repairOff, ...(!r.ok && r.code === 'drift_detected' ? { message: `${r.message} (${ai.repairOff})` } : {}) } as TaskResult;
+  }
   if (repair) {
     const refused = repairPrecondition(input.script, input.output, repair);
     if (refused) return { ...laneFailure(t0, maskerOf(input), 'policy_violation', refused), lane: empty ? 'agent' : 'script', configError: true };

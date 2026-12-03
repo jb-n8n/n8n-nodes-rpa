@@ -1,18 +1,23 @@
 # Publishes the Windows package (rpa-windows-x64.zip, the browser package rpa-browser-windows-x64.zip, their SHA-256
 # and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) as the GitHub Release desktop-v<version> when a
-# desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. The package is the
-# one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
+# desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
+# <Version> of desktop/Directory.Build.props: major.minor.patch (major and minor at most 255, patch below 9000), or
+# major.minor.0-beta.<N> (N from 1 to 999) for a pre-release, which the release is marked as: the versions the MSI can
+# carry, with no leading zeros; no other suffix is accepted, and the
+# package, its VERSION files, Get-Rpa.ps1, the SBOMs and the CHANGELOG.md section all carry that whole version. The
+# package is the one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
 # uploads. The package is not code-signed; the release carries the zip's SHA-256 and a build attestation, which shows
 # which workflow, ref and commit of this repository attested the file (not that the commit was reviewed, nor that the
 # zip is what the source code would build elsewhere); the same command checks each zip:
 #   gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \
 #     --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml \
-#     --source-ref refs/tags/desktop-v<version>
+#     --source-ref refs/tags/desktop-v<version>   (or desktop-v<version>-beta.<N>)
 # Five jobs, so third-party code never runs with publish rights (the shape of publish.yml):
 # - environment-check (actions: read only, no checkout): the desktop-release environment exists and has required
 #   reviewers. Without them a pushed tag would publish with nobody approving, so nothing is built until they are set.
 # - check (contents: read only, no environment, no secrets): the ref is the tag desktop-v<version>, where <version> is
-#   the <Version> of desktop/Directory.Build.props, on a commit that is on main. It cuts the version's section out of
+#   the <Version> of desktop/Directory.Build.props, on a commit that is on main; the rule is
+#   .github/scripts/desktop-release-tag.mjs. It cuts the version's section out of
 #   CHANGELOG.md for the release notes and uploads them; a missing section fails here, before anything is built. Its
 #   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it.
 # - desktop (needs environment-check and check; contents: read): the reusable desktop workflow, which builds, tests,
@@ -33,8 +38,9 @@
 #   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
 #   run's commit and has no release (a draft included), checks the two SBOMs against the verify job's hashes, attests
 #   the zips, Get-Rpa.ps1 and the SBOMs and creates the release
-#   desktop-v<version>, neither a draft nor a prerelease, and not marked latest (the repository's latest release stays
-#   the npm package's). Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
+#   desktop-v<version>, not a draft, a prerelease only when the version has -beta.<N>, and never marked latest (the
+#   repository's latest release stays the npm package's). It re-checks the tag with its own copy of the pattern: it has no checkout and runs no code of
+#   the tagged commit. Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
 #   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
 # Dry run: a manual run (Run workflow, on main) never publishes. Its check uses the version of
 # desktop/Directory.Build.props in place of a tag; the environment check, the build and verify run as for a tag, and
@@ -97,6 +103,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The tag rule is in .github/scripts/desktop-release-tag.mjs (the release job repeats its pattern inline).
       - name: The tag is desktop-v<version of desktop/Directory.Build.props> and is on main
         id: tag
         env:
@@ -104,14 +111,15 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          mapfile -t versions < <(grep -oE '<Version>[0-9]+\.[0-9]+\.[0-9]+</Version>' desktop/Directory.Build.props || true)
-          test "${#versions[@]}" -eq 1 || { echo "::error::desktop/Directory.Build.props must hold exactly one <Version>major.minor.patch</Version>"; exit 1; }
-          version="${versions[0]//[^0-9.]/}"
+          mapfile -t versions < <(grep -oE '<Version>[^<]*</Version>' desktop/Directory.Build.props || true)
+          test "${#versions[@]}" -eq 1 || { echo "::error::desktop/Directory.Build.props must hold exactly one <Version>"; exit 1; }
+          version="${versions[0]#<Version>}"
+          version="${version%</Version>}"
           if [ "$EVENT" != push ]; then
             echo "Dry run: the version is ${version} (desktop/Directory.Build.props), the ref ${REF} is not checked as a tag"
+            VERSION="$version" node .github/scripts/desktop-release-tag.mjs version
           else
-            [[ "$REF" =~ ^refs/tags/desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the Windows package is released only from a desktop-v<major>.<minor>.<patch> tag, not from ${REF}"; exit 1; }
-            test "$REF" = "refs/tags/desktop-v${version}" || { echo "::error::tag ${REF#refs/tags/} does not match desktop/Directory.Build.props version ${version}"; exit 1; }
+            VERSION="$version" node .github/scripts/desktop-release-tag.mjs
           fi
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::commit $GITHUB_SHA is not on main; tag a reviewed commit on main"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -335,8 +343,24 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
-          [[ "$REF" =~ ^refs/tags/desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::the Windows package is released only from a desktop-v<major>.<minor>.<patch> tag, not from ${REF}"; exit 1; }
+          # The tag rule of .github/scripts/desktop-release-tag.mjs, written out here because this job has no checkout and
+          # must not run code of the tagged commit: keep the pattern the same text (a guard test compares them). A
+          # -beta.<N> suffix, and only that one, makes a prerelease. The tag's version, the suffix included, is the
+          # version of the package and of its notes, and one an MSI version can carry: major and minor at most 255,
+          # a release's patch below 9000, a beta's patch 0 and not 0.0 (the pattern allows no more than three digits).
+          [[ "$REF" =~ ^refs/tags/desktop-v((0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,3})(-beta\.[1-9][0-9]{0,2})?)$ ]] || { echo "::error::the Windows package is released only from a desktop-v<major>.<minor>.<patch> or desktop-v<major>.<minor>.<patch>-beta.<N> tag, not from ${REF}"; exit 1; }
           version="${BASH_REMATCH[1]}"
+          major="${BASH_REMATCH[2]}"; minor="${BASH_REMATCH[3]}"; patch="${BASH_REMATCH[4]}"; beta="${BASH_REMATCH[5]}"
+          test "$major" -le 255 || { echo "::error::the major number ${major} of ${version} is above 255, the most an MSI version carries"; exit 1; }
+          test "$minor" -le 255 || { echo "::error::the minor number ${minor} of ${version} is above 255, the most an MSI version carries"; exit 1; }
+          if [ -n "$beta" ]; then
+            test "$patch" = 0 || { echo "::error::the patch number of the beta version ${version} must be 0: a beta is X.Y.0-beta.N"; exit 1; }
+            [ "$major.$minor" != 0.0 ] || { echo "::error::${version} is not a beta version an MSI can carry"; exit 1; }
+            prerelease=true
+          else
+            test "$patch" -lt 9000 || { echo "::error::the patch number ${patch} of ${version} is not below 9000, which an MSI version keeps for betas"; exit 1; }
+            prerelease=false
+          fi
           test "$version" = "$CHECKED_VERSION" || { echo "::error::the tag's version ${version} is not the checked version ${CHECKED_VERSION}"; exit 1; }
           files=(*)
           test "${#files[@]}" -eq 5 || { echo "::error::expected five files in the artifact, found ${#files[@]}"; exit 1; }
@@ -366,6 +390,7 @@ jobs:
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes/release-notes.md" || { echo "::error::the release notes are empty"; exit 1; }
           {
             echo "version=${version}"
+            echo "prerelease=${prerelease}"
             echo "sha256=${PACKAGE_SHA256}"
             echo "browser-sha256=${BROWSER_PACKAGE_SHA256}"
           } >> "$GITHUB_OUTPUT"
@@ -433,20 +458,28 @@ jobs:
             ${{ runner.temp }}/release/rpa-windows-x64.cdx.json
             ${{ runner.temp }}/release/rpa-browser-windows-x64.cdx.json
           create-storage-record: false
-      # Not a draft, not a prerelease, and --latest=false: the npm package's release stays the repository's latest.
+      # Never a draft and never marked latest: the npm package's release stays the repository's latest. A release from a
+      # desktop-v<version>-beta.<N> tag is a prerelease; one from a desktop-v<version> tag is not. Both values are the
+      # ones the check step above read from the ref.
       - name: Create the GitHub Release
         working-directory: ${{ runner.temp }}/release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.check.outputs.version }}
+          PRERELEASE: ${{ steps.check.outputs.prerelease }}
           SHA256: ${{ steps.check.outputs.sha256 }}
           BROWSER_SHA256: ${{ steps.check.outputs.browser-sha256 }}
         run: |
           set -euo pipefail
+          [ "$PRERELEASE" = true ] || [ "$PRERELEASE" = false ] || { echo "::error::the check step's prerelease is '${PRERELEASE}', not true or false"; exit 1; }
           tag="desktop-v${VERSION}"
           tick='`'
           fence="${tick}${tick}${tick}"
           {
+            if [ "$PRERELEASE" = true ]; then
+              echo "This is a pre-release of the Windows package, for testing."
+              echo
+            fi
             cat "$RUNNER_TEMP/notes/release-notes.md"
             echo
             echo '### Windows package'
@@ -478,5 +511,5 @@ jobs:
           gh release create "$tag" rpa-windows-x64.zip rpa-windows-x64.zip.sha256 \
             rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1 \
             rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false "--prerelease=$PRERELEASE" \
             --title "RPA Windows package ${VERSION}" --notes-file "$RUNNER_TEMP/notes/notes.md"

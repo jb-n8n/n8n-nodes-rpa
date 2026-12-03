@@ -409,6 +409,19 @@ describe('literal-only switches under an expression-valued Options collection', 
     expect(engine.calls).toHaveLength(0);
   });
 
+  it('a node saved before 0.3 that never added Show the Model Screenshots sends no screenshot: n8n fills in no default for it', async () => {
+    // As n8n loads a saved node: the Options the owner added, and no showModelScreenshots among them.
+    const saved = { operation: 'runSteps', runsOn: 'desktop', aiRepair: true, goal: 'Export', options: { saveTrace: 'never', maxSeconds: 60 } };
+    const d = new Playwright().description;
+    const loaded = NodeHelpers.getNodeParameters(d.properties, saved, true, false, { parameters: saved } as never, d) as IDataObject;
+    expect(loaded.options).not.toHaveProperty('showModelScreenshots');
+    expect(readRunStepsParams(ctx({ params: { ...params(), options: loaded.options } }), 0).showModelScreenshots).toBe(false);
+    // Added and left on, it is saved, and it stays on.
+    const on = { ...saved, options: { ...saved.options, showModelScreenshots: true } };
+    const kept = NodeHelpers.getNodeParameters(d.properties, on, false, false, { parameters: on } as never, d) as IDataObject;
+    expect((kept.options as IDataObject).showModelScreenshots).toBe(true);
+  });
+
   // Regression: a whole-Options expression is dropped by n8n, so every switch under it reads as its default
   it('real n8n (Workflow → getNodeParameters) replaces an expression-valued Options with defaults: the switches fail closed', async () => {
     const raw = { operation: 'runSteps', options: '={{ { allowUnsignedWrites: true, allowPrivateNetwork: true, deliverUnconfirmed: true } }}' };
@@ -416,8 +429,9 @@ describe('literal-only switches under an expression-valued Options collection', 
     const normalized = NodeHelpers.getNodeParameters(d.properties, raw, true, false, { parameters: raw } as never, d) as IDataObject;
     expect(typeof normalized.options).toBe('object');
     for (const k of ['allowUnsignedWrites', 'allowPrivateNetwork', 'deliverUnconfirmed']) expect((normalized.options as IDataObject)[k]).not.toBe(true);
-    // Show the Model Screenshots is on by default, so under a dropped Options expression it reads as on (security.md says so).
+    // Show the Model Screenshots is absent too, so the node's fallback applies: off.
     expect((normalized.options as IDataObject).showModelScreenshots).toBeUndefined();
+    expect(readRunStepsParams(ctx({ params: { ...params(), options: normalized.options } }), 0).showModelScreenshots).toBe(false);
     // What the node receives runs with every switch at its default (off): nothing the expression asked for is applied.
     const engine = fakeEngine(() => scriptOk());
     const resolved = params();

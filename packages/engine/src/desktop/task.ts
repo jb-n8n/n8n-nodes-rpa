@@ -10,7 +10,8 @@ import { clampAgentBudget, PROVE_RESERVE_MS } from '../lane/agent-lane.js';
 import { stripShownPrefix } from '../classify/classify.js';
 import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/script-lane.js';
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
-import { hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
+import { approvalAi, hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
+import { effectiveAi, type AiPolicy } from '../ai-setting.js';
 import {
   DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
   UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
@@ -96,11 +97,14 @@ export interface DesktopRepairInput {
   /** Tests: a fixed wait for the steps the repair runs on after a fix (default: repair/session.ts runOnWaitMs). */
   runOnWaitMs?: number;
   /**
-   * Each view also goes to the chat model as the runner's screenshot of the app's windows, masked by the runner and
-   * labelled with the view's ref numbers (the node's Show the Model Screenshots). No picture when the runner cannot make
-   * one with every such control covered, when it is too old, or once the chat model did not take one: the text view goes on alone.
+   * The node's Show the Model Screenshots: each view may also go to the chat model as the runner's screenshot of the
+   * app's windows, masked by the runner and labelled with the view's ref numbers. Pictures go only when the approval and
+   * the instance policy allow them too (effectiveAi). No picture when the runner cannot make one with every such control
+   * covered, when it is too old, or once the chat model did not take one: the text view goes on alone.
    */
   pictures?: boolean;
+  /** The instance policy's `ai` (effectiveAi): absent without a policy or without the key, which is "on". */
+  aiPolicy?: AiPolicy;
   /**
    * DEBUG, for an engine script that films a demo only (the node never sets it): writes every screenshot sent to the
    * model and every move it made to this local folder (repair/film.ts).
@@ -607,7 +611,11 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       const step = script.steps[res.failure.index]!;
       const trigger = repairableCause(cause, res.failure.message);
       const dr2 = unrepairable(step, isSecretVar);
-      const why = repair.alreadyRan ? REPAIR_ALREADY_RAN
+      // The strictest of the node, the approval and the instance policy decides whether a model is asked at all, and
+      // whether it gets pictures.
+      const ai = effectiveAi({ node: { repair: true, pictures: repair.pictures === true }, approval: approvalAi(input.script, input.trust), policy: repair.aiPolicy });
+      const why = ai.repairOff ? ai.repairOff
+        : repair.alreadyRan ? REPAIR_ALREADY_RAN
         : repair.held?.trim() ? repair.held.trim()
         : !gate.signed ? DESKTOP_REPAIR_NEEDS_SIGNED
         : res.state.submitted ? DESKTOP_REPAIR_AFTER_WRITE
@@ -630,7 +638,7 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
         mask: sessionMask, isSecretVar,
         classify: (index, message) => repairableCause(desktop.errors.get(index), message),
         ...(repair.runOnWaitMs !== undefined ? { runOnWaitMs: repair.runOnWaitMs } : {}),
-        ...(repair.pictures ? { pictures: true } : {}),
+        ...(ai.pictures ? { pictures: true } : {}),
         ...(repair.debugFilmDir ? { debugFilmDir: repair.debugFilmDir } : {}),
       });
       const { loop } = session;
@@ -641,7 +649,8 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       const pictureExtra = { ...(loop.pictures ? { pictures: loop.pictures } : {}), ...(loop.pictureNote ? { pictureNote: loop.pictureNote } : {}) };
       const agentExtra = { lane: 'agent' as const, agentLog, tokens, llmCalls, transcript: loop.transcript, ...pictureExtra };
       const repairLog = () => maskedLog(res.state.log, sessionMask());
-      const pictureNote = loop.pictureNote ? ` (${loop.pictureNote})` : '';
+      // A repair that fails says why the model had the text view only: who turned pictures off, and who can turn them on.
+      const pictureNote = ai.picturesOff ? ` (${ai.picturesOff})` : loop.pictureNote ? ` (${loop.pictureNote})` : '';
       const failAgent = (c: ErrorCode, message: string): TaskFailure => ({
         ...fail(c, withCost(`${message}${pictureNote}`, llmCalls, tokens, loop.pictures), { ...base, log: repairLog(), ...(res.state.submitted ? { submitted: true } : {}) }), ...agentExtra,
       });

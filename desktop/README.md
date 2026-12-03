@@ -542,7 +542,16 @@ builds of the runner and the demo app (no .NET install needed).
 The maintainers release the Windows package, `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`,
 from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
-`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it:
+`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
+`<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
+the tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release
+of a version with `-beta.<N>` is a prerelease. The version is one the MSI can carry: major and minor at most 255, a
+release's patch below 9000, a beta's patch 0 (and not `0.0.0-beta.N`); no other suffix is accepted (not `-rc.1`,
+`-beta`, `-beta.01`, `-beta.1.2` or `+build`), and a refused version is stopped in the first job, with the part that
+is wrong. A pre-release carries its whole version everywhere: the `VERSION` files, `Get-Rpa.ps1` (which downloads
+its own release), the SBOMs, the version the runner and the RPA Supervisor report, and the `CHANGELOG.md` section
+`## 0.3.0-beta.1`, which becomes its notes. The environment's deployment tag rule `desktop-v*` (below) matches these
+tags too.
 
 1. It checks that the environment `desktop-release` exists and has required reviewers, that the tag names that
    version, that the tagged commit is on `main`, and that `CHANGELOG.md` has a section `## <version>`, which becomes
@@ -563,7 +572,7 @@ from the `Desktop release` workflow
    that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
    creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
-   repository's latest release, which stays the node's. `gh release create` makes it a draft, uploads the files and
+   repository's latest release, which stays the node's (a beta tag's release is marked a prerelease). `gh release create` makes it a draft, uploads the files and
    only then publishes it, so it works with immutable releases (below).
 
 A manual run (Actions, `Desktop release`, Run workflow, on `main`) is a dry run: it does steps 1 to 3 with the

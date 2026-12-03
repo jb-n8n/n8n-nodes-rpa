@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants as fsConstants, promises as fsp, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import type { BrowserEndpoint, TrustedKeys } from 'n8n-rpa-engine';
+import type { AiPolicy, BrowserEndpoint, TrustedKeys } from 'n8n-rpa-engine';
 import { ConfigError } from './config.js';
 import { loadEngine, type Engine } from './engine.js';
 
@@ -94,6 +94,12 @@ export interface InstancePolicy {
   maxApprovalDays?: number;
   /** Audit events: where they go and what requires them. Absent: the node sends none. */
   audit?: AuditPolicy;
+  /**
+   * What the node may send to a chat model, for every bot on this instance: "off" (no AI repair), "text" (AI repair from
+   * the text view, never a picture) or "on". Absent: "on". The run takes the strictest of this, the node and the approval
+   * (the engine's effectiveAi).
+   */
+  ai?: AiPolicy;
 }
 
 export type PolicySource = { kind: 'file'; path: string } | { kind: 'inline' };
@@ -128,7 +134,7 @@ export class InstancePolicyError extends ConfigError {
 }
 
 /** The signing core's functions the reader uses for a trusted key written as a public key, and its limits. */
-export type PolicyEngine = Pick<Engine, 'keyFingerprintOf' | 'KeyInputError' | 'MAX_TRUSTED_KEYS' | 'ACCEPT_HMAC_UNTIL' | 'MAX_APPROVAL_DAYS'>;
+export type PolicyEngine = Pick<Engine, 'keyFingerprintOf' | 'KeyInputError' | 'MAX_TRUSTED_KEYS' | 'ACCEPT_HMAC_UNTIL' | 'MAX_APPROVAL_DAYS' | 'AI_POLICY_VALUES'>;
 export interface ReadPolicyOptions {
   /** The environment to read the two variables from. Default: process.env. */
   env?: Readonly<Record<string, string | undefined>>;
@@ -406,7 +412,7 @@ const refuse = (problem: string): never => {
   throw new SchemaFailure(problem);
 };
 
-const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit'] as const;
+const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit', 'ai'] as const;
 const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
@@ -597,6 +603,10 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   }
   const auditKey = top.get('audit');
   const audit = auditKey === undefined ? undefined : auditFrom(auditKey);
+  const ai = top.get('ai');
+  if (ai !== undefined && !(typeof ai === 'string' && (engine.AI_POLICY_VALUES as readonly string[]).includes(ai))) {
+    refuse(`ai must be one of ${engine.AI_POLICY_VALUES.map((v) => `"${v}"`).join(', ')}, or left out (which is "on")`);
+  }
 
   // Frozen all the way down: the reader remembers this object and hands the same one to every node run.
   const frozen = (list: readonly AllowedService[] | undefined) => list && Object.freeze(list.map((e) => Object.freeze({ origin: e.origin, fingerprints: Object.freeze([...e.fingerprints]) })));
@@ -609,6 +619,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     ...(hmacDay !== undefined ? { acceptHmacUntil: hmacDay as string } : {}),
     ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
     ...(audit ? { audit } : {}),
+    ...(ai !== undefined ? { ai: ai as AiPolicy } : {}),
   });
 }
 
@@ -680,6 +691,12 @@ export function acceptHmacUntilFor(state: PolicyState): string | undefined {
 export function approvalDaysFor(state: PolicyState): number | undefined {
   const s = usable(state);
   return s.state === 'valid' ? s.policy.maxApprovalDays : undefined;
+}
+
+/** The policy's ai (what may go to a chat model), or undefined: no limit from the policy ("on"). */
+export function aiPolicyFor(state: PolicyState): AiPolicy | undefined {
+  const s = usable(state);
+  return s.state === 'valid' ? s.policy.ai : undefined;
 }
 
 /**

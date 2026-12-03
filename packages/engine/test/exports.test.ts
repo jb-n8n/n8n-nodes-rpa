@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
  * list in the same commit. Type-only exports (interfaces, types) do not exist at runtime and are not listed.
  */
 const EXPORTS = [
-  'ACCEPT_HMAC_UNTIL', 'AGENT_OUT_OF_BUDGET', 'AGENT_TOOLS', 'ALLOWED_INVALID', 'ALLOW_HOST', 'ALLOW_METHODS', 'ALLOW_PATH', 'ALSO_CHANGED',
+  'ACCEPT_HMAC_UNTIL', 'AGENT_OUT_OF_BUDGET', 'AGENT_TOOLS', 'AI_OFF_FIRST_RUN', 'AI_POLICY_VALUES', 'ALLOWED_INVALID', 'ALLOW_HOST', 'ALLOW_METHODS', 'ALLOW_PATH', 'ALSO_CHANGED',
   'AgentTools', 'BROWSER_CERT_NOT_TRUSTED', 'BROWSER_CERT_NOT_TRUSTED_CDP', 'BROWSER_FINGERPRINT_INVALID',
   'BROWSER_FINGERPRINT_MISMATCH', 'BROWSER_FINGERPRINT_NEEDS_WSS', 'BrowserUnavailableError', 'CANCELLED',
   'CHOICES_NOT_STEPS', 'CHOICES_PRESET', 'CIRCLE_NUDGE_TEXT', 'CLOCK_SKEW_SECONDS', 'CODE_WORKFLOW_REJECTED_TWICE',
@@ -36,7 +36,7 @@ const EXPORTS = [
   'ScriptShapeError', 'SignInPolicyError', 'StatementError', 'StepKeyError', 'StepSigningKey', 'TOTP_CODE_REFUSED',
   'TOTP_SECRET_NOT_BASE32', 'TOTP_SECRET_TOO_SHORT', 'UNVERIFIED_COUNT_FLAG', 'USE_CASE_WORDS', 'VALUE_NOT_TAKEN',
   'WENT_IN_CIRCLES', 'WORKFLOW_CODE', 'WRITE_STEPS_INVALID', 'absoluteHttpUrl', 'adoptDraft', 'agentSystemPrompt',
-  'allowableFound', 'applyChoices', 'approvalRefused', 'binaryName', 'blockedActionAddress', 'browserPolicyRequired', 'build', 'buildProposal', 'candidatesFor',
+  'allowableFound', 'applyChoices', 'approvalAi', 'approvalRefused', 'binaryName', 'blockedActionAddress', 'browserPolicyRequired', 'build', 'buildProposal', 'candidatesFor',
   'candidatesOf', 'canonicalize', 'changeListMatches', 'checkDesktopTrust', 'checkDocument', 'checkFile',
   'checkRequest', 'checkTrust', 'clampBudget', 'classifyFailure', 'codeWorkflowFailed', 'compileProposal',
   'connectRunner', 'controlConnectRequest', 'controlReconnectAction', 'controlReconnectDelayMs', 'costSentence',
@@ -44,7 +44,7 @@ const EXPORTS = [
   'describeCheck', 'describeDesktopStep', 'describeInterrupt', 'describeLocator', 'describeStep', 'desktopBinding',
   'desktopProofProblem', 'desktopProposal', 'desktopSafetyFlags', 'desktopVerbOf', 'desktopWriteCandidates',
   'desktopWriteRulesChanged',  'detectImportSource', 'detectTotal', 'documentStart', 'downloadTemplateIssues', 'downloadTemplateOf',
-  'driveAgentLoop', 'effectivePolicy', 'effectiveWriteMode', 'elideOldPages', 'extractsFields', 'fileFacts',
+  'driveAgentLoop', 'effectiveAi', 'effectivePolicy', 'effectiveWriteMode', 'elideOldPages', 'extractsFields', 'fileFacts',
   'filesEvidenceProblem', 'filesEvidenceText', 'fingerprintOf', 'firstPresent', 'firstUserMessage', 'flattenSteps',
   'foundTogether', 'groupValue', 'groupVarInvalid', 'hasChangePassword', 'hasChoices', 'hasSecretFill', 'hasSignature', 'hmacDeprecated', 'hmacNoLongerAccepted',
   'hostnameOf', 'imageTokenEstimate', 'importCannotProve', 'importSource', 'installInterrupts', 'isDesktopDocument',

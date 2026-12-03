@@ -119,8 +119,8 @@ cannot switch them: **Require Signed Steps**, **Allow Private Network**, **Allow
 Unconfirmed Rows**, Run Steps' **Login Breaker Reset Key** (Import Steps' too), **AI Repair Reset Key** and **Show the
 Model Screenshots**, **One-Time Code Workflow**, Import Steps' **Try Only** and **Sign-Ins Per Hour**, and Sign Steps'
 **Approver Allowlist** and **Approval Form Page**. They hold for browser and desktop steps alike. If the whole Options collection is set with one expression, n8n drops it before the node runs, and these
-switches take their defaults: off, except **Show the Model Screenshots**, which is on. To keep screenshots off, set
-Options field by field. The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
+switches take their defaults, which are all off, **Show the Model Screenshots** included. Set Options field by field.
+The RPA Browser credential's Mode, Connection Line, Endpoint URL, Token, Certificate Fingerprint
 and Private Network Endpoint take no expression either: one set with an expression stops the run before the browser is
 contacted, so item data cannot choose where the token goes.
 
@@ -598,7 +598,9 @@ the gated keys and the export folder. n8n cannot switch it off.
   acts as the bot user through the browser, which the runner's policy does not limit. Add it only when your bots need a
   browser on that machine. The [Windows guide](../install/windows.md#who-can-reach-the-ports) says more.
 - **AI repair of desktop steps** looks at the app through UI Automation (names, types, ids; typed values, secrets
-  and clipboard texts masked) and, with **Show the Model Screenshots** on (the default), through screenshots. Ordinary
+  and clipboard texts masked) and, only when someone turned screenshots on, through screenshots. A screenshot goes only
+  when the node's **Show the Model Screenshots** is on (off by default), the approval allows **Pictures** (a key-pair
+  approval; an HMAC approval carries no AI choice) and the instance policy's `ai` is not `"text"` or `"off"`. Ordinary
   app data on the window, such as grid values, goes to the chat model's provider in both. What a screenshot holds and
   what the runner does before it leaves the Windows machine:
   - Only the windows of the app the run started (and of the processes it started), each drawn from its own content,
