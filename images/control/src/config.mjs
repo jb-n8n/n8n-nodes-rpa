@@ -19,6 +19,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { inspect } from 'node:util';
+import { parseSecret, secretHash } from '../protocol/messages.mjs';
 import { ipv6Groups, isIpv4Mapped } from './address.mjs';
 
 export class ConfigError extends Error {
@@ -45,6 +46,8 @@ export const SETTINGS = Object.freeze({
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
   RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
+  RPA_CONTROL_ADMIN_KEY_FILE: 'a file holding the break-glass admin key (rpa_ak_...) for the admin API; without it the admin key is off',
+  RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
 });
 
 /**
@@ -283,6 +286,65 @@ function trustedProxies(env) {
   return entries;
 }
 
+/** An RFC 3339 time with a time zone (Z or an offset), seconds and fractions optional. */
+const RFC3339 = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/i;
+
+/** The time an RFC 3339 text names, or undefined unless it is one and a real one (no 31 February, no hour 24). */
+function rfc3339(text) {
+  const m = RFC3339.exec(text);
+  if (!m) return undefined;
+  const [y, mo, d, h, mi, s = '0'] = m.slice(1, 7).map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d || h > 23 || mi > 59 || s > 59) return undefined;
+  const at = new Date(text);
+  return Number.isNaN(at.getTime()) ? undefined : at;
+}
+
+/**
+ * The admin key itself, read from RPA_CONTROL_ADMIN_KEY_FILE by the same rules as the service (for the admin command
+ * line inside the image, which sends it to the admin listener). Undefined when the file is not set.
+ */
+export function adminKeyText(env = process.env, { readFile = readSecretFile } = {}) {
+  if (value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') === '') return undefined;
+  const key = secretFile(env, 'RPA_CONTROL_ADMIN_KEY_FILE', readFile);
+  try {
+    parseSecret('adminKey', key);
+  } catch {
+    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_FILE must hold an admin key: rpa_ak_ and 32 random bytes in base64url (43 characters)');
+  }
+  return key;
+}
+
+/**
+ * The break-glass admin key: off (undefined) unless RPA_CONTROL_ADMIN_KEY_FILE is set, and then only with
+ * RPA_CONTROL_ADMIN_KEY_EXPIRES. Only the key's hash is kept, as a property JSON, logs and util.inspect do not show.
+ */
+function adminKey(env, readFile) {
+  const fileSet = value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') !== '';
+  const expires = value(env, 'RPA_CONTROL_ADMIN_KEY_EXPIRES');
+  if (!fileSet) {
+    if (expires !== '') throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES is set without RPA_CONTROL_ADMIN_KEY_FILE: set both, or neither (the admin key is then off)');
+    return undefined;
+  }
+  if (expires === '') {
+    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES is required with RPA_CONTROL_ADMIN_KEY_FILE: the break-glass admin key always has an expiry (an RFC 3339 time such as 2027-01-31T00:00:00Z)');
+  }
+  const at = rfc3339(expires);
+  if (at === undefined) {
+    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES must be an RFC 3339 time with a time zone, such as 2027-01-31T00:00:00Z');
+  }
+  const key = secretFile(env, 'RPA_CONTROL_ADMIN_KEY_FILE', readFile);
+  try {
+    parseSecret('adminKey', key);
+  } catch {
+    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_FILE must hold an admin key: rpa_ak_ and 32 random bytes in base64url (43 characters)');
+  }
+  const settings = { expiresAt: at.toISOString() };
+  Object.defineProperty(settings, 'hash', { value: secretHash(key), enumerable: false });
+  Object.defineProperty(settings, inspect.custom, { value: () => `{ expiresAt: ${settings.expiresAt}, hash: [hidden] }` });
+  return Object.freeze(settings);
+}
+
 /** A name for comparison: upper case, no underscores, each word without a plural ending. */
 const normalName = (name) =>
   name
@@ -356,6 +418,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     trustedProxies: Object.freeze(trustedProxies(env)),
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
     approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
+    adminKey: adminKey(env, readFile),
     warnings: Object.freeze(warnings),
   });
 }

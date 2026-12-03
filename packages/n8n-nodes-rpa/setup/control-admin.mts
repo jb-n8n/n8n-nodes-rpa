@@ -1,0 +1,232 @@
+// `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
+// enrollment tokens, the machines (list, approve, release, revoke) and client keys for n8n. A person runs them.
+//
+// The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
+// any argument that looks like one of RPA Control's secrets (rpa_ak_, rpa_ck_, rpa_et_, rpa_cs_, rpa_ch_) is refused
+// before anything is read or sent, and the refusal never repeats it. The key goes to https, or to http on this computer
+// only, with no redirect followed. A token or client key RPA Control makes is printed once. A client key is printed in
+// the form RPA Control hands it out, bound to its address (rpa_ck_…@host[:port]), which is the form the RPA Control
+// credential takes: a bare key from the service is not printed.
+import { failure, readArgs, readStdinText, readTextFile, usageAnswer } from './command.mjs';
+import { printable, usageError, type Outcome } from './envelope.mjs';
+import { CONTROL_USAGE } from './options.mjs';
+
+const COMMAND = 'control';
+const DEFAULT_ADMIN_URL = 'http://127.0.0.1:8081';
+const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
+const ADMIN_KEY = /^rpa_ak_[A-Za-z0-9_-]{43}$/;
+const BOUND_CLIENT_KEY = /^rpa_ck_[A-Za-z0-9_-]{43}@[a-z0-9.-]+(?::[0-9]{1,5})?$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const TIMEOUT_MS = 30_000;
+const MAX_KEY_FILE_BYTES = 8192;
+
+const FLAGS = {
+  'admin-url': { type: 'string' },
+  'admin-key-file': { type: 'string' },
+  'admin-key-stdin': { type: 'boolean' },
+  pool: { type: 'string' },
+  uses: { type: 'string' },
+  hours: { type: 'string' },
+  name: { type: 'string' },
+  pools: { type: 'string' },
+  queues: { type: 'string' },
+  expires: { type: 'string' },
+} as const;
+
+type Json = Record<string, any>;
+
+const failed = (command: string, code: string, message: string, fix: string): Outcome => failure(command, code, message, fix, 'person');
+
+/** A whole number from min to max, from a flag's text, or undefined. */
+function whole(text: string, min: number, max: number): number | undefined {
+  if (!/^[0-9]{1,6}$/.test(text)) return undefined;
+  const n = Number(text);
+  return n >= min && n <= max ? n : undefined;
+}
+
+/** A comma-separated list of names, or undefined when one is not a name. */
+function nameList(text: string | undefined): string[] | undefined {
+  if (text === undefined || text.trim() === '') return [];
+  const list = text.split(',').map((s) => s.trim());
+  return list.every((n) => NAME.test(n)) ? list : undefined;
+}
+
+/** --expires as RPA Control's time format (UTC with milliseconds): an RFC 3339 time, or a date (its midnight UTC). */
+function expiry(text: string): string | undefined {
+  const t = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(text) ? `${text}T00:00:00Z` : text;
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/i.test(t)) return undefined;
+  const at = new Date(t);
+  if (Number.isNaN(at.getTime())) return undefined;
+  // A date that rolls over (31 February) is not one.
+  const [y, m, d] = t.slice(0, 10).split('-').map(Number);
+  if (new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10) !== t.slice(0, 10)) return undefined;
+  return at.toISOString();
+}
+
+/** The admin listener's origin, or undefined unless it is https, or http to this computer, without user or password. */
+function adminOrigin(text: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(text);
+  } catch {
+    return undefined;
+  }
+  if (u.username || u.password) return undefined;
+  if (u.protocol === 'https:' || (u.protocol === 'http:' && LOCAL_HOSTS.has(u.hostname))) return u.origin;
+  return undefined;
+}
+
+/** The admin key from its file or standard input, or the command's answer when there is none usable. */
+async function adminKey(command: string, values: { 'admin-key-file'?: string; 'admin-key-stdin'?: boolean }): Promise<string | Outcome> {
+  const file = values['admin-key-file'];
+  const stdin = values['admin-key-stdin'] === true;
+  if ((file === undefined) === !stdin) return usageError(command, 'Give the admin key with --admin-key-file <file> or --admin-key-stdin (one of the two).', CONTROL_USAGE);
+  const fix = 'Give the file that holds RPA Control\'s admin key (rpa_ak_…), the one RPA_CONTROL_ADMIN_KEY_FILE names.';
+  const notRead = failed(command, 'ADMIN_KEY_NOT_READ', 'The admin key could not be read.', fix);
+  const text = stdin
+    ? await readStdinText(MAX_KEY_FILE_BYTES, { tooLarge: notRead, unreadable: notRead })
+    : readTextFile(file as string, MAX_KEY_FILE_BYTES, { notFile: notRead, tooLarge: notRead, unreadable: notRead });
+  if (typeof text !== 'string') return text;
+  const key = text.trim();
+  if (!ADMIN_KEY.test(key)) return failed(command, 'ADMIN_KEY_INVALID', 'That is not an admin key: one starts with rpa_ak_ and has 50 characters.', fix);
+  return key;
+}
+
+/** One request to the admin API: its status and JSON body (undefined when the body is not JSON), or why there is none. */
+async function call(origin: string, key: string, method: string, path: string, body?: Json): Promise<{ status: number; json: any } | { unreachable: string }> {
+  try {
+    const res = await fetch(new URL(path, origin), {
+      method,
+      headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const text = await res.text();
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, json };
+  } catch (err) {
+    return { unreachable: (err as Error)?.name === 'TimeoutError' ? 'no answer in time' : 'no connection' };
+  }
+}
+
+/** The command's answer to a request that did not succeed. A message of RPA Control is shown only as fixed, printable text. */
+function refused(command: string, origin: string, r: { status: number; json: any } | { unreachable: string }): Outcome {
+  if ('unreachable' in r) {
+    return failed(command, 'UNREACHABLE', `Could not reach RPA Control's admin API at ${origin} (${r.unreachable}).`, 'Check --admin-url: the admin listener (RPA_CONTROL_ADMIN_LISTEN), reachable from this computer.');
+  }
+  const code = typeof r.json?.error === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(r.json.error) ? r.json.error : undefined;
+  if (!code) {
+    return failed(command, 'NOT_RPA_CONTROL', `The service at ${origin} did not answer as RPA Control's admin API (HTTP ${r.status}).`, 'Check --admin-url: the admin listener of RPA Control, not a proxy that redirects.');
+  }
+  const said = typeof r.json?.message === 'string' ? ` ${printable(r.json.message).slice(0, 400)}` : '';
+  const fix = code === 'unauthorized'
+    ? 'Check the admin key: RPA Control must be configured with it (RPA_CONTROL_ADMIN_KEY_FILE), and it expires (RPA_CONTROL_ADMIN_KEY_EXPIRES).'
+    : 'Correct the request as the message says.';
+  return failed(command, code.toUpperCase(), `RPA Control refused (${code}).${said}`, fix);
+}
+
+/** What `control` does once its input is checked. */
+async function perform(command: string, origin: string, key: string, sub: string, args: string[], values: Record<string, any>): Promise<Outcome> {
+  if (sub === 'token') {
+    if (!values.pool || !NAME.test(values.pool)) return usageError(command, '--pool needs a pool name: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
+    const body: Json = { pool: values.pool };
+    if (values.uses !== undefined) {
+      body.uses = whole(values.uses, 1, 500);
+      if (body.uses === undefined) return usageError(command, '--uses needs a whole number from 1 to 500.', CONTROL_USAGE);
+    }
+    if (values.hours !== undefined) {
+      body.hours = whole(values.hours, 1, 168);
+      if (body.hours === undefined) return usageError(command, '--hours needs a whole number from 1 to 168.', CONTROL_USAGE);
+    }
+    const r = await call(origin, key, 'POST', '/v1/admin/tokens', body);
+    if ('unreachable' in r || r.status !== 201 || typeof r.json?.token !== 'string' || !/^rpa_et_[A-Za-z0-9_-]{43}$/.test(r.json.token)) return refused(command, origin, r);
+    const t = r.json;
+    const uses = Number(t.uses);
+    const text = [
+      `Enrollment token for pool ${printable(String(t.pool))}: ${uses} ${uses === 1 ? 'use' : 'uses'}, valid until ${printable(String(t.expiresAt))}.`,
+      'It is shown this once (RPA Control keeps only its hash). Give it to the machine that enrolls, in a file or on its standard input:',
+      '',
+      t.token,
+    ].join('\n');
+    return { env: { ok: true, command, data: { id: t.id, pool: t.pool, uses: t.uses, expiresAt: t.expiresAt, token: t.token } }, text };
+  }
+
+  if (sub === 'machines') {
+    const r = await call(origin, key, 'GET', '/v1/admin/machines');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.machines)) return refused(command, origin, r);
+    const machines: Json[] = r.json.machines;
+    const rows = machines.map((m) => [m.name, m.pool, m.status, m.online === true ? (m.busy === true ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'].map((v) => printable(String(v))));
+    const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
+    const text = rows.length === 0 ? 'No machine has enrolled yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+    return { env: { ok: true, command, data: { machines } }, text };
+  }
+
+  if (sub === 'approve' || sub === 'release' || sub === 'revoke') {
+    const name = args[0];
+    if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name: npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
+    const r = await call(origin, key, 'POST', `/v1/admin/machines/${name}/${sub}`);
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
+    const after = sub === 'approve' ? '' : sub === 'revoke'
+      ? ' Its connection was dropped, and RPA Control refuses it and its key from now on. To take it out of service on the machine itself, uninstall the RPA Supervisor there.'
+      : ' Its connection was dropped; the machine must enroll again, with a token of the same pool.';
+    return { env: { ok: true, command, data: r.json }, text: `Machine ${printable(String(r.json.name))} is ${printable(r.json.status)}.${after}` };
+  }
+
+  if (sub === 'key') {
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key command is: npx n8n-nodes-rpa control key create --pools <p,…>.', CONTROL_USAGE);
+    const pools = nameList(values.pools);
+    const queues = nameList(values.queues);
+    if (!pools || !queues) return usageError(command, '--pools and --queues take names separated by commas.', CONTROL_USAGE);
+    if (pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue.', CONTROL_USAGE);
+    const name = values.name ?? 'n8n';
+    if (!NAME.test(name)) return usageError(command, '--name needs 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
+    const body: Json = { name, pools, queues };
+    if (values.expires !== undefined) {
+      body.expiresAt = expiry(values.expires);
+      if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
+    }
+    const r = await call(origin, key, 'POST', '/v1/admin/client-keys', body);
+    if ('unreachable' in r || r.status !== 201) return refused(command, origin, r);
+    const clientKey = r.json?.clientKey;
+    if (typeof clientKey !== 'string' || !BOUND_CLIENT_KEY.test(clientKey)) {
+      return failed(command, 'KEY_NOT_BOUND', 'RPA Control did not hand out the client key with its address (rpa_ck_…@host), so it is not shown: the RPA Control credential takes only that form.', 'Upgrade RPA Control to the version of this command, then make the key again (the one made now is unused: an admin can revoke it).');
+    }
+    const k = r.json;
+    const text = [
+      `Client key "${printable(String(k.name))}" for pools ${pools.join(', ') || 'none'} and queues ${queues.join(', ') || 'none'}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}.`,
+      'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:',
+      '',
+      clientKey,
+    ].join('\n');
+    return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: k.queues, expiresAt: k.expiresAt, clientKey } }, text };
+  }
+
+  return usageError(command, 'Unknown control command: token, machines, approve, release, revoke or key create.', CONTROL_USAGE);
+}
+
+/** `control` with its arguments (after `control`). */
+export async function controlCommand(argv: string[]): Promise<Outcome> {
+  // Before anything is parsed: a secret typed on the command line is refused, and never repeated.
+  if (argv.some((a) => SECRET_ON_ARGV.test(a))) {
+    return usageError(COMMAND, 'A key or token on the command line is refused: it stays in the shell history and the process list. Give the admin key with --admin-key-file or --admin-key-stdin.', CONTROL_USAGE);
+  }
+  const read = readArgs(COMMAND, argv, CONTROL_USAGE, FLAGS);
+  if ('env' in read) return read;
+  const { values, positionals } = read;
+  const [sub, ...args] = positionals;
+  const command = sub === 'key' ? `${COMMAND} key ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
+  if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, machines, approve, release, revoke or key create.', CONTROL_USAGE);
+  const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
+  if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
+  const key = await adminKey(command, values);
+  if (typeof key !== 'string') return key;
+  return perform(command, origin, key, sub, args, values);
+}
