@@ -129,24 +129,34 @@ sends the outbox to that address:
   `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` when it is set (for example `Splunk <token>` for a Splunk HTTP Event
   Collector, which then needs its raw endpoint). No redirect is followed.
 - **Accepted** means any `2xx` answer, its body included, within 30 s. The body is read and dropped.
+- **Lanes.** Events go out in one lane per source: RPA Control's own events, and the events each audit key posted
+  ([Through RPA Control](#through-rpa-control)). Everything below about order, retries and the 7 days holds within a
+  lane, so one sender's refused event can never hold back another sender's events or RPA Control's own. RPA Control's
+  lane goes first in every round. When the receiver does not answer (no answer, a TLS error, `408`, `429` or a `5xx`),
+  the round ends after the lane that tried, and the other lanes try in their turn.
 - **Retries.** Anything else (another status, no answer, a TLS error) is a failed attempt. The same events are sent
   again after a wait that starts at 1 s and doubles with each failure up to 5 minutes (each wait is between half and all
-  of that). The events behind them wait too, so the receiver gets each instance's events in the order of `seq`.
+  of that). The events of the same lane behind them wait too, so the receiver gets each instance's events in the order
+  of `seq`.
 - **Too large (`413`).** A receiver that answers `413 Payload Too Large` gets the same events again at once, in a batch
   of half as many events and half the bytes, halved again on each `413` down to one event. The smaller size is kept
-  until RPA Control restarts; it is not grown back. One event that is still refused alone is too large by itself: it is
+  for that lane until RPA Control restarts or the lane has nothing waiting; it is not grown back. One event that is still refused alone is too large by itself: it is
   retried with the backoff above and given up after 7 days, its own days only, while the batch size comes back. The
   events behind it wait that long at most, then are delivered as usual.
-- **Given up after 7 days.** When delivery has failed for 7 days in a row (no request accepted since), the events that
-  waited all that time are marked abandoned. They stay in the outbox for good (the database refuses to delete an event
+- **Given up after 7 days.** When a lane's delivery has failed for 7 days in a row (no request of it accepted since),
+  the events of that lane that waited all that time are marked abandoned. They stay in the outbox for good (the database refuses to delete an event
   that was not delivered), are counted in `rpa_control_audit_outbox_abandoned`, and RPA Control logs it. The events
   behind them are tried next, each with its own 7 days. A receiver that refuses one batch for good (a `4xx` other than
-  `413` that does not go away) holds back the rest until then: fix the receiver within the 7 days.
+  `413` that does not go away) holds back the rest of its lane until then: fix the receiver within the 7 days.
 
 **What is promised:**
 
 - **At least once.** An event is sent until it is accepted or given up. A request the receiver accepted but whose
-  answer was lost is sent again: drop repeats by `id` (or by `source`, `instance` and `seq`).
+  answer was lost is sent again: drop repeats by `id` (or by `source`, `instance` and `seq`, with `clientKey.id` for an
+  event that has one: every audit key's events have `source` `rpa-node`, and its `id`, `instance` and `seq` come from
+  the sender, so one key's events must never be taken for another key's repeats).
+- **In order per source, not across sources.** One sender's refused event cannot hold back another's, so the order
+  holds within a source (and within an audit key's events), not between them; sort by `time` across them.
 - **In order, without a gap, per instance.** Within one `instance` the receiver gets `seq` 0, 1, 2, … in order. A
   `seq` missing between two that arrived is an event that was abandoned (look it up in the outbox) or not yet
   delivered. Events of different instances (another replica, a restart) are in no order to each other; sort by `time`.

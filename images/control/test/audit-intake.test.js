@@ -8,7 +8,7 @@ import { createServer as createNetServer } from 'node:net';
 import { AUDIT_LIMITS, CONTROL_PATHS } from '../protocol/limits.mjs';
 import { newSecret } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
-import { createAudit } from '../src/audit.mjs';
+import { AUDIT_DELIVERY, createAudit, recordEvent } from '../src/audit.mjs';
 import { AUDIT_INTAKE, auditIntakeRoute, intakeSource, parseAuditBody, storeAuditEvents } from '../src/audit-intake.mjs';
 import { createClientKey, ClientKeyRequestError } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -337,5 +337,115 @@ test('posted events are delivered with the events of RPA Control, signed, in the
     assert.deepEqual(node.map((e) => e.seq), [0, 1]);
     assert.ok(node.every((e) => e.clientKey.id === made.id && e.instance === INSTANCE));
     assert.ok(events.some((e) => e.source === 'rpa-control' && e.event === 'client-key.create'));
+  });
+});
+
+// ---- delivery lanes: one sender's refused event holds only that sender's events
+
+const DAY = 86_400_000;
+
+/** A database with two audit keys and a delivery whose receiver `answer(lines)` decides: undefined accepts. */
+async function withLanes(fn) {
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const one = await lookupClientKey(pool, (await createClientKey(pool, { name: 'one', audit: true, actor: 'test' })).secret);
+    const two = await lookupClientKey(pool, (await createClientKey(pool, { name: 'two', audit: true, actor: 'test' })).secret);
+    const state = { now: Date.parse('2026-12-03T10:00:00.000Z'), answer: () => undefined, posts: [], delivered: [] };
+    const audit = createAudit({
+      pool, log: memoryLog().log, now: () => state.now, random: () => 0,
+      settings: { endpoint: { url: 'https://siem.example.com/c', host: 'siem.example.com', hmacKey: 'k'.repeat(32) }, retentionDays: 30 },
+      post: async (endpoint, body) => {
+        const events = body.toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
+        state.posts.push(events);
+        const refusal = state.answer(events);
+        if (refusal !== undefined) throw refusal;
+        state.delivered.push(...events);
+      },
+    });
+    const store = (key, ...events) => storeAuditEvents(pool, key.id, parseAuditBody(lines(...events), key));
+    const own = (n) => recordEvent(pool, 'token.create', { actor: 'test', token: { id: randomUUID(), pool: `p${n}` } });
+    /** Rounds until one delivers nothing more and fails nothing (at most 20). */
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) {
+        const r = await audit.tick();
+        if (r.delivered === 0 && r.failed === 0) return;
+      }
+    };
+    const abandoned = async () => (await pool.query('SELECT source, source_seq FROM audit_outbox WHERE abandoned_at IS NOT NULL ORDER BY seq')).rows.map((r) => [r.source, Number(r.source_seq)]);
+    await fn({ pool, one, two, state, audit, store, own, settle, abandoned });
+  });
+}
+const seqsOf = (events, key) => events.filter((e) => e.clientKey?.id === key.id).map((e) => e.seq);
+
+test('a node event the receiver refuses (400) holds only the events of its own key: RPA Control\'s own and another key\'s are delivered in the same round', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withLanes(async ({ one, two, state, audit, store, own, settle, abandoned }) => {
+    state.answer = (events) => (events.some((e) => e.note === 'bad') ? { status: 400 } : undefined);
+    await store(one, nodeEvent(0, { note: 'bad' }), nodeEvent(1));
+    await own(1);
+    await store(two, nodeEvent(0), nodeEvent(1));
+    const first = await audit.tick();
+    assert.equal(first.failed, 2);
+    assert.ok(state.delivered.some((e) => e.source === 'rpa-control' && e.token?.pool === 'p1'), 'RPA Control\'s own event');
+    assert.deepEqual(seqsOf(state.delivered, two), [0, 1]);
+    assert.deepEqual(seqsOf(state.delivered, one), []);
+    // RPA Control's lane goes first in every round.
+    assert.equal(state.posts[0][0].source, 'rpa-control');
+    // Later events: RPA Control's go out; the refused key's wait behind its refused event, in their order.
+    await own(2);
+    await store(one, nodeEvent(2));
+    state.now += AUDIT_DELIVERY.maxBackoffMs;
+    await settle();
+    assert.ok(state.delivered.some((e) => e.token?.pool === 'p2'));
+    assert.deepEqual(seqsOf(state.delivered, one), []);
+    assert.ok(state.posts.filter((p) => p.some((e) => e.clientKey?.id === one.id)).every((p) => p[0].seq === 0), 'the key\'s batch starts at its oldest event');
+    // After the days of retries only that key's waiting events are abandoned.
+    state.now += AUDIT_DELIVERY.retryDays * DAY + 1000;
+    await audit.tick();
+    assert.deepEqual(await abandoned(), [[intakeSource(one.id), 0], [intakeSource(one.id), 1], [intakeSource(one.id), 2]]);
+  });
+});
+
+test('a node event refused alone with 413 holds only its own key, and is given up alone after the days of retries', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withLanes(async ({ one, two, state, audit, store, own, settle, abandoned }) => {
+    state.answer = (events) => (events.some((e) => e.note === 'big') ? { status: 413 } : undefined);
+    await store(one, nodeEvent(0, { note: 'big' }), nodeEvent(1));
+    await own(1);
+    await store(two, nodeEvent(0));
+    await settle();
+    assert.ok(state.delivered.some((e) => e.token?.pool === 'p1'));
+    assert.deepEqual(seqsOf(state.delivered, two), [0]);
+    assert.deepEqual(seqsOf(state.delivered, one), [], 'the event behind it waits: order within a source is kept');
+    state.now += AUDIT_DELIVERY.retryDays * DAY + 1000;
+    await audit.tick();
+    assert.deepEqual(await abandoned(), [[intakeSource(one.id), 0]]);
+    await settle();
+    assert.deepEqual(seqsOf(state.delivered, one), [1]);
+  });
+});
+
+test('an outage: one failed request per round, every lane backs off in its turn, nothing is given up early, and order is kept', { skip: dbSkip, timeout: 60_000 }, async () => {
+  await withLanes(async ({ one, two, state, audit, store, own, settle, abandoned }) => {
+    state.answer = () => Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
+    await own(1);
+    await store(one, nodeEvent(0), nodeEvent(1));
+    await store(two, nodeEvent(0));
+    const lane = (p) => p[0].clientKey?.id ?? 'rpa-control';
+    for (let round = 0; round < 120 && new Set(state.posts.map(lane)).size < 3; round++) {
+      const before = state.posts.length;
+      await audit.tick();
+      assert.ok(state.posts.length - before <= 1, 'at most one request a round');
+      state.now += AUDIT_DELIVERY.minBackoffMs;
+    }
+    const tried = new Set(state.posts.map(lane));
+    assert.deepEqual([...tried].sort(), [one.id, two.id, 'rpa-control'].sort(), 'every lane tried in its turn');
+    state.now += (AUDIT_DELIVERY.retryDays - 1) * DAY;
+    await audit.tick();
+    assert.deepEqual(await abandoned(), []);
+    state.answer = () => undefined;
+    state.now += AUDIT_DELIVERY.maxBackoffMs;
+    await settle();
+    assert.deepEqual(seqsOf(state.delivered, one), [0, 1]);
+    assert.deepEqual(seqsOf(state.delivered, two), [0]);
+    assert.ok(state.delivered.some((e) => e.token?.pool === 'p1'));
   });
 });

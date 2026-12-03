@@ -6,9 +6,10 @@
 -- any pool or queue a key does not name, and the service refuses it there by name as well. A key for pools or queues
 -- is refused on /v1/audit. Which kind a key is never changes after it is made.
 --
--- audit_outbox_undelivered_source_idx counts the events of one sender that wait for delivery: the service refuses an
--- audit key's post (429) while too many of its events wait, so one key cannot fill the database while the receiver is
--- down. Events posted with an audit key are stored under the source rpa-node:<key id>, so the source, instance and seq
+-- audit_outbox_undelivered_source_idx serves the delivery lanes (one per source, audit.mjs: the sources with events
+-- waiting, and each one's oldest events by seq) and counts the events of one sender that wait for delivery: the
+-- service refuses an audit key's post (429) while too many of its events wait, so one key cannot fill the database
+-- while the receiver is down. Events posted with an audit key are stored under the source rpa-node:<key id>, so the source, instance and seq
 -- an event is stored once by are the key's own: another key cannot take its numbers first.
 --
 -- What the previous release's code sees: a column it does not read (a key made with it is an audit key, which that
@@ -30,4 +31,4 @@ $$;
 
 CREATE TRIGGER client_keys_audit_kept BEFORE UPDATE ON client_keys FOR EACH ROW EXECUTE FUNCTION client_keys_audit_kept();
 
-CREATE INDEX audit_outbox_undelivered_source_idx ON audit_outbox (source) WHERE delivered_at IS NULL AND abandoned_at IS NULL;
+CREATE INDEX audit_outbox_undelivered_source_idx ON audit_outbox (source, seq) WHERE delivered_at IS NULL AND abandoned_at IS NULL;

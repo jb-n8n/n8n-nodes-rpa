@@ -201,7 +201,9 @@ Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CO
 request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
 abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
 the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
-its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+its 7 days, and the events behind it then go on. Each source is a lane of its own (RPA Control's events, and each
+audit key's), with its own order, backoff, batch size and 7 days, so one sender's refused event cannot hold back another
+sender's events. At least once, in order per source and process start (`instance`), with a stable `id` to drop repeats.
 Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
 an address the outbox keeps every event and delivers none.
 
