@@ -36,7 +36,9 @@ import { enrollRoute } from './enroll.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
+import { createMachineLeg } from './machine-leg.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
+import { createRegistry } from './registry.mjs';
 
 /** Time limits on the database, in milliseconds. */
 export const DATABASE_TIMEOUTS = Object.freeze({
@@ -180,6 +182,12 @@ export function createControl({
   admin.route('GET', '/metrics', metricsRoute(metrics));
 
   const closers = [];
+  // The machine leg; the registry holds its machines (the admin API drops and lists them through it).
+  const registry = createRegistry({ pool, log });
+  const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
+  service.upgrade('/v1/machine', machineLeg.upgrade);
+  metrics.provide({ machinesConnected: () => registry.size });
+  closers.push(() => registry.close(), () => machineLeg.close());
   const servers = { service: service.server, admin: admin.server };
   let closing;
 
@@ -225,6 +233,7 @@ export function createControl({
     metrics,
     service,
     admin,
+    registry,
     /**
      * Starts both listeners (config.service and config.admin unless given). If one cannot listen, neither does, and the
      * error names the setting.
