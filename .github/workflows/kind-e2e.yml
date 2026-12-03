@@ -1,7 +1,11 @@
 # The rpa-browser chart end to end on a throwaway kind cluster (deploy/test/kind-e2e.sh): the image built from
 # images/browser, helm install of deploy/helm/rpa-browser, one session held, the second refused 503 busy, and a deleted
-# pod that stays Terminating until its session ends. Runs on pull requests that touch the image, deploy/ or this file,
-# nightly on main, and on demand. Uses no repository secrets.
+# pod that stays Terminating until its session ends; then helm upgrade of the same release with the chart's control:
+# section (RPA Control built from images/control, a Postgres in the cluster): a fake machine enrolls through the
+# Service, an admin call answers, and an HTTPS receiver in the cluster verifies the signed audit events (the job fails
+# unless the enrollment's arrives and verifies). One job: the RPA Control part adds a few minutes to a short run. Runs on
+# pull requests that touch either image, deploy/ or this file, nightly on main, and on demand. Uses no repository
+# secrets: every key, password and certificate is made at run time and never printed.
 # Actions are pinned by full commit SHA (the same ones as ci.yml); downloaded tools by version and SHA-256 (the
 # linux_amd64 entries of each release's published checksum). kind's node image is pinned by digest in the script.
 name: kind e2e
@@ -11,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "images/browser/**"
+      - "images/control/**"
       - "deploy/**"
       - ".github/workflows/kind-e2e.yml"
       - "packages/engine/package.json"

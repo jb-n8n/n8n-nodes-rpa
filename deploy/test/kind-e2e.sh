@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end check of the rpa-browser chart on a throwaway kind cluster: the session limit and the drain on pod deletion.
+# End-to-end check of the rpa-browser chart on a throwaway kind cluster: the session limit and the drain on pod deletion,
+# then the chart's control: section (RPA Control) added to the same release, with audit delivery.
 #
 #   deploy/test/kind-e2e.sh            (from anywhere; needs docker, kind, kubectl, helm, node, openssl and bash 5,
 #                                       plus `pnpm install` for the engine's playwright-core)
@@ -16,6 +17,17 @@
 # 6. pod deletion waits for the session: kubectl delete pod --wait=false; 10 s later the pod is still Terminating, the
 #    gate refuses new sessions (503 draining) and the held session still works; after the session closes the pod is gone
 #    within 15 s.
+# 7. RPA Control: builds images/control and loads it; makes a test CA with certificates for RPA Control's Service and an
+#    audit receiver, and the database password, the admin key and the audit HMAC key from random values, each a file
+#    (0600) that becomes a Secret, never printed; starts a Postgres and the HTTPS audit receiver
+#    (deploy/test/audit-receiver.mjs, which checks every delivery's X-RPA-Signature as docs/reference/audit-events.md
+#    says) in the cluster.
+# 8. helm upgrade of the same release with control.enabled (an existing release upgrades in place): the migration Job,
+#    RPA Control ready, with control.audit set to the receiver (its CA from a ConfigMap, the key from a Secret).
+# 9. An admin call in the pod makes an enrollment token; the repository's fake machine (deploy/test/fake-machine.mjs), in
+#    a pod, enrolls through the Service at its one address and connects: `control machines` lists it online. The
+#    receiver must have verified the machine.enroll and key.use events, `control audit` must come to a backlog of 0, and
+#    no pod log may hold the HMAC key.
 #
 # Env: KIND_NODE_IMAGE (default: the node image of kind v0.33.0, pinned by digest), RPA_BROWSER_IMAGE (skip the build).
 set -euo pipefail
@@ -28,6 +40,13 @@ RELEASE="rpa-browser"
 PREBUILT="${RPA_BROWSER_IMAGE:-}"
 IMAGE="${PREBUILT:-rpa-browser:kind-e2e-$$}"
 DRAIN_SECONDS=60
+CONTROL_IMAGE="rpa-control:kind-e2e-$$"
+# RPA Control's one address inside the cluster (the Service <release>-control on 443), and the audit receiver's.
+CONTROL_HOST="$RELEASE-control.$NAMESPACE.svc"
+RECEIVER_HOST="audit-receiver.$NAMESPACE.svc"
+MACHINE="kind-e2e-machine"
+# RPA Control's database: the image the compose stack's control-db runs, pinned by digest.
+POSTGRES_IMAGE="postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"
 
 say() { printf '[kind-e2e %6.1fs] %s\n' "$(elapsed)" "$*"; }
 fail() { printf '[kind-e2e] FAIL: %s\n' "$*" >&2; exit 1; }
@@ -56,6 +75,7 @@ h() { helm --kubeconfig "$KCFG" -n "$NAMESPACE" "$@"; }
 
 CREATED_CLUSTER=0
 BUILT_IMAGE=0
+BUILT_CONTROL=0
 PIDS=()
 OK=0
 
@@ -67,7 +87,10 @@ cleanup() {
     k get pods -o wide >&2
     k describe pods 2>&1 | tail -n 60 >&2
     k logs -l "app.kubernetes.io/instance=$RELEASE" --all-containers --tail=50 >&2
-    for f in client.err pf-gate.log pf-metrics.log; do
+    for pod in control-db audit-receiver e2e-machine; do
+      k get pod "$pod" >/dev/null 2>&1 && { echo "---- $pod" >&2; k logs "pod/$pod" --tail=40 >&2; }
+    done
+    for f in client.err pf-gate.log pf-metrics.log helm-control.log; do
       [ -s "$WORK/$f" ] && { echo "---- $f" >&2; tail -n 30 "$WORK/$f" >&2; }
     done
   fi
@@ -78,6 +101,7 @@ cleanup() {
     kind delete cluster --name "$CLUSTER" --kubeconfig "$KCFG" >/dev/null 2>&1 || echo "could not delete kind cluster $CLUSTER" >&2
   fi
   [ "$BUILT_IMAGE" = 1 ] && docker rmi -f "$IMAGE" >/dev/null 2>&1
+  [ "$BUILT_CONTROL" = 1 ] && docker rmi -f "$CONTROL_IMAGE" >/dev/null 2>&1
   rm -rf "$WORK"
   exit "$status"
 }
@@ -298,5 +322,287 @@ done
 say "PASS pod gone $(since "$CLOSED") s after the session closed ($(since "$DELETED") s after deletion; grace was $GRACE s)"
 
 printf 'quit\n' >&3
+
+# ---- 7. RPA Control: its image, a test CA, the secrets, a Postgres and an HTTPS audit receiver in the cluster
+T="$EPOCHREALTIME"
+say "building $CONTROL_IMAGE from images/control"
+BUILT_CONTROL=1
+docker build --provenance=false --sbom=false -t "$CONTROL_IMAGE" "$ROOT/images/control" >"$WORK/build-control.log" 2>&1 \
+  || { tail -n 40 "$WORK/build-control.log" >&2; fail "docker build of images/control failed"; }
+kind load docker-image "$CONTROL_IMAGE" --name "$CLUSTER" >"$WORK/load-control.log" 2>&1 || { cat "$WORK/load-control.log" >&2; fail "kind load of $CONTROL_IMAGE failed"; }
+say "RPA Control image built and loaded in $(since "$T") s"
+
+# A test CA, and a certificate for each HTTPS address (RPA Control's Service, the receiver), as the trial commands of
+# docs/install/rpa-control.md make them.
+CA="$WORK/ca"
+mkdir -p "$CA"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=RPA kind e2e CA" -addext basicConstraints=critical,CA:TRUE \
+  -keyout "$CA/ca.key" -out "$CA/ca.pem" 2>/dev/null || fail "openssl made no CA"
+leaf() { # leaf <file name> <host>: a server certificate for the host, from the test CA
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$CA/$1.key" -out "$CA/$1.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$2" >"$CA/$1.ext"
+  openssl x509 -req -in "$CA/$1.csr" -CA "$CA/ca.pem" -CAkey "$CA/ca.key" -CAcreateserial -days 2 -extfile "$CA/$1.ext" \
+    -out "$CA/$1.pem" 2>/dev/null || fail "openssl made no certificate for $2"
+}
+leaf control "$CONTROL_HOST"
+leaf receiver "$RECEIVER_HOST"
+# The secrets: random values into 0600 files, each file into a Secret. None is printed or on a command line of its own
+# (printf is the shell's builtin).
+(
+  umask 077
+  openssl rand -hex 32 | tr -d '\n' >"$WORK/db-password"
+  openssl rand -hex 32 | tr -d '\n' >"$WORK/audit-hmac-key"
+  printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" >"$WORK/admin-key"
+  printf 'postgres://rpa_control:%s@control-db:5432/rpa_control' "$(cat "$WORK/db-password")" >"$WORK/db-url"
+)
+for f in db-password audit-hmac-key admin-key db-url; do [ -s "$WORK/$f" ] || fail "no $f was made"; done
+# On Actions, the runner hides each value should anything print it after all.
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  for f in db-password audit-hmac-key admin-key; do printf '::add-mask::%s\n' "$(cat "$WORK/$f")"; done
+fi
+k create secret generic control-db --from-file=password="$WORK/db-password" >/dev/null
+k create secret generic rpa-control-database --from-file=url="$WORK/db-url" >/dev/null
+k create secret generic rpa-control-admin --from-file=admin-key="$WORK/admin-key" >/dev/null
+k create secret generic rpa-control-audit --from-file=hmac-key="$WORK/audit-hmac-key" >/dev/null
+k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.key" >/dev/null
+k create secret tls audit-receiver-tls --cert="$CA/receiver.pem" --key="$CA/receiver.key" >/dev/null
+k create configmap e2e-ca --from-file=ca.crt="$CA/ca.pem" >/dev/null
+# The receiver and the fake machine with the protocol modules it imports, run by the RPA Control image's Node.
+k create configmap e2e-code --from-file=receiver.mjs="$ROOT/deploy/test/audit-receiver.mjs" \
+  --from-file=machine.mjs="$ROOT/deploy/test/fake-machine.mjs" \
+  --from-file=protocol-fake-machine.mjs="$ROOT/images/control/protocol/fake-machine.mjs" \
+  --from-file=errors.mjs="$ROOT/images/control/protocol/errors.mjs" \
+  --from-file=limits.mjs="$ROOT/images/control/protocol/limits.mjs" \
+  --from-file=messages.mjs="$ROOT/images/control/protocol/messages.mjs" \
+  --from-file=ws.mjs="$ROOT/images/control/protocol/ws.mjs" >/dev/null
+say "secrets, certificates and the test code are in the cluster"
+
+# The pods of the test: non-root, no privileges, a read-only root, as RPA Control's own.
+cat >"$WORK/control-fixtures.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: control-db
+  labels: { app: control-db }
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: postgres
+      image: $POSTGRES_IMAGE
+      env:
+        - { name: POSTGRES_USER, value: rpa_control }
+        - { name: POSTGRES_DB, value: rpa_control }
+        - { name: POSTGRES_PASSWORD_FILE, value: /run/secrets/db/password }
+      ports: [{ containerPort: 5432 }]
+      readinessProbe:
+        exec: { command: [pg_isready, -U, rpa_control, -d, rpa_control, -h, 127.0.0.1] }
+        periodSeconds: 2
+      volumeMounts:
+        - { name: password, mountPath: /run/secrets/db, readOnly: true }
+        - { name: data, mountPath: /var/lib/postgresql/data }
+  volumes:
+    - { name: password, secret: { secretName: control-db } }
+    - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: control-db }
+spec:
+  selector: { app: control-db }
+  ports: [{ port: 5432, targetPort: 5432 }]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-receiver
+  labels: { app: audit-receiver }
+spec:
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: receiver
+      image: $CONTROL_IMAGE
+      imagePullPolicy: Never
+      command: [node, /e2e/receiver.mjs]
+      env:
+        - { name: RPA_E2E_RECEIVER_PORT, value: "8443" }
+        - { name: RPA_E2E_RECEIVER_CERT_FILE, value: /run/tls/tls.crt }
+        - { name: RPA_E2E_RECEIVER_KEY_FILE, value: /run/tls/tls.key }
+        - { name: RPA_E2E_HMAC_KEY_FILE, value: /run/hmac/hmac-key }
+      ports: [{ containerPort: 8443 }]
+      readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 2 }
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumeMounts:
+        - { name: code, mountPath: /e2e, readOnly: true }
+        - { name: tls, mountPath: /run/tls, readOnly: true }
+        - { name: hmac, mountPath: /run/hmac, readOnly: true }
+  volumes:
+    - { name: code, configMap: { name: e2e-code, items: [{ key: receiver.mjs, path: receiver.mjs }] } }
+    - { name: tls, secret: { secretName: audit-receiver-tls } }
+    - { name: hmac, secret: { secretName: rpa-control-audit } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: audit-receiver }
+spec:
+  selector: { app: audit-receiver }
+  ports: [{ port: 8443, targetPort: 8443 }]
+EOF
+k apply -f "$WORK/control-fixtures.yaml" >/dev/null
+k wait --for=condition=Ready pod/control-db pod/audit-receiver --timeout=180s >/dev/null || fail "the Postgres or the audit receiver did not become ready"
+say "Postgres and the audit receiver ready in $(since "$T") s"
+
+# ---- 8. helm upgrade of the same release with control.enabled and audit delivery to the receiver
+EXPIRES="$(node -e 'process.stdout.write(new Date(Date.now() + 2 * 3600e3).toISOString().replace(/\.[0-9]{3}Z$/, "Z"))')"
+cat >"$WORK/control-values.yaml" <<EOF
+control:
+  enabled: true
+  image:
+    repository: "${CONTROL_IMAGE%:*}"
+    tag: "${CONTROL_IMAGE##*:}"
+    pullPolicy: Never
+  publicHosts:
+    - "$CONTROL_HOST"
+  tls:
+    mode: pod
+    existingSecret: rpa-control-tls
+  database:
+    urlSecret:
+      name: rpa-control-database
+    migrate:
+      urlSecret:
+        name: rpa-control-database
+  adminKey:
+    existingSecret: rpa-control-admin
+    expires: "$EXPIRES"
+  audit:
+    url: "https://$RECEIVER_HOST:8443/rpa-audit"
+    hmacKeySecret:
+      name: rpa-control-audit
+    caConfigMap:
+      name: e2e-ca
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+EOF
+T="$EPOCHREALTIME"
+h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "$WORK/control-values.yaml" --wait --timeout 5m \
+  >"$WORK/helm-control.log" 2>&1 || fail "helm upgrade with control.enabled failed"
+k rollout status "deploy/$RELEASE-control" --timeout=180s >/dev/null || fail "RPA Control did not become ready"
+say "PASS helm upgrade added RPA Control to the release; ready in $(since "$T") s"
+
+# ---- 9. an admin call, the fake machine enrolled through the Service, and the audit events verified at the receiver
+# RPA Control's admin command line in its pod, as an operator runs it; --json prints the answer, which stays in a file.
+admin() { k exec "deploy/$RELEASE-control" -- /opt/rpa-control/entrypoint.sh control "$@" --json; }
+# Waits up to $1 seconds for the command after it to succeed.
+within() {
+  local deadline=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 2
+  done
+}
+(umask 077 && admin token --pool e2e --uses 1 --hours 1 >"$WORK/token.json") || fail "the admin API made no enrollment token"
+# shellcheck disable=SC2016 # JavaScript, not shell
+node -e '
+  const fs = require("node:fs");
+  const { token } = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  if (typeof token !== "string" || !token.startsWith("rpa_et_")) process.exit(1);
+  fs.writeFileSync(process.argv[2], token, { mode: 0o600 });' "$WORK/token.json" "$WORK/enroll-token" \
+  || fail "the admin API's answer holds no enrollment token"
+[ -z "${GITHUB_ACTIONS:-}" ] || printf '::add-mask::%s\n' "$(cat "$WORK/enroll-token")"
+k create secret generic e2e-machine-token --from-file=token="$WORK/enroll-token" >/dev/null
+say "PASS an admin call made an enrollment token"
+
+cat >"$WORK/machine.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: e2e-machine
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: machine
+      image: $CONTROL_IMAGE
+      imagePullPolicy: Never
+      command: [node, /e2e/deploy/test/fake-machine.mjs]
+      env:
+        - { name: RPA_E2E_CONTROL_URL, value: "https://$CONTROL_HOST:443" }
+        - { name: RPA_E2E_MACHINE_NAME, value: "$MACHINE" }
+        - { name: RPA_E2E_TOKEN_FILE, value: /run/token/token }
+        - { name: RPA_E2E_CA_FILE, value: /run/ca/ca.crt }
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumeMounts:
+        - { name: code, mountPath: /e2e, readOnly: true }
+        - { name: token, mountPath: /run/token, readOnly: true }
+        - { name: ca, mountPath: /run/ca, readOnly: true }
+  volumes:
+    - name: code
+      configMap:
+        name: e2e-code
+        items:
+          - { key: machine.mjs, path: deploy/test/fake-machine.mjs }
+          - { key: protocol-fake-machine.mjs, path: images/control/protocol/fake-machine.mjs }
+          - { key: errors.mjs, path: images/control/protocol/errors.mjs }
+          - { key: limits.mjs, path: images/control/protocol/limits.mjs }
+          - { key: messages.mjs, path: images/control/protocol/messages.mjs }
+          - { key: ws.mjs, path: images/control/protocol/ws.mjs }
+    - { name: token, secret: { secretName: e2e-machine-token } }
+    - { name: ca, configMap: { name: e2e-ca } }
+EOF
+T="$EPOCHREALTIME"
+k apply -f "$WORK/machine.yaml" >/dev/null
+# A pod's log into a file, then grep (a grep -q on kubectl's pipe could end it early, a false failure under pipefail).
+logged() { # logged <pod> <grep -E pattern>
+  k logs "pod/$1" >"$WORK/$1.log" 2>/dev/null || return 1
+  grep -Eq "$2" "$WORK/$1.log"
+}
+enrolled() {
+  [ "$(k get pod e2e-machine -o jsonpath='{.status.phase}' 2>/dev/null)" != Failed ] || fail "the fake machine stopped: $(k logs pod/e2e-machine --tail=5 2>&1)"
+  logged e2e-machine '^\[kind-e2e-machine\] enrolled in pool e2e as '
+}
+within 120 enrolled || fail "the fake machine did not enroll within 120 s"
+online() {
+  admin machines >"$WORK/machines.json" 2>/dev/null || return 1
+  node -e '
+    const { machines } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    process.exit(machines.some((m) => m.name === process.argv[2] && m.pool === "e2e" && m.online) ? 0 : 1);' "$WORK/machines.json" "$MACHINE"
+}
+within 60 online || fail "control machines does not list $MACHINE online in pool e2e"
+say "PASS the fake machine enrolled through the Service at https://$CONTROL_HOST and is online ($(since "$T") s)"
+
+# The receiver logs "verified <event> <instance> <seq>" for each event of a delivery whose signature it checked.
+verified() { logged audit-receiver "^verified $1 "; }
+T="$EPOCHREALTIME"
+within 90 verified machine.enroll || fail "the audit receiver verified no machine.enroll event within 90 s"
+within 30 verified key.use || fail "the audit receiver verified no key.use event (the admin calls)"
+k logs pod/audit-receiver >"$WORK/audit-receiver.log"
+! grep -q '^refused' "$WORK/audit-receiver.log" || fail "the audit receiver refused a delivery: $(grep '^refused' "$WORK/audit-receiver.log" | head -n 3)"
+say "PASS the receiver verified the signed machine.enroll and key.use events ($(since "$T") s; $(grep -c '^verified ' "$WORK/audit-receiver.log") events in all)"
+# Everything is delivered: an idle `control audit` shows no backlog (it leaves its own key.use out).
+drained() {
+  admin audit >"$WORK/audit.json" 2>/dev/null || return 1
+  node -e '
+    const a = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    process.exit(a.endpoint === process.argv[2] && a.backlog === 0 && a.abandoned === 0 && a.lastDeliveredAt ? 0 : 1);' "$WORK/audit.json" "$RECEIVER_HOST:8443"
+}
+# The answer holds the host, counts and times only, never the address's path, the key or an event.
+within 60 drained || fail "control audit does not come to a backlog of 0: $(cat "$WORK/audit.json" 2>/dev/null)"
+# shellcheck disable=SC2016 # JavaScript, not shell
+LAST_ERROR="$(node -e '
+  const a = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+  process.stdout.write(a.lastError ? `${a.lastError} at ${a.lastErrorAt}` : "none");' "$WORK/audit.json")"
+say "PASS control audit shows the receiver's host, deliveries and a backlog of 0 (last delivery error: $LAST_ERROR)"
+# The HMAC key is in no log of any pod.
+for pod in $(k get pods -o name); do k logs "$pod" --all-containers 2>/dev/null; done >"$WORK/all-logs.txt"
+! grep -qF -f "$WORK/audit-hmac-key" "$WORK/all-logs.txt" || fail "a pod log holds the audit HMAC key"
+say "PASS no pod log holds the audit HMAC key"
+
 OK=1
 say "all checks passed"
