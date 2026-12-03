@@ -16,6 +16,16 @@ using Rpa.Runner.Scenario;
 // Through RPA Control instead of to the runner: --control https://<RPA Control's host:port> --pool <pool> in place of
 // --url and --fingerprint, and the client key (bare, rpa_ck_…) in RPA_CONTROL_CLIENT_KEY. RPA Control's certificate is
 // checked against this machine's trust store.
+// --describe-input: reads one line from standard input as rpa enroll's program read it before (Console.In) and prints
+// its length and the code points of what is not A-Z a-z 0-9 - _, never the line (the CI step pipes a made-up value).
+if (args is ["--describe-input"])
+{
+    var line = Console.In.ReadLine();
+    var odd = line is null ? "" : string.Join(", ", line.Select((c, i) => (c, i))
+        .Where(p => !(char.IsAsciiLetterOrDigit(p.c) || p.c is '-' or '_')).Select(p => $"U+{(int)p.c:X4} at {p.i}"));
+    Console.WriteLine($".NET Console.In.ReadLine(): {(line is null ? "no line" : $"{line.Length} characters, outside A-Za-z0-9-_: {(odd.Length == 0 ? "none" : odd)}")}; InputEncoding {Console.InputEncoding.WebName}");
+    return 0;
+}
 var opts = new Dictionary<string, string>();
 for (var i = 0; i + 1 < args.Length; i += 2) opts[args[i]] = args[i + 1];
 string Opt(string k) => opts.TryGetValue(k, out var v) ? v : throw new ArgumentException($"missing {k}");

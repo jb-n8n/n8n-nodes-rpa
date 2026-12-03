@@ -4964,6 +4964,23 @@ public static class Program {
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
     }
 
+    # As an operator pipes it from a file or a variable: a byte order mark first (as UTF-8, or as UTF-16 written by
+    # Windows PowerShell's Out-File) and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell, as typed.
+    It 'hands a token piped <How> to RpaSupervisor.exe without the byte order mark and the line end' -ForEach @(
+      @{ How = 'through rpa.cmd'; Through = 'cmd'; Before = ''; After = '' }
+      @{ How = 'through rpa.cmd after a byte order mark, with white space after'; Through = 'cmd'; Before = [string][char]0xFEFF; After = ' ' }
+      @{ How = 'to rpa.ps1 after a byte order mark'; Through = 'shell'; Before = [string][char]0xFEFF; After = '' }
+    ) {
+      # The pipe from this PowerShell sends UTF-8 (a byte order mark as its bytes EF BB BF) and a line end after it.
+      $OutputEncoding = New-Object Text.UTF8Encoding $false
+      $line = $Before + $script:Token + $After
+      if ($Through -eq 'cmd') { $output = @($line | & $script:RpaCmd enroll -ControlUrl 'https://rpa.example.com' -KeepInbound) }
+      else { $output = @($line | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -KeepInbound) }
+      $LASTEXITCODE | Should -Be 0
+      $output | Should -Contain 'token on the input'
+      ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:Token))
+    }
+
     It 'keeps the inbound rules when the enrollment is refused, and says so by its exit code' {
       $null = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://refused.example.com')
       $LASTEXITCODE | Should -Be 1

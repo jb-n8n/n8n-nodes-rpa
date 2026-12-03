@@ -71,7 +71,9 @@ internal static class Program
             Console.Error.WriteLine("Give the enrollment token on standard input: rpa enroll asks for it.");
             return 2;
         }
-        var token = Console.In.ReadLine()?.Trim() ?? "";
+        // The first line as UTF-8, without a byte order mark and white space around it (EnrollmentInput): not through
+        // Console.In, which reads in the console's code page and keeps a byte order mark as a character.
+        var token = EnrollmentInput.ReadToken(Console.OpenStandardInput());
         name ??= Environment.MachineName;
         if (!ControlFormats.Matches("name", name))
         {

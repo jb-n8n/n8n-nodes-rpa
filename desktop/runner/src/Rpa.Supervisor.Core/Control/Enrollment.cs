@@ -39,7 +39,7 @@ public static class Enrollment
         {
             // The field's name, never its value.
             throw new EnrollmentException(e.Field == "secret"
-                ? "The enrollment token is not one: it starts with rpa_et_ and has 43 more characters. Copy it again from RPA Control."
+                ? $"The enrollment token is not one: {EnrollmentInput.Describe(token)}; one starts with rpa_et_ and has 43 more characters. Copy it again from RPA Control."
                 : $"The enrollment cannot be made: {e.Message}");
         }
 
