@@ -626,9 +626,9 @@ function controlChecks(set, all, t) {
     assert.ok(!JSON.stringify(ing).includes('-admin'), 'the Ingress never reaches the admin listener');
   });
 
-  t('control: one NetworkPolicy per listener; the admin listener only from named namespaces and pods', () => {
+  t('control: one NetworkPolicy per listener and one between the replicas; the admin listener only from named namespaces and pods', () => {
     const policies = ofKind(control, 'NetworkPolicy');
-    assert.equal(policies.length, 2);
+    assert.equal(policies.length, 3);
     const podLabels = deployment().spec.template.metadata.labels;
     for (const np of policies) assert.ok(matches(np.spec.podSelector.matchLabels, podLabels), `${np.metadata.name} selects the RPA Control pod`);
     const service = named('NetworkPolicy', base);
@@ -656,6 +656,15 @@ function controlChecks(set, all, t) {
       }
     }
     for (const np of policies) for (const rule of np.spec.ingress ?? []) assert.ok(rule.ports.length > 0 && rule.from.length > 0, 'no ingress rule for every port or every source');
+    // The replicas reach each other's admin listener, and nothing else: the service's pods only (not the migration Job),
+    // port 8081 only, both ways.
+    const replicas = named('NetworkPolicy', `${base}-replicas`);
+    const selector = deployment().spec.selector.matchLabels;
+    assert.deepEqual(replicas.spec.podSelector.matchLabels, selector);
+    assert.deepEqual(replicas.spec.policyTypes, ['Ingress', 'Egress']);
+    assert.deepEqual(replicas.spec.ingress, [{ from: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    assert.deepEqual(replicas.spec.egress, [{ to: [{ podSelector: { matchLabels: selector } }], ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    for (const job of ofKind(control, 'Job')) assert.ok(!matches(selector, job.spec.template.metadata.labels), 'the migration Job is not one of the replicas');
   });
 
   t('control: a disruption budget, and the ServiceMonitor on the admin listener', () => {
