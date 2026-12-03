@@ -129,7 +129,7 @@ describe('the error catalogue', () => {
 
   it("gives RPA Control's answers their own fix: no_free_machine, machine_revoked, lock_lost, and a run whose outcome is unknown", () => {
     const rows: [ErrorCode, string, string, DecidedBy][] = [
-      ['busy', 'No pool "erp" was free in RPA Control within the wait of 300 s (no_free_machine). Gave up after 1 attempt: the wait for a free machine (300 s) was over.', NO_FREE_MACHINE_GUIDANCE, 'agent'],
+      ['busy', 'No machine of pool "erp" was free in RPA Control within the wait of 300 s (no_free_machine). Gave up after 1 attempt: the wait for a free machine (300 s) was over.', NO_FREE_MACHINE_GUIDANCE, 'agent'],
       ['runner_unavailable', 'RPA Control says the machine "win-01" was revoked (machine_revoked): an administrator must enroll it again, or choose another machine or pool.', MACHINE_REVOKED_GUIDANCE, 'person'],
       ['runner_unavailable', 'RPA Control refused the connection (lock_lost, HTTP 409).', LOCK_LOST_GUIDANCE, 'person'],
       ['runner_unavailable', `Step 3 (Sign in): the desktop runner did not answer act within 13 s (${controlOutcomeUnknown('win-01')})`, OUTCOME_UNKNOWN_GUIDANCE, 'person'],

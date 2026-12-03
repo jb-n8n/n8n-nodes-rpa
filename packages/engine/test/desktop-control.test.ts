@@ -312,7 +312,7 @@ describe('a desktop run through RPA Control', () => {
     const r = failed(await run({ control: endpoint(control, { waitMs: 0 }) }));
     expect(r).toMatchObject({ code: 'busy', controlError: 'no_free_machine' });
     expect(r.outcomeUnknown).toBeUndefined();
-    expect(r.message).toContain('pool "erp"');
+    expect(r.message).toContain('No machine of pool "erp" was free in RPA Control within the wait of 0 s (no_free_machine).');
     expect(control.refusals).toEqual([{ status: 409, code: 'no_free_machine' }]);
     expect(control.requests).toHaveLength(1);
   });

@@ -2920,8 +2920,10 @@ function Get-RpaUninstallSummary([hashtable]$Result) {
     }
   }
   if ($Result.Enrolled) {
-    $lines += '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator revokes it'
-    $lines += '             there (control revoke <machine name>). Its machine key stays in the Windows key store, unused.'
+    $lines += '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator removes it there:'
+    $lines += '             control revoke <machine name> for a machine that is gone for good,'
+    $lines += '             control release <machine name> to install it again under the same name.'
+    $lines += '             Its machine key stays in the Windows key store, unused.'
   }
   if ($Result.DataRemoved) { $lines += '  Removed:   {0}' -f $Result.Layout.DataDir }
   elseif ($Result.DataKept) {
