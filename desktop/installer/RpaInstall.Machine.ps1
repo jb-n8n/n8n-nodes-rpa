@@ -2433,8 +2433,9 @@ function Get-RpaEnrollmentKeyName([string]$Said) {
 }
 
 # Removes the machine key -Name (one Get-RpaEnrollmentKeyName returned) from the machine key store of the Microsoft
-# Software Key Storage Provider; nothing when there is none. The RPA Supervisor makes a key that SYSTEM alone may use:
-# the installer the MSI runs (as SYSTEM) can remove it, an administrator's run cannot, and that error is thrown.
+# Software Key Storage Provider; nothing when there is none. The RPA Supervisor makes a key that SYSTEM alone may use.
+# The installer the MSI runs (as SYSTEM) removes it; an administrator's run removed it too where that was tried (the
+# key's file is in the machine's key folder). A removal the key store refuses is thrown.
 function Remove-RpaMachineKey([string]$Name) {
   if ($Name -cnotmatch '^rpa-machine-[0-9a-f]{8}$') { throw ('{0} is not the name of a key RpaSupervisor.exe enroll makes.' -f $Name) }
   Add-Type -AssemblyName System.Core
