@@ -7,7 +7,7 @@ import {
 } from 'n8n-rpa-engine';
 import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
 import {
-  APPROVER_NOT_ALLOWED, CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED, RESIGN_DOES_NOT_VERIFY, RESIGN_NEEDS_KEY_PAIR, RESIGN_NEEDS_VERIFY,
+  APPROVER_NOT_ALLOWED, CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED, RESIGN_DOES_NOT_VERIFY, RESIGN_NEEDS_KEY_PAIR, RESIGN_NEEDS_VERIFY, RESIGNED_AI,
   RESIGN_NOT_ACTIVE, RESIGN_NOT_CONFIRMED, RESIGN_NOT_HMAC,
 } from '../nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson, repairedStepsItem, repairedStepsJson } from '../nodes/Playwright/output.js';
@@ -1324,6 +1324,15 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
       const statement = statementOf({ steps: row.steps, signature: out.signature }, { siteLogin: 'site-a' });
       expect(statement).toMatchObject({ d: 'pw-steps/3', migratedFrom: 'pw-steps/2', name: 'items', version: 2, hash: scriptHash(JSON.parse(String(row.steps))), by: APPROVER, bind: { siteLogin: 'site-a' } });
       expect(JSON.stringify(out)).not.toContain(KEY);
+    });
+    it("grants nothing the 0.2 approval did not: AI Repair allowed and Pictures not, whatever the node's AI Repair and Pictures say", async () => {
+      const row = await hmacRow(KEY);
+      for (const over of [{ aiRepairAllowed: true, picturesAllowed: true }, { aiRepairAllowed: false, picturesAllowed: true }, { aiRepairAllowed: false, picturesAllowed: false }]) {
+        const out = await resign(row, { params: over });
+        expect(out.migratedFrom, String(out.message)).toBe('pw-steps/2');
+        expect(statementOf({ steps: row.steps, signature: out.signature })).toMatchObject({ migratedFrom: 'pw-steps/2', ai: { ...RESIGNED_AI } });
+      }
+      expect(RESIGNED_AI).toEqual({ repair: true, pictures: false });
     });
     it('refuses a row that does not verify: another HMAC key, another Site Login, a key-pair row, a row that is not active, steps changed', async () => {
       const reasonOf = (json: IDataObject) => String(json.message);

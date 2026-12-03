@@ -1173,6 +1173,9 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     expect(targets(t, 'Any to re-sign?')).toEqual([['Confirm re-signing'], ['Nothing to re-sign']]);
     expect(targets(t, 'Confirmed?')).toEqual([['Rows to re-sign'], ['Nothing re-signed']]);
     expect(targets(t, 'Re-sign')).toEqual([['Save re-signed']]);
+    // A save that fails (a table without resignedBy) goes to Not saved, never on to Re-signed.
+    expect(byName(t, 'Save re-signed').onError).toBe('continueErrorOutput');
+    expect(targets(t, 'Save re-signed')).toEqual([['Re-signed'], ['Not saved']]);
     expect(byName(t, 'Re-sign').parameters).toMatchObject({ resignHmac: true, approverFrom: 'formSignIn', approvalFormPage: 'Confirm re-signing', approverAllowlist: APPROVER });
     expect(byName(t, 'Nothing to re-sign').parameters.completionMessage).toContain(LEGACY);
   });
@@ -1195,10 +1198,18 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     const $page = ran({ '0.2 approvals that verify': [{ rows }] });
     const fields = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: $page });
     expect(fields.map((x) => x.fieldName ?? x.fieldType)).toEqual(['html', 'resign']);
-    expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER}</li>`);
+    expect(fields[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER} at 2026-05-01T08:00:00.000Z</li>`);
     for (const other of ['stock', 'prices', 'invoices']) expect(fields[0].html).not.toContain(other);
     expect(fields[0].html).toContain(LEGACY);
     expect(fields[0].html).toContain('The steps are not changed.');
+    // Where the operator decides: whose trust re-signing carries over, and what to do with an approval not recognised.
+    expect(fields[0].html).toContain("Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any approval listed here, with any approver's name.");
+    expect(fields[0].html).toContain('If you do not recognise one, choose Change nothing, add it to Revoked Versions in RPA Step Verification');
+    expect(fields[0].html).toContain('with AI Repair allowed and Pictures not');
+    expect(fields[0].html).toContain("You are recorded as who re-signed, in the row's resignedBy column.");
+    // A row without an approval time lists none.
+    const noTime = jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ '0.2 approvals that verify': [{ rows: [{ ...ROWS[0], approvedAt: '' }] }] }) });
+    expect(noTime[0].html).toContain(`<li>orders, version 3, approved by ${APPROVER}</li>`);
     expect(fields[1]).toMatchObject({ fieldType: 'dropdown', requiredField: true, fieldOptions: { values: [{ option: 'Re-sign these approvals' }, { option: 'Change nothing' }] } });
     const confirmed = byName(t, 'Confirmed?').parameters as { conditions: { conditions: { leftValue: string }[] } };
     expect(evaluate(confirmed.conditions.conditions[0].leftValue, { $json: { resign: 'Change nothing' } })).toBe(false);
@@ -1212,12 +1223,19 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     const out = await run('Re-sign', rows, $sign);
     expect(out).toEqual([{ id: 1, name: 'orders', version: 3, signature: expect.stringMatching(/^pw3\./), approvedBy: APPROVER, migratedFrom: 'pw-steps/2', resignedBy: APPROVER }]);
 
-    // Save re-signed: the row of that id while it is still active, and only its signature.
+    // Save re-signed: the row of that id while it is still active, its signature and who confirmed (resignedBy), nothing else.
     const save = table(byName(t, 'Save re-signed'));
     expect(save.filters?.conditions.map((c) => [c.keyName, c.condition, String(c.keyValue).startsWith('=') ? evaluate(String(c.keyValue), { $json: out[0] }) : c.keyValue])).toEqual([['id', 'eq', 1], ['status', 'eq', 'active']]);
-    expect(Object.keys(save.columns?.value ?? {})).toEqual(['signature']);
-    const after: IDataObject = { ...ROWS[0], signature: evaluate(String(save.columns?.value.signature), { $json: out[0] }) as string };
+    expect(Object.keys(save.columns?.value ?? {})).toEqual(['signature', 'resignedBy']);
+    const after: IDataObject = {
+      ...ROWS[0],
+      signature: evaluate(String(save.columns?.value.signature), { $json: out[0] }) as string,
+      resignedBy: evaluate(String(save.columns?.value.resignedBy), { $json: out[0] }) as string,
+    };
     expect(after.steps).toBe(ROWS[0].steps);
+    // The row records the re-signing: who confirmed, its id, name and version, the original approver and approval time
+    // as they were, and (in the signed statement below) migratedFrom.
+    expect(after).toMatchObject({ id: 1, name: 'orders', version: 3, approvedBy: APPROVER, approvedAt: ROWS[0].approvedAt, resignedBy: APPROVER });
     // A run reads it as it reads any key-pair approval, from the same stored text.
     const checked = verifySignedSteps(JSON.parse(String(after.steps)), String(after.signature), { keys: [PUBLIC], trusted: 'any-candidate', siteLogin: 'site-a', instance: 'instance-1', now: NOW });
     expect(checked.ok && checked.statement).toMatchObject({ migratedFrom: 'pw-steps/2', name: 'orders', version: 3, by: APPROVER, hash: ROWS[0].hash });
@@ -1230,5 +1248,11 @@ describe('approve-by-email.json: Re-sign 0.2 approvals', () => {
     expect(message).toContain('Re-signed 1: orders version 3.');
     expect(message).toContain('Not re-signed, still a 0.2 approval: Sign Steps refused: ');
     expect(message).toContain(`${LEGACY.slice(0, -1)}: remove it once every 0.2 approval is re-signed.`);
+
+    // A table without resignedBy: n8n refuses the column, nothing is saved, and Not saved says what to add.
+    const failedSave = [{ error: "unknown column name 'resignedBy'" }];
+    const notSaved = evaluate(String(byName(t, 'Not saved').parameters.completionMessage), { $input: { all: () => failedSave.map((json) => ({ json })) } }) as string;
+    expect(notSaved).toContain("Not saved: 1 row keeps its 0.2 approval. n8n said: unknown column name &#39;resignedBy&#39;.");
+    expect(notSaved).toContain('add a column: resignedBy, type String');
   });
 });

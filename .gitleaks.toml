@@ -11,6 +11,8 @@ regexes = [
   '''^tok-5d8e3a71$''',
   '''^(0123456789abcdef){4}$''',
   '''^[a-z-]+-signing-key-0123456789abcdef$''',
+  # The 0.2 HMAC key of the re-sign tests (template-approve-by-email.test.ts).
+  '''^legacy-0-2-signing-key-0123456789abcdef$''',
   '''^dGhlIHNhbXBsZSBub25jZQ==$''',
   '''^e2e(0123456789abcdef){3}0123456789ab$''',
   '''^n8n-api-key-0123456789-abcdefghij$''',

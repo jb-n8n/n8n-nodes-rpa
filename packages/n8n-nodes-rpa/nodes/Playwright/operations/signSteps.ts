@@ -83,6 +83,11 @@ export const RESIGN_NOT_HMAC = 'the row carries no HMAC (0.2) approval: only tho
 export const RESIGN_DOES_NOT_VERIFY =
   "the row's 0.2 approval does not verify with this node's RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and RPA Site Login, as a run checks it: it is not re-signed";
 const HMAC_SIGNATURE = /^[0-9a-f]{64}$/;
+/**
+ * The AI choices of a re-signed 0.2 approval, whatever this node's AI Repair and Pictures say: a 0.2 approval bound
+ * neither, and runs repaired with AI, so repair stays allowed; pictures are new, and only a fresh approval grants them.
+ */
+export const RESIGNED_AI: Readonly<{ repair: boolean; pictures: boolean }> = Object.freeze({ repair: true, pictures: false });
 /** Site Login secrets shorter than this are not looked for in records (the engine's MIN_SECRET_LEN_FOR_LITERAL_CHECK). */
 const MIN_SECRET_LEN = 4;
 
@@ -563,8 +568,9 @@ export interface ResignedRow {
 /**
  * Re-Sign a 0.2 Approval: an active row whose HMAC (pw-steps/2) approval verifies, exactly as a run checks it with
  * this node's RPA Step Verification and Site Login (checkOne), gets a key-pair approval (pw-steps/3) of the same steps,
- * name, version and approver, with migratedFrom. The steps are the row's own, parsed once and never rewritten: only
- * the signature changes. Approved is the confirmation; who confirms must be on the Approver Allowlist, as to approve.
+ * name, version and approver, with migratedFrom, and the AI choices RESIGNED_AI (never this node's). The steps are the
+ * row's own, parsed once and never rewritten: only the signature changes. Approved is the confirmation; who confirms
+ * must be on the Approver Allowlist, as to approve, and is resignedBy, for the row to record.
  */
 async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<{ kind: 'resigned'; row: ResignedRow } | Extract<SignOutcome, { kind: 'error' }>> {
   const paired: IPairedItemData[] = [{ item: i }];
@@ -578,8 +584,10 @@ async function resignOne(ctx: NodeContext, engine: Engine, i: number, json: IDat
     ({ approverId, signInPage, allowlist } = readApprover(ctx, i));
     approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
     if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) === undefined) throw new ConfigError(RESIGN_NEEDS_VERIFY);
-    key = await approvalSigner(ctx, engine, i);
-    if (typeof key === 'string') throw new ConfigError(RESIGN_NEEDS_KEY_PAIR);
+    const signer = await approvalSigner(ctx, engine, i);
+    if (typeof signer === 'string') throw new ConfigError(RESIGN_NEEDS_KEY_PAIR);
+    // Never this node's AI Repair and Pictures: a re-signed approval grants nothing the 0.2 one did not (RESIGNED_AI).
+    key = { ...signer, ai: { ...RESIGNED_AI } };
   } catch (error) {
     const message = errorMessage(error);
     return { kind: 'error', item: configErrorItem(message, null, paired), error: configNodeError(ctx.getNode(), message, i) };

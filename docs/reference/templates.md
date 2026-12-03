@@ -340,17 +340,28 @@ again with a key pair:
 1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
    form. Then **Steps table** and **Active approvals** read every `active` row of `playwright_steps`, and **Check 0.2
    approvals** (Sign Steps with **Check Only**) checks each as a run does.
-2. The next page lists the rows with an HMAC signature that verify (name, version, approver) and asks once: **Re-sign
-   these approvals** or **Change nothing**. Rows signed for another RPA Site Login, or with another key, are not listed:
-   re-sign them on the copy of this workflow that has that Site Login.
+2. The next page lists the rows with an HMAC signature that verify (name, version, approver, and approval time when
+   the row has one) and asks once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site
+   Login, or with another key, are not listed: re-sign them on the copy of this workflow that has that Site Login.
 3. **Re-sign** (Sign Steps with **Re-Sign a 0.2 Approval**) checks each row again and signs it with the key pair: the
-   same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. **Save re-signed** writes only the
-   new `signature` into that row while it is still `active`: its steps stay byte for byte as they were.
-4. The last page names what was re-signed, and each row that was not, with the reason.
+   same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`, with AI Repair allowed and Pictures
+   not, whatever the node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants
+   pictures). **Save re-signed** writes the new `signature`, and who confirmed it in `resignedBy`, into that row while
+   it is still `active`: its steps, approver and approval time stay byte for byte as they were.
+4. The last page names what was re-signed, and each row that was not, with the reason. If saving fails, **Not saved**
+   gives n8n's reason, and those rows keep their 0.2 approval.
+
+**Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any of the listed
+approvals, with any approver's name.** Read the list. Approve again from the steps whatever you do not recognise
+instead of re-signing it: choose **Change nothing**, add it to **Revoked Versions** in RPA Step Verification (it stops
+running and is no longer listed), have its steps approved again, and open the page again.
 
 On **Check 0.2 approvals** and **Re-sign**, pick RPA Step Signing (Key Type Ed25519), RPA Step Verification (with the
 0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and type who may confirm in **Re-sign →
-Approver Allowlist**.
+Approver Allowlist**. The row records who re-signed it in a `resignedBy` column (String). A `playwright_steps` table
+made before re-signing existed has none, and n8n writes no column a table lacks: add it in n8n first (**Data tables**
+→ `playwright_steps` → add a column). Without it nothing is saved and **Not saved** says so. The node writes no other
+record of an approval or a re-signing: the row is the record.
 
 **While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` in the instance
 policy, or **Revoked Versions**, limits what it can approve.

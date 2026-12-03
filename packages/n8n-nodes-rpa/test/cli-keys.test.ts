@@ -171,6 +171,8 @@ describe('keys trust, retire and revoke: signing.trustedKeys of the instance pol
     expect(r.code).toBe(EXIT.ok);
     for (const line of ['keys rotate --out <file>', 'keys trust <fingerprint>', 'keys retire <fingerprint>', 'keys revoke <fingerprint>']) expect(r.out).toContain(line);
     expect(r.out.replace(/\n/g, ' ')).toContain(LEGACY);
+    // Re-signing carries the 0.2 key's trust over: said where the operator decides.
+    expect(r.out.replace(/\n/g, ' ')).toContain("Re-signing carries the trust of that key over: whoever held it could have made any 0.2 approval, with any approver's name.");
     expect((await keys(['nope'])).env.error?.code).toBe('USAGE');
   });
 });

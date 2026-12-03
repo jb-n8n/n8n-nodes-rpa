@@ -396,7 +396,12 @@ running are separate only when that field is empty: approve every 0.2 bot again 
 **While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** The **Re-sign 0.2 approvals** page of **RPA: Approve by email** re-signs every active 0.2 approval that
 verifies in one confirmation, steps unchanged ([Templates](templates.md#re-sign-02-approvals)). Until the key is
 removed, an earlier `acceptHmacUntil` in the [instance policy](instance-policy.md), or **Revoked Versions**, limits
-what it can approve.
+what it can approve. **Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made
+any of the listed approvals, with any approver's name.** Read the list, and approve again from the steps whatever you
+do not recognise instead of re-signing it (put it in Revoked Versions first, so that it stops running and is not
+listed). A re-signed approval allows AI Repair and never Pictures, whatever the node says: it grants nothing the 0.2
+one did not. The row keeps its approver and approval time, and records who re-signed it (`resignedBy`); the signed
+statement carries `migratedFrom: "pw-steps/2"`.
 
 **Key commands.** `npx n8n-nodes-rpa keys` works on files only; n8n's API never gives a key back, so each command
 says what is left to do by hand in n8n:

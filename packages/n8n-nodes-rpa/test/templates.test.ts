@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { type INodeProperties } from 'n8n-workflow';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
-import { RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
+import { RESIGNED_BY_COLUMN, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { tablesNotMadeFirst, used } from './tables-made-first.js';
 import { COLOUR, DATA_TABLE, FILES, TYPED_CODES_COLUMNS, TYPED_CODES_TABLE, NODE_TYPE, SETTINGS_NAME, STICKY, type Template, byName, load, table } from './template-harness.js';
 
@@ -70,8 +70,10 @@ describe.each(Object.keys(FILES) as (keyof typeof FILES)[])('%s is a well-formed
       expect(known, `${n.name} uses an unknown table`).toBeDefined();
       // id is a system column every Data Table row has (n8n DATA_TABLE_SYSTEM_COLUMNS), so a filter may use it.
       for (const c of p.filters?.conditions ?? []) expect([...known, 'id']).toContain(c.keyName);
-      for (const col of Object.keys(p.columns?.value ?? {})) expect(known).toContain(col);
-      for (const s of p.columns?.schema ?? []) expect(known).toContain(s.id);
+      // resignedBy, added to the steps table by hand, only by Save re-signed (which says so when it is missing).
+      const writable = n.name === 'Save re-signed' ? [...known, RESIGNED_BY_COLUMN.name] : known;
+      for (const col of Object.keys(p.columns?.value ?? {})) expect(writable).toContain(col);
+      for (const s of p.columns?.schema ?? []) expect(writable).toContain(s.id);
     }
   });
   it('no sticky covers a working node and no two working nodes overlap (a node is about 100 by 100 on the canvas)', () => {

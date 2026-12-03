@@ -16,6 +16,12 @@ export const STEPS_TABLE_COLUMNS: readonly { name: string; type: ColumnType }[] 
   { name: 'expiresAt', type: 'string' },
 ];
 /**
+ * Who re-signed a 0.2 approval with a key pair (RPA: Approve by email, Re-sign 0.2 approvals): the one column the steps
+ * table gets by hand, not when it is made. Only a table made by 0.2 holds 0.2 approvals, and n8n adds no column to a
+ * table that exists, so the operator adds it before re-signing; without it the re-signing is not saved.
+ */
+export const RESIGNED_BY_COLUMN: Readonly<{ name: 'resignedBy'; type: ColumnType }> = Object.freeze({ name: 'resignedBy', type: 'string' });
+/**
  * The run log's columns, in the order a new table gets them: first what a person reads (name, code, message, guidance,
  * file, account), then the rest. Rows are written by column name, so a table made in another order (by an earlier
  * version) gets its rows all the same.
