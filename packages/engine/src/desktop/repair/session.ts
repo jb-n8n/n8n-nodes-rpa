@@ -14,6 +14,7 @@ import { findWriteWord, quoteHit } from '../../policy/language-words.js';
 import { firstStopIndex, hasWriteWord, looksLikeWrite, writeWordOf, signInChecks, signInWindow, type DesktopStopOpts } from '../../proposal/desktop.js';
 import { maskClipped, type Masker } from '../../secrets/mask.js';
 import { runSteps, type StepContext } from '../../steps/run.js';
+import { shownMessage } from '../../steps/urls.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, ErrorCode, RunState, Step, StepLogEntry, WindowSel } from '../../types.js';
 import { PolicyRefusedError, RunnerError, type RunnerAction, type RunnerWindow } from '../protocol.js';
 import { runnerTarget, type ChangedStep, type DesktopSurface, type DesktopView } from '../surface.js';
@@ -376,7 +377,8 @@ export class DesktopRepairSession {
     } catch (err) {
       const message = err instanceof ToolError || err instanceof TargetError || err instanceof PatchError || err instanceof RunnerError
         ? (err as Error).message : `${(err as Error)?.message ?? String(err)}`;
-      const note = this.masker.mask(message).slice(0, 300);
+      // Masked, and an address in it goes as origin and path, as in every step failure message.
+      const note = shownMessage(message, this.masker).slice(0, 300);
       out = { text: `ERROR: ${note}`, error: true };
       this.actions.push({ tool: name, ok: false, note });
     }
@@ -590,7 +592,7 @@ export class DesktopRepairSession {
         this.finish(refusedStop(p.retargetedIndex, cause.message, { mask: (t) => this.masker.mask(t), appExe: this.h.base.app.exe, didNot: 'run' }));
         return `Step ${p.retargetedIndex + 1} now targets ${ref}; the runner holds it for approval. The repair stops here.`;
       }
-      throw new ToolError(`the step still failed on that control: ${this.masker.mask(res.failure.message).slice(0, 300)}; look again and choose another control, or give_up`);
+      throw new ToolError(`the step still failed on that control: ${shownMessage(res.failure.message, this.masker).slice(0, 300)}; look again and choose another control, or give_up`);
     }
     this.commit(p);
     return this.goOn(p.retargetedIndex + 1, `Fixed step ${p.retargetedIndex + 1}: it now acts on ${ref}.`);
@@ -633,7 +635,7 @@ export class DesktopRepairSession {
     // The failed step, unchanged, right after the added click.
     const p = withRec;
     const res = await this.runRange(p.retargetedIndex, p.retargetedIndex + 1, p.marks, p.doc);
-    if (!res.ok) return this.withLook(`Clicked ${ref}, but step ${f1(this.failure.index)} still fails: ${this.masker.mask(res.failure.message).slice(0, 300)}.`);
+    if (!res.ok) return this.withLook(`Clicked ${ref}, but step ${f1(this.failure.index)} still fails: ${shownMessage(res.failure.message, this.masker).slice(0, 300)}.`);
     this.commit(p);
     return this.goOn(p.retargetedIndex + 1, `Added a click on ${ref}; step ${p.retargetedIndex + 1} passed.`);
   }
@@ -725,7 +727,7 @@ export async function runDesktopRepairSession(h: DesktopRepairHandoff): Promise<
   const session = new DesktopRepairSession(h);
   const loop = await driveAgentLoop<'repaired' | 'gave_up' | 'failed'>({
     model: h.model, tools: session, toolDefs: DESKTOP_AGENT_TOOLS, toolNames: DESKTOP_AGENT_TOOL_NAMES,
-    system: desktopRepairSystemPrompt({ ...(h.goal ? { goal: h.goal } : {}), exe: h.base.app.exe, pictures: h.pictures === true }),
+    system: desktopRepairSystemPrompt({ ...(h.goal ? { goal: h.goal } : {}), exe: h.base.app.exe, pictures: h.pictures === true }, h.mask()),
     first: () => session.first(), unreadable: 'the app could not be read', masker: liveMasker(h.mask), budget: h.budget,
     pictureCaption: DESKTOP_PICTURE_CAPTION, picturesRefused: () => session.picturesRefused(),
     ...(h.signal ? { signal: h.signal } : {}),

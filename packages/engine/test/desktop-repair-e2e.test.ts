@@ -2,7 +2,10 @@
 // v2 with a scripted chat model: drift, the repair session (repair-mode exploration, probe clicks, an added click held
 // for approval), the proof in a fresh start of the app, and the proposal (version 2, no write flags).
 import { afterEach, describe, expect, it } from 'vitest';
+import { modelMessageText } from '../src/agent/model.js';
+import { desktopNextFailureText, desktopRepairFirstMessage, desktopRepairSystemPrompt } from '../src/desktop/repair/prompt.js';
 import { runnerTarget } from '../src/desktop/surface.js';
+import { createMasker } from '../src/secrets/mask.js';
 import {
   DESKTOP_REPAIR_NEEDS_SIGNED, PROOF_RESERVE_MS, runDesktopTask, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult,
 } from '../src/desktop/task.js';
@@ -278,6 +281,20 @@ describe('desktop self-repair on the fake runner', () => {
     expect(r.message).toMatch(/It used 1 chat model call and [\d,]+ tokens\.$/);
   });
 
+  it('the Goal goes to the model masked: a secret of the run shows [secret], and a Goal without one goes as written', async () => {
+    const model = fakeModel([call('give_up', { reason: 'stuck' })]);
+    const { r } = await run([], { more: { repair: { model, goal: `Export the line items; the password is ${ERP_PASSWORD}` } } });
+    if (r.ok) throw new Error('expected a failure');
+    const sys = modelMessageText(model.invocations[0]![0]!);
+    expect(sys).toContain('What the automation is for: Export the line items; the password is [secret]\n');
+    expect(JSON.stringify(model.invocations)).not.toContain(ERP_PASSWORD);
+    await runner?.close();
+    runner = undefined;
+
+    const { model: plain } = await run([call('give_up', { reason: 'stuck' })]);
+    expect(modelMessageText(plain.invocations[0]![0]!)).toContain('What the automation is for: Export the line items of a company as a CSV file\n');
+  });
+
   it('a held or already-run repair, and unsigned steps, report the drift with the reason and call no model', async () => {
     for (const [more, why] of [
       [{ repair: { model: fakeModel([]), alreadyRan: true } }, REPAIR_ALREADY_RAN],
@@ -338,3 +355,25 @@ describe('desktop self-repair on the fake runner', () => {
   });
 });
 
+
+describe('the desktop repair prompt', () => {
+  const masker = createMasker(['s3cret-value']);
+  it('masks the Goal and the program name, and clips the Goal after masking', () => {
+    const sys = desktopRepairSystemPrompt({ goal: `Export for s3cret-value ${'x'.repeat(600)}`, exe: 'C:\\Apps\\s3cret-value.exe' }, masker);
+    expect(sys).not.toContain('s3cret-value');
+    expect(sys).toContain('What the automation is for: Export for [secret] x');
+    expect(sys).toContain('the Windows app C:\\Apps\\[secret].exe.');
+    expect(sys.split('\n')[1]).toHaveLength('What the automation is for: '.length + 500);
+    expect(desktopRepairSystemPrompt({ goal: 'Export the line items', exe: 'erpdemo.exe' }, masker)).toContain('What the automation is for: Export the line items\n');
+  });
+  it('cuts an address in a failure message to origin and path', () => {
+    const message = 'the window did not open: https://site.example/path?token=abc#frag';
+    const first = desktopRepairFirstMessage({ stepNumber: 2, intent: 'Click Open', message, before: [], after: [], view: '' }, masker);
+    const next = desktopNextFailureText({ done: 'Fixed step 1.', stepNumber: 2, intent: 'Click Open', message, view: '' }, masker);
+    for (const text of [first, next]) {
+      expect(text).toContain('https://site.example/path');
+      expect(text).not.toContain('token=abc');
+      expect(text).not.toContain('#frag');
+    }
+  });
+});

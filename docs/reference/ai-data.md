@@ -46,12 +46,12 @@ your agent, and so to your agent's own model provider.
 
 | Data | Browser (repair, first run, import) | Desktop repair |
 |---|---|---|
-| The node's **Goal** | Always, as written | Always, first 500 characters |
+| The node's **Goal** | Always, masked | Always, masked, first 500 characters |
 | What the result must be | Always: the ID Pattern, required fields, or the file checks of a download | Never |
 | The failed step | Always on a repair: its description and the error message. Not on a first run | Always: its number, description and the error message |
 | Other steps | The descriptions of up to 12 steps after the failed one (80 characters each) | The descriptions of 3 steps before and up to 12 after (80 characters each) |
 | Run variables | Always: the names and values of Run Steps' **Variables**, each value cut to 64 characters; a secret one shows `[secret]` | Never |
-| Where it is | The page address as origin and path (no query, no fragment) and the page title | The app's program file name, the window title, and the titles of the run's other windows |
+| Where it is | The page address as origin and path (no query, no fragment) and the page title. An address in a tool's error is cut the same way | The app's program file name, the window title, and the titles of the run's other windows. An address in an error is cut the same way |
 | Text view | The first 1,500 characters of the page's visible text, and up to 120 controls: role, name, visible text, type, link path, ticked and open states (80 characters each) | The window's UI Automation tree: up to 400 elements and 12,000 characters, each with control type, name, automation id, enabled |
 | What fields hold | The value of text fields and drop-downs (80 characters). A password or credential-like field shows only `value=(hidden)`. No field values at all on a declared login page | The value of each element (80 characters). A password or credential-like field shows only `value=(hidden)` |
 | Values typed into fields | Seen as the field's value (row above), except secrets | Masked, when 4 characters or longer |
@@ -94,7 +94,8 @@ repair goes on with the text view.
   (inside an image, a control drawn by hand), are not masked or covered.
 - **Run variables that are not secret** go on purpose, in browser runs. Put every secret in RPA Secret Variables, not
   in **Variables**.
-- **The Goal** goes as written. Never put a secret in it.
+- **The Goal** goes masked: a secret the run knows shows `[secret]` in it. A secret the run does not know goes as
+  written, so still do not write one there.
 
 ## The settings, and which wins
 
