@@ -102,6 +102,28 @@ internal static class ProtectedFile
         return new FileStream(handle, FileAccess.Read);
     }
 
+    /// <summary>path opened at its end for writing, made when missing, without following a link: a link at the name (a
+    /// reparse point) or a file with a second name (a hard link) is refused with IOException before anything is written.
+    /// For the RPA Supervisor's log, in its own folder.</summary>
+    internal static FileStream OpenToAppend(string path)
+    {
+        var handle = CreateFileW(path, GenericWrite | ReadAttributes, FileShare.Read, IntPtr.Zero, FileMode.OpenOrCreate, OpenReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new IOException($"{path} could not be opened: {new Win32Exception(error).Message}");
+        }
+        if (NameProblem(handle) is { } problem)
+        {
+            handle.Dispose();
+            throw new IOException($"{path} was not written: {problem}.");
+        }
+        var stream = new FileStream(handle, FileAccess.Write);
+        stream.Seek(0, SeekOrigin.End);
+        return stream;
+    }
+
     // A link, or a file with more than one name, seen on the handle: either lets the name lead to a file someone chose.
     private static string? NameProblem(SafeFileHandle handle)
     {
@@ -122,6 +144,9 @@ internal static class ProtectedFile
     }
 
     private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    // What GetFileInformationByHandle needs, which GENERIC_WRITE does not give.
+    private const uint ReadAttributes = 0x80;
     private const uint OpenReparsePoint = 0x00200000;
     private const int FileNotFound = 2;
     private const int PathNotFound = 3;
