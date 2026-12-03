@@ -41,7 +41,8 @@ The properties:
 | `WITHBROWSER` | `0`, the default. A machine that dials out has no browser, so `1` is refused. |
 
 The installer refuses any other value, with the reason in the log, and changes nothing. The MSI has no property for a
-proxy or for RPA Control's certificate authority (section 7).
+proxy or for RPA Control's certificate authority (section 7). Settings change only through a new install or an
+upgrade with the properties: a repair (`msiexec /f`) changes nothing and runs no installer.
 
 **Hidden** properties: Windows Installer writes `**********` in their place in every log line, the command line it
 logs included, and keeps them out of the registry. The MSI hands them to the installer on its input, never on a

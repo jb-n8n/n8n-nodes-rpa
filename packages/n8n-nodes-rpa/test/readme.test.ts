@@ -281,6 +281,9 @@ describe('the fleet guide (the MSI)', () => {
     for (const text of ['**0**', '**3010**', '1603', '`0.3.0-beta.2` is\n`0.2.9002`', 'X.(Y-1).(9000+N)']) expect(doc.fleet, text).toContain(text);
     expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
     expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
+    // A repair runs no installer: the page says so, and the MSI runs it on an install or an upgrade only.
+    expect(doc.fleet).toContain('a repair (`msiexec /f`) changes nothing and runs no installer');
+    expect(wxs).toContain('<Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT Installed" />');
   });
 
   it("states RPA Control's token limits and commands as they are", () => {

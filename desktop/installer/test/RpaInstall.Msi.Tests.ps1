@@ -289,10 +289,26 @@ Describe 'Rpa.wxs' {
     }
     @(Select-Wix "//w:CustomAction[@Id='RpaInstall']")[0].HideTarget | Should -BeExactly 'yes'
     @(Select-Wix "//w:Custom[@Action='RpaInstall']")[0].Before | Should -BeExactly 'InstallFinalize'
-    @(Select-Wix "//w:Custom[@Action='RpaInstall']")[0].Condition | Should -BeExactly 'NOT REMOVE'
     @(Select-Wix "//w:Custom[@Action='RpaUninstall']")[0].Before | Should -BeExactly 'RemoveFiles'
     # The old product's removal during an upgrade leaves the install alone: the new MSI's Install-Rpa.ps1 upgrades it.
     @(Select-Wix "//w:Custom[@Action='RpaUninstall']")[0].Condition | Should -BeExactly 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+  }
+
+  # A repair or a modify of the installed product (msiexec /f, REINSTALL=ALL) must not run the installer: a standard user
+  # can start one without elevation on some Windows builds, and the secure properties would reach SYSTEM. A first install
+  # and a major upgrade (a new product code) are not Installed, so they run it.
+  It 'runs the installer only when the product is installed, never on a repair, a modify or a patch' {
+    foreach ($id in 'RpaInstallData', 'RpaInstall') {
+      $scheduled = @(Select-Wix ("//w:Custom[@Action='{0}']" -f $id))
+      $scheduled.Count | Should -Be 1
+      $scheduled[0].Condition | Should -BeExactly 'NOT Installed'
+    }
+    @(Select-Wix "//w:Custom[@Action='RpaInstallData']")[0].Before | Should -BeExactly 'RpaInstall'
+    # Each build gets its own product code (no ProductCode attribute), so a rebuild of the same version is an upgrade too.
+    $script:Package.ProductCode | Should -BeNullOrEmpty
+    # The buttons stay hidden as well.
+    @(Select-Wix "//w:Property[@Id='ARPNOREPAIR']")[0].Value | Should -BeExactly '1'
+    @(Select-Wix "//w:Property[@Id='ARPNOMODIFY']")[0].Value | Should -BeExactly '1'
   }
 
   It 'is per machine, upgrades on one fixed upgrade code, and carries the real version in its name' {

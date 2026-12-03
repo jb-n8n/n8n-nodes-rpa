@@ -8,7 +8,7 @@
   last step before the install is committed, its custom action (actions\RpaMsiActions.cs, deferred, as SYSTEM) runs
   Install-Rpa.ps1 -FromMsi from there and writes the properties below to the installer's input. That installer makes
   the machine dial out to RPA Control and enrolls it; on a machine the MSI installed before, it upgrades and keeps the
-  enrollment. When it fails, the action fails, the installer undoes what it changed, Windows Installer removes the
+  enrollment. A repair or a modify runs no installer. When it fails, the action fails, the installer undoes what it changed, Windows Installer removes the
   package again, and msiexec ends with 1603; the same command can then run again. On removal (msiexec /x) the action
   runs Uninstall-Rpa.ps1 before the package goes: the service, the tasks and the programs go; C:\ProgramData\RPA Runner
   (with the enrollment), the bot user and the machine key stay, and the MSI log says so.
@@ -76,8 +76,11 @@
     <CustomAction Id="RpaUninstall" BinaryRef="RpaMsiActions" DllEntry="RunUninstaller" Execute="deferred" Impersonate="no" Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="RpaInstallData" Before="RpaInstall" Condition="NOT REMOVE" />
-      <Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT REMOVE" />
+      <!-- NOT Installed: a first install, and a major upgrade (each build has a product code of its own). Never a repair,
+           a modify or a patch of the installed product, which a standard user can start on some Windows builds: its
+           properties would reach the installer as SYSTEM. Settings change only through a new install or an upgrade. -->
+      <Custom Action="RpaInstallData" Before="RpaInstall" Condition="NOT Installed" />
+      <Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT Installed" />
       <Custom Action="RpaUninstallData" Before="RpaUninstall" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
       <Custom Action="RpaUninstall" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
     </InstallExecuteSequence>
