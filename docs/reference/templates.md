@@ -356,27 +356,29 @@ signs both again with the key pair of RPA Step Signing:
 
 - Bots approved with an HMAC key (RPA 0.2). They run only while RPA Step Verification holds that key as its **Legacy
   HMAC Key**, and until the instance policy's `acceptHmacUntil`.
-- Bots approved with the same key pair on another n8n instance. A key-pair approval names the instance it was made on,
-  and a run on another instance refuses it. That happens after n8n is rebuilt on a new database without
-  `N8N_INSTANCE_ID` ([Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)), or when the rows are
-  brought over from another n8n with the same key pair.
+- Bots approved on another n8n instance with the same key pair as the RPA Step Signing of **Re-sign**. A key-pair
+  approval names the instance it was made on, and a run on another instance refuses it. That happens after n8n is
+  rebuilt on a new database without `N8N_INSTANCE_ID` ([Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)),
+  or when the rows are brought over from another n8n with the same key pair. The same key pair is a requirement: an
+  approval made with any other key, even one this instance trusts, is never re-signed, because re-signing changes only
+  the instance an approval is bound to, never the key that made it. Approve such steps again.
 
 1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
    form. Then **Steps table** creates `playwright_steps` when it is missing, **Active approvals** reads its every
    `active` row, and **Check approvals** (Sign Steps with **Check Only**) checks each as a run does.
 2. The next page lists, in two groups, the rows with an HMAC signature that verify, and the key-pair rows made on
-   another instance that verify with a public key of RPA Step Verification for their steps, name and version, are not
-   expired and not in **Revoked Versions** (name, version, approver, and approval time when the row has one). It asks
-   once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site Login on this instance,
-   or with another key, are not listed: re-sign a 0.2 one on the copy of this workflow that has that Site Login. A
+   another instance with the key pair of the RPA Step Signing on **Check approvals**, that verify with its public key
+   in RPA Step Verification for their steps, name and version, are not expired and not in **Revoked Versions** (name,
+   version, approver, and approval time when the row has one). It asks once: **Re-sign these approvals** or **Change
+   nothing**. Rows signed for another RPA Site Login on this instance, or with another key, are not listed: re-sign a 0.2 one on the copy of this workflow that has that Site Login. A
    bot with more than one `active` row is not listed, and the page names it: keep one active row of it, then open the
    page again.
 3. **Re-sign** (Sign Steps with **Re-Sign an Approval**) checks each row again and signs it with the key pair:
    - a 0.2 row: the same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`, with AI Repair
      allowed and Pictures not, whatever the node's AI Repair and Pictures say (a 0.2 approval bound neither; only a
      fresh approval grants pictures);
-   - a row made on another instance, only when its steps pass the RPA Site Login of **Re-sign** (the sites it may
-     open): the same steps, name, version, approver and AI choices, bound to this instance and that Site Login, with
+   - a row made on another instance, only when its approval was made with the key pair of **Re-sign**'s RPA Step
+     Signing and its steps pass the RPA Site Login of **Re-sign** (the sites it may open): the same steps, name, version, approver and AI choices, bound to this instance and that Site Login, with
      an expiry no later than the one it had (nor than today plus the policy's `maxApprovalDays`), and `rebound`, which
      names the key, approver, time, Site Login and instance of the approval it came from. A row whose steps that Site
      Login does not allow is refused, with the reason, on the last page.
@@ -397,9 +399,11 @@ instead of re-signing it: choose **Change nothing**, add it to **Revoked Version
 running and is no longer listed), have its steps approved again, and open the page again. The same holds for a row
 made on another instance: re-signing trusts the private key that signed it, wherever that key was used.
 
-On **Check approvals** and **Re-sign**, pick RPA Step Signing (Key Type Ed25519), RPA Step Verification (its public
-key, and for 0.2 approvals the 0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and type who
-may confirm in **Re-sign → Approver Allowlist**.
+On **Check approvals** and **Re-sign**, pick the same RPA Step Signing (Key Type Ed25519), RPA Step Verification (its
+public key, and for 0.2 approvals the 0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and
+type who may confirm in **Re-sign → Approver Allowlist**. **Check approvals** signs nothing and uses only the public key
+fingerprint of its RPA Step Signing, to list a row made on another instance only when that key pair made it; without RPA Step
+Signing there it lists none.
 
 **While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` in the instance
 policy, or **Revoked Versions**, limits what it can approve.

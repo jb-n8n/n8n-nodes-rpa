@@ -167,8 +167,11 @@ is only what was approved: the same steps, which open only the sites those steps
 anything new needs the private key of RPA Step Signing, so that key is what to protect. An approval refused because
 it was made on another instance (`bind_mismatch`), after a rebuild on a new database or a move, is signed for this
 instance again on the **Re-sign approvals** page of **RPA: Approve by email**
-([Templates](templates.md#re-sign-approvals), [Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)).
-That page never re-binds an approval made on this instance for another Site Login.
+([Templates](templates.md#re-sign-approvals), [Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)),
+only when it was made with the same key pair as that page's RPA Step Signing. Re-signing changes the instance binding
+and nothing else: an approval of another key, even one this instance trusts, is never carried over to this key, so
+taking a leaked key out of the trusted keys still ends every approval it made. That page never re-binds an approval
+made on this instance for another Site Login.
 
 A key-pair approval fits in the `signature` column: it is at most about 22,000 characters, and n8n
 stores a Data Table text column as an unlimited `TEXT` column (n8n 2.45). Only the whole Data Table's size is

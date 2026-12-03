@@ -68,21 +68,23 @@ When n8n is rebuilt on a new database and the rows of `playwright_steps` are bro
 same but n8n's instance id is new, so every key-pair approval refuses with `bind_mismatch`. Nothing needs to be
 approved again, and nothing is copied from the old n8n beyond what you restored:
 
-1. Keep the same key pair: the private key in **RPA Step Signing** and its public key in **RPA Step Verification**
-   (and in the instance policy's `signing.trustedKeys` when it lists any). A key the new n8n does not trust re-signs
-   nothing.
+1. Keep the same key pair, a requirement: the private key that made the approvals in **RPA Step Signing** and its
+   public key in **RPA Step Verification** (and in the instance policy's `signing.trustedKeys` when it lists any).
+   Only an approval made with the key pair of that RPA Step Signing is re-signed: one made with any other key, even a
+   key the new n8n trusts, is approved again instead.
 2. Set up **RPA: Approve by email** ([Templates](templates.md#rpa-approve-by-email)) with those credentials and the
    RPA Site Login of each group of bots.
 3. Open its **Re-sign approvals** page ([Templates](templates.md#re-sign-approvals)). It lists the active rows made on
-   another instance whose approval verifies with a trusted key for their steps, name and version, unexpired and not in
-   **Revoked Versions**, apart from any 0.2 rows. Read the list, and choose **Re-sign these approvals**. Each is signed
+   another instance with that same key pair whose approval verifies for their steps, name and version, unexpired and
+   not in **Revoked Versions**, apart from any 0.2 rows. Read the list, and choose **Re-sign these approvals**. Each is signed
    again for this instance and the page's Site Login: the same steps, approver and AI choices, an expiry no later than
    before, and the instance it came from. Its row keeps everything but `signature`. A row whose steps that Site Login
    does not allow is refused and named on the last page; re-sign it from the copy of the workflow that has its Site
    Login.
 
 Each re-signing is a `bot.rebind` audit event ([Audit events](audit-events.md)). The same page brings rows over from
-another n8n that uses the same key pair: download `playwright_steps` as CSV there, import the file into an empty
+another n8n, on one condition: their approvals were made there with the same key pair as RPA Step Signing here.
+Download `playwright_steps` as CSV there, import the file into an empty
 `playwright_steps` here, then open the page. Against n8n 2.45 the CSV download and import keep every value an approval
 signs byte for byte, steps with quotes, commas, line breaks, edge spaces and leading `=`, `+`, `@` or `-` included; an
 empty `approvedAt` or `expiresAt` comes back empty (null). Import into an empty table: a bot with two `active` rows is

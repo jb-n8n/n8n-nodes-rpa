@@ -4,8 +4,8 @@
 //
 // The re-sign page, in two groups: the 0.2 approvals that verify (name, version, approver, and when, if the row says),
 // whose trust re-signing carries over, and what the Legacy HMAC Key still allows; the approvals made on another n8n
-// instance with a key this one trusts, and what re-signing binds them to. Then the bots left out because the steps
-// table holds more than one active row of them, and one question.
+// instance with the same key pair as this workflow's RPA Step Signing, and what re-signing binds them to. Then the
+// bots left out because the steps table holds more than one active row of them, and one question.
 
 ={{
   JSON.stringify(
@@ -22,7 +22,7 @@
               : '')
               + (moved.length
                 ? '<p>' + moved.length + (moved.length === 1 ? ' approval was' : ' approvals were')
-                  + ' made on another n8n with a key this one trusts (a restore to a new database, or rows brought over from an n8n with the same key pair), so they do not run here as they are:</p><ul>' + moved.map(li).join('')
+                  + ' made on another n8n with the same key pair as the RPA Step Signing of this workflow (a restore to a new database, or rows brought over from an n8n with that key pair), so they do not run here as they are:</p><ul>' + moved.map(li).join('')
                   + '</ul><p>Re-signing binds each to this n8n and to the RPA Site Login of this workflow: the same steps, version, approver and AI choices, and no later expiry. A row whose steps this Site Login does not allow is not re-signed, and the last page says why. If you do not recognise one, choose Change nothing, and add it to Revoked Versions in RPA Step Verification or delete its row.</p>'
                 : '')
               + (found.doubles.length ? '<p>Not listed, as the steps table holds more than one active row of each: ' + found.doubles.map(e).join(', ') + '. Keep one active row of each, then open this page again.</p>' : '')

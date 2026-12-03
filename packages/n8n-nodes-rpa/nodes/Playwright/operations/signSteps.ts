@@ -84,6 +84,12 @@ export const RESIGN_DOES_NOT_VERIFY =
   "the row's 0.2 approval does not verify with this node's RPA Step Verification (its Legacy HMAC Key, Revoked Versions and acceptHmacUntil) and RPA Site Login, as a run checks it: it is not re-signed";
 export const RESIGN_NOT_ELSEWHERE =
   "the row's key-pair approval is not one made on another n8n instance that verifies with this node's RPA Step Verification (its public keys this instance trusts, Revoked Versions) for these steps, unexpired: it is not re-signed";
+/**
+ * A key-pair approval made on another instance with another key than this node's RPA Step Signing: re-signing changes
+ * only the instance binding, never moves an approval from one key to another.
+ */
+export const resignOtherKey = (fingerprint: string): string =>
+  `the row's approval was made with another key pair (fingerprint ${fingerprint.slice(0, 16)}...) than this node's RPA Step Signing: only an approval of the same key pair is re-signed; approve the steps again here`;
 const HMAC_SIGNATURE = /^[0-9a-f]{64}$/;
 /**
  * The AI choices of a re-signed 0.2 approval, whatever this node's AI Repair and Pictures say: a 0.2 approval bound
@@ -640,7 +646,8 @@ async function resignOne(
 /**
  * Re-Sign an Approval, a key-pair approval made on another n8n instance (resignOne). The keys are those a run here
  * checks with (approvalKeysFor: this node's RPA Step Verification, the policy's trusted keys, this instance, Revoked
- * Versions); the row's name and version columns must be its steps', as a run reads them.
+ * Versions); the row's name and version columns must be its steps', as a run reads them. The source approval must be
+ * of this node's own key pair (RPA Step Signing): another trusted key's is refused (resignOtherKey).
  */
 async function rebindOne(
   ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date,
@@ -663,6 +670,9 @@ async function rebindOne(
   const doc = isObject(steps) ? steps : {};
   const sameRow = doc.name === json.name && doc.version === wholeNumber(json.version);
   if (!source || !sameRow) return refuse(RESIGN_NOT_ELSEWHERE);
+  // Only the instance binding changes: an approval of another trusted key is never carried over to this node's key,
+  // which would keep it alive after that key is taken out of the trusted keys.
+  if (source.fingerprint !== o.key.key.fingerprint) return refuse(resignOtherKey(source.fingerprint));
   const s = source.statement;
   // As an approval's: browser steps must keep to this node's Site Login (or, without one, to their own start).
   if (!desktop) {
@@ -968,12 +978,28 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 }
 
 /**
+ * The fingerprint of the public key of this node's RPA Step Signing when it is an Ed25519 key pair; undefined without
+ * one (no credential, an HMAC key, a credential that cannot be read). Only the fingerprint leaves this function.
+ */
+async function ownKeyFingerprint(ctx: NodeContext, engine: Engine, i: number): Promise<string | undefined> {
+  if (credentialId(ctx, CREDENTIALS.signing) === undefined) return undefined;
+  try {
+    const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
+    return signing.keyType === 'ed25519' ? signing.key.fingerprint : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Check Only: signs and records nothing. Names the RPA Site Login this node signs for and, when the item carries an
  * approved version, says whether its signature verifies with this node's keys and Site Login, with the verification a
  * run makes (engine verifyApproval). The keys are those of its RPA Step Verification when it has one (approvalKeysFor,
  * as Run Steps reads them), else of its RPA Step Signing (checkKeys). A browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
- * them. The Site Login's data is never read. Never an error: a missing key gives null.
+ * them. The Site Login's data is never read. Never an error: a missing key gives null. otherInstance needs this
+ * node's RPA Step Signing (Key Type Ed25519), whose public key fingerprint the source approval must have
+ * (ownKeyFingerprint): without one, no row is offered for re-signing.
  */
 async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SigningCheck> {
   const siteLogin = credentialName(ctx, CREDENTIALS.siteLogin);
@@ -1002,8 +1028,10 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   const sameRow = (json.version === undefined || doc.version === wholeNumber(json.version)) && (typeof json.name !== 'string' || doc.name === json.name);
   const trust: TrustInput | undefined = keys && { required: true, signature, approvedBy: asString(json.approvedBy), ...keys, expect: siteLoginId ? { siteLoginId } : {} };
   const signatureFits = trust === undefined ? null : sameRow && engine.verifyApproval(steps, trust, at).ok;
-  // An approval made on another n8n instance that would fit here but for its instance: Re-Sign an Approval takes it.
-  const otherInstance = signatureFits === false && sameRow && trust !== undefined && engine.approvalFromElsewhere(steps, trust, at) !== undefined;
+  // An approval made on another n8n instance that would fit here but for its instance, with the key pair of this node's
+  // RPA Step Signing: Re-Sign an Approval takes it (and refuses one of another key, so it is not offered).
+  const elsewhere = signatureFits === false && sameRow && trust !== undefined ? engine.approvalFromElsewhere(steps, trust, at) : undefined;
+  const otherInstance = elsewhere !== undefined && elsewhere.fingerprint === (await ownKeyFingerprint(ctx, engine, i));
   return { checkOnly: true, siteLogin, approvedVersion: { version: wholeNumber(json.version), desktop, signatureFits, ...(otherInstance ? { otherInstance: true } : {}) } };
 }
 

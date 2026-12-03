@@ -1273,8 +1273,9 @@ describe('approve-by-email.json: Re-sign approvals', () => {
     const html = String(jsonFormFields(String(byName(t, 'Confirm re-signing').parameters.jsonOutput), { $: ran({ 'Approvals to re-sign': [found] }) })[0].html);
     const at = (s: string) => html.indexOf(s);
     expect(at('<li>orders, version 3')).toBeGreaterThan(-1);
-    expect(at('made on another n8n with a key this one trusts')).toBeGreaterThan(at('<li>orders, version 3'));
-    expect(at('<li>payroll, version 1')).toBeGreaterThan(at('made on another n8n with a key this one trusts'));
+    const group = 'made on another n8n with the same key pair as the RPA Step Signing of this workflow';
+    expect(at(group)).toBeGreaterThan(at('<li>orders, version 3'));
+    expect(at('<li>payroll, version 1')).toBeGreaterThan(at(group));
     expect(html).toContain('Re-signing binds each to this n8n and to the RPA Site Login of this workflow: the same steps, version, approver and AI choices, and no later expiry.');
     expect(html).toContain('<p>Not listed, as the steps table holds more than one active row of each: labels. Keep one active row of each, then open this page again.</p>');
     expect(html).not.toContain('<li>labels');
@@ -1297,5 +1298,6 @@ describe('approve-by-email.json: Re-sign approvals', () => {
     // Nothing to list: the page says why, and names the bots left out.
     const none = evaluate(String(byName(t, 'Nothing to re-sign').parameters.completionMessage), { $json: { rows: [], doubles: ['labels', '<b>'] } }) as string;
     expect(none).toContain('Not listed, as the steps table holds more than one active row of each: labels, &lt;b&gt;.');
+    expect(none).toContain('none made on another n8n with the same key pair as the RPA Step Signing of this workflow would run here but for that. Approvals of another key pair are approved again here, never re-signed.');
   });
 });

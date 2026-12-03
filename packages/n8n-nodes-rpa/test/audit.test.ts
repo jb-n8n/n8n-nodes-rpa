@@ -677,6 +677,21 @@ describe('audit: re-signing an approval from another instance', () => {
     expect(names()).toEqual(['bot.rebind:ok', 'bot.rebind:refused']);
     route.answer = 'accept';
   });
+
+  it('an approval of another trusted key pair is refused: bot.rebind with outcome refused only, nothing signed', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const b = generateKeyPairSync('ed25519');
+    const PUBLIC_B = b.publicKey.export({ type: 'spki', format: 'pem' }) as string;
+    const ED_B = { playwrightScriptSigningApi: { keyType: 'ed25519', keyId: 'k2', privateKey: b.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string } };
+    const [[made]] = await exec(signCtx({}, { credentials: ED_B, instanceId: 'n8n-old' }));
+    route.events.length = 0;
+    route.now.length = 0;
+    const both = { keys: { values: [{ keyId: 'k1', publicKey: PUBLIC }, { keyId: 'k2', publicKey: PUBLIC_B }] } };
+    const [[out]] = await exec(ctxOf({ ...SIGN, resignHmac: true }, { items: [{ json: { id: 9, ...made.json } }], credentials: { ...ED, rpaStepVerifyApi: both }, credentialIds: { rpaStepVerifyApi: 'verify-1' } }));
+    expect(out.json).not.toHaveProperty('signature');
+    expect(String(out.json.error)).toContain(`the row's approval was made with another key pair (fingerprint ${keyFingerprintOf(PUBLIC_B).slice(0, 16)}...) than this node's RPA Step Signing`);
+    expect(names()).toEqual(['bot.rebind:refused']);
+  });
 });
 
 // The quick operations: every operation that drives a browser besides Run Steps, Sign Steps and Import Steps.

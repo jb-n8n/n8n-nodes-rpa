@@ -253,9 +253,11 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
     approval of the same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`. Its `ai` is always AI
     Repair allowed and Pictures not, whatever **AI Repair** and **Pictures** say: a 0.2 approval bound neither, and
     only a fresh approval grants pictures. The output is `{ id, name, version, signature, approvedBy, migratedFrom, resignedBy }`.
-  - A row with a key-pair approval made on another n8n instance is re-signed only if that approval verifies with a
-    public key of the node's RPA Step Verification for these steps, name and version, is not expired and not in Revoked
-    Versions, and the steps pass the node's RPA Site Login. The new approval is bound to this instance and that Site
+  - A row with a key-pair approval made on another n8n instance is re-signed only if that approval was made with the
+    node's own key pair (the public key of its RPA Step Signing), verifies with that key in the node's RPA Step
+    Verification for these steps, name and version, is not expired and not in Revoked Versions, and the steps pass the
+    node's RPA Site Login. An approval of any other key, even one this instance trusts, is refused: re-signing changes
+    the instance binding only, never the key. The new approval is bound to this instance and that Site
     Login, with the same approver and `ai`, an expiry no later than the source's (nor than today plus
     `maxApprovalDays`), and `rebound` naming the source's key, approver, time, Site Login and instance. A key-pair row
     made on this instance is refused: one for another Site Login here is not re-bound. The output is
@@ -264,7 +266,9 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
   **Approved** is the confirmation, and whoever confirms must be on the **Approver Allowlist**. Only `signature` goes
   back into the row. `resignedBy`, who confirmed, is shown on the template's last page and is not stored in the row.
   The audit event is `bot.sign` for a 0.2 row and `bot.rebind` for one from another instance. Template **RPA: Approve
-  by email**'s **Re-sign approvals** page uses it.
+  by email**'s **Re-sign approvals** page uses it. With **Check Only**, `approvedVersion.otherInstance` is `true` for
+  a key-pair row made on another instance that Re-Sign an Approval would take: it needs the node's RPA Step Signing
+  (Key Type Ed25519), of which only the public key fingerprint is used.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the

@@ -164,7 +164,8 @@ describe('the backup and restore page', () => {
     const start = doc.backup.indexOf('### Rebuilt on a new database');
     expect(start).toBeGreaterThan(-1);
     const part = flat(doc.backup.slice(start).split('\n### ')[0]);
-    for (const s of ['Nothing needs to be approved again', 'Keep the same key pair', '**Re-sign approvals** page', 'an expiry no later than before', '`bot.rebind`', 'not a wall']) {
+    for (const s of ['Nothing needs to be approved again', 'Keep the same key pair, a requirement', 'one made with any other key, even a key the new n8n trusts, is approved again instead',
+      'on one condition: their approvals were made there with the same key pair as RPA Step Signing here','**Re-sign approvals** page', 'an expiry no later than before', '`bot.rebind`', 'not a wall']) {
       expect(part, s).toContain(s);
     }
     // The CSV move is described with what the round trip keeps and what it does not.
@@ -177,6 +178,7 @@ describe('the backup and restore page', () => {
     expect(security).toContain('It guards against mistakes between environments');
     expect(security).toContain('It is not a wall against someone who runs another n8n with a copy of the `playwright_steps` table and the public key.');
     expect(security).toContain('Approving anything new needs the private key of RPA Step Signing, so that key is what to protect.');
+    expect(security).toContain('only when it was made with the same key pair as that page\'s RPA Step Signing. Re-signing changes the instance binding and nothing else');
   });
 });
 
