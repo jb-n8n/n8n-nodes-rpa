@@ -235,10 +235,10 @@ export const CONTROL_USAGE = [
   '  control approve <name> lets a pending machine in.',
   '  control release <name> frees the name of a machine (it must enroll again) and drops its connection.',
   '  control revoke <name>  refuses a machine and its key from now on, and drops its connection.',
-  '  control key create --pools <p,…> [--queues <q,…>] [--name <name>] [--expires <time>]',
-  '                         makes a client key for n8n, reaching those pools and queues (name default n8n; --expires',
-  '                         an RFC 3339 time or a date). It is shown this once, as rpa_ck_…@<host>: the Client Key of',
-  '                         the RPA Control credential, or the key file of setup --control.',
+  '  control key create [--pools <p,…>] [--queues <q,…>] [--name <name>] [--expires <time>]',
+  '                         makes a client key for n8n, reaching those pools and queues, at least one of the two (name',
+  '                         default n8n; --expires an RFC 3339 time or a date). It is shown this once, as',
+  '                         rpa_ck_…@<host>: the Client Key of the RPA Control credential, or the key file of setup --control.',
   '  control key list       lists the client keys: id, name, what each reaches, and whether it is active or revoked; for a',
   '                         key with two values, each value with its open connections. It never shows a key.',
   '  control key rotate <id> [--expires <time>]',
@@ -257,6 +257,7 @@ export const CONTROL_USAGE = [
   '  --admin-key-stdin      read the admin key from standard input instead.',
   '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
   '',
+  'A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.',
   'A key or token on the command line is refused: give it in a file or on standard input.',
 ].join('\n');
 export const SITE_LOGIN_SHEET_USAGE = [

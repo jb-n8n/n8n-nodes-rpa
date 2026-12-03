@@ -15,6 +15,8 @@
 //   a currentKeyProof made by the name's current key is a move (same id; the status never becomes active: a pending
 //   machine stays pending, and an active one becomes pending when admins approve new machines); anything else is
 //   name_taken.
+// A key belongs to one `active` or `pending` name (the unique index machines_public_key_live_key): a new name, or a
+// move, with a key another such name holds is name_taken too, with a message that says so.
 // A key that was revoked is never accepted again, a repeat included (revoked_keys, or a revoked machine's row):
 // machine_revoked. Names are compared without ASCII case (names.mjs) and kept as first written.
 //
@@ -34,6 +36,7 @@ export const ENROLL_MESSAGES = Object.freeze({
   token_invalid: 'The enrollment token is unknown, expired or used up.',
   proof_invalid: "The proof does not verify: sign the enrollment text with the machine's key, for the host name this RPA Control is configured with.",
   name_taken: 'This machine name belongs to another machine, or to a revoked one an admin has not released. Choose another name, or ask an admin.',
+  key_taken: 'This key is enrolled under another name: enroll that name again, or make a new key for this one.',
   machine_revoked: 'This key was revoked and is never accepted again: make a new key.',
   too_large: 'The enrollment request is larger than RPA Control accepts.',
 });
@@ -112,7 +115,10 @@ async function keyRevoked(client, publicKey) {
   return rows[0].revoked === true;
 }
 
-const refused = (error) => ({ error });
+const refused = (error, message = error) => ({ error, message });
+
+/** The unique index on the key of pending and active machines (migration 0009). */
+const KEY_INDEX = 'machines_public_key_live_key';
 
 /** The decision for one request, inside the transaction. Returns { answer, outcome } or { error }. */
 async function decide(client, request, { audiences: audienceList, approveNewMachines }) {
@@ -165,7 +171,8 @@ async function decide(client, request, { audiences: audienceList, approveNewMach
 
 /**
  * Enrolls a machine: the parsed request (parseEnrollRequest) in one transaction. Returns { answer, outcome } or
- * { error } (token_invalid, proof_invalid, name_taken, machine_revoked), after which nothing has changed.
+ * { error, message } (error: token_invalid, proof_invalid, name_taken, machine_revoked; message: its ENROLL_MESSAGES
+ * key, key_taken for a key another name holds), after which nothing has changed.
  * @param {{ connect(): Promise<any> }} db
  * @param {{ token: string, name: string, publicKey: string, proof: string, currentKeyProof?: string }} request
  * @param {{ audiences: string[], approveNewMachines: boolean }} options
@@ -182,8 +189,9 @@ export async function enroll(db, request, options) {
     await client.query('ROLLBACK').catch(() => {
       broken = true;
     });
-    // Two enrollments of the same new name at once: the second finds the name taken when it inserts.
-    if (err?.code === '23505') return refused('name_taken');
+    // Two enrollments of the same new name at once: the second finds the name taken when it inserts. A key another
+    // pending or active name holds is refused by its own index.
+    if (err?.code === '23505') return refused('name_taken', err.constraint === KEY_INDEX ? 'key_taken' : 'name_taken');
     throw err;
   } finally {
     client.release(broken ? true : undefined);
@@ -213,7 +221,7 @@ export function enrollRoute({ pool, config, log }) {
       return ctx.error(CONTROL_ERRORS[err.code].http, err.code, `The enrollment request is not valid: ${where}.`);
     }
     const result = await enroll(pool, request, options);
-    if (result.error) return ctx.error(CONTROL_ERRORS[result.error].http, result.error, ENROLL_MESSAGES[result.error]);
+    if (result.error) return ctx.error(CONTROL_ERRORS[result.error].http, result.error, ENROLL_MESSAGES[result.message]);
     log.info('machine enrolled', { machineId: result.answer.machineId, pool: result.answer.pool, status: result.answer.status, outcome: result.outcome });
     return ctx.json(200, result.answer);
   };
