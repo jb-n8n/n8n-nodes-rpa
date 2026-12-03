@@ -68,11 +68,12 @@ const SETS = [
       serviceMonitor: true, ingress: false,
       audit: {
         url: 'https://siem.example.com:8443/rpa-audit', port: 8443, secret: { name: 'rpa-control-audit', key: 'hmac-key' },
+        authorization: { name: 'rpa-control-audit', key: 'authorization' },
         ca: { name: 'rpa-control-audit-ca', key: 'ca.crt' }, to: [{ ipBlock: { cidr: '192.0.2.10/32' } }],
       },
       console: {
         issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0', clientId: '11111111-1111-1111-1111-111111111111',
-        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', ca: { name: 'rpa-console-idp-ca', key: 'ca.crt' }, identityProviderTo: [{ ipBlock: { cidr: '0.0.0.0/0' } }],
+        secret: { name: 'rpa-console-oidc', key: 'client-secret' }, url: 'https://rpa-admin.example.com', ca: { name: 'rpa-console-idp-ca', key: 'ca.crt' }, identityProviderTo: [{ ipBlock: { cidr: '203.0.113.0/24' } }],
       },
     },
   },
@@ -571,12 +572,13 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
-    // Audit delivery: the address as given, the HMAC key a file from its Secret, the collector's CA a file from its
-    // ConfigMap. Without control.audit.url nothing of it is rendered.
-    const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
+    // Audit delivery: the address as given, the HMAC key and the collector's Authorization value files from their Secret,
+    // the collector's CA a file from its ConfigMap. Without control.audit.url nothing of it is rendered.
+    const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
     if (c.audit) {
       assert.equal(e.RPA_CONTROL_AUDIT_URL.value, c.audit.url);
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_HMAC_KEY_FILE.value), { kind: 'Secret', ...c.audit.secret, mode: 0o440 });
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_AUTHORIZATION_FILE.value), { kind: 'Secret', ...c.audit.authorization, mode: 0o440 });
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_CA_FILE.value), { kind: 'ConfigMap', ...c.audit.ca, mode: 0o444 });
     } else {
       for (const name of auditSettings) assert.equal(e[name], undefined, `${name}: no audit delivery without control.audit.url`);
@@ -701,6 +703,7 @@ function controlChecks(set, all, t) {
       { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
       { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
       ...(c.audit ? [{ to: c.audit.to, ports: [{ port: c.audit.port, protocol: 'TCP' }] }] : []),
+      // The identity provider's range overlaps no metadata range here, so it renders as given, with no except.
       ...(c.console ? [{ to: c.console.identityProviderTo, ports: [{ port: 443, protocol: 'TCP' }] }] : []),
     ], 'egress: DNS, the database, with control.audit.url the collector on its port, and with the console the identity provider on 443, nothing else');
     const admin = named('NetworkPolicy', `${base}-admin`);

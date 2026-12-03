@@ -341,6 +341,12 @@ jobs:
           if ($summaries.Count -ne 3) { Write-Host "::error::expected 3 test summaries, found $($summaries.Count)"; exit 1 }
           if (@($summaries | Where-Object { $_.Matches[0].Groups[1].Value -ne '0' }).Count) { Write-Host '::error::a C# test was skipped (see the summaries above)'; exit 1 }
 
+      # The RPA Supervisor connects to 127.0.0.2:3389 once it has checked that only the Remote Desktop service listens
+      # there; this pins that, while the service listens, a standard user cannot start listening on that port.
+      - name: A standard user cannot listen on the Remote Desktop port while the service does
+        timeout-minutes: 5
+        run: ./desktop/runner/test/Test-RemoteDesktopPort.ps1
+
       - name: Publish the runner, the supervisor, the policy tool, the recorder and the demo app (self-contained win-x64, single file)
         timeout-minutes: 10
         run: |
@@ -1641,7 +1647,9 @@ jobs:
   # Control refuses (1603, nothing the run made is left) and with a good one (the machine enrolled and online, no
   # inbound firewall rule), a failed upgrade (1603, the earlier product back and the machine online), /i of the newer
   # build (an upgrade that keeps the enrollment), and /x (the service, the tasks and the program files gone; the data
-  # and the bot user kept). The token and the passwords must not be in any MSI log, install.log, the supervisor's log,
+  # and the bot user kept). Then the install line again under the same name: with BOTPASSWORD it installs; without it,
+  # it stops (1603, BOTPASSWORD named, what /x kept unchanged), and a new password given as BOTPASSWORD installs. Last,
+  # Uninstall-Rpa.ps1 -RemoveData from rpa-windows-x64.zip of the same build removes the data /x kept. The token and the passwords must not be in any MSI log, install.log, the supervisor's log,
   # the registry Windows Installer keeps, or the command line of any process but msiexec.exe. The MSI logs are not
   # uploaded.
   msi:
@@ -1661,11 +1669,13 @@ jobs:
         with:
           node-version: 22.23.4
       # Before the downloads: with an empty artifact-ids input the download action would take every artifact of the run.
-      - name: The outputs name the two MSIs
+      - name: The outputs name the two MSIs and the package
         env:
           MSI_ID: ${{ needs.windows.outputs.msi-artifact-id }}
           MSI_NEXT_ID: ${{ needs.windows.outputs.msi-next-artifact-id }}
+          PACKAGE_ID: ${{ needs.windows.outputs.package-artifact-id }}
         run: |
+          if ($env:PACKAGE_ID -notmatch '^[1-9][0-9]*$') { throw "package-artifact-id is '$env:PACKAGE_ID', not an artifact id" }
           if ($env:MSI_ID -notmatch '^[1-9][0-9]*$') { throw "msi-artifact-id is '$env:MSI_ID', not an artifact id" }
           if ($env:MSI_NEXT_ID -notmatch '^[1-9][0-9]*$') { throw "msi-next-artifact-id is '$env:MSI_NEXT_ID', not an artifact id" }
       # By id, from this run's windows job, not by name. Each file is then compared with the SHA-256 that job computed.
@@ -1679,18 +1689,25 @@ jobs:
           artifact-ids: ${{ needs.windows.outputs.msi-next-artifact-id }}
           path: out/msi-next
           digest-mismatch: error
+      # The zip of the same build, for Uninstall-Rpa.ps1 -RemoveData after msiexec /x (case 4d).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.package-artifact-id }}
+          path: out/package
+          digest-mismatch: error
       - name: Install, upgrade and uninstall the MSI through RPA Control
         timeout-minutes: 25
         env:
           MSI_SHA256: ${{ needs.windows.outputs.msi-sha256 }}
           MSI_NEXT_SHA256: ${{ needs.windows.outputs.msi-next-sha256 }}
+          PACKAGE_SHA256: ${{ needs.windows.outputs.package-sha256 }}
         run: |
-          foreach ($file in @(@{ Path = 'out\msi\rpa-windows-x64.msi'; Sha = $env:MSI_SHA256 }, @{ Path = 'out\msi-next\rpa-windows-x64-next.msi'; Sha = $env:MSI_NEXT_SHA256 })) {
+          foreach ($file in @(@{ Path = 'out\msi\rpa-windows-x64.msi'; Sha = $env:MSI_SHA256 }, @{ Path = 'out\msi-next\rpa-windows-x64-next.msi'; Sha = $env:MSI_NEXT_SHA256 }, @{ Path = 'out\package\rpa-windows-x64.zip'; Sha = $env:PACKAGE_SHA256 })) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.Path).Hash.ToLowerInvariant()
             if ($file.Sha -notmatch '^[0-9a-f]{64}$' -or $hash -ne $file.Sha) { throw "$($file.Path) has SHA-256 $hash, not $($file.Sha) as the windows job built it" }
             "$($file.Path) SHA-256 $hash, as built"
           }
-          & desktop/installer/test/Invoke-CiMsiScenario.ps1 -Msi out\msi\rpa-windows-x64.msi -NextMsi out\msi-next\rpa-windows-x64-next.msi `
+          & desktop/installer/test/Invoke-CiMsiScenario.ps1 -Msi out\msi\rpa-windows-x64.msi -NextMsi out\msi-next\rpa-windows-x64-next.msi -Zip out\package\rpa-windows-x64.zip `
             -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work C:\rpa-ci-msi
           exit $LASTEXITCODE
       # The test CA leaves the machine's trusted roots whatever happened above.

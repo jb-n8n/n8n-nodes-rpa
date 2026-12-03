@@ -20,15 +20,15 @@
 # user's logon. Someone signs the bot user in (by hand, or Windows with -AutoSignIn), or, with -Unattended, the service
 # RPA Supervisor does it for each run.
 #
-#   -ControlUrl    RPA Control's https address (such as https://rpa.example.com: a TLS proxy or load balancer in front
-#                  of RPA Control serves it). The machine then dials out to RPA Control, which carries n8n's runs to
-#                  it: the install makes no inbound firewall rule, the runner and the RPA Supervisor listen on 127.0.0.1
-#                  only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa enroll does) under this
-#                  computer's name, or -Name. Before the first step it checks that RPA Control answers at
-#                  <address>/healthz with a certificate this machine trusts (it sends no token), and refuses when it
-#                  does not. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
-#                  new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On a
-#                  machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
+#   -ControlUrl    RPA Control's https address (such as https://rpa.example.com: RPA Control serves TLS itself, or a TLS
+#                  proxy or load balancer in front of it does). The machine then dials out to RPA Control, which carries
+#                  n8n's runs to it: the install makes no inbound firewall rule, the runner and the RPA Supervisor
+#                  listen on 127.0.0.1 only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa
+#                  enroll does) under this computer's name, or -Name. Before the first step it checks that RPA Control
+#                  answers at <address>/healthz with a certificate this machine trusts (it sends no token), and refuses
+#                  when it does not. It is unattended (-Unattended, Windows Server 2019 or later; the default there for
+#                  a new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On
+#                  a machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
 #                  machine dialing out without -ControlUrl.
 #   -EnrollmentTokenFile  A file whose one line is the enrollment token RPA Control made for this machine (control
 #                  token --pool <pool> on RPA Control's side). It is read once, before the first step. Remove the file
@@ -115,16 +115,17 @@
 #   -Force         Do not ask (about -AutoSignIn, -Unattended, the browser added or removed, or another -User than the
 #                  one of the install), and upgrade even while the runner is running (a run in progress fails).
 #   -FromMsi       Read the MSI's properties from the input, one text the MSI's custom action writes there (NAME=value,
-#                  joined by ;): CONTROL_URL, MACHINENAME, BOTUSER, SIGNINMODE (unattended, the default; autosignin;
-#                  signedin), WITHBROWSER (0 or 1), PROXY, CONTROL_CA (a full path), and the hidden ENROLLMENT_TOKEN,
-#                  PROXYUSER, PROXYPASSWORD and BOTPASSWORD, which no MSI log shows and which reach this script on its
-#                  input only, never as an argument. They stand for -ControlUrl, -Name, -User, the sign-in mode,
-#                  -WithBrowser, -Proxy, -ControlCa, -EnrollmentToken, -ProxyCredential and -UserPassword, with -Force
-#                  (nobody answers a question under msiexec /qn). Without BOTUSER an upgrade keeps the user of the
-#                  install. An upgrade of a machine that dials out keeps its connection and its route, and uses none of
-#                  CONTROL_URL, MACHINENAME, the token, the proxy and the CA; an install that n8n connects to is refused
-#                  (Get-Rpa.ps1 upgrades it). A first install that fails leaves nothing it made: the undo also removes
-#                  the tasks, the program files and a data directory it created. No other parameter goes with -FromMsi.
+#                  joined by ;): CONTROL_URL, MACHINENAME, BOTUSER, SIGNINMODE (unattended, the default. A machine that
+#                  dials out runs unattended, so autosignin and signedin are refused), WITHBROWSER (0 or 1), PROXY,
+#                  CONTROL_CA (a full path), and the hidden ENROLLMENT_TOKEN, PROXYUSER, PROXYPASSWORD and BOTPASSWORD,
+#                  which no MSI log shows and which reach this script on its input only, never as an argument. They
+#                  stand for -ControlUrl, -Name, -User, the sign-in mode, -WithBrowser, -Proxy, -ControlCa,
+#                  -EnrollmentToken, -ProxyCredential and -UserPassword, with -Force (nobody answers a question under
+#                  msiexec /qn). Without BOTUSER an upgrade keeps the user of the install. An upgrade of a machine that
+#                  dials out keeps its connection and its route, and uses none of CONTROL_URL, MACHINENAME, the token,
+#                  the proxy and the CA; an install that n8n connects to is refused (Get-Rpa.ps1 upgrades it). A first
+#                  install that fails leaves nothing it made: the undo also removes the tasks, the program files and a
+#                  data directory it created. No other parameter goes with -FromMsi.
 #
 # Unpack the package on a local drive where only you or administrators can change it, for example under your own
 # profile or under C:\Program Files: when it starts, the installer finds the real location of the package and reads
