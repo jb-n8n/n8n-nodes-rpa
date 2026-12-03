@@ -601,7 +601,7 @@ function framesOf(u: Upgrade): Frames {
   return got;
 }
 const closeSent = (got: Frames) => got.find((f) => f.opcode === OPCODE.close)?.payload;
-const SCRIPTED_HELLO = { protocol: 1, runner: { version: '0.0.0-scripted', os: 'Windows Server 2022 (scripted)', session: { interactive: true, locked: false } } };
+const SCRIPTED_HELLO = { protocol: 1, runner: { version: '0.3.0-scripted', os: 'Windows Server 2022 (scripted)', session: { interactive: true, locked: false } } };
 /**
  * The machine's runner after `ready`: answers hello, and at the first call of `at` (hello or run.begin) does `end`
  * instead of answering it.
