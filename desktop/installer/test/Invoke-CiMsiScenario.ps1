@@ -1,0 +1,176 @@
+# The MSI as a management tool pushes it, on a clean windows-latest runner of the desktop workflow (job msi; PowerShell 7,
+# as an administrator), against RPA Control from this checkout (CiControl.ps1: PostgreSQL, the service, a TLS front with
+# a test CA in the machine's trusted roots). Every msiexec runs with /qn and a verbose log (/l*v):
+#
+#   1. A first install with a made-up token, which RPA Control refuses at the installer's last step: msiexec ends with
+#      1603, nothing is registered, the installer's undo leaves nothing that stops the same command, and the existing
+#      bot user stays.
+#   2. The same command with a good token: 0 (or 3010), the machine enrolled, active and online, unattended, no inbound
+#      firewall rule, nothing listening but on the loopback.
+#   3. A newer build of the MSI (-NextMsi, the same package with a higher MSI version) with the same command: an upgrade,
+#      one product registered, the same machine id, online again; the token, used up by step 2, is not needed.
+#   4. msiexec /x: the service, the tasks, the firewall rules and the program files are gone; the data directory (with
+#      connection.json) and the bot user stay, and the MSI log says so.
+#   5. Neither the enrollment token nor the bot user's password is in any MSI log, install.log, the supervisor's log,
+#      the registry Windows Installer keeps for the product, or the command line of any process started during the
+#      test other than msiexec.exe itself, which the administrator gave them to (process creation auditing with command
+#      lines is turned on for this).
+#
+# Exit code 0 when every check passes; a failed check throws.
+param(
+  [Parameter(Mandatory)][string]$Msi,
+  [Parameter(Mandatory)][string]$NextMsi,
+  [Parameter(Mandatory)][string]$Out,
+  [Parameter(Mandatory)][string]$Work,
+  [string]$Workspace = $env:GITHUB_WORKSPACE,
+  [string]$User = 'rpa-ci-msi',
+  [string]$Name = 'ci-msi',
+  [string]$Pool = 'fleet'
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'CiControl.ps1')
+
+$install = Join-Path $env:ProgramFiles 'RPA Runner'
+$packageDir = Join-Path $env:ProgramFiles 'RPA package\msi'
+$data = Join-Path $env:ProgramData 'RPA Runner'
+$msiexec = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+$Msi = (Resolve-Path -LiteralPath $Msi).Path
+$NextMsi = (Resolve-Path -LiteralPath $NextMsi).Path
+
+# The products Windows Installer lists in Programs and Features under the MSI's name.
+function Get-RpaProducts {
+  @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
+      Where-Object { [string]$_.DisplayName -like 'RPA Runner *' -and $_.PSChildName -match '^\{[0-9A-F-]{36}\}$' })
+}
+# Runs msiexec with -Arguments and a verbose log to -Log; returns its exit code.
+function Invoke-Msiexec([string]$Arguments, [string]$Log) {
+  $started = Get-Date
+  $process = Start-Process -FilePath $msiexec -ArgumentList "$Arguments /qn /norestart /l*v `"$Log`"" -Wait -PassThru
+  Write-Host ("  msiexec ended with {0} after {1:n0} s" -f $process.ExitCode, ((Get-Date) - $started).TotalSeconds)
+  # What the installer and the uninstaller said, as the MSI log keeps it.
+  Get-Content -LiteralPath $Log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'RPA: ' } | ForEach-Object { Write-Host "  msi | $_" }
+  $process.ExitCode
+}
+# Whether the file at -Path holds one of -Secrets, as ASCII or UTF-8 text or as UTF-16 text at either byte offset.
+function Test-Holds([string]$Path, [string[]]$Secrets) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $false }
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  $texts = @([Text.Encoding]::Latin1.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
+  if ($bytes.Length -gt 1) { $texts += [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
+  foreach ($text in $texts) { foreach ($secret in $Secrets) { if ($text.Contains($secret)) { return $true } } }
+  $false
+}
+function Assert-LoopbackOnly([string]$when) {
+  $listening = @(Get-NetTCPConnection -State Listen -LocalPort 8765, 18765 -ErrorAction SilentlyContinue)
+  $listening | ForEach-Object { Write-Host "  listening: $($_.LocalAddress):$($_.LocalPort)" }
+  Assert (@($listening | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -eq 0) "nothing listens on port 8765 or 18765 but on the loopback ($when)"
+}
+
+New-Item -ItemType Directory -Force $Work, $Out | Out-Null
+$control = New-CiControl '127.0.0.1:8443'
+$auditStart = Get-Date
+try {
+  Start-CiControl $control $Work $Out $Workspace
+
+  # Process creation events with their command lines, for check 5 (the subcategory by its GUID: names are localized).
+  & (Join-Path $env:SystemRoot 'System32\auditpol.exe') /set /subcategory:'{0CCE922B-69AE-11D9-BED3-505054503030}' /success:enable | Out-Null
+  Assert ($LASTEXITCODE -eq 0) 'process creation auditing is on'
+  $audit = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
+  New-Item -Path $audit -Force | Out-Null
+  New-ItemProperty -Path $audit -Name ProcessCreationIncludeCmdLine_Enabled -Value 1 -PropertyType DWord -Force | Out-Null
+  $auditStart = Get-Date
+
+  # The bot user: an existing standard user, whose password the MSI gets as BOTPASSWORD.
+  $bytes = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $password = 'Aa1-' + [Convert]::ToBase64String($bytes)
+  Write-Host "::add-mask::$password"
+  $secure = ConvertTo-SecureString -String $password -AsPlainText -Force
+  New-LocalUser -Name $User -Password $secure -PasswordNeverExpires -AccountNeverExpires | Out-Null
+  Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $User
+  $secrets = @($password)
+
+  # ---- 1. A made-up token (the token's form, not a secret): RPA Control refuses it at the last step.
+  $madeUp = 'rpa_et_' + ('A' * 43)
+  $common = "CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User BOTPASSWORD=`"$password`""
+  $log1 = Join-Path $Out 'msi-1-refused.log'
+  $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$madeUp" $log1
+  $said = [IO.File]::ReadAllText($log1)
+  Assert ($code -eq 1603) "an install with a made-up token fails with 1603 (it was $code)"
+  Assert ($said -match 'token_invalid\. The enrollment token is unknown, expired or used up\.') 'the MSI log says RPA Control refused the token'
+  Assert ($said -match 'RPA: From the MSI: CONTROL_URL https://127\.0\.0\.1:8443, MACHINENAME ci-msi, BOTUSER rpa-ci-msi, SIGNINMODE not given, WITHBROWSER not given, ENROLLMENT_TOKEN given, BOTPASSWORD given\.') 'Install-Rpa.ps1 -FromMsi got every property (the MSI log says which, without the secrets)'
+  Assert ((Get-RpaProducts).Count -eq 0) 'nothing is registered in Programs and Features'
+  Assert (-not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath $packageDir) -and -not (Test-Path -LiteralPath $data)) 'neither the programs, the package nor the data directory are left'
+  Assert (-not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) 'the service RPA Supervisor is not left'
+  Assert ([bool](Get-LocalUser -Name $User -ErrorAction SilentlyContinue)) "the existing user $User stays"
+  Assert (-not (Test-Holds $log1 ($secrets + $madeUp))) 'the MSI log holds neither the token nor the password'
+
+  # ---- 2. The same command with a good token.
+  $token = New-CiToken $control $Pool
+  $secrets += $token
+  $log2 = Join-Path $Out 'msi-2-install.log'
+  $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$token" $log2
+  Assert ($code -eq 0 -or $code -eq 3010) "the same command with a good token installs (exit code $code)"
+  $products = Get-RpaProducts
+  Assert ($products.Count -eq 1) "one product is registered: $(@($products | ForEach-Object { '{0} {1}' -f $_.DisplayName, $_.DisplayVersion }) -join ', ')"
+  $first = $products[0]
+  $record = Get-Content -Raw -LiteralPath (Join-Path $install 'install.json') -Encoding UTF8 | ConvertFrom-Json
+  Assert ($record.connection -eq 'outbound' -and $record.mode -eq 'unattended' -and $record.user -eq $User) "install.json records an unattended install for $User that dials out"
+  Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the install made no RPA-* firewall rule'
+  Assert ((Get-Service -Name 'RPA Supervisor').Status -eq 'Running') 'the service RPA Supervisor runs'
+  $machine = Wait-CiMachineOnline $control $Name
+  $connection = Get-Content -Raw -LiteralPath (Join-Path $data 'connection.json') | ConvertFrom-Json
+  Assert ($connection.machineId -eq $machine.machineId -and $machine.pool -eq $Pool) "connection.json names the machine RPA Control lists in pool $Pool"
+  Assert-LoopbackOnly 'MSI install'
+
+  # ---- 3. A newer build, pushed with the same command.
+  $log3 = Join-Path $Out 'msi-3-upgrade.log'
+  $code = Invoke-Msiexec "/i `"$NextMsi`" $common ENROLLMENT_TOKEN=$token" $log3
+  Assert ($code -eq 0 -or $code -eq 3010) "the newer MSI upgrades (exit code $code)"
+  $products = Get-RpaProducts
+  Assert ($products.Count -eq 1 -and $products[0].PSChildName -ne $first.PSChildName -and [version]$products[0].DisplayVersion -gt [version]$first.DisplayVersion) "one product is registered, the newer one ($($products[0].DisplayVersion) after $($first.DisplayVersion))"
+  Assert ([IO.File]::ReadAllText($log3) -match 'RPA: This machine is enrolled with RPA Control already, and the upgrade keeps that') 'the upgrade says it keeps the enrollment and does not use the token'
+  $after = Get-Content -Raw -LiteralPath (Join-Path $data 'connection.json') | ConvertFrom-Json
+  Assert ($after.machineId -eq $connection.machineId) 'connection.json keeps the machine id'
+  $machine = Wait-CiMachineOnline $control $Name
+  Assert ($machine.machineId -eq $connection.machineId) 'RPA Control lists the same machine online after the upgrade'
+  Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the upgrade made no RPA-* firewall rule'
+  Assert-LoopbackOnly 'MSI upgrade'
+  # What Windows Installer keeps of the product in the registry.
+  $kept = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Classes\Installer\Products') |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue } |
+    ForEach-Object { $key = $_; foreach ($value in $key.GetValueNames()) { [string]($key.GetValue($value)) } }
+  $inRegistry = @($kept | Where-Object { $text = $_; @($secrets | Where-Object { $text.Contains($_) }).Count -gt 0 })
+  Assert ($inRegistry.Count -eq 0) "Windows Installer's registry keeps neither the token nor the password ($(@($kept).Count) values read)"
+  $productCode = $products[0].PSChildName
+
+  # ---- 4. msiexec /x
+  Copy-Item (Join-Path $data 'supervisor\supervisor.log') (Join-Path $Out 'supervisor.log') -ErrorAction SilentlyContinue
+  Copy-Item (Join-Path $install 'install.log') (Join-Path $Out 'install.log') -ErrorAction SilentlyContinue
+  $log4 = Join-Path $Out 'msi-4-uninstall.log'
+  $code = Invoke-Msiexec "/x $productCode" $log4
+  Assert ($code -eq 0 -or $code -eq 3010) "msiexec /x removes it (exit code $code)"
+  $said = [IO.File]::ReadAllText($log4)
+  Assert ((Get-RpaProducts).Count -eq 0) 'nothing is registered in Programs and Features'
+  Assert (-not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) 'the service RPA Supervisor is gone'
+  Assert (@(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue).Count -eq 0) 'the tasks are gone'
+  Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'no RPA-* firewall rule is there'
+  Assert (-not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath $packageDir)) 'the program files and the package are gone'
+  Assert ((Test-Path -LiteralPath (Join-Path $data 'connection.json')) -and [bool](Get-LocalUser -Name $User -ErrorAction SilentlyContinue)) 'the data directory, with connection.json, and the bot user stay'
+  Assert ($said -match 'RPA: RPA is removed\.' -and $said -match 'RPA:   RPA Control: this machine no longer connects\.' -and $said -match ('RPA:   Kept:      ' + [regex]::Escape($data)) -and $said -match "RPA:   Kept:      the Windows user $User") 'the MSI log says what was removed and what is kept'
+
+  # ---- 5. No secret anywhere.
+  foreach ($file in $log1, $log2, $log3, $log4, (Join-Path $Out 'install.log'), (Join-Path $Out 'supervisor.log')) {
+    Assert (-not (Test-Holds $file ($secrets + $madeUp))) "$(Split-Path -Leaf $file) holds neither the token nor the password"
+  }
+  Assert ((Test-Path -LiteralPath (Join-Path $Out 'install.log')) -and (Test-Path -LiteralPath (Join-Path $Out 'supervisor.log'))) 'install.log and the supervisor log were read'
+  $created = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $auditStart } -ErrorAction SilentlyContinue |
+      ForEach-Object { [pscustomobject]@{ Program = [string]$_.Properties[5].Value; CommandLine = [string]$_.Properties[8].Value } })
+  $children = @($created | Where-Object { $_.CommandLine -match '-FromMsi' })
+  Assert ($children.Count -ge 3) "the audit recorded Install-Rpa.ps1 -FromMsi with its command line ($($children.Count) times, $($created.Count) processes in all)"
+  $leaked = @($created | Where-Object { (Split-Path -Leaf $_.Program) -ne 'msiexec.exe' } | Where-Object { $line = $_.CommandLine; @(($secrets + $madeUp) | Where-Object { $line.Contains($_) }).Count -gt 0 })
+  foreach ($process in $leaked) { Write-Host "::error::a command line holds a secret: $($process.Program)" }
+  Assert ($leaked.Count -eq 0) 'no process but msiexec.exe had the token or the password on its command line'
+  exit 0
+} finally {
+  Stop-CiControl $control $Work
+}
