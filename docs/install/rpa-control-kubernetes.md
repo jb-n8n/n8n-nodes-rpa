@@ -336,7 +336,7 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 `helm upgrade`. The migration Job runs first, with the new image. With one replica the old pod then stops before the
 new one starts: the machines connect again on their own within a minute, and a run that goes through RPA Control at
 that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
-at a time and runs go on ([8. Two replicas](#8-two-replicas)). With
+at a time and the other replica leads meanwhile ([8. Two replicas](#8-two-replicas)). With
 `control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
 owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
 
@@ -354,12 +354,13 @@ Set `control.replicas: 2` in the values (with the `k8s-browser` module, `replica
 `desired_count = 2`, [below](#amazon-ecs)) and upgrade. One replica leads; the other stands by and takes over. It is
 the one value to change, on a release with `networkPolicy.enabled` (below).
 
-- **What it gives.** A replica can die, be drained off its node or be restarted for an upgrade while RPA Control goes
-  on: the other replica leads, the machines and n8n connect to it, and a desktop run on a resumable data channel goes
-  on where it was, when the machine, n8n and RPA Control all support that channel and the new leader is there within
-  the run's lease, 60 s by default
-  ([Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)). Any other run in progress
-  at that moment ends with an unknown outcome and is not run again by itself.
+- **What it gives.** When a replica dies, is drained off its node or is restarted for an upgrade, the other replica
+  takes the lead and the machines and n8n connect to it. A desktop run on a resumable data channel is made to resume
+  through the new leader within the run's lease, 60 s by default, when the machine, n8n and RPA Control all support
+  that channel ([Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)). Any other run
+  in progress at that moment ends with an unknown outcome and is not run again by itself.
+  <!-- TWO-REPLICAS-MEASURED: what the kill-a-replica test measured (runs through a failover, time to reconnect). -->
+
 - **What it does not give.** More capacity: one replica serves at a time, which is also why the chart refuses a third.
   And nothing for the database: PostgreSQL is the one store of both replicas, and while it is down no replica leads
   (the leader stops serving 7 s after it last reached the database). Give the database its own high availability, a
@@ -385,7 +386,9 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
   The machines and n8n back off with jitter and try again ([Errors](../reference/rpa-control-protocol.md#errors)),
-  which brings them to the leader. There is nothing to set on either side.
+  which brings them to the leader. Every client retries a `503 not_leader` on a new connection, which is why the
+  balancer must spread new connections over both replicas, round robin or at random, and never by least connections.
+  There is nothing to set on either side.
 - **How long a failover takes.** These are the lease's constants (`LEASE` in `images/control/src/leader.mjs`), not
   measurements: the leader renews its lease every 3 s; a leader that has not renewed within 7 s stops serving and closes
   its connections; the other replica takes the lease 10 s after the last renewal. So after a replica is lost the other

@@ -252,8 +252,8 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
   the machines a client key sees.
 - **Two replicas**: this stack runs one RPA Control, on purpose. It serves the one address from the Docker host's port
-  443, so a second container on the same host would not outlive the host. For two replicas, where one can die or be
-  upgraded while runs go on, run RPA Control with the chart or the ECS module:
+  443, so a second container on the same host would not outlive the host. For two replicas, where the other takes the lead
+  when one dies or is upgraded, run RPA Control with the chart or the ECS module:
   [Two replicas](rpa-control-kubernetes.md#8-two-replicas).
 - **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
   in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
