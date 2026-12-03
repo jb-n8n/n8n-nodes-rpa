@@ -215,6 +215,28 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_type_logs_how_the_driver_confirmed_a_password_fill_and_never_the_password()
+    {
+        using var h = new Harness(fileLog: true);
+        h.BeginWithApp();
+        h.Desktop.OnPerform = op => { op.Note?.Invoke(FillCheck.PasswordConfirmedNote); return null; };
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        h.Desktop.OnPerform = op => { op.Note?.Invoke(FillCheck.PasswordNotConfirmableNote); return null; };
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        h.Desktop.OnPerform = null;
+        h.Ok("act", Act(Id("txtUser"), "type", new { value = "s3cret-pw" }));
+        var lines = h.LogText().Split('\n').Where(l => l.Contains("act Type", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, lines.Count);
+        Assert.EndsWith($" ({FillCheck.PasswordConfirmedNote})", lines[0].TrimEnd());
+        Assert.EndsWith($" ({FillCheck.PasswordNotConfirmableNote})", lines[1].TrimEnd());
+        Assert.DoesNotContain("(", lines[2]);
+        Assert.DoesNotContain("s3cret", h.LogText());
+        // Neither the notes nor the failure name a length.
+        foreach (var said in new[] { FillCheck.PasswordConfirmedNote, FillCheck.PasswordNotConfirmableNote, FillCheck.PasswordNotTaken })
+            Assert.False(said.Any(char.IsDigit), said);
+    }
+
+    [Fact]
     public void A_key_without_a_target_and_an_unknown_focus_is_refused()
     {
         _h.BeginWithApp();

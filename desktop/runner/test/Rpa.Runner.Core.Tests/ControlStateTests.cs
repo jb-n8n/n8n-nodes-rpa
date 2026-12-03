@@ -417,6 +417,102 @@ public sealed class ControlStateTests
         Assert.False(FillCheck.WaitShows(() => "", "03152026", Wait(), Us));
     }
 
+    // What the password fields of the sample apps showed through UI Automation on the hosted Windows runner (value, then
+    // document text): a web page in WebView2 draws U+2022 per character in both, and an empty one has U+FFFC as its
+    // document text; a WPF PasswordBox's value is always empty and its document text has U+25CF per character.
+    [Theory]
+    [InlineData("••••••••", "••••••••", 8)]
+    [InlineData("", "￼", 0)]
+    [InlineData("", "●●●", 3)]
+    [InlineData("", "", 0)]
+    [InlineData("••", null, 2)]
+    [InlineData("***", "", 3)]
+    public void A_password_field_s_length_is_counted_from_its_masks(string? value, string? text, int length) =>
+        Assert.Equal(length, FillCheck.MaskedLength(value, text));
+
+    [Theory]
+    [InlineData("", null)]               // An empty value alone tells nothing (WPF's is always empty).
+    [InlineData(null, null)]
+    [InlineData("Access denied", null)]  // A fixed text in place of the value.
+    [InlineData("", "demo1234")]         // A text that is not a mask is not counted.
+    [InlineData("", "aaaa")]
+    [InlineData("••*", null)]  // Two kinds of mask are not one mask.
+    public void A_password_field_that_shows_no_mask_has_no_length(string? value, string? text) =>
+        Assert.Null(FillCheck.MaskedLength(value, text));
+
+    [Fact]
+    public void A_password_fill_is_confirmed_by_the_count_and_fails_on_another_one()
+    {
+        // The masks arrive a moment after the keys, as on a web page.
+        var at = _clock.GetUtcNow() + TimeSpan.FromMilliseconds(600);
+        int? Late() => _clock.GetUtcNow() >= at ? 8 : 0;
+        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(Late, "demo1234", Wait()));
+        // A clear that landed after the keys: the field stays empty.
+        Assert.Equal(PasswordFill.NotTaken, FillCheck.WaitPasswordHolds(() => 0, "demo1234", Wait()));
+        Assert.Equal(PasswordFill.NotTaken, FillCheck.WaitPasswordHolds(() => 4, "demo1234", Wait()));
+        // A field that shows no count cannot be confirmed, which is not a failure.
+        Assert.Equal(PasswordFill.NotConfirmable, FillCheck.WaitPasswordHolds(() => null, "demo1234", Wait()));
+        // Counted in UTF-16 units or in characters as a person sees them.
+        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 2, "a\U0001F600", Wait()));
+        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 3, "a\U0001F600", Wait()));
+        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 0, "", Wait()));
+        Assert.Equal("the password field did not take the typed text", FillCheck.PasswordNotTaken);
+    }
+
+    /// <summary>A field that applies a value set on it <paramref name="lagMs"/> after the call, as a web page does.</summary>
+    private sealed class LateField(FakeTimeProvider clock, string? text, int lagMs)
+    {
+        private DateTimeOffset? _clearAt;
+        public int Clears { get; private set; }
+        public string? Read() => text is null ? null : _clearAt is { } at && clock.GetUtcNow() >= at ? "" : text;
+        public void Clear()
+        {
+            Clears++;
+            _clearAt = clock.GetUtcNow() + TimeSpan.FromMilliseconds(lagMs);
+        }
+    }
+
+    [Fact]
+    public void The_keys_go_out_only_once_the_field_shows_the_clear()
+    {
+        // The clear lands 400 ms after the call: typing before then would be wiped by it.
+        var field = new LateField(_clock, "abcd", 400);
+        var start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(field.Read, field.Clear, Wait());
+        Assert.Equal(1, field.Clears);
+        Assert.Equal("", field.Read());
+        Assert.True(_clock.GetUtcNow() - start >= TimeSpan.FromMilliseconds(400));
+    }
+
+    [Fact]
+    public void An_empty_field_is_not_cleared_and_an_unreadable_one_is_cleared_without_a_wait()
+    {
+        var empty = new LateField(_clock, "", 400);
+        FillCheck.ClearBeforeTyping(empty.Read, empty.Clear, Wait());
+        Assert.Equal(0, empty.Clears);
+        var unreadable = new LateField(_clock, null, 400);
+        var start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(unreadable.Read, unreadable.Clear, Wait());
+        Assert.Equal(1, unreadable.Clears);
+        Assert.Equal(start, _clock.GetUtcNow());
+        // A field that never shows the clear (it keeps a placeholder) costs the show limit, and the typing goes on.
+        var stuck = new LateField(_clock, "(___) ___-____", int.MaxValue / 2);
+        start = _clock.GetUtcNow();
+        FillCheck.ClearBeforeTyping(stuck.Read, stuck.Clear, Wait());
+        Assert.Equal(1, stuck.Clears);
+        Assert.InRange(_clock.GetUtcNow() - start, FillCheck.ShowLimit, FillCheck.ShowLimit + TimeSpan.FromMilliseconds(200));
+    }
+
+    [Theory]
+    [InlineData("Edit", true)]
+    [InlineData("WindowsForms10.Edit.app.0.1f550a4_r3_ad1", true)]
+    [InlineData("RICHEDIT50W", true)]
+    [InlineData("PasswordBox", false)]
+    [InlineData("", false)]
+    [InlineData("Chrome_RenderWidgetHostHWND", false)]
+    public void Only_a_Win32_edit_is_asked_for_its_text_length(string className, bool edit) =>
+        Assert.Equal(edit, FillCheck.IsWin32Edit(className));
+
     private static ControlReading R(string type, string name = "", bool hasToggle = false, ToggleValue? toggle = null,
         IReadOnlyList<string>? selection = null, double? range = null, bool hasValue = false, string? value = null) =>
         new(type, name, hasToggle, toggle, selection, range, hasValue, value);

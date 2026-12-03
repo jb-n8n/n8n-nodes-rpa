@@ -351,8 +351,9 @@ public sealed class RunnerService
             {
                 // Before the text goes out: a field that took even part of it is covered in AI repair's picture.
                 if (action == ActionKind.Type) run.NoteTyped(element.ProcessId, element.Id, element.ControlType, element.AutomationId, text!);
-                var outText = _desktop.Perform(new UiOperation(element, res.Window, action, text, chord, Remaining(deadline), Guard));
-                _log.Info($"act {action} candidate={res.Candidate}{(write ? " write" : "")}{(mode == ActMode.Repair ? " repair" : mode == ActMode.Probe ? " probe" : "")}");
+                string? note = null;
+                var outText = _desktop.Perform(new UiOperation(element, res.Window, action, text, chord, Remaining(deadline), Guard, n => note = n));
+                _log.Info($"act {action} candidate={res.Candidate}{(write ? " write" : "")}{(mode == ActMode.Repair ? " repair" : mode == ActMode.Probe ? " probe" : "")}{(note is null ? "" : $" ({note})")}");
                 var o = new JsonObject();
                 if (action == ActionKind.Read) o["text"] = outText ?? "";
                 return o;
