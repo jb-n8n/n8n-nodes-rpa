@@ -38,7 +38,7 @@ function machine({ name = 'win-01', pool = 'finance', status = 'active' } = {}) 
 const fold = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /** The machines table in memory. */
-function memoryStore(rows) {
+function memoryStore(rows, gate) {
   return {
     async findMachine(id) {
       const m = rows.find((r) => r.id === id);
@@ -49,6 +49,7 @@ function memoryStore(rows) {
       return m && { id: m.id, name: m.name, pool: m.pool, status: m.status };
     },
     async poolExists(pool) {
+      await gate;
       return rows.some((r) => fold(r.pool) === fold(pool));
     },
     async recordSeen() {},
@@ -62,9 +63,9 @@ function memoryStore(rows) {
  * The service listener with the machine leg, the worker leg and the data channels, at http://127.0.0.1:<port> (its
  * public host). keys: client keys and their scope ({ pools }).
  */
-async function withService(fn, { rows = [], keys = {}, requirePolicy = false, limits = {} } = {}) {
+async function withService(fn, { rows = [], keys = {}, requirePolicy = false, limits = {}, poolGate } = {}) {
   const memory = memoryLog();
-  const registry = createRegistry({ store: memoryStore(rows), log: memory.log });
+  const registry = createRegistry({ store: memoryStore(rows, poolGate), log: memory.log });
   const publicHosts = [];
   const machineLeg = createMachineLeg({ registry, log: memory.log, publicHosts });
   const lookups = [];
@@ -683,6 +684,23 @@ test('endKey ends one key\'s waiting connects and open channels with close 4401 
     assert.ok(registry.get(row.id), 'the machine stays connected');
     assert.equal(workerLeg.endKey('k-leaked'), 0, 'nothing is left to end');
   }, { rows: [row], keys: { [KEY]: { id: 'k-leaked', pools: ['finance'] }, [OTHER_KEY]: { id: 'k-other', pools: ['finance'] } } });
+});
+
+test('a connect in flight while its key is revoked is refused and never waits', async () => {
+  const row = machine();
+  let release;
+  const poolGate = new Promise((resolve) => { release = resolve; });
+  await withService(async ({ worker, workerLeg }) => {
+    const connecting = worker(KEY, 'pool=finance');
+    await sleep(100); // the key is looked up; the pool lookup is held open
+    assert.equal(workerLeg.endKey('k-leaked'), 0, 'nothing waits yet');
+    release();
+    const refused = await within(connecting, 3000, 'the refusal');
+    assert.deepEqual([refused.status, refused.error], [401, 'unauthorized']);
+    assert.equal(workerLeg.waiting, 0);
+    const later = await worker(KEY, 'pool=finance&waitMs=0');
+    assert.equal(later.status, 409, 'a connect that started after is judged by its own lookup (this stand-in still knows the key)');
+  }, { rows: [row], keys: { [KEY]: { id: 'k-leaked', pools: ['finance'] } }, poolGate });
 });
 
 test('database: a client key is found by its hash while it is neither revoked nor expired', { skip: dbSkip }, async () => {

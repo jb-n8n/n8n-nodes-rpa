@@ -68,6 +68,13 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
   /** channel id -> { machineId, handle } of the joined channels. */
   const active = new Map();
   const pools = createPools({ registry, open });
+  /**
+   * Client keys revoked on this replica: key id -> the sequence number of its revocation. A connect notes the counter
+   * before it looks its key up and is refused if its key was revoked after that, so a connect in flight while the key
+   * is revoked never reaches the wait. Only revoked keys are kept (a few ids, never cleared).
+   */
+  let revocations = 0;
+  const revokedAt = new Map();
 
   const counts = (id) => {
     let c = perKey.get(id);
@@ -110,6 +117,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return refuse(socket, 'unauthorized');
     }
     let client;
+    const noted = revocations;
     try {
       client = await lookupClientKey(key);
     } catch (err) {
@@ -150,6 +158,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     // Checked again: other connects of this key may have started waiting while this one looked things up.
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
     if (socket.destroyed) return undefined;
+    // The last check after the last await: the key may have been revoked while this connect looked things up.
+    if ((revokedAt.get(client.id) ?? 0) > noted) return refuse(socket, 'unauthorized');
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
       return refuse(socket, 'invalid_message');
     }
@@ -297,6 +307,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
      */
     endKey(keyId) {
       const { code, reason } = closeFor('unauthorized');
+      revokedAt.set(keyId, ++revocations);
       let ended = 0;
       for (const w of [...waiters]) {
         if (w.client.id !== keyId) continue;
