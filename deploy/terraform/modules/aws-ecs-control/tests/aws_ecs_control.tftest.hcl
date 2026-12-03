@@ -1,0 +1,416 @@
+# terraform test for the aws-ecs-control module: plan-only runs against a mocked AWS provider, so no AWS account is
+# needed. The random provider is the real one (its ephemeral random_password needs no credentials and is never stored).
+# override_during = plan makes the overridden computed values (security group IDs, ARNs, the database address) known at
+# plan, so the assertions compare rules, policies and the container definitions with real strings.
+
+mock_provider "aws" {
+  override_during = plan
+
+  override_data {
+    target = data.aws_vpc.this
+    values = { cidr_block = "10.20.0.0/16" }
+  }
+  override_data {
+    target = data.aws_subnet.lb
+    values = { cidr_block = "10.20.1.0/24" }
+  }
+  override_resource {
+    target = aws_security_group.lb
+    values = { id = "sg-0aaaaaaaaaaaaaaaa" }
+  }
+  override_resource {
+    target = aws_security_group.task
+    values = { id = "sg-0bbbbbbbbbbbbbbbb" }
+  }
+  override_resource {
+    target = aws_security_group.db
+    values = { id = "sg-0cccccccccccccccc" }
+  }
+  override_resource {
+    target = aws_lb.this
+    values = {
+      arn      = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/net/rpa-control/0123456789abcdef"
+      dns_name = "rpa-control-0123456789.elb.eu-west-1.amazonaws.com"
+    }
+  }
+  override_resource {
+    target = aws_lb_target_group.this
+    values = { arn = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:targetgroup/rpa-control/0123456789abcdef" }
+  }
+  override_resource {
+    target = aws_ecs_task_definition.this
+    values = { arn = "arn:aws:ecs:eu-west-1:123456789012:task-definition/rpa-control:1" }
+  }
+  override_resource {
+    target = aws_iam_role.execution
+    values = { arn = "arn:aws:iam::123456789012:role/rpa-control-execution" }
+  }
+  override_resource {
+    target = aws_db_instance.this
+    values = {
+      address = "rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com"
+      port    = 5432
+    }
+  }
+  override_resource {
+    target = aws_secretsmanager_secret.role
+    values = { arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-role-AbCdEf" }
+  }
+}
+
+variables {
+  vpc_id                     = "vpc-0123456789abcdef0"
+  subnet_ids                 = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2"]
+  cluster_arn                = "arn:aws:ecs:eu-west-1:123456789012:cluster/automation"
+  image                      = "ghcr.io/example/rpa-control:0.3.0"
+  public_hosts               = ["rpa.example.com"]
+  n8n_security_group_ids     = ["sg-0111111111111111a"]
+  load_balancer              = { allowed_cidrs = ["198.51.100.0/24"] }
+  tls_certificate_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-tls-cert-AbCdEf"
+  tls_key_secret_arn         = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-tls-key-AbCdEf"
+  database_url_secret_arn    = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-url-AbCdEf"
+  database_cidrs             = ["10.20.40.0/24"]
+}
+
+run "only_443_reaches_the_service_listener_and_nothing_reaches_the_admin_listener" {
+  command = plan
+
+  assert {
+    condition = (
+      toset([for r in aws_vpc_security_group_ingress_rule.lb_from_machines : "${r.cidr_ipv4} ${r.from_port}-${r.to_port}"]) == toset(["198.51.100.0/24 443-443"]) &&
+      alltrue([for r in aws_vpc_security_group_ingress_rule.lb_from_n8n : r.referenced_security_group_id == "sg-0111111111111111a" && r.from_port == 443 && r.to_port == 443])
+    )
+    error_message = "The load balancer admits 443 only, from the machines' ranges and the n8n security groups."
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_from_lb.referenced_security_group_id == "sg-0aaaaaaaaaaaaaaaa" &&
+      aws_vpc_security_group_ingress_rule.task_from_lb.from_port == 8080 && aws_vpc_security_group_ingress_rule.task_from_lb.to_port == 8080 &&
+      length(aws_vpc_security_group_ingress_rule.task_admin) == 0
+    )
+    error_message = "The task admits 8080 from the load balancer only, and nothing on the admin listener by default."
+  }
+  assert {
+    condition     = aws_lb_listener.this.port == 443 && aws_lb_listener.this.protocol == "TCP" && aws_lb_target_group.this.port == 8080 && aws_lb_target_group.this.preserve_client_ip == "true"
+    error_message = "network: TCP 443 passed through to the service listener, with the machines' own addresses."
+  }
+  assert {
+    condition     = aws_lb_target_group.this.health_check[0].protocol == "HTTPS" && aws_lb_target_group.this.health_check[0].path == "/healthz"
+    error_message = "The health check asks /healthz over HTTPS (the task serves TLS)."
+  }
+  assert {
+    condition     = aws_lb.this.internal == true && aws_ecs_service.this.network_configuration[0].assign_public_ip == false
+    error_message = "Internal by default, and the task gets no public IP."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_LISTEN", value = "127.0.0.1:8081" })
+    error_message = "Without admin_security_group_ids the admin listener stays on the task's loopback."
+  }
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings == [{ name = "service", containerPort = 8080, protocol = "tcp" }]
+    error_message = "Only the service listener is a port of the task."
+  }
+  assert {
+    condition     = toset([for m in regexall("resource \"aws_vpc_security_group_ingress_rule\" \"([a-z0-9_]+)\"", join("\n", [file("${path.module}/network.tf"), file("${path.module}/database.tf")])) : m[0]]) == toset(["lb_from_machines", "lb_from_n8n", "task_from_lb", "task_admin", "db_from_task", "db_from_admin"])
+    error_message = "network.tf and database.tf may declare only these ingress rules."
+  }
+  assert {
+    condition     = !can(regex("aws_security_group_rule|egress\\s*\\{|ingress\\s*\\{|ip_protocol\\s*=\\s*\"-1\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")])))
+    error_message = "No inline or legacy rules and no all-protocol rule anywhere in the module."
+  }
+}
+
+run "every_secret_is_a_file_and_never_in_the_service_environment" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.this.container_definitions) : alltrue([
+        for e in c.environment : !can(regex("_(KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIALS?)$", e.name)) && !can(regex("postgres(ql)?://[^@/]*:[^@/]*@", e.value))
+      ])
+    ])
+    error_message = "No environment value looks like a secret or holds a database password."
+  }
+  assert {
+    condition = alltrue([
+      for c in jsondecode(aws_ecs_task_definition.this.container_definitions) : alltrue([
+        for s in c.secrets : startswith(s.name, "RPA_ECS_") && startswith(s.valueFrom, "arn:aws:secretsmanager:")
+      ])
+    ])
+    error_message = "Secrets come from Secrets Manager by ARN, into RPA_ECS_* names the entry shell writes to files and removes."
+  }
+  assert {
+    condition = (
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "umask 077") &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY") &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "exec /opt/rpa-control/entrypoint.sh \"$@\"") &&
+      !strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "echo")
+    )
+    error_message = "The entry shell writes the secrets with umask 077, removes them from its environment, prints nothing, and execs the entrypoint."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets == [
+        { name = "RPA_ECS_DATABASE_URL", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-url-AbCdEf" },
+        { name = "RPA_ECS_TLS_CERT", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-tls-cert-AbCdEf" },
+        { name = "RPA_ECS_TLS_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-tls-key-AbCdEf" },
+      ] &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_DATABASE_URL_FILE", value = "/tmp/rpa-secrets/database_url" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_TLS_CERT_FILE", value = "/tmp/rpa-secrets/tls_cert.pem" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_TLS_KEY_FILE", value = "/tmp/rpa-secrets/tls_key.pem" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_PUBLIC_HOSTS", value = "rpa.example.com" })
+    )
+    error_message = "network: the database URL and the TLS certificate and key are files from their secrets."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].privileged == false &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].mountPoints == [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
+    )
+    error_message = "A read-only root, no capabilities, and /tmp as the only writable place."
+  }
+  assert {
+    condition     = aws_ecs_task_definition.this.task_role_arn == null && aws_ecs_service.this.enable_execute_command == false
+    error_message = "No task role (RPA Control calls no AWS API) and no ECS Exec."
+  }
+  assert {
+    condition     = toset(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource) == toset([var.database_url_secret_arn, var.tls_certificate_secret_arn, var.tls_key_secret_arn])
+    error_message = "The execution role reads exactly the task's secrets."
+  }
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.this.container_definitions)) == 1
+    error_message = "Without migrate_database_url_secret_arn the task runs no migration step."
+  }
+}
+
+run "one_replica_and_the_old_task_stops_first" {
+  command = plan
+
+  assert {
+    condition     = aws_ecs_service.this.desired_count == 1 && aws_ecs_service.this.deployment_minimum_healthy_percent == 0 && aws_ecs_service.this.deployment_maximum_percent == 100
+    error_message = "One replica; a deployment never runs two at once."
+  }
+  assert {
+    condition     = aws_ecs_task_definition.this.requires_compatibilities == toset(["FARGATE"]) && aws_ecs_service.this.launch_type == "FARGATE"
+    error_message = "Fargate only: on EC2, docker inspect would show the entry shell's secrets."
+  }
+}
+
+run "tls_at_an_application_load_balancer" {
+  command = plan
+
+  variables {
+    load_balancer = {
+      type            = "application"
+      internal        = false
+      subnet_ids      = ["subnet-0bbbbbbbbbbbbbbb1"]
+      allowed_cidrs   = ["0.0.0.0/0"]
+      certificate_arn = "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef"
+    }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+  }
+
+  assert {
+    condition = (
+      aws_lb_listener.this.protocol == "HTTPS" && aws_lb_listener.this.port == 443 &&
+      aws_lb_listener.this.certificate_arn == "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef" &&
+      aws_lb_listener.this.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-2021-06" &&
+      aws_lb_target_group.this.protocol == "HTTP" && aws_lb.this.drop_invalid_header_fields == true
+    )
+    error_message = "application: HTTPS 443 with the ACM certificate and a TLS 1.2+ policy, plain HTTP to the service listener."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_TRUSTED_PROXIES", value = "10.20.1.0/24" }) &&
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "RPA_CONTROL_TLS_")])
+    )
+    error_message = "application: RPA Control believes the load balancer's subnets and serves no TLS itself."
+  }
+  assert {
+    condition     = aws_lb.this.internal == false
+    error_message = "load_balancer.internal false makes it internet-facing."
+  }
+}
+
+run "a_migration_step_with_the_owner_role_only" {
+  command = plan
+
+  variables {
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].name == "migrate" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].essential == false &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command == ["migrate"] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets == [{ name = "RPA_ECS_DATABASE_URL", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf" }] &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].mountPoints == [{ sourceVolume = "migrate-tmp", containerPath = "/tmp", readOnly = false }]
+    )
+    error_message = "The migrate container gets the owner role's URL only, on a /tmp of its own."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].dependsOn == [{ containerName = "migrate", condition = "SUCCESS" }] &&
+      !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].secrets), "db-owner")
+    )
+    error_message = "RPA Control starts after a successful migration and never gets the owner role."
+  }
+}
+
+run "an_rds_database_with_generated_role_passwords" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { admin_security_group_ids = ["sg-0dddddddddddddddd"] }
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.this[0].publicly_accessible == false && aws_db_instance.this[0].storage_encrypted == true &&
+      aws_db_instance.this[0].manage_master_user_password == true && aws_db_instance.this[0].deletion_protection == true &&
+      aws_db_instance.this[0].multi_az == true && aws_db_instance.this[0].backup_retention_period == 7 &&
+      aws_db_instance.this[0].skip_final_snapshot == false && aws_db_instance.this[0].password == null
+    )
+    error_message = "RDS: private, encrypted, Multi-AZ, backed up, protected, with an RDS-managed master password."
+  }
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.db_from_task[0].referenced_security_group_id == "sg-0bbbbbbbbbbbbbbbb" &&
+      aws_vpc_security_group_ingress_rule.db_from_admin["0"].referenced_security_group_id == "sg-0dddddddddddddddd" &&
+      aws_vpc_security_group_egress_rule.task_database["0"].referenced_security_group_id == "sg-0cccccccccccccccc"
+    )
+    error_message = "The database admits the task (and the admin host) only; the task's egress goes to the database's security group."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment, {
+        name  = "RPA_CONTROL_DATABASE_URL"
+        value = "postgres://rpa_control_app@rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/tmp/rpa-secrets/database_ca.pem"
+      }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, {
+        name  = "RPA_CONTROL_DATABASE_URL"
+        value = "postgres://rpa_control_owner@rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/tmp/rpa-secrets/database_ca.pem"
+      }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment, { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "/tmp/rpa-secrets/database_password" })
+    )
+    error_message = "RDS: the runtime role runs RPA Control, the owner role migrates, each URL without a password, TLS checked."
+  }
+  assert {
+    condition     = alltrue([for v in aws_secretsmanager_secret_version.role : v.secret_string_wo_version == 1])
+    error_message = "The role passwords are written write-only, once."
+  }
+  assert {
+    # The mock gives both role secrets the same ARN; the RDS-managed master secret is named rds!db-<id>.
+    condition = !strcontains(aws_iam_role_policy.execution.policy, "rds!") && toset(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource) == toset([
+      "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-role-AbCdEf", var.tls_certificate_secret_arn, var.tls_key_secret_arn,
+    ])
+    error_message = "The execution role reads the role passwords and the TLS secrets, never the RDS master secret."
+  }
+}
+
+run "the_admin_listener_for_admin_hosts_only" {
+  command = plan
+
+  variables {
+    admin_security_group_ids = ["sg-0eeeeeeeeeeeeeeee"]
+    admin_key_secret_arn     = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-admin-AbCdEf"
+    admin_key_expires        = "2027-01-31T00:00:00Z"
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.task_admin["0"].referenced_security_group_id == "sg-0eeeeeeeeeeeeeeee" &&
+      aws_vpc_security_group_ingress_rule.task_admin["0"].from_port == 8081 &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_LISTEN", value = "8081" }) &&
+      aws_lb_target_group.this.port == 8080
+    )
+    error_message = "The admin listener is on the task's address for the admin security groups only, never behind the load balancer."
+  }
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_ADMIN_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-admin-AbCdEf" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = "2027-01-31T00:00:00Z" })
+    )
+    error_message = "The admin key is a file from its secret, with its expiry."
+  }
+}
+
+run "no_variable_takes_a_secret_value" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for m in regexall("variable \"([a-z0-9_]+)\"", file("${path.module}/variables.tf")) :
+      !can(regex("token|password|secret|api_key|_key$", m[0])) || endswith(m[0], "_secret_arn") || endswith(m[0], "_kms_key_arns")
+    ])
+    error_message = "A variable may name a secret by ARN only, never carry one."
+  }
+}
+
+run "refuses_both_database_choices" {
+  command = plan
+  variables {
+    database_ca_pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds             = {}
+  }
+  expect_failures = [var.database_url_secret_arn]
+}
+
+run "refuses_rds_without_the_ca" {
+  command = plan
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    rds                     = {}
+  }
+  expect_failures = [var.database_ca_pem]
+}
+
+run "refuses_tls_in_the_task_without_a_key" {
+  command = plan
+  variables {
+    tls_key_secret_arn = null
+  }
+  expect_failures = [var.tls_key_secret_arn]
+}
+
+run "refuses_an_application_load_balancer_without_a_certificate" {
+  command = plan
+  variables {
+    load_balancer              = { type = "application", allowed_cidrs = ["198.51.100.0/24"] }
+    tls_certificate_secret_arn = null
+    tls_key_secret_arn         = null
+  }
+  expect_failures = [var.load_balancer]
+}
+
+run "refuses_an_admin_key_without_expiry" {
+  command = plan
+  variables {
+    admin_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-admin-AbCdEf"
+  }
+  expect_failures = [var.admin_key_expires]
+}
+
+run "refuses_a_url_as_public_host" {
+  command = plan
+  variables {
+    public_hosts = ["https://rpa.example.com"]
+  }
+  expect_failures = [var.public_hosts]
+}
+
+run "refuses_a_given_database_without_its_ranges" {
+  command = plan
+  variables {
+    database_cidrs = []
+  }
+  expect_failures = [var.database_cidrs]
+}

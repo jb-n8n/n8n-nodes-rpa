@@ -1,0 +1,210 @@
+# Runs RPA Control (the rpa-control image) as one Fargate task in an existing ECS cluster, behind a load balancer on 443
+# that is the machines' and n8n's one address. Its database is one you run (database_url_secret_arn) or an RDS instance
+# this module creates (database.tf).
+#
+# Secrets as files. RPA Control reads every secret from a file (*_FILE) and refuses one in its environment. ECS has no
+# secret files, so each container starts with a short shell (the image's own /bin/sh, no other code): ECS puts the
+# secrets into that shell's environment (secrets.valueFrom, fetched by the execution role at start), the shell writes each
+# one to /tmp/rpa-secrets (mode 0600, the task's own /tmp on its ephemeral storage, owned by the image's user), removes
+# them from its environment and then execs the entrypoint. RPA Control's process never has a secret in its environment,
+# and nothing is printed. Fargate only: on an EC2 host, whoever runs docker inspect reads a container's configured
+# environment, secrets included.
+#
+# One replica. Two need leadership between the replicas, which a later release adds: a deployment stops the old task
+# before the new one starts (minimum healthy 0 %, maximum 100 %), so two never serve at once.
+
+locals {
+  container_name = "rpa-control"
+  secrets_dir    = "/tmp/rpa-secrets"
+  tls_in_task    = var.load_balancer.type == "network"
+  lb_subnet_ids  = coalesce(var.load_balancer.subnet_ids, var.subnet_ids)
+  migrate        = var.rds != null || var.migrate_database_url_secret_arn != null
+
+  # The URL without a password, with the RDS certificate checked (verify-full) against database_ca_pem.
+  rds_url = var.rds == null ? null : "postgres://%s@${one(aws_db_instance.this[*].address)}:${one(aws_db_instance.this[*].port)}/rpa_control?sslmode=verify-full&sslrootcert=${local.secrets_dir}/database_ca.pem"
+
+  # The entry shell: each RPA_ECS_* value it was given becomes a file in /tmp/rpa-secrets, then they leave the
+  # environment and the image's entrypoint runs ("$@": serve or migrate). printf is the shell's builtin, so no value is
+  # ever on a command line. A fixed text: nothing of a secret is interpolated into it.
+  entry_script = <<-EOT
+    set -eu
+    umask 077
+    mkdir -p ${local.secrets_dir}
+    put() { if [ -n "$2" ]; then printf '%s' "$2" > "${local.secrets_dir}/$1"; fi; }
+    put database_url "$${RPA_ECS_DATABASE_URL:-}"
+    put database_password "$${RPA_ECS_DATABASE_PASSWORD:-}"
+    put database_ca.pem "$${RPA_ECS_DATABASE_CA:-}"
+    put tls_cert.pem "$${RPA_ECS_TLS_CERT:-}"
+    put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
+    put admin_key "$${RPA_ECS_ADMIN_KEY:-}"
+    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY
+    exec /opt/rpa-control/entrypoint.sh "$@"
+  EOT
+
+  # The database settings, as a list of name/value pairs, for a role ("app" for the service, "owner" for the migration).
+  database_environment = {
+    for role in ["app", "owner"] : role => concat(
+      var.rds == null ? [{ name = "RPA_CONTROL_DATABASE_URL_FILE", value = "${local.secrets_dir}/database_url" }] : [
+        { name = "RPA_CONTROL_DATABASE_URL", value = format(local.rds_url, "rpa_control_${role}") },
+        { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "${local.secrets_dir}/database_password" },
+      ],
+      var.database_ca_pem == null ? [] : [{ name = "RPA_ECS_DATABASE_CA", value = var.database_ca_pem }],
+    )
+  }
+  database_secrets = {
+    app = [var.rds == null ?
+      { name = "RPA_ECS_DATABASE_URL", valueFrom = var.database_url_secret_arn } :
+    { name = "RPA_ECS_DATABASE_PASSWORD", valueFrom = try(aws_secretsmanager_secret.role["app"].arn, null) }]
+    owner = !local.migrate ? [] : [var.rds == null ?
+      { name = "RPA_ECS_DATABASE_URL", valueFrom = var.migrate_database_url_secret_arn } :
+    { name = "RPA_ECS_DATABASE_PASSWORD", valueFrom = try(aws_secretsmanager_secret.role["owner"].arn, null) }]
+  }
+
+  common = {
+    image                  = var.image
+    entryPoint             = ["/bin/sh", "-c", local.entry_script, "rpa-control"]
+    privileged             = false
+    readonlyRootFilesystem = true
+    linuxParameters        = { capabilities = { drop = ["ALL"] } }
+  }
+
+  log_options = {
+    awslogs-group         = aws_cloudwatch_log_group.this.name
+    awslogs-region        = local.region
+    awslogs-stream-prefix = local.container_name
+    mode                  = "non-blocking"
+    max-buffer-size       = "4m"
+  }
+
+  migrate_container = merge(local.common, {
+    name      = "migrate"
+    essential = false
+    command   = ["migrate"]
+    environment = concat(
+      [{ name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) }],
+      local.database_environment.owner,
+    )
+    secrets          = local.database_secrets.owner
+    mountPoints      = [{ sourceVolume = "migrate-tmp", containerPath = "/tmp", readOnly = false }]
+    logConfiguration = { logDriver = "awslogs", options = local.log_options }
+  })
+
+  control_container = merge(local.common, {
+    name      = local.container_name
+    essential = true
+    command   = ["serve"]
+    portMappings = concat(
+      [{ name = "service", containerPort = 8080, protocol = "tcp" }],
+      length(var.admin_security_group_ids) > 0 ? [{ name = "admin", containerPort = 8081, protocol = "tcp" }] : [],
+    )
+    environment = concat(
+      [
+        { name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) },
+        { name = "RPA_CONTROL_SERVICE_LISTEN", value = "8080" },
+        # The admin listener on the task's address only for admin_security_group_ids, else on its loopback.
+        { name = "RPA_CONTROL_ADMIN_LISTEN", value = length(var.admin_security_group_ids) > 0 ? "8081" : "127.0.0.1:8081" },
+        { name = "RPA_CONTROL_APPROVE_NEW_MACHINES", value = var.approve_new_machines ? "1" : "0" },
+        { name = "RPA_CONTROL_REQUIRE_POLICY", value = var.require_policy ? "1" : "0" },
+      ],
+      local.database_environment.app,
+      local.tls_in_task ? [
+        { name = "RPA_CONTROL_TLS_CERT_FILE", value = "${local.secrets_dir}/tls_cert.pem" },
+        { name = "RPA_CONTROL_TLS_KEY_FILE", value = "${local.secrets_dir}/tls_key.pem" },
+        ] : [
+        # Only the load balancer reaches the service listener (network.tf), so the X-Forwarded-For its nodes add, from
+        # addresses in its subnets, is believed for the per-address limits.
+        { name = "RPA_CONTROL_TRUSTED_PROXIES", value = join(",", [for s in data.aws_subnet.lb : s.cidr_block]) },
+      ],
+      var.admin_key_secret_arn == null ? [] : [
+        { name = "RPA_CONTROL_ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
+        { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
+      ],
+    )
+    secrets = concat(
+      local.database_secrets.app,
+      local.tls_in_task ? [
+        { name = "RPA_ECS_TLS_CERT", valueFrom = var.tls_certificate_secret_arn },
+        { name = "RPA_ECS_TLS_KEY", valueFrom = var.tls_key_secret_arn },
+      ] : [],
+      var.admin_key_secret_arn == null ? [] : [{ name = "RPA_ECS_ADMIN_KEY", valueFrom = var.admin_key_secret_arn }],
+    )
+    dependsOn   = local.migrate ? [{ containerName = "migrate", condition = "SUCCESS" }] : []
+    mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
+    # RPA Control stops within 20 s of SIGTERM (images/control/README.md, Signals).
+    stopTimeout      = 30
+    logConfiguration = { logDriver = "awslogs", options = local.log_options }
+  })
+
+  containers = concat(local.migrate ? [local.migrate_container] : [], [local.control_container])
+
+  # Every secret the task reads, for the execution role.
+  secret_arns = distinct(flatten([for c in local.containers : [for s in c.secrets : s.valueFrom]]))
+}
+
+resource "aws_cloudwatch_log_group" "this" {
+  name              = "/ecs/${var.name}"
+  retention_in_days = var.log_retention_days
+  tags              = var.tags
+}
+
+resource "aws_ecs_task_definition" "this" {
+  family                   = var.name
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = tostring(var.cpu)
+  memory                   = tostring(var.memory)
+  execution_role_arn       = aws_iam_role.execution.arn
+  # No task role: RPA Control calls no AWS API, so the task has no AWS credentials at all.
+  container_definitions = jsonencode(local.containers)
+  tags                  = var.tags
+
+  # Each container's /tmp: a bind mount on the task's ephemeral storage. The image declares VOLUME ["/tmp"] (root-owned
+  # 1777), so the image's user can write it. One per container: the migration's owner-role secret is never on the
+  # service's volume.
+  volume {
+    name = "tmp"
+  }
+  volume {
+    name = "migrate-tmp"
+  }
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = var.cpu_architecture
+  }
+}
+
+resource "aws_ecs_service" "this" {
+  name            = var.name
+  cluster         = var.cluster_arn
+  task_definition = aws_ecs_task_definition.this.arn
+  launch_type     = "FARGATE"
+  # One replica until leadership between replicas exists. The old task stops before the new one starts.
+  desired_count                      = 1
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
+  health_check_grace_period_seconds  = 60
+  enable_execute_command             = false
+  propagate_tags                     = "SERVICE"
+  enable_ecs_managed_tags            = true
+  tags                               = var.tags
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = var.subnet_ids
+    security_groups  = [aws_security_group.task.id]
+    assign_public_ip = false
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.this.arn
+    container_name   = local.container_name
+    container_port   = 8080
+  }
+
+  depends_on = [aws_lb_listener.this]
+}
