@@ -1,7 +1,7 @@
 // The resumable data channel of rpa-control/1 (docs/reference/rpa-control-protocol.md, Resumable data channel): the
-// frames, the offer RPA Control makes in `open` and `ready`, and the ack and replay bookkeeping of one side as a state
-// machine. A codec only: no sockets and no timers. The transport that uses it (reconnecting with resume=<channel>,
-// the per-process budget with write backpressure) is built on top.
+// frames, the offer RPA Control makes in `open` and `ready`, the ack and replay bookkeeping of one side as a state
+// machine, the engine's per-process budget and its resume backoff. No sockets and no timers: the transport that uses
+// them (control-client.ts: reconnecting with resume=<channel>, writing frames under the budget) is built on top.
 //
 // Copies of this contract exist on purpose: this one (the engine is packaged and published alone), RPA Control's
 // constants (images/control/protocol/resumable.mjs: RPA Control only relays the frames) and the RPA Supervisor's
@@ -514,3 +514,123 @@ export class ResumableWindow<T = unknown> {
     return invalid(field);
   }
 }
+
+// ---- the engine's resume backoff
+
+/** A worker's resume attempts that retry: these codes, a standard close code, or no answer at all. */
+export const RESUME_RETRY_CODES: readonly string[] = Object.freeze(['not_leader', 'rate_limited', 'internal_error']);
+
+/**
+ * The wait before the next resume attempt: full jitter between 0 and min(resumeBackoffMaxMs, resumeBackoffInitialMs *
+ * 2^attempt), whole milliseconds rounded down, attempt counting from 0; a Retry-After (whole seconds, already read as at
+ * most rpa-control/1's maxRetryAfterSeconds) is the floor.
+ */
+export function resumeBackoffMs({ attempt, random, retryAfterSeconds }: { attempt: number; random: number; retryAfterSeconds?: number }): number {
+  if (!Number.isInteger(attempt) || attempt < 0) throw misuse('attempt');
+  if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw misuse('random');
+  const cap = Math.min(RESUME_LIMITS.resumeBackoffMaxMs, RESUME_LIMITS.resumeBackoffInitialMs * 2 ** Math.min(attempt, 30));
+  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds! > 0 ? retryAfterSeconds! * 1000 : 0;
+  return Math.max(Math.floor(random * cap), floor);
+}
+
+// ---- the engine's budget
+
+/**
+ * One frame's claim on the budget: counted while it is kept for resume or queued on a socket (not sent yet), once
+ * however many of those hold it.
+ */
+export class ResumeCharge {
+  #kept = false;
+  #queued = 0;
+  constructor(private readonly budget: ResumeBudget, readonly bytes: number) {}
+
+  get live(): boolean {
+    return this.#kept || this.#queued > 0;
+  }
+
+  /** Kept for resume (true) or no longer (false: acknowledged, or the channel gave resume up). */
+  keep(kept: boolean): void {
+    const was = this.live;
+    this.#kept = kept;
+    this.budget.moved(this, was);
+  }
+
+  /** Handed to a socket (+1) or sent by it, or its socket closed (-1). */
+  queue(delta: 1 | -1): void {
+    const was = this.live;
+    this.#queued = Math.max(0, this.#queued + delta);
+    this.budget.moved(this, was);
+  }
+}
+
+/**
+ * What one engine process holds for all its resumable channels together: the frames kept for resume plus the bytes
+ * handed to sockets that they have not sent yet (rpa-control/1, The engine's budget). A writer asks fits() before it
+ * writes; when a frame does not fit and its channel cannot give resume up any more, it waits on changed() until the
+ * sockets have sent enough. A frame is written anyway when nothing else is queued on its own socket: so a stalled
+ * socket holds back its own channel's writes, and no channel waits on a socket that has nothing left to send.
+ */
+export class ResumeBudget {
+  #used = 0;
+  #peak = 0;
+  #waiters = new Set<() => void>();
+
+  constructor(readonly limit: number = RESUME_LIMITS.engineBudgetBytes) {
+    if (!Number.isInteger(limit) || limit < 0) throw misuse('limit');
+  }
+
+  /** Bytes held now. */
+  get used(): number {
+    return this.#used;
+  }
+
+  /** The most this budget has held at once. */
+  get peak(): number {
+    return this.#peak;
+  }
+
+  /** Writers waiting for the sockets to send. */
+  get waiting(): number {
+    return this.#waiters.size;
+  }
+
+  /** Rule 1: a frame of this size fits in what is left. */
+  fits(bytes: number): boolean {
+    return this.#used + bytes <= this.limit;
+  }
+
+  /** A claim for one frame of `bytes` (counted only once kept or queued). */
+  charge(bytes: number): ResumeCharge {
+    if (!Number.isInteger(bytes) || bytes < 0) throw misuse('charge');
+    return new ResumeCharge(this, bytes);
+  }
+
+  /** Resolves at the next release (or when the signal aborts). */
+  changed(signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) { resolve(); return; }
+      const done = () => {
+        this.#waiters.delete(done);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      this.#waiters.add(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  /** @internal ResumeCharge's report: whether the charge was live before its change. */
+  moved(c: ResumeCharge, was: boolean): void {
+    if (was === c.live) return;
+    if (c.live) {
+      this.#used += c.bytes;
+      this.#peak = Math.max(this.#peak, this.#used);
+      return;
+    }
+    this.#used -= c.bytes;
+    for (const w of [...this.#waiters]) w();
+  }
+}
+
+/** The budget of this engine process: every resumable channel of every run shares it. */
+export const ENGINE_RESUME_BUDGET = new ResumeBudget();

@@ -3505,7 +3505,7 @@ describe('--control: the RPA Control credential from a key file, stored with its
       ['a named pipe', withControl(fake.url, join(fifoDir, 'client.key')), notRegular, []],
       ['http to another host', setup(fake.url, '--control', 'http://rpa.example.com', '--control-key-file', keyFile(key)), /The RPA Control URL in the RPA Control credential is refused: give RPA Control's host name with https:\/\/ or wss:\/\//, [key]],
       ['an admin key', withControl(fake.url, keyFile(newKey('rpa_ak_'))), /is RPA Control's admin key, which never goes into n8n/, []],
-      ['two keys', withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters\./, [key]],
+      ['two keys', withControl(fake.url, keyFile(`${key} ${key}`)), /is not a client key: one starts with rpa_ck_ and has 50 characters, not counting the @ and the address after it\./, [key]],
       ['a CA file with a private key', withControl(fake.url, keyFile(key), '--control-ca-file', keyFile(selfSignedCert('x').key)), /The CA Certificate in the RPA Control credential holds a private key/, [key]],
     ];
     for (const [name, args, message, secrets] of cases) {

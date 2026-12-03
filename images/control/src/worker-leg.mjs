@@ -13,7 +13,8 @@
 // opened its data channel, exactly one `ready` naming the machine and the channel; from the next message on, the
 // connection is the pass-through (channels.mjs). A wait that ends without a machine closes with the error's close code
 // and the code as reason: no_free_machine after waitMs, machine_revoked or machine_released when the machine asked for
-// is revoked or released (a connect for a released machine is closed so at once), not_leader at the stop. waitMs counts
+// is revoked or released (a connect for a released machine is closed so at once), not_leader at the stop and when the
+// replica stops leading (endAll; a connect that was looking things up meanwhile is refused with 503). waitMs counts
 // only while the worker is in the line: a machine chosen within it has its openTimeoutMs to open the data channel, so
 // waitMs=0 with a free machine gets that machine. An open not answered in time is logged with the machine id and
 // counted (openTimeouts, for /metrics). A worker that closes with runner_busy keeps that machine from being offered
@@ -74,15 +75,17 @@ const MESSAGES = Object.freeze({
   machine_revoked: 'The machine was revoked.',
   no_free_machine: 'No machine was free.',
   internal_error: 'RPA Control could not answer this request.',
+  not_leader: 'This replica of RPA Control does not lead. Try again: the replica that leads answers.',
 });
 
 /**
  * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: any, publicHosts: readonly string[],
  *   requirePolicy: boolean, lookupClientKey: (key: string) => Promise<{ id: string, pools: string[], queues: string[] } | undefined>,
- *   limits?: Partial<typeof WORKER_LEG_LIMITS>, audit?: { record: Function, emit: Function } }} options audit: where the
- *   channel records go (createAudit; default: nowhere)
+ *   limits?: Partial<typeof WORKER_LEG_LIMITS>, audit?: { record: Function, emit: Function }, leading?: () => boolean }} options
+ *   audit: where the channel records go (createAudit; default: nowhere); leading: whether this replica leads, checked
+ *   again before the 101 (the listener checked it before the lookups; default: always)
  */
-export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {}, audit = NO_AUDIT }) {
+export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {}, audit = NO_AUDIT, leading = () => true }) {
   const L = { ...WORKER_LEG_LIMITS, ...limits };
   /** Whether the entry is still its machine's live leg: an open sent on any other is never joined. */
   const isLive = (entry) => registry.get(entry.machineId) === entry;
@@ -189,8 +192,10 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     // Checked again: other connects of this key may have started waiting while this one looked things up.
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
     if (socket.destroyed) return undefined;
-    // The last check after the last await: the key may have been revoked while this connect looked things up.
+    // The last checks after the last await: the key may have been revoked, or this replica may have stopped leading (and
+    // closed its connections), while this connect looked things up.
     if ((revokedAt.get(client.id) ?? 0) > noted) return refuse(socket, 'unauthorized');
+    if (!leading()) return refuse(socket, 'not_leader');
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
       return refuse(socket, 'invalid_message');
     }
@@ -440,13 +445,22 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       }
       return ended;
     },
-    /** The stop: waiters and channels are closed with not_leader's close code; pending opens are dropped. */
+    endAll,
+    /** The stop: endAll, and the line of waiters ends for good. */
     async close() {
-      const { code } = closeFor('not_leader');
-      for (const w of [...waiters]) endWait(w, 'not_leader');
-      for (const [, a] of [...active]) a.handle.close(code);
-      data.close();
+      endAll();
       pools.close();
     },
   };
+
+  /**
+   * This replica stopped leading (or stops): waiters and channels are closed with not_leader's close code, pending
+   * opens are dropped. The leg goes on serving if the replica leads again.
+   */
+  function endAll() {
+    const { code } = closeFor('not_leader');
+    for (const w of [...waiters]) endWait(w, 'not_leader');
+    for (const [, a] of [...active]) a.handle.close(code);
+    data.close();
+  }
 }

@@ -45,7 +45,8 @@ every address) and add a NetworkPolicy that admits only the metrics scraper to t
 A setting that is missing or wrong, a database that does not answer, or a schema that does not match the build stops
 the service at start with one log line and exit code 1.
 
-**Signals.** `SIGTERM`, `SIGINT` and `SIGHUP` stop it, in this order: `/healthz` fails at once; the listeners stop
+**Signals.** `SIGTERM`, `SIGINT` and `SIGHUP` stop it, in this order: `/healthz` fails at once; the lease is given
+up ([Two replicas](#two-replicas)); the listeners stop
 taking connections and requests in progress get 5 seconds, then the HTTP connections left are closed; the long-lived
 connections (WebSockets) are closed by their parts, each part within 5 seconds; whatever is still open after 1 more
 second is cut; the database pool is closed (5 seconds at most); it exits 0. A second signal during the stop exits at
@@ -241,8 +242,8 @@ To turn off a client key that leaked, revoke it by its id (`control key list` sh
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and
 changes nothing), records an audit event `client-key.revoke`, and ends the key's waiting connections and open channels
 on the replica that answered with close code 4401 and reason `unauthorized`; a worker that connects with it afterwards is
-refused as for an unknown key. With more than one replica, the other replicas refuse the key's new connects at once,
-but connections already open on them end only when they end.
+refused as for an unknown key. Only the replica that leads holds connections ([Two replicas](#two-replicas)), so those
+are all of them.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
 service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
@@ -276,7 +277,59 @@ cookie's value is stored) that end after 30 minutes without a request or 8 hours
 changes something needs the session's CSRF token. Setting it up with Entra ID or Keycloak:
 [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The source is
 `src/console/`; the audit events are `console.sign-in`, `console.sign-in-refused`, `console.sign-out` and
-`console.refused` ([audit events](../../docs/reference/audit-events.md)).
+`console.refused` ([audit events](../../docs/reference/audit-events.md)). With two replicas only the leader serves the
+console; the other answers `503 not_leader`, like every request but `/healthz` and `/metrics`.
+
+### Two replicas
+
+RPA Control can run as two replicas on one database, of which one leads at a time. The lead is a lease: the one row of
+the `leader` table (never a session lock, so it works through PgBouncer in transaction mode and survives a host that
+vanished). `src/leader.mjs` has the details.
+
+- **Renewal and takeover.** The leader renews the lease every 3 s; a renewal that fails or gets no answer within 1 s
+  is tried again 1 s later. When the lease has not been renewed for 10 s, on the database's clock, the other replica
+  takes it over: it raises the `epoch` by one and records an audit event `control.failover` (reason `expired`, an
+  alert). A planned stop (`SIGTERM`, a rolling update) gives the lease up first, and the other replica takes it at its
+  next try, within 3 s (reason `released`). Plan with these: the other replica leads within 10 s of losing the leader,
+  within 3 s of a planned stop.
+- **Fencing.** A leader that has not renewed within 7 s, on its own monotonic clock (a lost database, a slow one, a
+  long pause), stops leading: it closes every machine leg, waiting worker and data channel with close code 1012 and
+  reason `not_leader`, and serves nothing more until it leads again. It leaves the lease row as it is, so the takeover
+  waits out the lease and records the loss as `expired`, with the alert. Every write a leader makes checks its `epoch`
+  in the same transaction, with the leader row locked, so a replica that lost the lease (paused, cut off) cannot write
+  once the other has taken over.
+- **A database outage**, also with one replica: 7 s after the leader last reached the database it closes every
+  machine and worker connection, and nothing leads until the database answers again; then a replica takes the lease
+  (10 s after its last renewal, on the database's clock). A run in progress ends with an unknown outcome. Once runs can
+  resume through a new leader (later), a run continues only if the database is back within the run's lease, 60 s by
+  default.
+- **Clocks.** The 3 s between the fence (7 s) and the takeover (10 s) are the margin that keeps two replicas from
+  serving at once. It assumes that the database's clock does not jump forward by 3 s or more during a lease (keep the
+  database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
+  replica paused for longer serves nothing new when it wakes and closes its connections at once, and its writes are
+  refused by the database. Neither the replicas' clocks nor their difference matter otherwise.
+- **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). The one that does
+  not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data channels, enrollment, the
+  machine list, the admin API) with `503`, `Retry-After: 1` and the error `not_leader`. Machines and n8n's workers back
+  off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the leader.
+- **What machines and workers see.** Their connections close (or break, if the leader died), and both replicas answer
+  `503 not_leader` until the other takes over: within 10 s of losing the leader, within 3 s of a planned stop. They then
+  connect to the new leader. A desktop run whose data channel closed ends with an unknown outcome and is not run again
+  by itself.
+- **What you see.** The leader logs `leading` with its `epoch`; a replica that stops leading logs `stopped leading`
+  with the `reason`: `fenced` (an error: no renewal in time), `taken` (a warning: the other replica took over) or
+  `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
+  and process instance, as the `leader` row and `control.failover` name it). `rpa_control_leader` is `1` on the leader
+  and `0` on the other: alert when its sum over the replicas is not 1 for longer than 15 s.
+- **Admin commands** (`control token`, `control key`, `control audit` and the rest) reach the admin listener of the
+  replica they run in, so run them in the leader's container: the other one says so and names how to find the leader
+  (its log has `leading`, its `/metrics` says `rpa_control_leader 1`).
+- **Audit delivery** belongs to the leader: it delivers while it leads, and a request in flight is cut off when it stops
+  leading, before the other replica can start.
+
+What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
+the admin API and audit delivery moving to the new leader. Not yet: a run in progress does not survive a takeover
+(resuming its data channel through the new leader comes later), and the compose profile runs one replica.
 
 ## Migrations
 

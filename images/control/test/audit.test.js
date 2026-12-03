@@ -23,6 +23,7 @@ import { ConfigError, loadConfig, SETTINGS } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { createMetrics, METRIC_NAMES } from '../src/metrics.mjs';
 import { issueSecret } from '../src/secrets.mjs';
+import { createLeader } from '../src/leader.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, TEST_PASSWORD } from './service-helpers.js';
@@ -765,6 +766,11 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       assert.equal((await call(admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret })).status, 401);
       await until(async () => (await outbox(pool, "event->>'event' = 'machine.disconnect'")).length > 0, 5000, 'the disconnect');
       await control.audit.flushRefused();
+      // A replica takes the lease (control.failover), then gives it up.
+      const lead = createLeader({ pool, log: memoryLog().log });
+      await lead.tick();
+      assert.equal(lead.isLeader(), true);
+      await lead.release();
 
       const events = (await outbox(pool)).map((row) => row.event);
       // The console's events need an identity provider: console-auth.test.js has their masking test.

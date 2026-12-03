@@ -26,7 +26,7 @@
 // a key on the command line is refused. Nothing prints either of them.
 import { loadControlProtocol, listRpaControlMachines, rpaControlConfig, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { failure, readArgs, usageAnswer } from './command.mjs';
-import { readControl } from './control.mjs';
+import { PROTOCOL_DIR, readControl } from './control.mjs';
 import { printable, usageError, type Outcome } from './envelope.mjs';
 import { redactor, Stop } from './io.mjs';
 import { clean, createClient, isLoopback, parseN8nUrl, type Client } from './n8n-api.mjs';
@@ -190,9 +190,10 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
   // RPA Control first: the names are checked before n8n is asked for anything.
   let endpoint;
   let protocol;
+  const dir = deps.protocolDir ?? PROTOCOL_DIR;
   try {
-    const control = await readControl({ control: values.control, controlKeyFile: values['control-key-file'], controlCaFile: values['control-ca-file'] }, deps.protocolDir);
-    protocol = await loadControlProtocol(deps.protocolDir);
+    const control = await readControl({ control: values.control, controlKeyFile: values['control-key-file'], controlCaFile: values['control-ca-file'] }, dir);
+    protocol = await loadControlProtocol(dir);
     endpoint = rpaControlConfig(control!.data as { url: string; clientKey: string; ca?: string }, protocol);
   } catch (err) {
     if (err instanceof Stop) return failed('CONTROL_INPUT', err.message, 'Correct --control, --control-key-file or --control-ca-file.');
@@ -364,7 +365,8 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
   const summary = apply
     ? { uses: uses.length, switched: done, notSwitched: notDone, notEnrolled: count('not_enrolled'), noMachine: count('no_machine'), failed: count('failed') }
     : { uses: uses.length, wouldSwitch: ready.length, notSwitched: notDone, notEnrolled: count('not_enrolled'), noMachine: count('no_machine') };
-  const head = apply ? 'Switched to RPA Control.' : 'Dry run: nothing was changed.';
+  // The first line says what was done: a run that wrote nothing (a second one, or one with nothing to switch) does not say it switched.
+  const head = !apply ? 'Dry run: nothing was changed.' : done > 0 ? 'Switched to RPA Control.' : 'Nothing was switched.';
   const total = uses.length === 0
     ? 'No Run Steps node uses the RPA Desktop Runner credential directly.'
     : `${uses.length} ${uses.length === 1 ? 'use' : 'uses'} of the RPA Desktop Runner credential: ${apply ? `${done} switched` : `${ready.length} would switch`}, ${notDone} not.`;
@@ -375,5 +377,11 @@ export async function machinesCommand(argv: string[], deps: { protocolDir?: stri
     uses: uses.map((u) => ({ workflow: { id: clean(u.workflow.id), name: clean(u.workflow.name, u.workflow.id) }, node: clean(u.node), credential: { id: clean(u.credential.id), name: clean(u.credential.name, u.credential.id) }, ...(u.machine !== undefined ? { machine: printable(u.machine) } : {}), result: u.result, ...(u.note ? { note: u.note } : {}) })),
     summary,
   };
+  // With --apply, a use that is still direct (or was saved and not published) is a failure a script must see; a clean no-op is not.
+  const left = apply ? uses.filter((u) => u.result !== 'switched').length : 0;
+  if (left > 0) {
+    const error = { code: 'NOT_SWITCHED', message: `${left} of ${uses.length} ${uses.length === 1 ? 'use' : 'uses'} of the RPA Desktop Runner credential ${left === 1 ? 'was' : 'were'} not switched.`, fix: 'Read each line of the list (or data.uses with --json) for why, correct that, and run this again.', decidedBy: 'person' as const };
+    return { env: { ok: false, command: COMMAND, error, data }, text };
+  }
   return { env: { ok: true, command: COMMAND, data }, text };
 }
