@@ -26,5 +26,12 @@ export function totp(secret, timeMs = Date.now(), step = 30, digits = 6) {
 
 // Accept the current code and one step either side for clock drift.
 export function verifyTotp(secret, code, timeMs = Date.now()) {
-  return [-1, 0, 1].some((w) => totp(secret, timeMs + w * 30000) === String(code).trim());
+  return codeStep(secret, code, timeMs) !== null;
+}
+
+// The 30-second time step whose code this is (the current one or one either side), or null when it matches none.
+export function codeStep(secret, code, timeMs = Date.now()) {
+  const now = Math.floor(timeMs / 30000);
+  for (const step of [now - 1, now, now + 1]) if (totp(secret, step * 30000) === String(code).trim()) return step;
+  return null;
 }

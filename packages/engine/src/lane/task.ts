@@ -4,6 +4,7 @@ import { agentLane, finishLane } from './agent-lane.js';
 import type { ChatMessage, ChatModel } from '../agent/model.js';
 import type { Session } from '../browser/session.js';
 import { PolicyError } from '../steps/errors.js';
+import { lastCodeWindowOf } from '../steps/handlers/auth.js';
 import { extractsFields } from '../compile/compile.js';
 import type { FileEvidence, Proposal } from '../proposal/proposal.js';
 import { installInterrupts } from '../steps/interrupts.js';
@@ -155,7 +156,12 @@ export type TaskFailure = LaneFailure & RepairOff & {
   /** Desktop repair: screenshots the model got and their estimated share of `tokens`; why it went on without them. */
   pictures?: { count: number; tokens: number }; pictureNote?: string;
 };
-export type TaskResult = (LaneSuccess & RepairOff) | AgentLaneSuccess | TaskFailure;
+/**
+ * A script-lane success: when its run last typed a sign-in code made from the Site Login's TOTP Secret (the start of that
+ * code's 30-second window, epoch ms), or null when it typed none. Absent when it is not known.
+ */
+type CodeTyped = { codeTypedAt?: number | null };
+export type TaskResult = (LaneSuccess & RepairOff & CodeTyped) | AgentLaneSuccess | TaskFailure;
 
 /** Steps whose output the agent lane never reproduces (it returns rows or one downloaded file): repair refuses them. */
 const CAPTURE_VERBS = ['screenshot', 'pdf', 'read', 'extractTable'];
@@ -265,7 +271,11 @@ export async function runTask(given: TaskInput): Promise<TaskResult> {
   const { repair: _repair, ...laneInput } = input;
   const { run, runtime } = await startScriptLane(laneInput, { keepSessionOnDrift: heal, t0 });
   const r = run.result;
-  if (r.ok) return r;
+  if (r.ok) {
+    if (!run.ctx) return r;
+    const window = lastCodeWindowOf(run.ctx);
+    return { ...r, codeTypedAt: window === undefined ? null : window * 30_000 };
+  }
   // The same value the script lane reports: its own submits, or any write the session let through (session.writesSent).
   const wrote = r.submitted === true || (runtime?.session.writesSent ?? 0) > 0;
   if (heal && r.code === 'drift_detected' && wrote) {
