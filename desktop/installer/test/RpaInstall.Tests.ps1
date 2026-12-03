@@ -3615,12 +3615,85 @@ Describe 'A failed install' {
     Mock -ModuleName RpaInstall Stop-RpaRunUser { }
     Mock -ModuleName RpaInstall Remove-RpaUser { }
     Mock -ModuleName RpaInstall Remove-RpaRunUserData { }
+    Mock -ModuleName RpaInstall Remove-RpaProgramFiles { }
     $run = New-FailedRun (Join-Path $TestDrive 'existing-user.json')
     $run.CreatedUser = $false
     $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     Should -Invoke -ModuleName RpaInstall Stop-RpaRunUser -Times 0 -Exactly
     Should -Invoke -ModuleName RpaInstall Remove-RpaUser -Times 0 -Exactly
     Should -Invoke -ModuleName RpaInstall Remove-RpaRunUserData -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Remove-RpaProgramFiles -Times 0 -Exactly
+  }
+
+  # Under the MSI nothing is registered after a failed first install, so nobody has an uninstall to run: the undo
+  # leaves nothing the run made. An upgrade keeps its programs, tasks and data.
+  Context 'run by the MSI (-FromMsi)' {
+    # RPA_TEST_NOT_PUT_BACK: a setting could not be put back. RPA_TEST_IN_USE: the program files cannot be removed.
+    BeforeEach {
+      $env:RPA_TEST_ORDER = ''
+      Mock -ModuleName RpaInstall Restore-RpaSignInChanges { if ($env:RPA_TEST_NOT_PUT_BACK) { @(@{ Text = 'the registry value B'; Change = $null }) } else { @() } }
+      Mock -ModuleName RpaInstall Stop-RpaRunUser { }
+      Mock -ModuleName RpaInstall Remove-RpaUser { $env:RPA_TEST_ORDER += 'user;' }
+      Mock -ModuleName RpaInstall Stop-RpaServices { $env:RPA_TEST_ORDER += 'stop;' }
+      Mock -ModuleName RpaInstall Remove-RpaTasks { $env:RPA_TEST_ORDER += 'tasks;' }
+      Mock -ModuleName RpaInstall Remove-RpaProgramFiles {
+        if ($env:RPA_TEST_IN_USE) { throw 'Could not remove C:\Program Files\RPA Runner\runner (in use). Close what is using it and run this again.' }
+        $env:RPA_TEST_ORDER += 'programs;'
+      }
+      Mock -ModuleName RpaInstall Remove-RpaRunUserData { $env:RPA_TEST_ORDER += 'data;' }
+    }
+    AfterEach { $env:RPA_TEST_ORDER = $null; $env:RPA_TEST_NOT_PUT_BACK = $null; $env:RPA_TEST_IN_USE = $null }
+
+    It 'a first install for a user it did not create removes the tasks, the programs and the data directory it created' {
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-existing-user.json')
+      $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
+      $run.Layout.InstallDir = 'C:\Program Files\RPA Runner'
+      $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      @($result.Left).Count | Should -Be 0
+      # The programs stop before their files and the data go.
+      $env:RPA_TEST_ORDER | Should -BeExactly 'stop;tasks;programs;data;'
+      Should -Invoke -ModuleName RpaInstall Stop-RpaServices -Times 1 -Exactly -ParameterFilter { $InstallDir -eq 'C:\Program Files\RPA Runner' }
+      Should -Invoke -ModuleName RpaInstall Remove-RpaUser -Times 0 -Exactly
+    }
+
+    It 'a first install for a user it created removes that user too, after the programs' {
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-new-user.json')
+      $run.FromMsi = $true; $run.DataDirBefore = $false
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      $env:RPA_TEST_ORDER | Should -BeExactly 'stop;tasks;programs;user;data;'
+    }
+
+    It 'a data directory that was there before stays, with what an earlier install left in it' {
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-data-before.json')
+      $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $true
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      $env:RPA_TEST_ORDER | Should -BeExactly 'stop;tasks;programs;'
+    }
+
+    It 'an upgrade keeps the programs, the tasks and the data' {
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-upgrade.json')
+      $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $true; $run.Upgrade = $true
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      $env:RPA_TEST_ORDER | Should -BeNullOrEmpty
+    }
+
+    It 'names the program files when they cannot be removed, and still removes the data directory' {
+      $env:RPA_TEST_IN_USE = '1'
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-in-use.json')
+      $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
+      $run.Layout.InstallDir = 'C:\Program Files\RPA Runner'
+      $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      $result.Left | Should -BeExactly @('C:\Program Files\RPA Runner, which this run made: Could not remove C:\Program Files\RPA Runner\runner (in use). Close what is using it and run this again.')
+      $env:RPA_TEST_ORDER | Should -BeExactly 'stop;tasks;data;'
+    }
+
+    It 'removes nothing more when a setting could not be put back' {
+      $env:RPA_TEST_NOT_PUT_BACK = '1'
+      $run = New-FailedRun (Join-Path $TestDrive 'msi-not-put-back.json')
+      $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      $env:RPA_TEST_ORDER | Should -BeNullOrEmpty
+    }
   }
 
   Context 'what the run made in the data directory for the user it created' {
@@ -6531,9 +6604,10 @@ Describe 'Get-Rpa.ps1' {
     @([regex]::Matches($source, 'Invoke-WebRequest -UseBasicParsing -Uri \(Get-RpaDownloadUrl \$Version ')).Count | Should -Be 4
   }
 
+  # Except -FromMsi, which only the MSI's custom action gives.
   It 'takes the parameters of Install-Rpa.ps1, with their types and checks, and three of its own' {
     $own = [Management.Automation.Language.Parser]::ParseFile($script:GetRpa, [ref]$null, [ref]$null).ParamBlock.Parameters
-    $installer = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null).ParamBlock.Parameters
+    $installer = @([Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null).ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ne 'FromMsi' })
     $texts = @($own | ForEach-Object { $_.Extent.Text })
     foreach ($parameter in $installer) { $texts | Should -Contain $parameter.Extent.Text }
     @($own | ForEach-Object { $_.Name.VariablePath.UserPath } | Where-Object { @($installer | ForEach-Object { $_.Name.VariablePath.UserPath }) -notcontains $_ }) | Should -BeExactly @('Zip', 'BrowserZip', 'RequireAttestation')
@@ -7276,8 +7350,9 @@ public static class Program {
       $browser | Should -Match ('\| Node\.js \| {0} \|' -f [regex]::Escape($Matches[1]))
       $playwright = (Get-Content -Raw -LiteralPath (Join-Path $repo 'images/browser/server/package.json') | ConvertFrom-Json).dependencies.playwright
       $browser | Should -Match ('\| Playwright \(`playwright`, `playwright-core`\) \| {0} \|' -f [regex]::Escape($playwright))
-      # The test projects and the sample apps (desktop/samples) are not in the package.
-      $references = @(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Recurse -Filter '*.csproj' | Where-Object { $_.FullName -notmatch '[\\/](test|samples)[\\/]' } |
+      # The test projects and the sample apps (desktop/samples) are not in the package, and the MSI's custom action
+      # (installer/msi) has a section of its own (RpaInstall.Msi.Tests.ps1).
+      $references = @(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Recurse -Filter '*.csproj' | Where-Object { $_.FullName -notmatch '[\\/](test|samples)[\\/]|[\\/]installer[\\/]msi[\\/]' } |
           ForEach-Object { [regex]::Matches((Get-Content -Raw -LiteralPath $_.FullName), '<PackageReference Include="([^"]+)" Version="([^"]+)"') })
       $references.Count | Should -BeGreaterThan 0
       foreach ($reference in $references) {

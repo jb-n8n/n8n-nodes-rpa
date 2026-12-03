@@ -97,7 +97,7 @@ Control's certificate (your own authority in its trusted roots, or pinned): [pro
    In n8n, run its desktop steps with **Desktop Connection** set to **Through RPA Control** ([section 6](#6-connect-n8n)).
 
 The install is unattended (section 4), has no browser, and is refused on a machine that has RPA installed already:
-there, `rpa enroll` ([section 5](#5-the-rpa-command)) switches the install to dial out.
+there, `rpa enroll` ([section 5](#5-the-rpa-command)) switches the install to dial out. Many machines: [the MSI](windows-fleet.md).
 
 ### Directly
 
