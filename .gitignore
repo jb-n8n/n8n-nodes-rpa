@@ -24,3 +24,6 @@ CLAUDE.local.md
 .claude
 .gstack
 demo
+
+# RPA Control database password folder (.env.example): never committed.
+/control-secrets/
