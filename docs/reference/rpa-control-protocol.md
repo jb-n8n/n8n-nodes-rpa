@@ -124,7 +124,8 @@ the receiver keeps one it does not know as it is:
 
 **Features.** `welcome` (RPA Control's), `heartbeat` (the machine's) and `ready` (the machine's, passed to the worker)
 may carry `features`: a list of at most 32 feature tokens, naming what a peer supports beyond version 1. Version 1
-defines none; a receiver keeps tokens it does not know and ignores them. The resumable data channel will be one.
+defines one, `resumable-channel` ([Resumable data channel](#resumable-data-channel)); a receiver keeps tokens it does
+not know and ignores them.
 
 ## Errors
 
@@ -240,7 +241,7 @@ characters in all:
 | Client key | `rpa_ck_` | `Authorization: Bearer` on the worker leg and the work queue API |
 | Emergency admin key | `rpa_ak_` | `Authorization: Bearer` on the admin API, for when single sign-on is not available |
 | Web console session | `rpa_cs_` | The session cookie of RPA Control's admin web page |
-| Channel secret | `rpa_ch_` | Not used in version 1: worker and machine will share it to resume a data channel |
+| Channel secret | `rpa_ch_` | Given to worker and machine when RPA Control opens a resumable channel; the worker shows it to resume ([Resumable data channel](#resumable-data-channel)). RPA Control never stores it. |
 
 A secret of one type is never accepted in the place of another: a client key offered as an enrollment token is
 refused as malformed and never looked up. The prefix also lets secret scanners recognise a leaked secret.
@@ -345,7 +346,7 @@ Messages from RPA Control to the machine:
 | `challenge` | `protocol`: `"rpa-control/1"`; `nonce` | Sign this. |
 | `welcome` | `machineId`, `name`, `pool`, `features` (optional) | You are authenticated. |
 | `open` | `channel` (channel id), `nonce` | Open a data channel for this id within 10 seconds, signing this nonce. |
-| `resume` | `channel`, `nonce` | Not sent in version 1, and a machine ignores it. The resumable data channel feature will use it. |
+| `resume` | `channel`, `nonce` | Open this resumable channel again, signing this nonce ([Resumable data channel](#resumable-data-channel)). Sent only for a channel opened with `resumable-channel`; a machine without that feature ignores it. |
 | `revoked` | none | The machine was revoked. RPA Control sends nothing after it; the machine closes the connection itself with 1000 and is parked. A service that closes first uses 4410 `machine_revoked`, which the machine reads the same way. |
 
 Messages from the machine to RPA Control:
@@ -366,7 +367,7 @@ Heartbeat fields:
 | `mode` | How the bot user signs in: `unattended` (the RPA Supervisor signs the user in for each run), `autoSignIn` (Windows signs the user in at start), or `signedIn` (someone signs the user in). |
 | `session` | The bot user's Windows session: `active`, `disconnected`, `signedOut` (none), or `other`. |
 | `busy` | `true` while the runner holds a run. |
-| `channel` | The data channel the machine holds, if any. This is a claim, not a record: RPA Control routes by its own record. A channel RPA Control opened for that machine on this leg counts, whether it is still open or already closed (a heartbeat can cross the close); only a channel it never opened for that machine closes the leg with `invalid_message`. |
+| `channel` | The data channel the machine holds, if any. This is a claim, not a record: RPA Control routes by its own record. A channel RPA Control opened for that machine on this leg counts, whether it is still open or already closed (a heartbeat can cross the close); only a channel it never opened for that machine closes the leg with `invalid_message`. A resumable channel RPA Control keeps a record of for that machine counts on any leg ([Resumable data channel](#resumable-data-channel)). |
 | `policyHash` | SHA-256 of the machine's local runner policy file, so a change of the machine's policy is visible. |
 | `features` | Optional: see [Conventions](#conventions). |
 
@@ -395,7 +396,8 @@ The machine:
 - on `revoked`, or a close that says revoked or released, after it sent its `auth` on that connection: closes the leg
   (on `revoked`, with 1000) and is parked (L). Before its `auth` it ignores such a message (anyone on the path could
   send it), and a close then is P.
-- ignores `resume` in version 1, and a message of a type it does not know.
+- ignores `resume` unless it holds that channel for resume ([Resumable data channel](#resumable-data-channel)), and
+  ignores a message of a type it does not know.
 - ends a run when its data channel closes, and closes every data channel when the machine leg closes.
 
 RPA Control:
@@ -448,8 +450,9 @@ serves one run; when either side closes it, RPA Control closes the other side wi
 **Query.** Exactly one of `machine=<name>` or `pool=<name>`, and optionally `waitMs=<0 to 3600000>` (default 300000;
 a whole number without leading zeros). Values are sent as they are: none of them contains a character that would need
 percent-encoding, and RPA Control does not decode them. A parameter this version does not know is ignored, with or
-without `=`; a known one given twice, or without `=`, is refused. `resume=<channel id>` is read but refused with `400`
-`invalid_message` in version 1: resuming will need the channel secret and the same client key.
+without `=`; a known one given twice, or without `=`, is refused. `resume=<channel id>` resumes a channel with the
+channel secret and the same client key ([Resumable data channel](#resumable-data-channel)); a service without that
+feature refuses it with `400` `invalid_message`.
 
 **Headers.**
 
@@ -625,6 +628,252 @@ RPA Control can run as two replicas, of which one leads. Both answer `GET /healt
 answers every other request (the machine leg, the worker leg, data channels, enrollment, the work queue API, the
 admin API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader.
+
+## Resumable data channel
+
+A data channel as described above lives as long as its two connections: when the worker's connection or the machine's
+data channel drops, the run's outcome is unknown, and the worker does not run it again by itself (see
+[Reconnecting](#errors)). The **resumable data channel** lets a run survive such a drop, whether a network fault or the
+loss of the RPA Control replica that relayed it: the worker connects again, the machine opens the channel again, and
+each sends what the other has not received. The desktop runner and JSON-RPC protocol 1 inside the channel do not
+change. The RPA Supervisor keeps its local connection to the runner while the channel is down, so to the runner, and to
+the worker's JSON-RPC client, nothing happened.
+
+It is a feature of version 1, named by the feature token `resumable-channel`. A channel runs with it only when the
+machine, the worker and RPA Control all support it; every other channel runs exactly as [Data channel](#data-channel)
+and [Worker leg](#worker-leg) describe. What works today: the frames, the rules below and their shared cases are fixed
+and tested in the engine and the RPA Supervisor (see [Shared cases](#shared-cases)), but no side announces the feature
+yet, so every channel still runs as version 1 first described it.
+
+Terms used in this section: the **worker** is the RPA node's engine in an n8n worker; the **machine** is the RPA
+Supervisor's connector, which holds the machine leg and the data channel; a **frame** is one binary WebSocket message
+on a resumable channel.
+
+### Agreeing on the feature
+
+1. A machine that supports it lists `resumable-channel` in its heartbeat's `features`.
+2. A worker that supports it sends the header `X-RPA-Features` on `GET /v1/connect`: feature tokens separated by commas
+   (spaces and tabs around a token allowed), at most 32, for example `X-RPA-Features: resumable-channel`. RPA Control
+   refuses a malformed value, or a second `X-RPA-Features` header, with `400` `invalid_message`. A service without the
+   feature ignores the header, as it ignores every header it does not know.
+3. When RPA Control supports it too, it agrees the feature for the channel it opens for that worker on that machine,
+   and says so in two fields it adds to `open` (to the machine) and to `ready` (to the worker):
+
+| Field | Value |
+|---|---|
+| `channelFeatures` | The feature tokens the channel runs with, in the format of `features`. Absent: none, and the channel runs as version 1 describes. Tokens a side does not know are kept and ignored. |
+| `channelSecret` | The channel secret (`rpa_ch_…`, see [Secrets](#secrets)). Present exactly when `channelFeatures` holds `resumable-channel`, except in the `ready` that answers a resume, which never has one. |
+
+The machine's `features` in `ready` still say what the machine supports, not how the channel runs: each side decides
+on `channelFeatures` alone. A new worker behind an RPA Control that does not know the feature sees `resumable-channel`
+in the machine's `features` but no `channelFeatures`, and runs the channel as version 1. So a side that does not
+announce the feature (an older machine, an older worker, an older RPA Control) gets today's channel, unchanged, and
+nobody sends it a frame it would not understand. A `channelFeatures` or `channelSecret` that does not follow the table
+makes the whole message `invalid_message`.
+
+**The channel secret.** RPA Control makes a new channel secret for each resumable channel when it sends `open`, and
+gives it to the machine in `open` and to the worker in `ready`. It holds the secret only between those two messages:
+it never stores it (not in its database, its record of the channel or its audit log) and never logs it, nor the
+`open` and `ready` messages that carry it. Neither the worker nor the machine logs or prints it. To resume, the worker
+shows the secret to the machine inside the channel, and the machine compares it in constant time. RPA Control checks
+that a resume comes with the client key that opened the channel, the machine checks the secret: so neither another
+client key, nor someone who can read RPA Control's database, can take a channel over.
+
+### Frames
+
+On a channel that runs with `resumable-channel`, every message in both directions, from the first after `ready`, is a
+binary WebSocket message that holds one frame; a text message on such a channel is `invalid_message`. The first byte is
+the frame's kind. Numbers are unsigned 32-bit integers, big-endian.
+
+| Kind | Byte | Size in bytes | After the kind |
+|---|---|---|---|
+| `data` | 1 | 10 + the message | `flags` (1 byte: 1 for a text message, 0 for a binary one; the other bits are zero), `seq`, `ack`, then the message's bytes (a text message as UTF-8). |
+| `ack` | 2 | 5 | `ack`. |
+| `resume` | 3 | 55 | `lastReceived`, then the channel secret's 50 ASCII bytes. From the worker only, as its first frame on a resumed connection. |
+| `resumed` | 4 | 5 | `lastReceived`. From the machine only, as its answer to `resume`. |
+| `noresume` | 5 | 1 | Nothing: the sender keeps nothing for resume any more, so the channel can no longer resume. |
+| `end` | 6 | 1 | Nothing: the sender ends the channel, and nothing will resume it. |
+| `refuse` | 7 | 2 to 65 | An error code (the format of [Errors](#errors)): the sender refuses, then closes its connection. |
+
+A data frame carries one message of the channel, exactly as version 1 would have sent it. A frame is at most **72 MiB**,
+the data channel's limit, its header included, so the message in a data frame is at most 10 bytes less. A frame of a
+kind this version does not know, of the wrong size, with a flag it does not know, with `seq` 0, with a `resume` secret
+that is not a channel secret, or with text that is not UTF-8 (an overlong form, a surrogate, a character cut short) is
+`invalid_message`; a larger frame is `too_large`. A text message keeps a byte order mark as it came. Unlike a control
+message of an unknown type, a frame of an unknown kind is not ignored: the frames are a sequence, and a later layout
+comes with a new feature token. A frame counts as received only when its whole WebSocket message has arrived: a
+message cut off by a drop was never received, and is sent again whole.
+
+### Sequence numbers and acknowledgements
+
+- Each side numbers its data frames 1, 2, 3 and so on (`seq`), one count per direction for the life of the channel; a
+  resume does not start it again. Frames of the other kinds have no `seq`.
+- `ack` (in an `ack` frame or a data frame) and `lastReceived` (in `resume` and `resumed`) are the highest `seq` the
+  sender has received in order, 0 for none. They are cumulative: an ack covers every frame up to it.
+- A side delivers a data frame whose `seq` is the next one: the machine hands its message to the runner, the worker to
+  its JSON-RPC client. A `seq` it already has is a duplicate: it drops the frame and acknowledges at once. A `seq`
+  beyond the next one means a frame was lost, which a correct peer never causes: the side refuses with
+  `invalid_message` and the channel ends.
+- An ack above the highest `seq` its receiver has sent is `invalid_message`. An ack lower than one already received
+  is stale and changes nothing: a frame sent again after a resume carries the ack it was written with.
+- A side sends an ack at once when it has received 1 MiB or more that it has not acknowledged, or a duplicate, and
+  otherwise within 1 second of receiving a data frame. A data frame it sends carries its ack and counts as one, and so
+  do `resume` and `resumed`.
+
+### What each side keeps
+
+- Each side keeps every data frame it sent until the other acknowledges it, file answers included, and also the frames
+  it numbered while the channel was down: the machine goes on reading the runner's answers, and they wait for the
+  resume. What a side keeps comes to at most **80 MiB** per channel, counted as whole frames. A frame that would take a
+  side over it makes that side give up resume: it sends `noresume` before that frame, drops what it kept and keeps
+  nothing from then on. The channel goes on running; it can no longer resume. A side that receives `noresume` drops
+  what it kept too. A side that goes over the cap while the channel is down has dropped frames the other side still
+  needs, so the channel ends there.
+- **The engine's budget.** An engine process (one n8n worker, with any number of channels) holds at most **256 MiB** for
+  all its channels together: the frames it keeps for resume plus the bytes it has handed to its sockets that they have
+  not sent yet (a kept frame that is also queued counts once). Before it writes a frame to a socket:
+  1. If the frame fits in what is left of the budget, it is written.
+  2. If not, and the frame's channel still keeps frames for resume, that channel gives up resume (`noresume`, as
+     above) and the frame is checked again. That channel goes on running without resume; the others keep theirs.
+  3. If it still does not fit, the write waits until the sockets have sent enough (write backpressure): the send on
+     that channel completes only then. A stalled socket therefore holds back its own channel's writes instead of
+     growing the process.
+
+  A frame is written when nothing else is queued, whatever its size. The engine sends small requests; the large
+  messages come from the machine (a file answer is one message). Those it receives are not part of the budget: the
+  engine's limit for one message applies to them as it does on any data channel.
+- The machine serves one channel at a time and has no budget besides the 80 MiB cap.
+
+### Ending a channel
+
+A side that is done sends `end`, then closes its connection with 1000: the worker when its run is over, the machine
+when the runner has closed its local connection and the worker has acknowledged every frame the machine numbered
+before that. A side that refuses sends `refuse` with the code, then closes with that code's close code where it has one
+(`invalid_message` 4400, `too_large` 1009) and with 1000 otherwise. A side that receives `end` or `refuse` keeps
+nothing and does not resume. Every other end of a connection (a close without `end` or `refuse` before it, whatever
+its close code, or a broken connection) is a **drop**.
+
+RPA Control still never forwards a peer's close code (it closes the other side with 1001), so a side learns how the
+other ended from `end` and `refuse` alone. RPA Control reads a close 1000 from either side of a resumable channel as
+its end, and any other close or break as a drop, after which it keeps its record of the channel for a resume (below).
+
+### Resuming
+
+The worker resumes; the machine never starts a resume.
+
+1. **The worker connects again.** A worker whose connection drops after `ready` on a resumable channel does not report
+   the outcome as unknown yet. It sends `GET /v1/connect?resume=<channel id>` with the client key, `X-RPA-Policy-Hash`
+   and `X-RPA-Run` it sent when it opened the channel. `resume` goes without `machine`, `pool` and `waitMs`: a request
+   with any of them, or with `resume` twice, is `400` `invalid_message`. A refusal with `not_leader`, `rate_limited`
+   or `internal_error`, a standard close code or no answer at all make it try again after a random time between 0 and
+   min(5 s, 0.5 s × 2^attempt) (full jitter, attempt counting from 0, `Retry-After` as the floor), until its window
+   ends; any other refusal ends the run as the window's end does.
+2. **RPA Control routes it by its own record.** It checks the request as it checks a connect (the key first, then its
+   caps, the query and headers, the policy hash when required), then looks up its record of the channel: a channel it
+   opened as resumable, for this client key, that has not ended. The record is kept in its database, written when the
+   channel opens and removed when it ends, so the replica that leads after a failover routes by it; a machine's
+   heartbeat that names the channel is compared with the record, never trusted in its place. Without such a record (an
+   unknown channel id, another key's channel, a channel opened without the feature, one that ended or whose window
+   passed) it answers `404` `channel_unknown`: the same answer for each, so a caller learns nothing about channels of
+   other keys. Otherwise it answers `101` at once, pings the worker every 20 seconds while it waits, and sends the
+   machine `resume` with the channel id and a new nonce once the machine's leg is authenticated (the machine may be
+   connecting again itself, after a failover). When the machine has not opened the channel within 10 seconds of
+   `resume`, or the record's time runs out first, RPA Control closes the worker's connection with 4440 and reason
+   `channel_unknown`. After a drop, RPA Control keeps the record until the machine's heartbeat no longer names the
+   channel, and at most 600 seconds; until then it does not offer the machine to another run.
+3. **The machine opens the channel again.** A machine acts on `resume` only for a channel it holds for resume (with its
+   connection open or dropped) and within its window; any other `resume` it ignores. It opens `GET /v1/data/<channel
+   id>` exactly as after `open`: signed with purpose `data` over the nonce of the `resume`, within 10 seconds, accepted
+   once by RPA Control, and counted in its 10 data channels per minute. The rule that a machine opens a channel id only
+   once applies to `open`, not to `resume`. A machine names the channel in its heartbeat's `channel` while it holds it
+   for resume, also on a new machine leg, and RPA Control accepts a heartbeat that names a resumable channel it holds a
+   record of for that machine on any of its legs.
+4. **RPA Control joins them** and sends the worker `ready` with `channelFeatures` (holding `resumable-channel`) and no
+   `channelSecret`. From then on it relays frames as on any data channel.
+5. **They say what they last received.** The worker's first frame is `resume` with its `lastReceived` and the channel
+   secret, and it sends nothing else until `resumed` arrives. The machine checks, in this order: the secret (else it
+   sends `refuse` `resume_refused`); that it can still resume (else `refuse` `resume_lost`); that `lastReceived` is
+   neither above the highest `seq` it has sent nor below the highest ack it had from the worker (else `refuse`
+   `invalid_message`). A first frame other than `resume` gets `refuse` `invalid_message`. **A refused resume changes
+   nothing on the machine:** it closes the connection that brought it and keeps its earlier connection if that is
+   still open, or goes on waiting for a resume until its window ends. So a request with the right client key and a
+   wrong secret can neither take the channel over nor break the connection the run is using.
+6. **Each sends the rest.** On a resume it accepts, the machine closes its earlier connection for the channel if one is
+   still open, answers `resumed` with its own `lastReceived`, sends again every data frame above the worker's
+   `lastReceived` in order, and goes on. The worker checks the machine's `lastReceived` the same way (else it sends
+   `refuse` `invalid_message`, and the run's outcome is unknown) and sends again every data frame above it. Each side
+   drops what the other's `lastReceived` covers. A frame sent again keeps its `seq`.
+
+**A step never runs twice because of a resume.** The machine hands each `seq` to the runner once and the worker each
+answer to its JSON-RPC client once, and neither side sends a request again at the JSON-RPC level. The runner sees one
+connection, the worker's request ids go on counting, and the run's lease heartbeats go on (those numbered while the
+channel was down are delivered after the resume).
+
+**The window.** Each side keeps a dropped channel for resume for the run's lease (`leaseMs` of `run.begin`, 5 to 600
+seconds; 60 seconds by default through RPA Control), counted on its own monotonic clock from the moment it saw the
+drop, and for 60 seconds before `run.begin` names a lease. While it waits, the machine keeps its connection to the
+runner and its hold on the bot user's session: it does not sign the user out. When the window passes, the worker stops
+trying and the run ends as it does today, outcome unknown, with whether a write went out; the machine closes its
+connection to the runner, ends the channel and no longer names it in its heartbeat, and the runner frees the run as it
+does when a worker goes away.
+
+During a rolling upgrade, a resume that reaches a replica without the feature is refused with `400` `invalid_message`
+(as that replica refuses every `resume`), and the run ends as it does when the window passes.
+
+### What happens at each drop
+
+| The drop comes | The worker | The machine | Result |
+|---|---|---|---|
+| Before `ready` | Acts on the close as [Reconnecting](#errors) says. | Holds no channel for the worker yet. | Nothing ran. |
+| After `ready`, before the worker sent anything | Resumes with `lastReceived` 0. | Waits for the resume. | The run goes on. |
+| After the worker sent requests, before any ack | Resumes; `resumed` says which requests arrived; sends the others. | Has handed each request that arrived to the runner once. | Each request reaches the runner once. |
+| In the middle of a frame | The cut message was never received; its sender sends it again whole. | The same. | Each message once. |
+| During a file answer | Resumes with a `lastReceived` below the answer. | Kept the whole answer (within 80 MiB) and sends it again. | The answer arrives once. |
+| During the resume exchange | Resumes again, within its window. | Changes nothing until it accepts a resume. | As the next resume. |
+| After the final answer was sent, before it was acknowledged | Resumes and gets the answer if it lacks it; if it has it, may resume only to send `end`. Never sends the request again. | Sends the answer again if the worker lacks it; the request, if it came again, is a duplicate and never reaches the runner. | The step ran once. |
+| After `end` | Does not resume. | Closes its connection to the runner. | Done. |
+| After either side gave up resume | Does not resume; the run ends as today. | Ends the channel at the drop. | Outcome unknown, as today. |
+| The window passes | Stops trying; the run ends as today. | Closes its connection to the runner. | Outcome unknown, as today. |
+| The RPA Control replica is lost | Resumes through the replica that leads next (`not_leader` and broken connections are retried). | Its machine leg connects again; it acts on the new leader's `resume`. | The run goes on. |
+| The machine's service restarts | Gets `channel_unknown`: no machine answers the `resume`. | Holds nothing after a restart. | Outcome unknown, as today. |
+| The worker's process restarts | Nothing resumes the channel. | Waits out its window. | Outcome unknown, as today. |
+
+### Errors
+
+The codes this feature adds (S: the worker stops, and the run ends as it does when the window passes):
+
+| Code | HTTP | Close | Frame | Sent by | Worker | When |
+|---|---|---|---|---|---|---|
+| `channel_unknown` | 404 | 4440 | | service | S | No record of a resumable channel with that id for this client key (unknown, another key's, opened without the feature, ended, or past its window), or the machine did not open the channel within 10 seconds of `resume`. |
+| `resume_refused` | | | yes | machine | S | The secret in `resume` is not the channel's. |
+| `resume_lost` | | | yes | machine | S | The machine gave up resume (over its cap, or after the worker's `noresume`), so it no longer has what the worker lacks. |
+
+"Frame: yes" means the code comes in a `refuse` frame, which RPA Control relays; RPA Control then closes the worker's
+connection with 1001 as for any channel. A `refuse` may also carry `invalid_message` or `too_large`. A worker that does
+not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and stops as well.
+
+### Limits
+
+| Limit | Value | Name in `resume/constants.json` |
+|---|---|---|
+| A frame, its header included | 72 MiB | `maxFrameBytes` |
+| The highest `seq`, ack and `lastReceived` | 4,294,967,295 | `maxSeq` |
+| What one side keeps for the other, per channel | 80 MiB | `maxUnackedBytesPerChannel` |
+| The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
+| An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
+| The window before `run.begin` names a lease; the longest window and record (the runner's longest lease) | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
+| A worker's resume attempts back off (full jitter): first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
+
+### Shared cases
+
+The cases are in `images/control/protocol/fixtures/resume/`: `constants.json` (the names, frame layout, limits and
+codes of this section), `frames.json` (frames as bytes, read and written), `offer.json` (the two fields of `open` and
+`ready`) and `window.json` (one side's acknowledgement and resume rules as steps: what it keeps, sends again, delivers
+or refuses). The engine (`packages/engine/src/desktop/resumable.ts`) and the RPA Supervisor
+(`desktop/runner/src/Rpa.Supervisor.Core/Control/ResumableFrames.cs`) run every case, and both run two windows over
+random drop points to check that every message arrives exactly once. RPA Control relays frames without reading them
+and holds the constants only (`images/control/protocol/resumable.mjs`); a test compares this section's tables with
+`constants.json`.
 
 ## Limits
 

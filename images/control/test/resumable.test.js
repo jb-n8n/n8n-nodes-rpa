@@ -1,0 +1,139 @@
+// The resumable data channel in RPA Control: its constants are the ones protocol/fixtures/resume/constants.json fixes,
+// they agree with rpa-control/1, and the document's section on the channel names the same codes and limits. RPA
+// Control relays the channel's frames without reading them, so it holds the constants only; the engine and the RPA
+// Supervisor run the frame and window cases. node:test, no dependencies.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import {
+  RESUME_DATA_FLAGS, RESUME_ERRORS, RESUME_FEATURE, RESUME_FIELDS, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS, RESUME_HEADERS, RESUME_LIMITS,
+  RESUME_QUERY, RESUME_SECRET_KIND,
+} from '../protocol/resumable.mjs';
+import { CONTROL_ERRORS, CONTROL_FORMATS, CONTROL_HEADERS, CONTROL_LIMITS, CONTROL_SECRET_PREFIXES } from '../protocol/limits.mjs';
+
+const FIXTURES = new URL('../protocol/fixtures/resume/', import.meta.url);
+const k = JSON.parse(readFileSync(new URL('constants.json', FIXTURES), 'utf8'));
+const doc = readFileSync(new URL('../../../docs/reference/rpa-control-protocol.md', import.meta.url), 'utf8');
+
+test('the constants are the ones resume/constants.json fixes', () => {
+  assert.equal(RESUME_FEATURE, k.feature);
+  assert.deepEqual(RESUME_HEADERS, k.headers);
+  assert.deepEqual(RESUME_QUERY, k.query);
+  assert.deepEqual(RESUME_FIELDS, k.fields);
+  assert.equal(RESUME_SECRET_KIND, k.secretKind);
+  assert.deepEqual(RESUME_FRAME_KINDS, k.frameKinds);
+  assert.deepEqual(RESUME_FRAME_BYTES, k.frameBytes);
+  assert.deepEqual(RESUME_DATA_FLAGS, k.dataFlags);
+  assert.deepEqual(RESUME_LIMITS, k.limits);
+  assert.deepEqual(RESUME_ERRORS, k.errors);
+});
+
+test('they agree with rpa-control/1', () => {
+  assert.match(RESUME_FEATURE, new RegExp(CONTROL_FORMATS.feature));
+  assert.equal(RESUME_LIMITS.maxFrameBytes, CONTROL_LIMITS.maxDataMessageBytes);
+  assert.ok(Object.hasOwn(CONTROL_SECRET_PREFIXES, RESUME_SECRET_KIND));
+  assert.equal(RESUME_FRAME_BYTES.resume, 5 + CONTROL_SECRET_PREFIXES.channelSecret.length + 43);
+  assert.ok(!Object.values(CONTROL_HEADERS).map((h) => h.toLowerCase()).includes(RESUME_HEADERS.features.toLowerCase()));
+  const closes = Object.values(CONTROL_ERRORS).map((e) => e.close);
+  for (const [code, e] of Object.entries(RESUME_ERRORS)) {
+    assert.match(code, new RegExp(CONTROL_FORMATS.errorCode));
+    assert.ok(!Object.hasOwn(CONTROL_ERRORS, code), `${code} is not an rpa-control/1 code already`);
+    if (e.close !== null) assert.ok(!closes.includes(e.close), `${code}: close code ${e.close} is not taken`);
+    // A close code reads by its class where a client does not know the code (rpa-control/1, Reconnecting): 4440 as a
+    // 4xx, so an older worker stops as a newer one does.
+    if (e.close !== null) assert.equal(Math.floor((e.close - 4000) / 100), Math.floor(e.http / 100));
+  }
+  // The window is the run's lease: within the runner's lease range, and the default lease through RPA Control.
+  assert.ok(RESUME_LIMITS.defaultResumeWindowMs <= RESUME_LIMITS.maxResumeWindowMs);
+  // A frame of the largest file answer fits the cap with room for the requests around it.
+  assert.ok(RESUME_LIMITS.maxFrameBytes < RESUME_LIMITS.maxUnackedBytesPerChannel);
+  assert.ok(RESUME_LIMITS.maxUnackedBytesPerChannel < RESUME_LIMITS.engineBudgetBytes);
+});
+
+test('every resume fixture file has cases', () => {
+  const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json').sort();
+  assert.deepEqual(files, ['frames.json', 'offer.json', 'window.json']);
+  for (const f of files) assert.ok(JSON.parse(readFileSync(new URL(f, FIXTURES), 'utf8')).cases.length > 0, f);
+});
+
+// ---- the document
+
+const section = (title) => {
+  const start = doc.indexOf(`\n## ${title}\n`);
+  assert.ok(start >= 0, `the document has a section ${title}`);
+  const end = doc.indexOf('\n## ', start + 1);
+  return doc.slice(start, end < 0 ? undefined : end);
+};
+const subsection = (text, title) => {
+  const start = text.indexOf(`\n### ${title}\n`);
+  assert.ok(start >= 0, `the section has a subsection ${title}`);
+  const end = text.indexOf('\n### ', start + 1);
+  return text.slice(start, end < 0 ? undefined : end);
+};
+const resume = section('Resumable data channel');
+
+test("the section's error table has every code of resume/constants.json once, with its status, close code, frame, sender and action", () => {
+  const rows = [...subsection(resume, 'Errors').matchAll(/^\| `([a-z_]+)` \|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|/gm)];
+  assert.deepEqual(rows.map((r) => r[1]).sort(), Object.keys(k.errors).sort());
+  const ACTION = { S: 'stop', B: 'retry' };
+  for (const [, code, http, close, frame, sender, worker] of rows) {
+    const e = k.errors[code];
+    assert.equal(http.trim(), String(e.http ?? ''), `${code} HTTP`);
+    assert.equal(close.trim(), String(e.close ?? ''), `${code} close`);
+    assert.equal(frame.trim(), e.frame ? 'yes' : '', `${code} frame`);
+    assert.equal(sender.trim(), e.sender, `${code} sender`);
+    assert.equal(ACTION[worker.trim()], e.worker, `${code} worker`);
+  }
+});
+
+/** A value of the limits table in the unit of its key, as doc-tables.test.js reads the protocol's limits table. */
+function limitValue(text, key) {
+  const m = /^([0-9][0-9,]*) ?(ms|s|bytes|KiB|MiB)?$/.exec(text.trim());
+  if (!m) return undefined;
+  const n = Number(m[1].replaceAll(',', ''));
+  switch (m[2]) {
+    case 'ms': return key.endsWith('Ms') ? n : undefined;
+    case 's': return key.endsWith('Ms') ? n * 1000 : undefined;
+    case 'KiB': return n * 1024;
+    case 'MiB': return n * 1024 * 1024;
+    default: return n;
+  }
+}
+
+test("every limit of resume/constants.json has its value in the section's limits table, and every row can be read", () => {
+  const lines = subsection(resume, 'Limits').split('\n').filter((line) => line.startsWith('|'));
+  assert.equal(lines[0], '| Limit | Value | Name in `resume/constants.json` |');
+  assert.match(lines[1], /^\|(?:---\|)+$/);
+  const checked = new Map();
+  for (const line of lines.slice(2)) {
+    const m = /^\| ([^|]+) \| ([^|]+) \| ([^|]+) \|$/.exec(line);
+    assert.ok(m, `a row of three cells: ${line}`);
+    const [, label, values, names] = m;
+    const keys = [...names.matchAll(/`(\w+)`/g)].map((n) => n[1]);
+    assert.ok(keys.length > 0 && keys.every((key) => Object.hasOwn(k.limits, key)), `${label.trim()}: every name is a limit`);
+    const parts = values.split(';');
+    assert.equal(parts.length, keys.length, `${label.trim()}: one value per key`);
+    keys.forEach((key, i) => {
+      const value = limitValue(parts[i], key);
+      assert.equal(value, k.limits[key], `${label.trim()}: ${parts[i].trim()} is ${key}`);
+      assert.ok(!checked.has(key), `${key} has one row`);
+      checked.set(key, value);
+    });
+  }
+  assert.deepEqual([...checked.keys()].sort(), Object.keys(k.limits).sort());
+});
+
+test("the section's frame table names every kind with its number and size", () => {
+  const rows = [...subsection(resume, 'Frames').matchAll(/^\| `([a-z]+)` \| ([0-9]+) \| ([^|]+) \|/gm)];
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r[1], Number(r[2])])), k.frameKinds);
+  for (const [, kind, , size] of rows) {
+    if (Object.hasOwn(k.frameBytes, kind)) assert.match(size, new RegExp(`\\b${k.frameBytes[kind]}\\b`), `${kind} size`);
+  }
+});
+
+test('the section names the feature token, the header, the fields and the query parameter', () => {
+  for (const name of [k.feature, k.headers.features, k.fields.channelFeatures, k.fields.channelSecret]) {
+    assert.ok(resume.includes(`\`${name}\``), name);
+  }
+  assert.ok(resume.includes(`GET /v1/connect?${k.query.resume}=<channel id>`));
+});
