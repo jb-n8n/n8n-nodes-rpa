@@ -116,8 +116,6 @@ internal sealed class SupervisorService : ServiceBase
     private static string RunnerDataPath(string name) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", name);
 
-    private static string RunnerToken() => File.ReadAllText(RunnerDataPath("token")).Trim();
-
     // The bot user's account from install.json's user (name, .\name or MACHINE\name), or null when it names no local
     // account of this machine.
     private static SecurityIdentifier? BotUserOf(string install)
@@ -139,27 +137,43 @@ internal sealed class SupervisorService : ServiceBase
     }
 
     // The fingerprint the runner wrote at its start, read only when protected as the runner writes it (ProtectedFile);
-    // null otherwise, and then the dialer sends nothing. What is wrong is logged once each time it changes.
-    private Func<string?> RunnerFingerprint(SecurityIdentifier? botUser)
+    // null otherwise, and then the dialer sends nothing.
+    private Func<string?> RunnerFingerprint(SecurityIdentifier? botUser) =>
+        RunnerFile("runner-certificate.sha256", "the runner's certificate fingerprint", botUser, ProtectedFile.ReadForBotUser);
+
+    // The runner's token, read only when protected as the installer writes it (owned by SYSTEM or Administrators, only
+    // they and the bot user in its access list, not a link: ProtectedFile), never by following the name to another
+    // file; null otherwise, and then the dialer makes no attempt. Its form is checked by the dialer
+    // (RunnerDialer.IsRunnerToken) before it goes into a header.
+    private Func<string?> RunnerToken(SecurityIdentifier? botUser) =>
+        RunnerFile("token", "the runner's token", botUser, ProtectedFile.ReadInstalledForBotUser);
+
+    // A file of the runner's data folder read with read (a ProtectedFile read for the bot user), or null when it is
+    // missing (the runner has not started yet) or refused. What is wrong is logged once each time it changes, never the
+    // file's text.
+    private Func<string?> RunnerFile(string name, string what, SecurityIdentifier? botUser, Func<string, SecurityIdentifier, string> read)
     {
-        var path = RunnerDataPath("runner-certificate.sha256");
+        var path = RunnerDataPath(name);
         string? logged = null;
         return () =>
         {
             string? problem;
             try
             {
-                if (botUser is not null) return ProtectedFile.ReadForBotUser(path, botUser);
-                problem = $"install.json's {InstallFile.User} names no account of this machine, so the runner's certificate fingerprint is not trusted";
+                if (botUser is not null) return read(path, botUser);
+                problem = $"install.json's {InstallFile.User} names no account of this machine, so {what} is not trusted";
             }
             catch (FileNotFoundException)
             {
-                // The runner has not started yet.
                 return null;
             }
             catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
             {
                 problem = e.Message;
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                problem = $"{path} is not UTF-8 text";
             }
             if (problem != Interlocked.Exchange(ref logged, problem))
                 _log.Failure(null, $"The RPA Supervisor does not connect to the runner: {problem}");
@@ -197,7 +211,7 @@ internal sealed class SupervisorService : ServiceBase
         var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
         var channels = new DataChannels(new ControlDataChannelDialer(ControlWebSocketFactory.DefaultHandler()),
             (IRunSession?)_manager ?? new NoRunSession(),
-            new RunnerDialer(runnerPort, RunnerToken, RunnerFingerprint(botUser), TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90)), _log);
+            new RunnerDialer(runnerPort, RunnerToken(botUser), RunnerFingerprint(botUser), TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90)), _log);
         var connector = new ControlConnector(options, new ControlWebSocketFactory(ControlWebSocketFactory.DefaultHandler()),
             new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
         _machineKey = key;

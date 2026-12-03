@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -13,12 +14,12 @@ namespace Rpa.Supervisor.Core.Tests;
 
 /// <summary>The dialer to the runner on this machine (RunnerDialer): the runner's certificate is pinned to the
 /// fingerprint the runner wrote, so a listener with any other certificate, or any listener when there is no fingerprint,
-/// gets no request and never the runner's token. The runner is a TLS listener on 127.0.0.1 that records every request
-/// it reads.</summary>
+/// gets no request and never the runner's token; and only a token of the form the installer makes goes into the header,
+/// so without one no attempt is made. The runner is a TLS listener on 127.0.0.1 that records every request it reads.</summary>
 public sealed class RunnerDialerTests : IAsyncLifetime
 {
-    // Allowlisted for the secret scan: not a secret.
-    private const string RunnerToken = "sample_runner-token-not-a-secret-01";
+    // Not a secret: 48 characters of the installer's alphabet, made of one repeated word.
+    private static readonly string RunnerToken = string.Concat(Enumerable.Repeat("SampleRunnerToken-", 3))[..RunnerDialer.RunnerTokenLength];
 
     private readonly List<IAsyncDisposable> _owned = [];
 
@@ -49,8 +50,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     private static string Fingerprint(X509Certificate2 certificate) =>
         string.Join(':', SHA256.HashData(certificate.RawData).Select(b => b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture)));
 
-    private static RunnerDialer Dialer(int port, Func<string?> fingerprint, TimeSpan ready) =>
-        new(port, () => RunnerToken, fingerprint, TimeProvider.System, ready);
+    private static RunnerDialer Dialer(int port, Func<string?> fingerprint, TimeSpan ready, Func<string?>? token = null) =>
+        new(port, token ?? (() => RunnerToken), fingerprint, TimeProvider.System, ready);
 
     [Fact]
     public async Task A_listener_with_another_certificate_gets_no_request_and_no_token()
@@ -114,6 +115,122 @@ public sealed class RunnerDialerTests : IAsyncLifetime
         Assert.True(runner.Connections >= 2, "the first attempt did not reach the listener");
         Assert.Single(runner.Requests);
     }
+
+    // The token as the file may hold it, not as the installer makes it.
+    private static string? Malformed(string kind) => kind switch
+    {
+        "unreadable" => null,
+        "empty" => "",
+        "white space inside" => RunnerToken[..20] + " " + RunnerToken[21..],
+        "a tab inside" => RunnerToken[..20] + "\t" + RunnerToken[21..],
+        "a control character" => RunnerToken[..20] + "\u0001" + RunnerToken[21..],
+        "a header after a line end" => RunnerToken[..20] + "\r\nX-Other: 1",
+        "one character short" => RunnerToken[..^1],
+        "one character more" => RunnerToken + "A",
+        "a letter outside ASCII" => RunnerToken[..20] + "\u00e9" + RunnerToken[21..],
+        "another alphabet's character" => RunnerToken[..20] + "+" + RunnerToken[21..],
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    [Theory]
+    [InlineData("unreadable")]
+    [InlineData("empty")]
+    [InlineData("white space inside")]
+    [InlineData("a tab inside")]
+    [InlineData("a control character")]
+    [InlineData("a header after a line end")]
+    [InlineData("one character short")]
+    [InlineData("one character more")]
+    [InlineData("a letter outside ASCII")]
+    [InlineData("another alphabet's character")]
+    public async Task Without_a_token_of_the_installers_form_the_dialer_does_not_even_connect(string kind)
+    {
+        var runner = Runner(SelfSigned("RPA Runner"));
+        var token = Malformed(kind);
+
+        var e = await Assert.ThrowsAsync<IOException>(() =>
+            Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => token).ConnectAsync(CancellationToken.None));
+
+        await runner.Settled();
+        Assert.Equal(0, runner.Connections);
+        Assert.Empty(runner.Requests);
+        Assert.Contains("the runner's token could not be read", e.Message);
+        var leaked = !string.IsNullOrEmpty(token) && e.Message.Contains(token, StringComparison.Ordinal)
+            || e.Message.Contains(RunnerToken[..20], StringComparison.Ordinal);
+        Assert.False(leaked, "the message holds the token or a part of it");
+    }
+
+    // The RPA Supervisor's read of the token file (SupervisorService.RunnerToken): a refused file is no token.
+    [SupportedOSPlatform("windows")]
+    private static string? ReadTokenFile(string path)
+    {
+        try
+        {
+            return ProtectedFile.ReadInstalledForBotUser(path, ProtectedFileWindowsTests.BotUser);
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    [WindowsTheory]
+    [Trait("Category", "Windows")]
+    [SupportedOSPlatform("windows")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_token_file_another_account_may_read_is_not_read_and_nothing_is_sent(bool wider)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"rpa-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var path = Path.Combine(folder, "token");
+            var sddl = ProtectedFileWindowsTests.AsTheInstallerWritesIt + (wider ? "(A;;FR;;;BU)" : "");
+            ProtectedFileWindowsTests.Plant(path, sddl, RunnerToken);
+            var runner = Runner(SelfSigned("RPA Runner"));
+            var dialer = Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => ReadTokenFile(path));
+
+            if (!wider)
+            {
+                using var socket = await dialer.ConnectAsync(CancellationToken.None);
+                Assert.Equal($"Bearer {RunnerToken}", Assert.Single(runner.Requests).Authorization);
+                return;
+            }
+            var e = await Assert.ThrowsAsync<IOException>(() => dialer.ConnectAsync(CancellationToken.None));
+            await runner.Settled();
+            Assert.Equal(0, runner.Connections);
+            Assert.Empty(runner.Requests);
+            Assert.Contains("the runner's token could not be read", e.Message);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_token_file_that_ends_with_a_line_end_is_sent_without_it()
+    {
+        var runner = Runner(SelfSigned("RPA Runner"));
+
+        using var socket = await Dialer(runner.Port, () => Fingerprint(runner.Certificate), TimeSpan.Zero, () => RunnerToken + "\r\n")
+            .ConnectAsync(CancellationToken.None);
+
+        Assert.Equal(WebSocketState.Open, socket.State);
+        Assert.Equal($"Bearer {RunnerToken}", Assert.Single(runner.Requests).Authorization);
+    }
+
+    [Theory]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", true)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS-_0", true)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS-_", false)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS-_01", false)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS-/0", false)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS-=0", false)]
+    [InlineData("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS- 0", false)]
+    public void A_runner_token_is_48_of_the_installers_alphabet(string token, bool accepted) =>
+        Assert.Equal(accepted, RunnerDialer.IsRunnerToken(token));
 
     [Fact]
     public async Task A_runner_that_refuses_is_tried_until_ready_and_the_message_names_no_token()

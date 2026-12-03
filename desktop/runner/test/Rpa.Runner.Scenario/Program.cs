@@ -13,18 +13,38 @@ using Rpa.Runner.Scenario;
 // without and with write: true, under a policy that protects btnPost or one that lists no write control.
 // With --sample wpf|webview2 (and --app the sample's exe) it drives that sample app instead (SampleScenario.cs).
 // The token comes from RPA_RUNNER_TOKEN. Exit code 0 when every check passed.
+// Through RPA Control instead of to the runner: --control https://<RPA Control's host:port> --pool <pool> in place of
+// --url and --fingerprint, and the client key (bare, rpa_ck_…) in RPA_CONTROL_CLIENT_KEY. RPA Control's certificate is
+// checked against this machine's trust store.
 var opts = new Dictionary<string, string>();
 for (var i = 0; i + 1 < args.Length; i += 2) opts[args[i]] = args[i + 1];
 string Opt(string k) => opts.TryGetValue(k, out var v) ? v : throw new ArgumentException($"missing {k}");
-var token = Environment.GetEnvironmentVariable("RPA_RUNNER_TOKEN") ?? throw new ArgumentException("RPA_RUNNER_TOKEN is not set");
+var endpoint = opts.TryGetValue("--control", out var control)
+    ? Endpoint.ThroughControl(new Uri(control), Environment.GetEnvironmentVariable("RPA_CONTROL_CLIENT_KEY") ?? throw new ArgumentException("RPA_CONTROL_CLIENT_KEY is not set"), Opt("--pool"))
+    : Endpoint.ToRunner(new Uri(Opt("--url")), Environment.GetEnvironmentVariable("RPA_RUNNER_TOKEN") ?? throw new ArgumentException("RPA_RUNNER_TOKEN is not set"), Opt("--fingerprint"));
 bool? writeGate = opts.TryGetValue("--write-gate", out var gate)
     ? gate switch { "protected" => true, "unprotected" => false, _ => throw new ArgumentException("--write-gate is protected or unprotected") }
     : null;
 var sample = opts.TryGetValue("--sample", out var smp) ? smp : null;
-var scenario = new Scenario(new Uri(Opt("--url")), token, Opt("--fingerprint"), Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample);
+var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample);
 return await scenario.RunAsync();
 
-internal sealed partial class Scenario(Uri url, string token, string fingerprint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null)
+/// <summary>Where the scenario connects: to the runner (its token, its certificate pinned), or through RPA Control's
+/// worker leg (a client key). Refused: the HTTP status of an upgrade with a wrong credential, or with none.</summary>
+internal sealed record Endpoint(Func<Task<RpcClient>> Connect, Func<bool, Task<HttpStatusCode>> Refused)
+{
+    public static Endpoint ToRunner(Uri url, string token, string fingerprint) => new(
+        () => RpcClient.ConnectAsync(url, token, fingerprint),
+        wrong => RpcClient.RefusedStatusAsync(url, wrong ? "wrong-" + Guid.NewGuid().ToString("N") : null, fingerprint));
+
+    // A wrong client key has the form of one (rpa_ck_ and 32 bytes in base64url), so RPA Control looks it up.
+    public static Endpoint ThroughControl(Uri control, string clientKey, string pool) => new(
+        () => RpcClient.ConnectThroughControlAsync(control, clientKey, pool),
+        wrong => RpcClient.RefusedThroughControlAsync(control,
+            wrong ? "rpa_ck_" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_') : null, pool));
+}
+
+internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null)
 {
     private const string LoginTitle = "ERP Demo - Sign in";
     private const string MainTitle = "ERP Demo - Line items";
@@ -55,7 +75,7 @@ internal sealed partial class Scenario(Uri url, string token, string fingerprint
     public async Task<int> RunAsync()
     {
         Directory.CreateDirectory(outDir);
-        _rpc = await RpcClient.ConnectAsync(url, token, fingerprint);
+        _rpc = await endpoint.Connect();
         try
         {
             if (sample is not null) await SampleFlow(sample);
@@ -747,9 +767,9 @@ internal sealed partial class Scenario(Uri url, string token, string fingerprint
     {
         await Step("a wrong token gets HTTP 401 and no upgrade", async () =>
         {
-            var status = await RpcClient.RefusedStatusAsync(url, "wrong-" + Guid.NewGuid().ToString("N"), fingerprint);
+            var status = await endpoint.Refused(true);
             Expect(status == HttpStatusCode.Unauthorized, $"401 (got {(int)status})");
-            var none = await RpcClient.RefusedStatusAsync(url, null, fingerprint);
+            var none = await endpoint.Refused(false);
             Expect(none == HttpStatusCode.Unauthorized, $"401 without a token (got {(int)none})");
         });
     }
