@@ -5240,6 +5240,7 @@ public static class Program {
       }
       System.Console.WriteLine("no token on the input: " + line.Length + " characters," + (odd.Length == 0 ? " none outside A-Z a-z 0-9 - _" : odd.ToString()));
     }
+    if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(System.Console.In.ReadLine() == "http://proxy.example.com:3128" ? "proxy on the input" : "no proxy on the input");
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYUSER" ? "proxy user on the input" : "no proxy user on the input");
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYPASSWORD" ? "proxy password on the input" : "no proxy password on the input");
@@ -5455,15 +5456,16 @@ public static class Program {
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
     }
 
-    It 'hands -Proxy and -ControlCa (as a full path) to RpaSupervisor.exe, and the proxy''s credentials from their file on its input only' {
+    It 'hands -ControlCa (as a full path) to RpaSupervisor.exe as an argument, and -Proxy and the proxy''s credentials from their file on its input only' {
       $file = Join-Path $script:RpaRoot 'proxy credential.txt'
       [IO.File]::WriteAllText($file, "CORP\bot`r`n$($script:RpaProxyPassword)`r`n")
       Push-Location $script:RpaRoot
       try { $output = @($script:Token | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript enroll -ControlUrl 'https://rpa.example.com' -Proxy 'http://proxy.example.com:3128' -ProxyCredentialFile $file -ControlCa (Join-Path '.' 'ca.pem') -KeepInbound) }
       finally { Pop-Location }
       $LASTEXITCODE | Should -Be 0
-      $output[0..7] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--proxy]', '[http://proxy.example.com:3128]', '[--proxy-credential]', '[--ca]', ('[{0}]' -f (Join-Path $script:RpaRoot 'ca.pem')))
+      $output[0..6] | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--proxy]', '[--proxy-credential]', '[--ca]', ('[{0}]' -f (Join-Path $script:RpaRoot 'ca.pem')))
       $output | Should -Contain 'token on the input'
+      $output | Should -Contain 'proxy on the input'
       $output | Should -Contain 'proxy user on the input'
       $output | Should -Contain 'proxy password on the input'
       ($output -join "`n") | Should -Not -Match ([regex]::Escape($script:RpaProxyPassword))
@@ -5511,6 +5513,8 @@ public static class Program {
     # repeats the user name and password in its error output and fails; with "settings", it refuses the settings
     # (exit 2); with "down", it says the proxy could not be reached (exit 1).
     $script:ProxyUser = 'bot-user@corp.example.com'
+    # The key a hosted proxy puts in its PAC file's query (made up).
+    $script:PacKey = 'pac-key-' + [guid]::NewGuid().ToString('N')
     $script:ProxyPassword = New-MadeUpPassword
     $script:ProxyCredential = New-Object Management.Automation.PSCredential ($script:ProxyUser, $script:ProxyPassword.Secure)
     $script:RouteExe = Join-Path (Join-Path $script:EnrollRoot 'route') 'RpaSupervisor.exe'
@@ -5522,6 +5526,10 @@ public static class Program {
     foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
     if (args.Length > 0 && args[0] == "enroll") System.Console.WriteLine(System.Console.In.ReadLine() == "TOKEN" ? "token on the input" : "no token on the input");
     string user = null, password = null;
+    if (System.Array.IndexOf(args, "--proxy") >= 0) {
+      string proxy = System.Console.In.ReadLine();
+      System.Console.WriteLine(proxy == "http://proxy.example.com:3128" ? "proxy address on the input" : proxy == "https://wpad.example.com/proxy.pac?key=PACKEY" ? "PAC URL on the input" : "no proxy on the input");
+    }
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
       user = System.Console.In.ReadLine();
       password = System.Console.In.ReadLine();
@@ -5535,24 +5543,24 @@ public static class Program {
     return 0;
   }
 }
-'@).Replace('TOKEN', $script:EnrollToken.Text).Replace('PROXYUSER', $script:ProxyUser).Replace('PROXYPASSWORD', $script:ProxyPassword.Text)
+'@).Replace('TOKEN', $script:EnrollToken.Text).Replace('PROXYUSER', $script:ProxyUser).Replace('PROXYPASSWORD', $script:ProxyPassword.Text).Replace('PACKEY', $script:PacKey)
     }
   }
   AfterAll { Remove-Item -LiteralPath $script:EnrollRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
-  It 'hands -Proxy, -ControlCa and the proxy''s credentials to RpaSupervisor.exe enroll: the address and file as arguments, the credentials on its input after the token' -Skip:($env:OS -ne 'Windows_NT') {
+  It 'hands -Proxy, -ControlCa and the proxy''s credentials to RpaSupervisor.exe enroll: the CA file as an argument, the proxy and its credentials on its input after the token' -Skip:($env:OS -ne 'Windows_NT') {
     $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Token = $script:EnrollToken.Secure; Credential = $script:ProxyCredential } {
       Invoke-RpaEnrollProgram $Exe 'https://rpa.example.com' $Token 'BOTPC-01' 'http://proxy.example.com:3128' $Credential 'C:\RPA files\ca.pem'
     }
     $result.Code | Should -Be 0
-    @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--name]', '[BOTPC-01]', '[--proxy]', '[http://proxy.example.com:3128]', '[--proxy-credential]', '[--ca]', '[C:\RPA files\ca.pem]', 'token on the input', 'user on the input', 'password on the input')
+    @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', '[--name]', '[BOTPC-01]', '[--proxy]', '[--proxy-credential]', '[--ca]', '[C:\RPA files\ca.pem]', 'token on the input', 'proxy address on the input', 'user on the input', 'password on the input')
   }
 
   It 'hands no credential line without credentials, and none without -Proxy' -Skip:($env:OS -ne 'Windows_NT') {
-    foreach ($case in @(@{ Proxy = 'https://wpad.example.com/proxy.pac'; Credential = $null; Expected = @('[--proxy]', '[https://wpad.example.com/proxy.pac]') }, @{ Proxy = ''; Credential = $script:ProxyCredential; Expected = @() })) {
+    foreach ($case in @(@{ Proxy = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"; Credential = $null; Arguments = @('[--proxy]'); Input = @('PAC URL on the input') }, @{ Proxy = ''; Credential = $script:ProxyCredential; Arguments = @(); Input = @() })) {
       $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Token = $script:EnrollToken.Secure; Case = $case } { Invoke-RpaEnrollProgram $Exe 'https://rpa.example.com' $Token '' $Case.Proxy $Case.Credential '' }
       $result.Code | Should -Be 0
-      @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly (@('[enroll]', '[--url]', '[https://rpa.example.com]') + $case.Expected + @('token on the input'))
+      @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly (@('[enroll]', '[--url]', '[https://rpa.example.com]') + $case.Arguments + @('token on the input') + $case.Input)
     }
   }
 
@@ -5565,6 +5573,40 @@ public static class Program {
     $check = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Url = $Url; Credential = $script:ProxyCredential } { Get-RpaControlProblem $Url $Exe 'http://proxy.example.com:3128' $Credential 'C:\ca.pem' }
     $check.Problem | Should -Be $Problem
     $check.Settings | Should -Be $Settings
+  }
+
+  It 'never puts the proxy on a command line: a PAC URL''s query (a key) goes to RpaSupervisor.exe on its input only' {
+    # What the module builds for enroll and check, and what rpa.ps1 builds: the same functions (the shared block).
+    $pac = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"
+    foreach ($proxy in $pac, 'http://proxy.example.com:3128') {
+      $arguments = InModuleScope RpaInstall -Parameters @{ Proxy = $proxy; Credential = $script:ProxyCredential } { Get-RpaRouteArguments $Proxy $Credential 'C:\ca.pem' }
+      $arguments | Should -BeExactly ' --proxy --proxy-credential --ca "C:\ca.pem"'
+      $lines = InModuleScope RpaInstall -Parameters @{ Proxy = $proxy; Credential = $script:ProxyCredential } { Get-RpaRouteLines $Proxy $Credential }
+      $lines.Count | Should -Be 3
+      $lines[0] | Should -BeExactly $proxy
+      $lines[1] | Should -BeExactly $script:ProxyUser
+      $lines[2] | Should -BeOfType [Security.SecureString]
+    }
+    $none = InModuleScope RpaInstall { Get-RpaRouteLines '' $null }
+    @($none | Where-Object { $_ }).Count | Should -Be 0
+    # Every place the installer and rpa.ps1 start RpaSupervisor.exe builds its arguments from these functions, and
+    # hands -Proxy to nothing else.
+    foreach ($path in (Join-Path $script:InstallerDir 'RpaInstall.Machine.ps1'), (Join-Path (Join-Path $script:InstallerDir 'scripts') 'rpa.ps1')) {
+      $source = (Get-Content -Raw -LiteralPath $path) -replace "`r`n", "`n"
+      $source | Should -Not -Match 'ConvertTo-RpaArgument \$(Proxy|proxy)'
+      $source | Should -Not -Match "--proxy \{"
+    }
+  }
+
+  It 'hands the PAC URL to RpaSupervisor.exe check on its input, and no argument of the program holds it' -Skip:($env:OS -ne 'Windows_NT') {
+    $pac = "https://wpad.example.com/proxy.pac?key=$($script:PacKey)"
+    $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:RouteExe; Pac = $pac } {
+      Invoke-RpaSupervisorProgram $Exe ('check --url "https://rpa.example.com"' + (Get-RpaRouteArguments $Pac $null '')) (Get-RpaRouteLines $Pac $null) 60 'check'
+    }
+    $result.Code | Should -Be 0
+    $said = @($result.Output -split "`r?`n" | Where-Object { $_ })
+    $said | Should -BeExactly @('[check]', '[--url]', '[https://rpa.example.com]', '[--proxy]', 'PAC URL on the input')
+    ($result.Output + $result.Error) | Should -Not -Match ([regex]::Escape($script:PacKey))
   }
 
   It 'hands no value with a quote in it, or one ending in a backslash, to RpaSupervisor.exe' -Skip:($env:OS -ne 'Windows_NT') {
@@ -5617,7 +5659,7 @@ public static class Program {
 
   It '<Files> hold the same <Block> block, word for word' -ForEach @(
     @{ Block = 'proxy settings'; Files = 'RpaInstall.Plan.ps1, Get-Rpa.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Plan.ps1', 'Get-Rpa.ps1', 'scripts\rpa.ps1'); Functions = @('Test-RpaProxyText', 'Test-RpaClearTextPac', 'Read-RpaProxyCredentialFile') }
-    @{ Block = 'supervisor program'; Files = 'RpaInstall.Machine.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Machine.ps1', 'scripts\rpa.ps1'); Functions = @('ConvertTo-RpaArgument', 'Get-RpaRouteArguments', 'Invoke-RpaSupervisorProgram') }
+    @{ Block = 'supervisor program'; Files = 'RpaInstall.Machine.ps1 and scripts\rpa.ps1'; Paths = @('RpaInstall.Machine.ps1', 'scripts\rpa.ps1'); Functions = @('ConvertTo-RpaArgument', 'Get-RpaRouteArguments', 'Get-RpaRouteLines', 'Invoke-RpaSupervisorProgram') }
   ) {
     $blocks = foreach ($path in $Paths) {
       $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir ($path -replace '\\', [IO.Path]::DirectorySeparatorChar))) -replace "`r`n", "`n"

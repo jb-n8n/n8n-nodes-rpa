@@ -103,15 +103,26 @@ function ConvertTo-RpaArgument([string]$Value) {
   '"{0}"' -f $Value
 }
 
-# The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy (-Proxy, one
-# Test-RpaProxyText accepted), --proxy-credential when there are credentials (they go on its input), --ca (the full
-# path of -ControlCa).
+# The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy when there is a proxy and
+# --proxy-credential when it has credentials (both go on its input: Get-RpaRouteLines), --ca (the full path of
+# -ControlCa). The proxy's address or PAC URL is never an argument: a PAC URL's query can hold a key, and Windows
+# process auditing (event 4688), Sysmon and EDR agents record a program's command line.
 function Get-RpaRouteArguments([string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   $arguments = ''
-  if ($Proxy) { $arguments += ' --proxy {0}' -f (ConvertTo-RpaArgument $Proxy.Trim()) }
+  if ($Proxy) { $arguments += ' --proxy' }
   if ($Proxy -and $Credential) { $arguments += ' --proxy-credential' }
   if ($CaFile) { $arguments += ' --ca {0}' -f (ConvertTo-RpaArgument $CaFile) }
   $arguments
+}
+
+# The lines of RpaSupervisor.exe's input for the route, after enroll's token, in the one order enroll and check read
+# them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password (a
+# SecureString). Nothing without a proxy.
+function Get-RpaRouteLines([string]$Proxy, [Management.Automation.PSCredential]$Credential) {
+  $lines = @()
+  if ($Proxy) { $lines += $Proxy.Trim() }
+  if ($Proxy -and $Credential) { $lines += @($Credential.UserName, $Credential.Password) }
+  ,$lines
 }
 
 # Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
@@ -256,8 +267,8 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
     exit 1
   }
 
-  # The route to RPA Control, checked before the token is read: the same refusals as the installer's. A -Proxy with a
-  # password in it never reaches the program's command line.
+  # The route to RPA Control, checked before the token is read: the same refusals as the installer's. The proxy goes
+  # to the program on its input, never on its command line.
   $proxyText = $Proxy.Trim()
   $credentialGiven = [bool]($ProxyCredential -or $ProxyCredentialFile)
   $routeRefusal = $null
@@ -300,8 +311,7 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
   # The token, and the proxy's user name and password, go to the program on its input only, and every copy of them in
   # what it says is <hidden> (Invoke-RpaSupervisorProgram); what it says, its error output too, is read here, so that a
   # refusal can be followed by what to do.
-  $lines = @($token)
-  if ($proxyText -and $credential) { $lines += @($credential.UserName, $credential.Password) }
+  $lines = @($token) + (Get-RpaRouteLines $proxyText $credential)
   try {
     $arguments = 'enroll --url {0}' -f (ConvertTo-RpaArgument $ControlUrl)
     if ($Name) { $arguments += ' --name {0}' -f (ConvertTo-RpaArgument $Name) }

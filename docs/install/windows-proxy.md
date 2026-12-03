@@ -27,6 +27,10 @@ directly when it says `DIRECT`. A PAC file that cannot be fetched or run, or tha
 stops the connection with the reason: the machine never goes another way than the file says. Only the scheme, host,
 port and path of the PAC file's URL are ever shown or logged, never its query.
 
+Where the PAC file's URL holds a key in its query, give it from a variable or a file (`-Proxy (Get-Content .\pac-url.txt)`)
+rather than typing it where the shell's history keeps it. The installer and `rpa enroll` hand `-Proxy` to the
+service's program (`RpaSupervisor.exe`) on its input, never on a command line, which process auditing records.
+
 ## 2. The proxy's user name and password
 
 Put them in a file, the user name (`DOMAIN\name`, `name@domain` or `name`) on the first line and the password on the

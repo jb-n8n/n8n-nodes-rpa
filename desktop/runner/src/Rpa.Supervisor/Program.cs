@@ -53,9 +53,10 @@ internal static class Program
     }
 
     /// <summary>
-    /// enroll --url &lt;RPA Control's URL&gt; [--name &lt;machine name&gt;] [--proxy &lt;address or PAC URL&gt;
-    /// [--proxy-credential]] [--ca &lt;CA certificate file&gt;], the enrollment token as the first line of standard input
-    /// (never an argument), and with --proxy-credential the proxy's user name and password as the next two lines. Makes a
+    /// enroll --url &lt;RPA Control's URL&gt; [--name &lt;machine name&gt;] [--proxy [--proxy-credential]]
+    /// [--ca &lt;CA certificate file&gt;], and on standard input (RouteInput: never an argument, which process auditing
+    /// records) the enrollment token, then with --proxy the proxy's address or PAC URL, then with --proxy-credential its
+    /// user name and password, one line each. Makes a
     /// new machine key (MachineKey.Create, a new key name each time, so an earlier key is never replaced), enrolls it
     /// (Enrollment) by the route the proxy gives (ProxySettings: else the machine's WinHTTP proxy, else directly) and,
     /// with --ca, accepting only a certificate that chains to that CA; writes connection.json (SYSTEM and Administrators
@@ -73,7 +74,7 @@ internal static class Program
         }
         // The first line as UTF-8, without a byte order mark and white space around it (EnrollmentInput): not through
         // Console.In, which reads in the console's code page and keeps a byte order mark as a character.
-        var lines = EnrollmentInput.ReadLines(Console.OpenStandardInput(), given.ProxyCredential ? 3 : 1);
+        var lines = EnrollmentInput.ReadLines(Console.OpenStandardInput(), 1 + RouteLines(given));
         var token = lines[0];
         var name = given.Name ?? Environment.MachineName;
         if (!ControlFormats.Matches("name", name))
@@ -125,8 +126,8 @@ internal static class Program
     }
 
     /// <summary>
-    /// check --url &lt;RPA Control's URL&gt; [--proxy &lt;address or PAC URL&gt; [--proxy-credential]] [--ca &lt;file&gt;],
-    /// with --proxy-credential the proxy's user name and password as the two lines of standard input: GET /healthz
+    /// check --url &lt;RPA Control's URL&gt; [--proxy [--proxy-credential]] [--ca &lt;file&gt;], and on standard input the
+    /// lines of enroll's input after its token (RouteInput: the proxy, then its user name and password): GET /healthz
     /// (ControlReach) by the route and with the certificate rule rpa enroll would give the RPA Supervisor, so the
     /// installer refuses before its first step exactly when the supervisor could not connect. It sends nothing else and
     /// writes nothing. Prints the route on standard output; exit 0 when RPA Control answered, 1 with the reason on
@@ -139,8 +140,8 @@ internal static class Program
         ControlTransport transport;
         try
         {
-            if (given.ProxyCredential && !Console.IsInputRedirected) throw new IOException("Give the proxy's user name and password on standard input.");
-            IReadOnlyList<string> lines = given.ProxyCredential ? EnrollmentInput.ReadLines(Console.OpenStandardInput(), 2) : Array.Empty<string>();
+            if (given.Proxy && !Console.IsInputRedirected) throw new IOException("Give the proxy, and its user name and password, on standard input.");
+            IReadOnlyList<string> lines = given.Proxy ? EnrollmentInput.ReadLines(Console.OpenStandardInput(), RouteLines(given)) : Array.Empty<string>();
             service = Enrollment.ServiceUrl(given.Url);
             transport = Transport(given, lines);
         }
@@ -179,13 +180,18 @@ internal static class Program
         }
     }
 
-    private sealed record Arguments(string Url, string? Name, string? Proxy, bool ProxyCredential, string? Ca);
+    private sealed record Arguments(string Url, string? Name, bool Proxy, bool ProxyCredential, string? Ca);
+
+    // RouteInput, the one input format of enroll and check: after enroll's token, with --proxy the proxy's address or PAC
+    // URL, then with --proxy-credential its user name and password, one line each. The proxy is never an argument: a PAC
+    // URL's query can hold a key, and Windows process auditing (event 4688), Sysmon and EDR agents record command lines.
+    private static int RouteLines(Arguments given) => (given.Proxy ? 1 : 0) + (given.ProxyCredential ? 2 : 0);
 
     // --url (required), --name (with withName), --proxy, --proxy-credential (with --proxy), --ca; each once.
     private static Arguments? ParseArguments(string[] args, bool withName)
     {
-        string? url = null, name = null, proxy = null, ca = null;
-        var credential = false;
+        string? url = null, name = null, ca = null;
+        bool proxy = false, credential = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -196,8 +202,8 @@ internal static class Program
                 case "--name" when withName && i + 1 < args.Length && name is null:
                     name = args[++i];
                     break;
-                case "--proxy" when i + 1 < args.Length && proxy is null:
-                    proxy = args[++i];
+                case "--proxy" when !proxy:
+                    proxy = true;
                     break;
                 case "--proxy-credential" when !credential:
                     credential = true;
@@ -209,16 +215,16 @@ internal static class Program
                     return null;
             }
         }
-        if (url is null || (credential && proxy is null)) return null;
+        if (url is null || (credential && !proxy)) return null;
         return new Arguments(url, name, proxy, credential, ca);
     }
 
-    // The proxy settings and the CA of the arguments; credentialLines are the user name and password with
-    // --proxy-credential. The CA file is read here (an administrator runs this) and checked: a root CA, valid now.
-    private static ControlTransport Transport(Arguments given, IReadOnlyList<string> credentialLines)
+    // The proxy settings and the CA of the arguments; routeLines are the input's lines after enroll's token (RouteInput).
+    // The CA file is read here (an administrator runs this) and checked: a root CA, valid now.
+    private static ControlTransport Transport(Arguments given, IReadOnlyList<string> routeLines)
     {
-        var proxy = given.Proxy is null ? null : InstallProxy.Parse(given.Proxy);
-        var credential = given.ProxyCredential ? ProxyCredential.Of(credentialLines[0], credentialLines[1]) : null;
+        var proxy = given.Proxy ? InstallProxy.Parse(routeLines[0]) : null;
+        var credential = given.ProxyCredential ? ProxyCredential.Of(routeLines[1], routeLines[2]) : null;
         PinnedCa? ca = null;
         if (given.Ca is not null)
         {
@@ -238,8 +244,8 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("Usage: RpaSupervisor.exe enroll --url <RPA Control's URL> [--name <machine name>] [--proxy <address or PAC URL> [--proxy-credential]] [--ca <CA certificate file>], the enrollment token on standard input (then the proxy's user name and password, one line each).");
-        Console.Error.WriteLine("       RpaSupervisor.exe check --url <RPA Control's URL> [--proxy <address or PAC URL> [--proxy-credential]] [--ca <CA certificate file>]");
+        Console.Error.WriteLine("Usage: RpaSupervisor.exe enroll --url <RPA Control's URL> [--name <machine name>] [--proxy [--proxy-credential]] [--ca <CA certificate file>], and on standard input the enrollment token, then with --proxy the proxy's address or PAC URL, then with --proxy-credential its user name and password, one line each.");
+        Console.Error.WriteLine("       RpaSupervisor.exe check --url <RPA Control's URL> [--proxy [--proxy-credential]] [--ca <CA certificate file>], and the same lines on standard input without the token.");
         Console.Error.WriteLine("       RpaSupervisor.exe route");
         return 2;
     }

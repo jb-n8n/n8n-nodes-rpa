@@ -2175,15 +2175,26 @@ function ConvertTo-RpaArgument([string]$Value) {
   '"{0}"' -f $Value
 }
 
-# The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy (-Proxy, one
-# Test-RpaProxyText accepted), --proxy-credential when there are credentials (they go on its input), --ca (the full
-# path of -ControlCa).
+# The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy when there is a proxy and
+# --proxy-credential when it has credentials (both go on its input: Get-RpaRouteLines), --ca (the full path of
+# -ControlCa). The proxy's address or PAC URL is never an argument: a PAC URL's query can hold a key, and Windows
+# process auditing (event 4688), Sysmon and EDR agents record a program's command line.
 function Get-RpaRouteArguments([string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   $arguments = ''
-  if ($Proxy) { $arguments += ' --proxy {0}' -f (ConvertTo-RpaArgument $Proxy.Trim()) }
+  if ($Proxy) { $arguments += ' --proxy' }
   if ($Proxy -and $Credential) { $arguments += ' --proxy-credential' }
   if ($CaFile) { $arguments += ' --ca {0}' -f (ConvertTo-RpaArgument $CaFile) }
   $arguments
+}
+
+# The lines of RpaSupervisor.exe's input for the route, after enroll's token, in the one order enroll and check read
+# them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password (a
+# SecureString). Nothing without a proxy.
+function Get-RpaRouteLines([string]$Proxy, [Management.Automation.PSCredential]$Credential) {
+  $lines = @()
+  if ($Proxy) { $lines += $Proxy.Trim() }
+  if ($Proxy -and $Credential) { $lines += @($Credential.UserName, $Credential.Password) }
+  ,$lines
 }
 
 # Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
@@ -2269,7 +2280,7 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
 
 # Whether RPA Control answers at -Url (one Test-RpaControlUrl accepted), before the install changes anything, by the
 # route and the certificate rule the RPA Supervisor will use: -Exe (the package's RpaSupervisor.exe) check, with
-# -Proxy, -Credential (on its input) and -CaFile as the install will hand them to its enrollment. A GET of
+# -Proxy and -Credential (on its input) and -CaFile as the install will hand them to its enrollment. A GET of
 # <-Url>/healthz within 10 s; nothing else is sent: no token. Returns @{ Problem; Settings }: Problem why it did not
 # answer 200 (nothing when it did), Settings what is wrong with -Proxy, its credentials or -CaFile (the program's exit
 # code 2), or nothing.
@@ -2277,8 +2288,7 @@ function Get-RpaControlProblem([string]$Url, [string]$Exe, [string]$Proxy, [Mana
   if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return @{ Problem = ('the package has no {0} to check it with' -f $Exe); Settings = $null } }
   try {
     $arguments = 'check --url {0}{1}' -f (ConvertTo-RpaArgument $Url), (Get-RpaRouteArguments $Proxy $Credential $CaFile)
-    $lines = @()
-    if ($Proxy -and $Credential) { $lines = @($Credential.UserName, $Credential.Password) }
+    $lines = Get-RpaRouteLines $Proxy $Credential
     $result = Invoke-RpaSupervisorProgram $Exe $arguments $lines 60 ('RPA Control at {0} did not answer.' -f $Url)
   } catch { return @{ Problem = $_.Exception.Message.Trim().TrimEnd('.'); Settings = $null } }
   $why = (@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
@@ -2291,16 +2301,15 @@ function Get-RpaControlProblem([string]$Url, [string]$Exe, [string]$Proxy, [Mana
 }
 
 # Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` and the route
-# arguments (Get-RpaRouteArguments), with the enrollment token as the first line of its input and, with -Credential,
-# the proxy's user name and password as the next two (Invoke-RpaSupervisorProgram: none is ever an argument, and every
-# copy of them in what it says is <hidden>), and waits for it, 120 s at most. -Url is one Test-RpaControlUrl accepted,
+# arguments (Get-RpaRouteArguments), with the enrollment token as the first line of its input, then the proxy and,
+# with -Credential, its user name and password (Get-RpaRouteLines; Invoke-RpaSupervisorProgram: none is ever an
+# argument, and every copy of them in what it says is <hidden>), and waits for it, 120 s at most. -Url is one Test-RpaControlUrl accepted,
 # and -Name one Test-RpaMachineName accepted, or nothing for the computer's name.
 function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureString]$Token, [string]$Name, [string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   $arguments = 'enroll --url {0}' -f (ConvertTo-RpaArgument $Url)
   if ($Name) { $arguments += ' --name {0}' -f (ConvertTo-RpaArgument $Name) }
   $arguments += Get-RpaRouteArguments $Proxy $Credential $CaFile
-  $lines = @($Token)
-  if ($Proxy -and $Credential) { $lines += @($Credential.UserName, $Credential.Password) }
+  $lines = @($Token) + (Get-RpaRouteLines $Proxy $Credential)
   Invoke-RpaSupervisorProgram $Exe $arguments $lines 120 ('RPA Control at {0} did not answer.' -f $Url)
 }
 
