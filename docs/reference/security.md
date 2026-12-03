@@ -930,8 +930,8 @@ RPA Control (with the Helm chart, `control.tls.postQuantum: require`; in this ve
 cannot set it): the listener then accepts only TLS 1.3 with a hybrid ML-KEM group and refuses every other client in
 the handshake ([Post-quantum key exchange](../../images/control/README.md#post-quantum-key-exchange)). Before you set
 it, every Windows machine must have the groups turned on and n8n must run on Node.js 22.20 or later. With
-`require` the chart's probes run the image's own health check, which has the hybrid groups, in place of the kubelet's
-HTTPS request. The AWS network load balancer's health check is a client of AWS's: we have not tested whether it
+`require` the chart's probes do not use the kubelet's HTTPS request: they run the image's own health check on the
+admin listener, plain HTTP on the pod's loopback. The AWS network load balancer's health check is a client of AWS's: we have not tested whether it
 offers a hybrid group, and if it does not, it fails.
 
 ### What is already safe against a quantum computer

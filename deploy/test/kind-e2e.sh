@@ -627,7 +627,7 @@ h upgrade "$RELEASE" "$ROOT/deploy/helm/rpa-browser" -f "$WORK/values.yaml" -f "
 k rollout status "deploy/$RELEASE-control" --timeout=180s >/dev/null \
   || fail "RPA Control did not become ready with control.tls.postQuantum require (its probes run the image's health check)"
 PROBE="$(k get "deploy/$RELEASE-control" -o jsonpath='{.spec.template.spec.containers[0].readinessProbe.exec.command}')"
-case "$PROBE" in *healthcheck.mjs*--any-certificate*) ;; *) fail "the readiness probe is not the image's health check: $PROBE" ;; esac
+case "$PROBE" in *healthcheck.mjs*--admin-listener*) ;; *) fail "the readiness probe is not the image's health check: $PROBE" ;; esac
 say "PASS helm upgrade with control.tls.postQuantum require: RPA Control ready on the image's health check ($(since "$T") s)"
 T="$EPOCHREALTIME"
 reconnected() {

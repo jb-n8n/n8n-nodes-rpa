@@ -663,9 +663,9 @@ function controlChecks(set, all, t) {
     // Readiness too is /healthz, true on the replica that does not lead: a readiness true on the leader only would keep
     // the other out of a rollout's count, and a rolling update would never complete.
     if (c.postQuantum === 'require') {
-      // The image's health check asks the same /healthz with the listener's hybrid groups, and like the kubelet does not
-      // check the certificate; 5 s for its own 4 s limit and Node's start; the rest as with the kubelet's probes.
-      const command = ['node', '/opt/rpa-control/healthcheck.mjs', '--any-certificate'];
+      // The image's health check asks the same /healthz on the admin listener, plain HTTP on the loopback (no TLS in
+      // the probe); 5 s for its own 4 s limit and Node's start; the rest as with the kubelet's probes.
+      const command = ['node', '/opt/rpa-control/healthcheck.mjs', '--admin-listener'];
       assert.deepEqual(ctr.readinessProbe, { exec: { command }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 2 });
       assert.deepEqual(ctr.livenessProbe, { exec: { command }, initialDelaySeconds: 10, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
     } else {

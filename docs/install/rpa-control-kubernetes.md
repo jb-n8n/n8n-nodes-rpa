@@ -230,10 +230,9 @@ control:
   with a hybrid ML-KEM group only, so a machine or n8n that cannot do the hybrid exchange cannot connect. Which Windows
   builds and which Node.js versions can is in
   [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography): check every machine and n8n before
-  you set it. With `require` the readiness and liveness probes run the image's own health check
-  (`node /opt/rpa-control/healthcheck.mjs --any-certificate`) in place of the kubelet's HTTPS request, which may offer
-  no hybrid group. Like the kubelet, it does not check the certificate, so a renewed Secret does not fail the probes.
-  The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
+  you set it. With `require` the kubelet's HTTPS request, which may offer no hybrid group, is not used: the readiness
+  and liveness probes run the image's own health check (`node /opt/rpa-control/healthcheck.mjs --admin-listener`),
+  which asks the same `/healthz` on the admin listener, plain HTTP on the pod's loopback. The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
 
 ### TLS at the ingress
 
