@@ -12,6 +12,7 @@ import { INPUTS_EXPRESSION, OUTPUTS_EXPRESSION } from './description/io.js';
 import { loadEngine, type Engine } from './engine.js';
 import { executeQuickOp } from './operations/quick.js';
 import { executeImportSteps } from './operations/importSteps.js';
+import { executeListMachines } from './operations/listMachines.js';
 import { executeRunSteps } from './operations/runSteps.js';
 import { executeSignSteps } from './operations/signSteps.js';
 import { underInstancePolicy } from './policy-gate.js';
@@ -23,6 +24,7 @@ export const DISPATCH: Record<string, Operation> = {
   runSteps: (ctx, engine) => executeRunSteps(ctx, engine),
   signSteps: (ctx, engine) => executeSignSteps(ctx, engine),
   importSteps: (ctx, engine) => executeImportSteps(ctx, engine),
+  listMachines: (ctx) => executeListMachines(ctx),
   screenshot: (ctx, engine) => executeQuickOp(ctx, engine, 'screenshot'),
   getPage: (ctx, engine) => executeQuickOp(ctx, engine, 'getPage'),
   pdf: (ctx, engine) => executeQuickOp(ctx, engine, 'pdf'),
@@ -52,7 +54,7 @@ export class Playwright implements INodeType {
     credentials: [
       // Not required: Run Steps with desktop steps needs the RPA Desktop Runner instead. Every operation that runs a browser
       // refuses at run time, naming RPA Browser, when it is missing (operations/common.ts browserCredentials).
-      { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps'], runsOn: ['desktop'] } } },
+      { name: 'playwrightBrowserApi', displayName: 'RPA Browser', required: false, testedBy: 'browserTest', displayOptions: { hide: { operation: ['signSteps', 'listMachines'], runsOn: ['desktop'] } } },
       { name: 'playwrightSiteLoginApi', displayName: 'RPA Site Login', required: false, testedBy: 'siteLoginTest', displayOptions: { show: { operation: ['runSteps', 'signSteps', 'importSteps'] }, hide: { runsOn: ['desktop'] } } },
       // Required at run time for Sign Steps (and Run Steps with a signature); n8n cannot vary `required` by operation.
       { name: 'playwrightScriptSigningApi', displayName: 'RPA Step Signing', required: false, testedBy: 'scriptSigningTest', displayOptions: { show: { operation: ['runSteps', 'signSteps'] } } },
@@ -65,7 +67,7 @@ export class Playwright implements INodeType {
       // Desktop steps through RPA Control, the service the Windows machines dial out to, instead of a Desktop Runner reached
       // directly: shown when Desktop Connection is Through RPA Control, hidden by A browser. Only `hide` narrows it; the
       // operations that only talk to RPA Control join `show` (Desktop Connection is a Run Steps field, so it hides nothing there).
-      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
+      { name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } } },
       // Secret run variables, browser and desktop runs alike (operations/runSteps.ts withSecretVariables).
       { name: 'rpaSecretVariablesApi', displayName: 'RPA Secret Variables', required: false, testedBy: 'secretVariablesTest', displayOptions: { show: { operation: ['runSteps'] } } },
       // Import Steps never reads these two: it copies their id and name into the Run steps of the workflow file it makes,
