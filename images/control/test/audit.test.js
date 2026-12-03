@@ -577,6 +577,9 @@ test('delivery that fails for 7 days gives up the events that waited all that ti
       const mem = memoryLog();
       const audit = createAudit({ pool, settings: receiverSettings(r), log: mem.log, now: () => clock.now, random: () => 0.5, instance: randomUUID() });
       for (let i = 0; i < 5; i++) await recordEvent(pool, 'token.revoke', { token: { id: `old-${i}` } });
+      // The days count from the first failed attempt. A new event is due at the database's now(), which can be ahead of
+      // this process's clock by a little: wait for that attempt rather than assume the first round makes it.
+      await deliver(audit, clock, { stop: () => r.requests.length > 0 });
       const start = clock.now;
       await deliver(audit, clock, { endAt: start + 3 * DAY, step: 6 * 3_600_000 });
       // An event written on day 3 of the outage waits from then on.
