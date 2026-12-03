@@ -16,7 +16,7 @@ import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?r
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
-import { nameAndWas } from '../nodes/Playwright/shipped-workflows.js';
+import { nameAndWas, SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
 
@@ -77,7 +77,7 @@ const CODE_WORKFLOW: Fill = {
 const approvedSteps = (node: 'Get active steps' | 'Get pending'): Fill => ({
   node,
   field: 'workflowId',
-  why: `${nameAndWas('approvedSteps')}, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never replace this node with a read of playwright_steps.`,
+  why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never replace this node with a read of playwright_steps.`,
   decidedBy: 'agent',
 });
 

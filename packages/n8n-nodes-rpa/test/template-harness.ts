@@ -44,6 +44,7 @@ export const FILES = {
   'one-time-sign-in-code.json': 'RPA: One-time sign-in code',
   'coding-agent-access.json': 'RPA: Coding agent access',
   'example-hello-world.json': 'RPA example: Hello world',
+  'operations.json': 'RPA: Operations',
 } as const;
 /** The one-time sign-in code workflow's own Data Table: the codes a person types on its Type a code form, until a code request uses one. */
 export const TYPED_CODES_TABLE = 'rpa_typed_codes';

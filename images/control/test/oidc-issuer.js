@@ -54,6 +54,17 @@ export async function startIssuer({ clientId = 'rpa-console', clientSecret = ran
         ...state.metadata,
       });
     }
+    // A real browser's visit (console-browser.test.js): the same answer as authorize(), as a redirect.
+    if (url.pathname === '/realm/authorize' && req.method === 'GET') {
+      let location;
+      try {
+        location = provider.authorize(url.href);
+      } catch (err) {
+        return json(400, { error: 'invalid_request', error_description: err.message });
+      }
+      res.writeHead(303, { Location: location, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     if (url.pathname === '/realm/jwks') {
       return json(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' }] });
     }
@@ -96,7 +107,7 @@ export async function startIssuer({ clientId = 'rpa-console', clientSecret = ran
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   issuer = `https://127.0.0.1:${server.address().port}/realm`;
 
-  return {
+  const provider = {
     issuer,
     clientId,
     clientSecret,
@@ -148,4 +159,5 @@ export async function startIssuer({ clientId = 'rpa-console', clientSecret = ran
       server.close(() => resolve());
     }),
   };
+  return provider;
 }

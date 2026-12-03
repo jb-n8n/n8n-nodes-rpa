@@ -39,7 +39,9 @@ $env:RPA_RUNNER_POLICY_FILE = 'C:\ProgramData\RPA Runner\policy.json'
 ```
 
 The token is never accepted on the command line, and launched apps never inherit any `RPA_RUNNER_*` variable. The
-start line also goes to `<data dir>\logs\runner-<date>.log`.
+start line also goes to `<data dir>\logs\runner.log`, which rotates at 50 MiB and keeps `runner.1.log` and
+`runner.2.log` (the rule of every log of the Windows package, `RotatingLogFile.cs`); what goes to stdout stops at 50 MiB
+in one run.
 
 On first start the runner generates a self-signed certificate in the data directory (default
 `%ProgramData%\RPA Runner\`, private key protected with DPAPI for the runner's Windows user) and prints its SHA-256
@@ -125,8 +127,10 @@ AI Repair on and a chat model connected):
   Every check runs again on an element the runner finds anew after the first one went away.
 
 Key chords that reach the Windows shell rather than the app (anything with Win, Ctrl+Esc, Ctrl+Shift+Esc,
-Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields, as Unicode keystrokes (no shortcuts or
-mnemonics), and stops if the keyboard focus moves.
+Alt+Tab, Alt+Esc) are never sent. `type` goes only into editable text fields and the parts (spinners) of a date field,
+as Unicode keystrokes (no shortcuts or mnemonics), and stops if the keyboard focus moves. `type`, `check` and `select`
+then read the control back (a read is not input) and succeed only when it shows what was asked
+([What a step checks](../docs/reference/desktop-support.md#what-a-step-checks)).
 
 **This is weaker than the browser's network policy.** The browser policy is enforced on the network: every request
 and redirect is checked against an allow-list. A desktop app talks to its own back end, which the runner cannot
@@ -206,8 +210,8 @@ account out. Another refusal by the Remote Desktop client fails that connection 
 
 The service's log and state are in `%ProgramData%\RPA Runner\supervisor\`, a folder the installer creates for SYSTEM and
 administrators only (the service does not create it); when it is missing, is a link, or is owned by anyone but SYSTEM or
-Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there (the
-previous one in `supervisor.1.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
+Administrators, the service does not start, and says so in the Windows event log. The log is `supervisor.log` there
+(rotated at 50 MiB into `supervisor.1.log` and `supervisor.2.log`). It records sign-ins, sign-outs and failures with their reasons, never a password, a
 token or bytes of a connection, and writes the same failure at most once in 30 s. `supervisor-state.json` names the
 session the service created and its last failure, so that after a restart it signs its own stale session out and leaves
 anyone else's alone. A connection waits up to 90 s for the session and the runner together; the first sign-in after a

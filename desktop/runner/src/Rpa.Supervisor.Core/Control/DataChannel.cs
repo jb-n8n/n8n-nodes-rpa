@@ -38,10 +38,16 @@ public interface IDataChannelDialer
 }
 
 /// <summary>RPA Control answered a data channel's upgrade with Status (401: not a channel it offered this machine, or
-/// not within its time). Nothing of the answer's body is kept.</summary>
+/// not within its time; 503: the replica reached does not lead). Nothing of the answer's body is kept.</summary>
 public sealed class DataChannelRefusedException(int status) : IOException($"RPA Control answered HTTP {status} instead of opening the data channel")
 {
     public int Status { get; } = status;
+}
+
+/// <summary>Every attempt to open a data channel within its time was answered 503: no replica it reached led.</summary>
+internal sealed class DataChannelNoLeaderException(int attempts) : IOException($"RPA Control answered HTTP 503 to all {attempts} attempts to open the data channel")
+{
+    public int Attempts { get; } = attempts;
 }
 
 /// <summary>Opens a data channel to RPA Control (GET /v1/data/&lt;channel id&gt;, upgraded) with the open's
@@ -81,7 +87,8 @@ public sealed class ControlDataChannelDialer(HttpMessageHandler handler) : IData
 /// <summary>
 /// Serves the data channels the connector accepts (docs/reference/rpa-control-protocol.md, Data channel): for an open
 /// from the RPA Control that welcomed the machine, it holds the bot user's session, opens the data channel to RPA
-/// Control (within OpenLimit of the open, RPA Control's OpenTimeoutMs), and only then signs the bot user in (nothing
+/// Control (within OpenLimit of the open, RPA Control's OpenTimeoutMs; an answer 503, from the replica that does not
+/// lead, is tried again on a new connection: OpenAsync), and only then signs the bot user in (nothing
 /// signs in before such an open), connects to the runner (RunnerDialer, with the runner's token) and relays every
 /// message between the two (RunnerBridge) until either side closes. The sign-in and the runner's dial share one time
 /// limit (ready, the supervisor's ReadySeconds), and stop as soon as the worker's side of the channel is gone (its
@@ -104,6 +111,7 @@ public sealed partial class DataChannels : IDataChannels
     private readonly ISupervisorLog _log;
     private readonly TimeProvider _time;
     private readonly TimeSpan _ready;
+    private readonly Func<double> _random;
     private readonly object _gate = new();
     private int _serving;
     // Until when the runner may still hold a run a channel began (RunWatch), on _time's clock.
@@ -111,7 +119,10 @@ public sealed partial class DataChannels : IDataChannels
     private ITimer? _free;
 
     /// <param name="ready">How long the sign-in and the runner's dial may take together, for each channel.</param>
-    public DataChannels(IDataChannelDialer control, IRunSession session, IRunnerDialer runner, ISupervisorLog log, TimeProvider time, TimeSpan ready)
+    /// <param name="random">0 &lt;= random &lt; 1, for the random part of the wait before an open is tried again;
+    /// Random.Shared by default.</param>
+    public DataChannels(IDataChannelDialer control, IRunSession session, IRunnerDialer runner, ISupervisorLog log, TimeProvider time, TimeSpan ready,
+        Func<double>? random = null)
     {
         _control = control;
         _session = session;
@@ -119,6 +130,7 @@ public sealed partial class DataChannels : IDataChannels
         _log = log;
         _time = time;
         _ready = ready;
+        _random = random ?? Random.Shared.NextDouble;
     }
 
     public bool Busy
@@ -153,9 +165,7 @@ public sealed partial class DataChannels : IDataChannels
         WebSocket channel;
         try
         {
-            using var limit = new CancellationTokenSource(OpenLimit, _time);
-            using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
-            channel = await _control.ConnectAsync(request, connecting.Token);
+            channel = await OpenAsync(request, ct);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
@@ -238,8 +248,57 @@ public sealed partial class DataChannels : IDataChannels
         }
     }
 
+    /// <summary>Opens the data channel to RPA Control within OpenLimit of now (the open, or the resume). An answer 503
+    /// (not_leader: the connection reached the replica that does not lead) is tried again on a new connection after
+    /// NotLeaderRetryMs plus a random part (ControlReconnect.NotLeaderAgainMs), for as long as the next attempt starts within
+    /// OpenLimit; each wait is logged. Retry-After is not waited for. Any other refusal or failure ends it as it is, and
+    /// 503s until the time is over end it with DataChannelNoLeaderException. ct (the machine leg) or stop (a resumable
+    /// channel that ended) end it at once, also while it waits.</summary>
+    private async Task<WebSocket> OpenAsync(DataChannelRequest request, CancellationToken ct, CancellationToken stop = default)
+    {
+        var started = _time.GetTimestamp();
+        using var limit = new CancellationTokenSource(OpenLimit, _time);
+        using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct, stop, limit.Token);
+        var attempts = 0;
+        while (true)
+        {
+            DataChannelRefusedException refused;
+            attempts++;
+            try
+            {
+                return await _control.ConnectAsync(request, connecting.Token);
+            }
+            catch (DataChannelRefusedException e)
+            {
+                refused = e;
+            }
+            catch (OperationCanceledException) when (attempts > 1 && limit.IsCancellationRequested && !ct.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                // The time ran out during an attempt after 503s.
+                throw new DataChannelNoLeaderException(attempts - 1);
+            }
+            var elapsed = (long)_time.GetElapsedTime(started).TotalMilliseconds;
+            if (ControlReconnect.NotLeaderAgainMs(refused.Status, elapsed, ControlProtocol.OpenTimeoutMs, _random()) is not { } wait)
+            {
+                if (refused.Status == 503) throw new DataChannelNoLeaderException(attempts);
+                throw refused;
+            }
+            var waiting = Task.Delay(TimeSpan.FromMilliseconds(wait), _time, connecting.Token);
+            _log.Info($"RPA Control answered the data channel {request.Channel} with HTTP 503 (the replica it reached does not lead); it opens it again in {wait} ms.");
+            try
+            {
+                await waiting;
+            }
+            catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                throw new DataChannelNoLeaderException(attempts);
+            }
+        }
+    }
+
     private static string OpenProblem(Exception e, string after = "open") => e switch
     {
+        DataChannelNoLeaderException n => $"RPA Control answered HTTP 503 to all {n.Attempts} attempts within {OpenLimit.TotalSeconds:0} s of the {after} (no replica it reached leads)",
         OperationCanceledException => $"it was not open within {OpenLimit.TotalSeconds:0} s of the {after}",
         DataChannelRefusedException { Status: 401 } => "RPA Control refused it with HTTP 401 (it takes a data channel only from the machine it offered it to, and only in time)",
         DataChannelRefusedException r => $"RPA Control refused it with HTTP {r.Status}",

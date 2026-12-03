@@ -8,17 +8,17 @@ import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { APPROVAL_NAMES } from '../setup/entry.mjs';
 import { renamedForm, siteFormName, siteFormNames, WORKFLOW_NAMES } from '../setup/template.mjs';
 
-/** The table the renaming follows: the name up to 0.2.0, the name now, and the template's file now. */
+/** The table the renaming follows: the name up to 0.2.0 (null for a workflow first shipped later), the name now, and the template's file now. */
 const TABLE: [string | null, string, string][] = [
   ['RPA: 5 Import a bot', 'RPA: Import and approve a bot', 'import-and-approve-a-bot.json'],
   ['RPA: 3 Approve steps', 'RPA: Approve by email', 'approve-by-email.json'],
-  // First shipped in 0.3.0: no name up to 0.2.0.
-  [null, 'RPA: Approved steps', 'approved-steps.json'],
   ['RPA: 7 Agent entry', 'RPA: Coding agent access', 'coding-agent-access.json'],
   ['RPA: 6 One-time code', 'RPA: One-time sign-in code', 'one-time-sign-in-code.json'],
   ['RPA: 2 Data feed', 'RPA example: Scheduled bot with self-repair', 'example-scheduled-bot.json'],
   ['RPA: 0 Connection check', 'RPA example: Connection check', 'example-connection-check.json'],
   ['RPA: Hello world', 'RPA example: Hello world', 'example-hello-world.json'],
+  [null, 'RPA: Operations', 'operations.json'],
+  [null, 'RPA: Approved steps', 'approved-steps.json'],
 ];
 const TEMPLATES = new URL('../templates/', import.meta.url);
 const ROOT = new URL('../../../', import.meta.url);

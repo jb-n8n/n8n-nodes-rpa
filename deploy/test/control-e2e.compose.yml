@@ -1,11 +1,16 @@
 # The RPA Control end-to-end test's additions to the queue-mode stack (deploy/test/control-e2e.sh starts them with
 # docker-compose.yml and docker-compose.queue.yml, profile desktop). Test-only: never part of a real stack.
 # RPA Control's admin key comes from docker-compose.yml's own settings (RPA_CONTROL_ADMIN_KEY_FILE and _EXPIRES, set in
-# the script's env file), so the script runs the admin command line inside the control container.
+# the script's env file), so the script runs the admin command line inside the control container that leads.
 # - control: RPA Control serves TLS itself (docker-compose.yml's desktop profile, with the script's RPA_CONTROL_HOST and
-#   certificate). Here it is also on the `machines` network, under the same alias as on `control`, so the machines dial
-#   the one address n8n's workers use, https://RPA_CONTROL_HOST:RPA_QUEUE_CONTROL_PORT.
-# - machine-1, machine-2, machine-3: fake Windows machines (fake-machine.mjs), enrolled with the script's token.
+#   certificate), as two replicas (the script starts it with --scale control=2) that share the one database and lease.
+#   Here the replicas give up their alias RPA_CONTROL_HOST and their published port to control-lb.
+# - control-lb: a TCP load balancer in front of the two replicas (control-e2e-haproxy.cfg), on the `control` network
+#   (n8n's workers) and the `machines` network under the alias RPA_CONTROL_HOST, and published on
+#   RPA_QUEUE_CONTROL_PORT: the one address https://RPA_CONTROL_HOST:RPA_QUEUE_CONTROL_PORT is the balancer's, and TLS
+#   still ends in RPA Control.
+# - machine-1, machine-2, machine-3: fake Windows machines (fake-machine.mjs), enrolled with the script's token
+#   (machine-1 ten times over, the same enrollment each time).
 # The script sets every RPA_E2E_* value in its env file; none of them is a secret (the secrets are files).
 x-e2e-node: &e2e-node
   profiles: [desktop]
@@ -33,7 +38,33 @@ x-machine: &machine
 
 services:
   control:
+    # Two replicas cannot publish one port: the balancer does.
+    ports: !reset []
     networks:
+      control:
+        aliases: !reset []
+
+  control-lb:
+    profiles: [desktop]
+    # HAProxy 3.2 (LTS), pinned by digest. It runs as its own unprivileged user and writes nothing.
+    image: haproxy:3.2-alpine@sha256:6e68cf7542cc9e23f052ce6bf95af9d3373685fe1f766caa58a6620188f34099
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment:
+      RPA_E2E_HOST: ${RPA_CONTROL_HOST:?set by deploy/test/control-e2e.sh}
+      RPA_E2E_PORT: ${RPA_QUEUE_CONTROL_PORT:?set by deploy/test/control-e2e.sh}
+    volumes:
+      - ${RPA_E2E_REPO:?set by deploy/test/control-e2e.sh}/deploy/test/control-e2e-haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      # The test CA: the health check verifies RPA Control's certificate as the clients do.
+      - ${RPA_E2E_WORK:?set by deploy/test/control-e2e.sh}/machine:/machine:ro
+    ports:
+      - "127.0.0.1:${RPA_QUEUE_CONTROL_PORT:?set by deploy/test/control-e2e.sh}:${RPA_QUEUE_CONTROL_PORT:?set by deploy/test/control-e2e.sh}"
+    depends_on:
+      control: { condition: service_healthy }
+    networks:
+      control:
+        aliases: ["${RPA_CONTROL_HOST:?set by deploy/test/control-e2e.sh}"]
       machines:
         aliases: ["${RPA_CONTROL_HOST:?set by deploy/test/control-e2e.sh}"]
 
@@ -42,6 +73,8 @@ services:
     environment:
       <<: *machine-env
       RPA_E2E_MACHINE_NAME: e2e-machine-1
+      # Ten enrollments through the balancer, by the protocol's rule alone (control-e2e.sh step 3 checks them).
+      RPA_E2E_ENROLL_TIMES: "10"
 
   machine-2:
     <<: *machine
@@ -56,4 +89,4 @@ services:
       RPA_E2E_MACHINE_NAME: e2e-machine-3
 
 networks:
-  machines: {} # the fake machines and RPA Control: the machines reach nothing else
+  machines: {} # the fake machines and the balancer: the machines reach nothing else

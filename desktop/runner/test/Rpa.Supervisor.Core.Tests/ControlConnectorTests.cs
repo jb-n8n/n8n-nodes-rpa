@@ -389,8 +389,109 @@ public sealed class ControlConnectorTests : IAsyncLifetime
 
         var retry = await NextRetry();
         Assert.Equal(action, retry.Action);
-        Assert.Equal(action == ControlReconnect.Pending ? TimeSpan.FromMilliseconds(75_000) : TimeSpan.FromMilliseconds(500), retry.Delay);
+        // not_leader waits by the leader backoff (0.5 × 500 ms), any other retry by the back off (0.5 × 1 s).
+        var expected = action == ControlReconnect.Pending ? 75_000 : code == ControlErrors.NotLeader ? 250 : 500;
+        Assert.Equal(TimeSpan.FromMilliseconds(expected), retry.Delay);
+        Assert.Equal(code == ControlErrors.NotLeader, retry.Leader);
         Assert.Null(connector.Parked);
+    }
+
+    // ---- the leader is elsewhere: the leader backoff
+
+    [Fact]
+    public async Task Not_leader_waits_by_the_leader_backoff_and_does_not_raise_the_attempt_count()
+    {
+        Start();
+        // Two refusals without a code: the back off, attempts 0 and 1.
+        for (var i = 0; i < 2; i++)
+        {
+            await _sockets.NextAttempt();
+            _sockets.Refuse(503);
+            var plain = await NextRetry();
+            Assert.False(plain.Leader);
+            Assert.Equal(i, plain.Attempt);
+            _time.Advance(plain.Delay);
+        }
+
+        // Three not_leader refusals: the leader backoff, 0.5 × 500, 1,000 and 2,000 ms.
+        long[] leader = [250, 500, 1000];
+        for (var i = 0; i < leader.Length; i++)
+        {
+            await _sockets.NextAttempt();
+            _sockets.Refuse(503, ControlErrors.NotLeader);
+            var retry = await NextRetry();
+            Assert.True(retry.Leader);
+            Assert.Equal(ControlReconnect.Retry, retry.Action);
+            Assert.Equal(i, retry.Attempt);
+            Assert.Equal(TimeSpan.FromMilliseconds(leader[i]), retry.Delay);
+            _time.Advance(retry.Delay);
+        }
+
+        // Another refusal ends the row; the back off goes on from attempt 2, which not_leader did not raise.
+        await _sockets.NextAttempt();
+        _sockets.Refuse(502);
+        var after = await NextRetry();
+        Assert.False(after.Leader);
+        Assert.Equal(2, after.Attempt);
+        Assert.Equal(TimeSpan.FromMilliseconds(2000), after.Delay);
+        _time.Advance(after.Delay);
+
+        // A welcomed leg closed 1012 not_leader, then one closed 1012 without a reason: a new row, from its first step.
+        var (socket, _) = await Welcomed();
+        socket.Push(ControlReceive.Closed(1012, ControlErrors.NotLeader));
+        var closed = await NextRetry();
+        Assert.True(closed.Leader);
+        Assert.Equal((0, TimeSpan.FromMilliseconds(250)), (closed.Attempt, closed.Delay));
+        _time.Advance(closed.Delay);
+        (socket, _) = await Welcomed();
+        socket.Push(ControlReceive.Closed(1012, ""));
+        closed = await NextRetry();
+        Assert.True(closed.Leader);
+        Assert.Equal((0, TimeSpan.FromMilliseconds(250)), (closed.Attempt, closed.Delay));
+    }
+
+    [Fact]
+    public async Task Not_leader_with_a_Retry_After_waits_at_least_that_long()
+    {
+        _randoms.Enqueue(0.5);
+        Start();
+        await _sockets.NextAttempt();
+
+        _sockets.Refuse(503, ControlErrors.NotLeader, 1);
+
+        var retry = await NextRetry();
+        Assert.True(retry.Leader);
+        Assert.Equal(TimeSpan.FromMilliseconds(1000), retry.Delay);
+    }
+
+    [Fact]
+    public async Task The_leader_backoff_lasts_60_s_from_the_first_not_leader_of_a_row_then_the_back_off_goes_on()
+    {
+        Start();
+        var start = _time.GetUtcNow();
+        ConnectorRetry retry;
+        while (true)
+        {
+            await _sockets.NextAttempt();
+            var at = _time.GetUtcNow() - start;
+            _sockets.Refuse(503, ControlErrors.NotLeader);
+            retry = await NextRetry();
+            if (at >= TimeSpan.FromSeconds(60)) break;
+            Assert.True(retry.Leader, $"at {at}: the leader backoff");
+            Assert.True(retry.Delay <= TimeSpan.FromSeconds(5));
+            _time.Advance(retry.Delay);
+        }
+
+        // The row is 61.25 s old (0.25 + 0.5 + 1 + 2 s, then 2.5 s each): the back off, from its first step.
+        Assert.Equal(TimeSpan.FromMilliseconds(61_250), _time.GetUtcNow() - start);
+        Assert.False(retry.Leader);
+        Assert.Equal((0, TimeSpan.FromMilliseconds(500)), (retry.Attempt, retry.Delay));
+        _time.Advance(retry.Delay);
+        await _sockets.NextAttempt();
+        _sockets.Refuse(503, ControlErrors.NotLeader);
+        retry = await NextRetry();
+        Assert.False(retry.Leader);
+        Assert.Equal((1, TimeSpan.FromMilliseconds(1000)), (retry.Attempt, retry.Delay));
     }
 
     [Fact]

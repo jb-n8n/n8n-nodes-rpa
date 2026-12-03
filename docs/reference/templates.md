@@ -13,6 +13,7 @@ folder). Import one with **⋯ → Import → From File** in a new workflow. In 
 | `import-and-approve-a-bot.json` | `RPA: Import and approve a bot` | A form: upload a bot, review and approve it on the next page, download the workflow that runs it ([Move a bot](../guides/move-a-bot.md)) |
 | `one-time-sign-in-code.json` | `RPA: One-time sign-in code` | The workflow for **Options → One-Time Code Workflow**: returns a sign-in's one-time code from an email, an authenticator app on the Windows machine, or a person who types it ([When the site sends a one-time code](../guides/many-accounts.md#when-the-site-sends-a-one-time-code)) |
 | `coding-agent-access.json` | `RPA: Coding agent access` | The workflow coding agents call through the n8n MCP: try a step document (every write blocked), send it for approval by email, and read what is approved and what the setup lacks. The setup command makes it and brings it up to date on every run, keeping what you set on **Try steps** and **Import for approval** (such as **Allow Private Network**, **Debug Trace** and **Also Allow These Sites**); it never signs ([AGENTS.md](../../AGENTS.md), [Security](security.md)) |
+| `operations.json` | `RPA: Operations` | Keeps the two Data Tables small and alerts by mail: a daily clean-up of old rows, a check every 5 minutes of the Windows machines and the approved versions, and a mail when a bot workflow fails. `npx n8n-nodes-rpa setup --alerts <address>` sets it up ([RPA: Operations](#rpa-operations)) |
 
 Workflows imported from 0.2.0 or earlier keep the numbered names they had until you rename them. The setup command
 renames the import form and **RPA: Coding agent access** itself, and everything that finds one of these workflows by its
@@ -431,6 +432,62 @@ Site Login's user name). It returns one item with `code`. **Settings**:
   settings: set **Save successful production executions** to **Do not save** in its **⋯ → Settings**. While you set
   it up, you may turn saving on to see each step's data, and off again once it works: the codes are in that data.
 
+## RPA: Operations
+
+One workflow with three parts and one alert node, **Send alert**, a mail. To alert in Slack, Microsoft Teams, PagerDuty
+or through a webhook instead, replace **Send alert** with that node and have it send the item's `subject` and `text`.
+
+**Set it up** with `npx n8n-nodes-rpa setup --alerts <address>` (with `--url`, and the API key or n8n's command line,
+as for the rest of setup). It asks nothing. It makes the workflow in your project, or finds it there, sets the address
+on **Send alert**, and publishes it. On a workflow that is there it changes only the address and fills an empty
+credential slot, so what you changed (`retentionDays`, a replaced **Send alert**) stays. It makes no credential: **Send
+alert** gets the SMTP account the mail nodes of **RPA: Approve by email** use (one your project owns), and **List
+machines** gets your project's RPA Control credential when the project has exactly one. Without an SMTP account the
+workflow is there with the address but not published, and the command says to pick one (exit code 2). Without RPA
+Control the machine checks are off and the command says so. By hand: import the file, fill those two slots and the
+address, set **Save successful production executions** to **Do not save** in its **⋯ → Settings** (n8n's import from
+file does not keep a workflow's settings), and publish it.
+
+It reads `playwright_steps` and `playwright_runs`, deletes rows of both, and calls RPA Control's machine list through
+**List machines** (the RPA Control credential's client key, which may only list the machines of its own pools). It
+uses no n8n API and no other credential. It does not save successful executions: a check every 5 minutes would fill
+n8n's database with the steps table. Its state lives in the workflow's static data, which n8n keeps between production
+runs (not between runs by hand in the editor).
+
+- **Every day** (at 3:00, n8n's time zone), the retention pass. **Retention days** holds `retentionDays`, 90 by
+  default: a whole number from 1 to 3650, or **Cutoff** stops the pass before anything is deleted. **Delete old runs**
+  deletes every `playwright_runs` row made before the cutoff. **Step rows to delete** picks the `playwright_steps` rows
+  last changed before the cutoff that are `rejected`, or `superseded` below the highest approved (`active` or
+  `superseded`) version of their name, and **Delete step rows** deletes them one by one, by id, never a row that is
+  `active`. It never deletes an `active`, `pending`, `failed` or `expired` row, or the highest approved version of a
+  name. **Retention done** gives the counts (`runRowsDeleted`, `stepRowsDeleted`) and keeps the last 30 passes in the
+  static data (`retention`). A `superseded` or `rejected` row is also the table's record of who approved or rejected
+  that version (`approvedBy`, `approvedAt`). Once the pass deletes it, that record is only in your audit receiver, as
+  the events `bot.approve` and `bot.reject` (and `bot.sign` for a re-signed 0.2 approval), whose `actor` names the
+  approver, and only when the instance policy has `audit` ([Audit events](audit-events.md)). An instance without
+  `audit` that must keep that record longer raises `retentionDays`.
+- **Every 5 minutes**, the check. Each state is mailed once when it begins and once when it ends, in one mail per check
+  that lists what began and what ended (at most 50 lines each). The states: a machine that is `active` and not online
+  for over 5 minutes; a machine on an older version than this package; an enrollment waiting for approval in RPA
+  Control (`pending`); a pool whose machines report different runner policy hashes (the mail names the machines that
+  hold another policy than most); a bot whose newest `active` row has a lower version than its highest approved version
+  (as when someone set an older version active in the table, see [Security](security.md)). When **List machines**
+  cannot read RPA Control, that is one state of its own, and the machine states stay as they were until it reads it
+  again; without an RPA Control credential the machine checks are off and send nothing. A machine that holds a cloned
+  disk is not in the machine list: RPA Control refuses its second connection and writes the audit event
+  `machine.duplicate`, marked `alert: true`, for your audit receiver to alert on ([Audit events](audit-events.md)).
+- **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
+  workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
+  and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
+  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
+  failed pass or check of **RPA: Operations** itself is mailed the same way: when a workflow holds an Error Trigger and
+  has no **Error Workflow** set, n8n runs it as its own error workflow after a failed production run (n8n 2.45.3 and
+  2.49.9 do). It does not for a run by hand, and not again when that error run fails, such as when the mail
+  cannot be sent.
+
+A mail holds machine, pool and bot names, versions, times and counts: never a key, a token, a policy, an error message,
+a typed value or a step.
+
 ## Data Tables
 
 `playwright_steps` holds the step lists. Rows are added, and only their status changes.
@@ -480,3 +537,10 @@ order (`name`, `lane`, `version`, …) gets its rows as before. The data feed wr
 columns every table has (`name`, `lane`, `version`, `hash`, `confirmed`, `rowCount`, `durationMs`, `llmTokens`,
 `code`, `executionId`), and a failed run's row with the columns the table has, as the handed-over workflow does. Model
 calls are not a column: Run Steps' Data item and error item carry `llmCalls` beside `llmTokens`.
+
+Nothing deletes a row but you and **RPA: Operations**. Without it, `playwright_runs` grows by one row per run, for
+good: a bot every 5 minutes adds about 105,000 rows a year. `playwright_steps` grows by one row per version sent for
+approval, with its steps and signature. n8n limits the size of all its Data Tables together
+(`N8N_DATA_TABLES_MAX_SIZE_BYTES`, 200 MiB by default in n8n 2.45.3 and 2.49.9): once they reach it, n8n refuses every
+insert, update and upsert into any Data Table ("Data table size limit exceeded"), so a run cannot write its row.
+Deleting rows still works. **RPA: Operations** keeps 90 days by default ([RPA: Operations](#rpa-operations)).

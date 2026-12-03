@@ -7,7 +7,10 @@
 #      the import form and the agent entry;
 #   3. every other shipped workflow imports, and the Hello world example runs: a screenshot of example.com and the
 #      sample site's table (docker/test/n8n-compat-run.mjs, inside the container);
-#   4. a Data Table is found by name in the workflow's own project, and a workflow called from another project reads
+#   4. the daily retention pass of RPA: Operations, run by this n8n on rows made now, deletes nothing as shipped, and
+#      with its cutoff moved ahead deletes exactly the run rows and the rejected and superseded step rows
+#      (docker/test/n8n-retention-proof.mjs, inside the container);
+#   5. a Data Table is found by name in the workflow's own project, and a workflow called from another project reads
 #      its own project's table (docker/test/n8n-compat-tables.mjs, with an invited member's personal project).
 # Usage: docker/test/n8n-compat.sh <n8n version>   (an n8n release, such as 2.49.9; not a dist-tag)
 # Settings (environment): COMPAT_PROJECT, the compose project name (default rpacompat); COMPAT_N8N_PORT and
@@ -97,6 +100,9 @@ unset token
 
 echo "== n8n $version: the shipped workflows and Hello world"
 compose exec -T n8n node --input-type=module - <docker/test/n8n-compat-run.mjs
+
+echo "== n8n $version: what the retention pass of RPA: Operations deletes"
+compose exec -T n8n node --input-type=module - <docker/test/n8n-retention-proof.mjs
 
 echo "== n8n $version: Data Tables are per project"
 # A member, invited by the owner (no mail is sent: n8n has no SMTP here), has a personal project of their own. The

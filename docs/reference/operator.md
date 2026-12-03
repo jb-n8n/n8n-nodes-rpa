@@ -297,7 +297,12 @@ Login that n8n reports without an id is a configuration error (`The RPA Site Log
 - **Binary data**: traces, screenshots, PDFs and files are n8n binary data. Watch the database size, or use n8n's
   filesystem or S3 binary data mode.
 - **Who can roll a bot back**: anyone who can edit the `playwright_steps` Data Table can switch a bot back to an
-  earlier approved version. They cannot make it run steps nobody approved. Limit who can edit Data Tables.
+  earlier approved version. They cannot make it run steps nobody approved. Limit who can edit Data Tables. **RPA:
+  Operations** mails when a bot runs below its highest approved version.
+- **Alerts and clean-up**: `npx n8n-nodes-rpa setup --alerts <address>` sets up **RPA: Operations**, which deletes
+  run rows and rejected or superseded step rows after 90 days, and mails about offline or outdated machines,
+  enrollments that wait for approval, runner policies that differ in a pool, rolled-back bots and failed runs. Without it the Data Tables grow
+  for good ([RPA: Operations](templates.md#rpa-operations)).
 - **A second site with its own Site Login** in the data feed needs a copy of **RPA: Approve by email** too, with the new
   Site Login on its **Sign steps**: steps signed by the original are bound to the original Site Login.
 - **Support**: best effort, through [GitHub issues](https://github.com/jb-n8n/n8n-nodes-rpa/issues). Report security

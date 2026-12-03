@@ -203,16 +203,28 @@ export { looksDestructive };
 const MARK_OF: Record<AddedKind, ChangedStep> = { openMenu: 'expand', select: 'select', escape: 'escape', inserted: 'probe' };
 
 /**
+ * Why the runner's repair and probe modes refuse this view node by its words: a write word or a destructive word in its
+ * name or id, in any language of the word lists. The engine checks this itself before it asks the runner: a 0.2 runner
+ * knows the English words only.
+ */
+export function wordBlock(node: TreeNode): string | undefined {
+  const { item } = node;
+  const write = writeWordOf(item.name, item.automationId);
+  if (write) return `its name or id reads like a write ${quoteHit(write.word, write.text)}`;
+  const destructive = destructiveWordOf(item.name, item.automationId);
+  if (destructive) return `its name or id reads like it deletes, cancels, rejects or signs out ${quoteHit(destructive.word, destructive.text)}`;
+  return undefined;
+}
+
+/**
  * Why the runner's probe mode would refuse a click on this view node (the engine's copy of RunnerService.CheckProbe,
  * judged on the last view, unmasked): a write word in its name or id, a control type probe mode does not click, a
  * combo box item, or a write word in the window's title or static text. Undefined: the click may be probed.
  */
 export function probeBlock(node: TreeNode, roots: TreeNode[], windowTitle: string): string | undefined {
   const { item } = node;
-  const write = writeWordOf(item.name, item.automationId);
-  if (write) return `its name or id reads like a write ${quoteHit(write.word, write.text)}`;
-  const destructive = destructiveWordOf(item.name, item.automationId);
-  if (destructive) return `its name or id reads like it deletes, cancels, rejects or signs out ${quoteHit(destructive.word, destructive.text)}`;
+  const words = wordBlock(node);
+  if (words) return words;
   if (!PROBE_CLICKABLE.has(item.controlType)) return `a ${item.controlType} is not a control the repair clicks`;
   for (let p = node.parent; p; p = p.parent) if (p.item.controlType === 'ComboBox' || p.item.className === 'ComboLBox') return 'it is an item of a combo box';
   const texts: TreeNode[] = [];
@@ -448,6 +460,8 @@ export class DesktopRepairSession {
       case 'expand': {
         const ref = this.ref(args);
         const { node } = this.nodeAt(ref);
+        const words = wordBlock(node);
+        if (words) throw new ToolError(`refused: ${words}, so AI repair does not expand ${ref}`);
         const loc = await this.locate(ref);
         await this.explore(loc, 'expand');
         if (MENU_TYPES.has(node.item.controlType)) {
@@ -459,6 +473,8 @@ export class DesktopRepairSession {
         const ref = this.ref(args);
         const { node } = this.nodeAt(ref);
         if (!SELECTABLE.has(node.item.controlType)) throw new ToolError(`select_item takes a tab, list item or tree item, not a ${node.item.controlType}`);
+        const words = wordBlock(node);
+        if (words) throw new ToolError(`refused: ${words}, so AI repair does not select ${ref}`);
         const loc = await this.locate(ref);
         await this.explore(loc, 'click');
         this.recorded.push({ kind: 'select', loc, name: node.item.name });

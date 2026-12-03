@@ -121,6 +121,11 @@ export const USAGE = [
   '  --verbose              print every step: what was found, reused, made, published and tested.',
   `  --new-workflow         leave a "${WORKFLOW_NAME}" that differs from the template alone and make a fresh one, with the date in its name.`,
   '                         With --site-login: a second form for that Site Login (see --site-login).',
+  '  --alerts <email>       set up only "RPA: Operations", which mails alerts about the machines, the approved versions and',
+  '                         failed runs to this address, with the SMTP account of RPA: Approve by email, and also deletes run',
+  '                         rows, and rejected or superseded step rows, older than 90 days by default, every day at 3:00',
+  '                         (Retention days in the workflow). Makes it or sets its address, and publishes it. Asks nothing else; give it',
+  '                         with --url, --api-key, --no-api-key, --allow-http, --project-id and --verbose only.',
   '',
   "Secrets never go in flags. The command asks for them, or reads them from the environment (RPA Control's client key: from",
   'the file --control-key-file names):',
@@ -389,7 +394,12 @@ export interface Options {
   apiKey: boolean;
   /** --no-api-key: n8n's command line only. */
   noApiKey: boolean;
+  /** --alerts: the address RPA: Operations mails; the run then sets up only that workflow (alerts.mts). */
+  alerts?: string;
 }
+
+/** The options --alerts runs with: how to reach n8n and in which project, and nothing else. */
+const WITH_ALERTS = ['alerts', 'url', 'api-key', 'no-api-key', 'allow-http', 'project-id', 'verbose'];
 
 export function readOptions(argv: string[]): Options | 'help' {
   // Every word, before parsing: a flag given twice keeps only its last value, and a positional is no flag at all.
@@ -410,6 +420,7 @@ export function readOptions(argv: string[]): Options | 'help' {
         'site-login': { type: 'string' }, 'desktop-runner': { type: 'string' }, 'allow-private-network': { type: 'boolean' }, 'code-workflow': { type: 'string' },
         'new-workflow': { type: 'boolean' }, 'reuse-project-credentials': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
         'api-key': { type: 'boolean' }, 'no-api-key': { type: 'boolean' }, 'sample-site': { type: 'boolean' }, windows: { type: 'boolean' }, verbose: { type: 'boolean' },
+        alerts: { type: 'string' },
       },
       strict: true,
       allowPositionals: true,
@@ -427,6 +438,12 @@ export function readOptions(argv: string[]): Options | 'help' {
     throw new Stop(`${positionals.length ? 'Unknown command.' : 'Say what to do: setup.'}${keyAfter}\n\n${USAGE}`, 2);
   }
   if (values['api-key'] && values['no-api-key']) throw new Stop('Give --api-key or --no-api-key, not both.', 2);
+  if (values.alerts !== undefined) {
+    if (!EMAIL.test(values.alerts)) throw new Stop('--alerts must be one email address, such as ops@example.com: the alerts of RPA: Operations go there.', 2);
+    if (Object.keys(values).some((k) => !WITH_ALERTS.includes(k))) {
+      throw new Stop('--alerts runs alone: give it with --url, --api-key, --no-api-key, --allow-http, --project-id and --verbose only.', 2);
+    }
+  }
   const formLogin = values['form-login'] ?? 'n8n';
   if (formLogin !== 'n8n' && formLogin !== 'basic') throw new Stop("--form-login must be n8n (the default: n8n's own sign-in) or basic (a user name and password).", 2);
   if (values['new-form-password'] && formLogin !== 'basic') throw new Stop("--new-form-password applies only with --form-login basic: with n8n's sign-in the form has no password.", 2);
@@ -488,6 +505,7 @@ export function readOptions(argv: string[]): Options | 'help' {
     reuseProject: values['reuse-project-credentials'] === true,
     apiKey: values['api-key'] === true,
     noApiKey: values['no-api-key'] === true,
+    ...(values.alerts !== undefined ? { alerts: values.alerts } : {}),
   };
 }
 

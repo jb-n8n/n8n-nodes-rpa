@@ -6,6 +6,23 @@ import type { DesktopApp, UiaCond, WindowSel } from '../types.js';
 import { peerText } from './peer-text.js';
 
 export const PROTOCOL_VERSION = 1;
+/**
+ * The oldest Windows package this node runs on: the node works with the package of its own minor version and of the one
+ * before (0.1 had none). A runner that reports an older version, or no version of the form major.minor.patch, is refused.
+ */
+export const OLDEST_RUNNER_VERSION = '0.2.0';
+
+/** Whether the version a runner reports in hello is older than OLDEST_RUNNER_VERSION or is not a version. */
+export function runnerVersionTooOld(version: unknown): boolean {
+  const m = typeof version === 'string' ? /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+][0-9A-Za-z.+-]{0,80})?$/.exec(version) : null;
+  if (!m) return true;
+  const oldest = OLDEST_RUNNER_VERSION.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const part = Number(m[i + 1]);
+    if (part !== oldest[i]) return part < oldest[i]!;
+  }
+  return false;
+}
 /** The runner's default port, used when the credential URL names none. */
 export const DEFAULT_RUNNER_PORT = 8765;
 /** The WebSocket path of protocol version 1. */

@@ -61,8 +61,9 @@ public interface IDataChannels
 }
 
 /// <summary>The connector waits Delay before attempt Attempt (counting from 0): Action is retry, pending or parked
-/// (ControlReconnect), Reason says why the last connection ended, without anything the service or a proxy wrote.</summary>
-public sealed record ConnectorRetry(string Action, TimeSpan Delay, int Attempt, string Reason);
+/// (ControlReconnect), Reason says why the last connection ended, without anything the service or a proxy wrote.
+/// Leader: the wait is the leader backoff's (the leader is elsewhere), and Attempt counts within its row.</summary>
+public sealed record ConnectorRetry(string Action, TimeSpan Delay, int Attempt, string Reason, bool Leader = false);
 
 /// <summary>The machine is parked (rpa-control/1, Reconnecting): RPA Control said, after the machine's auth, that it is
 /// revoked or released. Code is machine_revoked or machine_released, Since when it was told, NextAttempt when it asks
@@ -188,7 +189,7 @@ public sealed class ControlConnector
             ct.ThrowIfCancellationRequested();
             var end = await LegAsync(ct);
             _backoff.LegEnded();
-            var delay = _backoff.Next(end.Action, end.RetryAfterSeconds);
+            var delay = _backoff.Next(end.Action, end.RetryAfterSeconds, end.NotLeader);
             var wait = Task.Delay(delay, _time, ct);
             var next = $"{delay.TotalMilliseconds:0} ms";
             if (end.Action == ControlReconnect.Parked)
@@ -206,7 +207,9 @@ public sealed class ControlConnector
                     ? $"RPA Control at {_audience} did not take this machine: {end.Reason}. It tries again in {next}."
                     : $"The connection to RPA Control at {_audience} ended: {end.Reason}. It connects again in {next}.");
             }
-            RaiseReconnecting(new ConnectorRetry(end.Action, delay, _backoff.Attempt - 1, end.Reason));
+            RaiseReconnecting(_backoff.LeaderWait
+                ? new ConnectorRetry(end.Action, delay, _backoff.LeaderAttempt - 1, end.Reason, Leader: true)
+                : new ConnectorRetry(end.Action, delay, _backoff.Attempt - 1, end.Reason));
             await wait;
         }
     }
@@ -255,7 +258,8 @@ public sealed class ControlConnector
                 // is at most pending (ControlReconnect).
                 var action = ControlReconnect.Action("machine", r.Code, status: r.Status);
                 var reason = r.Code is null ? $"HTTP {r.Status} without an RPA Control error (a proxy's answer?)" : $"HTTP {r.Status} {r.Code}";
-                return new LegEnd(action, reason, RetryAfterSeconds: r.RetryAfterSeconds);
+                return new LegEnd(action, reason, RetryAfterSeconds: r.RetryAfterSeconds,
+                    NotLeader: r.Status == 503 && r.Code == ControlErrors.NotLeader);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -337,7 +341,8 @@ public sealed class ControlConnector
     }
 
     /// <param name="ParkedCode">For parked: machine_revoked or machine_released.</param>
-    private sealed record LegEnd(string Action, string Reason, string? ParkedCode = null, long? RetryAfterSeconds = null);
+    /// <param name="NotLeader">Refused with 503 not_leader, or closed 1012 not_leader: the leader is elsewhere.</param>
+    private sealed record LegEnd(string Action, string Reason, string? ParkedCode = null, long? RetryAfterSeconds = null, bool NotLeader = false);
 
     private enum LegState
     {
@@ -451,8 +456,11 @@ public sealed class ControlConnector
             }
             var code = ControlFormats.Matches("errorCode", close.CloseReason) ? close.CloseReason : null;
             var action = ControlReconnect.Action("machine", code, closeCode: close.CloseCode, authSent: authSent);
+            // not_leader by its reason, or a close 1012 without a code the table knows (the table's row for 1012).
+            var notLeader = code == ControlErrors.NotLeader
+                || (close.CloseCode == ControlMessages.CloseFor(ControlErrors.NotLeader).Code && (code is null || !ControlProtocol.Errors.ContainsKey(code)));
             return new LegEnd(action, $"RPA Control closed the connection with {close.CloseCode}{(code is null ? "" : $" {code}")}",
-                ParkedCode(action, code, close.CloseCode));
+                ParkedCode(action, code, close.CloseCode), NotLeader: notLeader);
         }
 
         /// <summary>Acts on one message; returns how the leg ends, or null when it goes on.</summary>

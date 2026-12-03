@@ -20,6 +20,14 @@ export function sameName(a, b) {
 }
 
 /**
+ * A LIKE pattern for the names that start with `prefix`, without regard to ASCII case: use it as
+ * `${foldSql('name')} LIKE $1 ESCAPE '\'` (the pattern's own % and _ are escaped, so they match only themselves).
+ */
+export function prefixPattern(prefix) {
+  return `${foldName(prefix).replace(/[\\%_]/g, '\\$&')}%`;
+}
+
+/**
  * SQL for the comparison key of a column, for example `WHERE ${foldSql('name')} = $1` with `foldName(name)` as the
  * parameter. The text must stay identical to the index expression in the migration, or the index is not used (a
  * test checks it). `column` is a trusted identifier, never user input.

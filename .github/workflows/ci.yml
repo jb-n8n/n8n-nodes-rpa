@@ -304,10 +304,11 @@ jobs:
           RPA_CONTROL_IMAGE: rpa-control:ci
 
   # A desktop run from the RPA node in n8n through RPA Control to a machine and back, on Linux (deploy/test/control-e2e.sh):
-  # the queue-mode compose stack with the desktop profile (n8n and two workers, RPA Control serving TLS itself with a
-  # certificate from a CA made in the job, and its database), and three fake machines; then ten runs on a pool, a machine
-  # killed, a machine revoked during a wait. Builds the n8n image and the RPA Control image itself (never pushed). Not a required check. Skipped at
-  # job level when the change filter does not need it.
+  # the queue-mode compose stack with the desktop profile (n8n and two workers, RPA Control as two replicas behind a TCP
+  # load balancer, serving TLS itself with a certificate from a CA made in the job, and its database), and three fake
+  # machines; then ten runs on a pool, a machine killed, a machine revoked during a wait, and a long run that survives the
+  # leader killed, the leader cut off from its database and a rolling restart. Builds the n8n image and the RPA Control
+  # image itself (never pushed). Not a required check. Skipped at job level when the change filter does not need it.
   control-e2e:
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'push' && (needs.changes.result != 'success' || needs.changes.outputs.control_e2e != 'false') }}
@@ -455,6 +456,10 @@ jobs:
       KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
       # "true" unless `changes` succeeded and said control_db=false: a failed `changes`, or a missing or empty output, runs.
       CONTROL_DB_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.control_db != 'false' }}
+      # The console in a real browser (test/console-browser.test.js), on the Postgres 17 leg only: the engine's
+      # playwright-core (installed below, never a dependency of RPA Control) drives the runner's own Chrome.
+      RPA_CONTROL_TEST_PLAYWRIGHT_CORE: ${{ matrix.postgres == 17 && format('{0}/packages/engine/node_modules/playwright-core', github.workspace) || '' }}
+      RPA_CONTROL_TEST_BROWSER_CHANNEL: chrome
     steps:
       - name: Not needed by this change
         if: env.CONTROL_DB_NEEDED != 'true'
@@ -488,6 +493,9 @@ jobs:
           cache: pnpm
       - if: env.CONTROL_DB_NEEDED == 'true'
         run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Install the engine's playwright-core for the console browser test (Postgres 17 leg)
+        if: env.CONTROL_DB_NEEDED == 'true' && matrix.postgres == 17
+        run: pnpm install --frozen-lockfile --filter n8n-rpa-control... --filter n8n-rpa-engine
       - name: Create the owner and runtime roles and the database
         if: env.CONTROL_DB_NEEDED == 'true'
         run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql
