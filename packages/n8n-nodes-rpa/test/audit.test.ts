@@ -19,6 +19,8 @@ import type { NodeContext } from '../nodes/Playwright/context.js';
 import { repairedStepsJson } from '../nodes/Playwright/output.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { auditKeyOf, readInstancePolicy, type PolicyState } from '../nodes/Playwright/policy.js';
+import { CLI_AUDIT_EVENTS, keysCommand } from '../setup/keys.mjs';
+import { privateKeyParts } from '../setup/keypair.mjs';
 import { fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { APPROVER } from './fixtures.js';
 import { harness, type HarnessOptions } from './harness.js';
@@ -474,6 +476,20 @@ describe('audit: Run Steps', () => {
     expect(names()).toEqual(['policy.refuse:refused']);
   });
 
+  it('ai "off": a first run, which is all AI, is refused as policy.refuse (rule ai); steps that run only lose their repair, and send no refusal', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { ai: 'off' }));
+    const { engine } = engineFor();
+    const firstRun = { ...RUN_STEPS, steps: '', aiRepair: true, goal: 'Read the items', options: { saveTrace: 'never', name: 'items' } };
+    const [[item]] = await exec(ctxOf(firstRun, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(String(item.json.message)).toMatch(/^instance policy: ai is "off", so AI repair cannot make the first version of these steps/);
+    expect(engine.calls).toHaveLength(0);
+    expect(names()).toEqual(['policy.refuse:refused']);
+    expect(route.events[0]).toMatchObject({ code: 'policy_violation', rule: 'ai', operation: 'runSteps' });
+    route.events.length = 0;
+    await exec(ctxOf({ ...RUN_STEPS, aiRepair: true, goal: 'Read the items' }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
+  });
+
   it('with audit.required runs, a run whose start the receiver did not accept does not start', async () => {
     vi.stubEnv('RPA_POLICY', policyWith('runs'));
     route.answer = 'refuse';
@@ -505,6 +521,250 @@ describe('audit: Import Steps', () => {
     await exec(ctxOf({ operation: 'importSteps', source: 'steps', inputFrom: 'text', sourceText: desktopDoc, stepsName: 'erp-orders', startUrl: '', aiRepair: false, goal: '', idPattern: '', options: { saveTrace: 'never' } }, { items: [{ json: {} }, { json: {} }] }));
     expect(names()).toEqual(['bot.import:ok', 'bot.import:ok']);
     expect(route.events[0]).toMatchObject({ actor: 'workflow:wf-1', bot: { name: 'erp-orders' }, forApproval: 1 });
+  });
+});
+
+// Re-Sign a 0.2 Approval (RPA: Approve by email's Re-sign 0.2 approvals page)
+describe('audit: Re-Sign a 0.2 Approval', () => {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const PUBLIC = publicKey.export({ type: 'spki', format: 'pem' }) as string;
+  const PRIVATE = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  const ED = { playwrightScriptSigningApi: { keyType: 'ed25519', keyId: 'k1', privateKey: PRIVATE } };
+  const VERIFY = { keys: { values: [{ keyId: 'k1', publicKey: PUBLIC, use: 'instance' }] }, legacySecretKey: SIGNING_KEY };
+  /** An active 0.2 row, approved with the HMAC key: the events of making it are cleared. */
+  const hmacRow = async (): Promise<IDataObject> => {
+    const [[item]] = await exec(signCtx());
+    route.events.length = 0;
+    route.now.length = 0;
+    return { id: 7, ...item.json };
+  };
+  const resignCtx = (row: IDataObject, params: Record<string, unknown> = {}, o: Partial<HarnessOptions> = {}) =>
+    ctxOf({ ...SIGN, resignHmac: true, ...params }, { items: [{ json: row }], credentials: { ...ED, rpaStepVerifyApi: VERIFY }, credentialIds: { rpaStepVerifyApi: 'verify-1' }, ...o });
+
+  it("one bot.sign per re-signed version: who confirmed, the version's hash, the new key's fingerprint and migratedFrom", async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const row = await hmacRow();
+    const [[out]] = await exec(resignCtx(row));
+    expect(out.json.migratedFrom, String(out.json.message)).toBe('pw-steps/2');
+    expect(names()).toEqual(['bot.sign:ok']);
+    expect(route.events[0]).toMatchObject({
+      actor: `approver:${APPROVER}`, resignedBy: APPROVER, approvedBy: APPROVER, migratedFrom: 'pw-steps/2', workflowId: 'wf-1', executionId: 'exec-1',
+      bot: { name: 'items', version: 2, hash: scriptHash(STEPS), keyFingerprint: keyFingerprintOf(PUBLIC) },
+    });
+    // Neither signature, nor a key.
+    const all = json(route.events);
+    for (const secret of [String(out.json.signature), String(row.signature), SIGNING_KEY, ...PRIVATE.split('\n').filter((l) => l && !l.startsWith('-----'))]) expect(all).not.toContain(secret);
+  });
+
+  it('a re-signing that is refused is bot.sign with outcome refused, never a rejection', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const row = await hmacRow();
+    await exec(resignCtx(row, { approved: false }));
+    await exec(resignCtx({ ...row, status: 'superseded' }));
+    expect(names()).toEqual(['bot.sign:refused', 'bot.sign:refused']);
+    expect(route.events[0]).toMatchObject({ code: 'sign_refused', actor: 'workflow:wf-1', bot: { name: 'items', version: 2 } });
+  });
+
+  it('with audit.required approvals, a re-signed signature the receiver did not accept is not output, so the page stores nothing', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith('approvals'));
+    const row = await hmacRow();
+    route.answer = 'refuse';
+    const [[out]] = await exec(resignCtx(row));
+    expect(out.json).not.toHaveProperty('signature');
+    expect(out.json).not.toHaveProperty('migratedFrom');
+    expect(out.json.error).toBe(
+      'Sign Steps refused: the audit receiver at siem.example.com did not accept the event of this approval within 5 seconds, and the instance policy requires it (audit.required), so the approval was not stored. Check that siem.example.com answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.',
+    );
+    expect(names()).toEqual(['bot.sign:ok', 'bot.sign:refused']);
+    expect(route.events[1]).toMatchObject({ code: 'audit_not_accepted', about: route.events[0].id });
+    expect(route.now).toEqual([true, false]);
+    // "runs" does not cover re-signing; "all" does, and an accepted event gives the signature.
+    vi.stubEnv('RPA_POLICY', policyWith('runs'));
+    expect((await exec(resignCtx(row)))[0][0].json.migratedFrom).toBe('pw-steps/2');
+    route.answer = 'accept';
+    vi.stubEnv('RPA_POLICY', policyWith('all'));
+    expect((await exec(resignCtx(row)))[0][0].json.migratedFrom).toBe('pw-steps/2');
+  });
+});
+
+// The quick operations: every operation that drives a browser besides Run Steps, Sign Steps and Import Steps.
+const QUICK: Record<string, IDataObject> = {
+  screenshot: {},
+  getPage: {},
+  pdf: {},
+  extract: { table: { locator: { findBy: 'css', css: 'table#prices' } } },
+  fillForm: { formFields: { field: [{ findBy: 'label', label: 'Name', value: 'Ada' }] }, submitButton: { locator: { findBy: 'role', role: 'button', roleName: 'Send' } } },
+  download: { downloadTrigger: { locator: { findBy: 'text', text: 'Download' } } },
+};
+
+describe('audit: the quick operations', () => {
+  it('names every operation of the node: each one that drives a browser is here, and only those', () => {
+    const ops = (node.description.properties.find((p) => p.name === 'operation')?.options ?? []).map((o) => (o as { value: string }).value);
+    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines'];
+    expect(ops.filter((o) => !others.includes(o)).sort()).toEqual(Object.keys(QUICK).sort());
+  });
+
+  it('one operation.run per item when it starts: the operation, the execution, the browser service and the site', async () => {
+    const text = policyWith();
+    vi.stubEnv('RPA_POLICY', text);
+    for (const [op, fields] of Object.entries(QUICK)) {
+      await exec(ctxOf(quickParams(op, fields), { credentials: { playwrightBrowserApi: LISTED }, items: [{ json: {} }, { json: {} }] }));
+    }
+    expect(names()).toEqual(Object.keys(QUICK).flatMap(() => ['operation.run:ok', 'operation.run:ok']));
+    expect(route.events.map((e) => e.operation)).toEqual(Object.keys(QUICK).flatMap((op) => [op, op]));
+    expect(route.events[0]).toMatchObject({
+      actor: 'workflow:wf-1', workflowId: 'wf-1', executionId: 'exec-1', node: 'RPA', policyHash: sha256(text), service: 'browser:3000', site: 'https://example.com',
+    });
+    // A local browser is no service.
+    route.events.length = 0;
+    await exec(ctxOf(quickParams('getPage'), { credentials: { playwrightBrowserApi: { mode: 'local', headless: true } } }));
+    expect(route.events[0]).toMatchObject({ event: 'operation.run', service: 'local' });
+  });
+
+  it('an item refused before it starts sends no operation.run; nothing is sent without audit in the policy', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const { engine } = engineFor();
+    await exec(ctxOf({ ...quickParams('getPage'), url: 'ftp://example.com/pricing' }, { credentials: { playwrightBrowserApi: LISTED } }));
+    await exec(ctxOf({ ...quickParams('download'), downloadTrigger: null }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(0);
+    expect(route.events).toEqual([]);
+    vi.stubEnv('RPA_POLICY', json({ version: 1 }));
+    await exec(ctxOf(quickParams('getPage'), { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(1);
+    expect(route.events).toEqual([]);
+  });
+
+  it("never holds a typed value, a selector's text, the page's path or query, or the browser's token", async () => {
+    vi.stubEnv('RPA_POLICY', policyWith());
+    const PLANTED = { value: 'typed-Planted-4e1a', label: 'label-Planted-7b2c', button: 'button-Planted-0d9f', path: 'path-Planted-3a6e', query: 'query-Planted-8c5d', token: 'tok-Planted-1f7b' };
+    await exec(ctxOf({
+      ...quickParams('fillForm', {
+        formFields: { field: [{ findBy: 'label', label: PLANTED.label, value: PLANTED.value }] }, submitButton: { locator: { findBy: 'text', text: PLANTED.button } },
+      }),
+      url: `https://example.com/${PLANTED.path}?token=${PLANTED.query}#frag`,
+    }, { credentials: { playwrightBrowserApi: { ...LISTED, token: PLANTED.token } } }));
+    expect(names()).toEqual(['operation.run:ok']);
+    expect(route.events[0]).toMatchObject({ operation: 'fillForm', site: 'https://example.com' });
+    const all = json(route.events);
+    for (const planted of Object.values(PLANTED)) expect(all).not.toContain(planted);
+  });
+
+  it('with audit.required runs (or all), an operation whose start the receiver did not accept does not start', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith('runs'));
+    route.answer = 'refuse';
+    const { engine } = engineFor();
+    const [[item]] = await exec(ctxOf(quickParams('fillForm', QUICK.fillForm), { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(0);
+    expect(item.json.error).toBe(
+      'The audit receiver at siem.example.com did not accept the event of this run within 5 seconds, and the instance policy requires it (audit.required), so the run did not start. Check that siem.example.com answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.',
+    );
+    expect(names()).toEqual(['operation.run:ok', 'operation.run:refused']);
+    expect(route.events[1]).toMatchObject({ operation: 'fillForm', code: 'audit_not_accepted', about: route.events[0].id });
+    expect(route.now).toEqual([true, false]);
+    // Without continue-on-fail the execution stops with the same sentence, and nothing ran.
+    const error = await failure(ctxOf(quickParams('screenshot'), { continueOnFail: false, credentials: { playwrightBrowserApi: LISTED } }));
+    expect(error?.message).toMatch(/did not accept the event of this run within 5 seconds/);
+    expect(engine.calls).toHaveLength(0);
+    // "approvals" does not cover them; "all" does, and an accepted start runs.
+    vi.stubEnv('RPA_POLICY', policyWith('approvals'));
+    await exec(ctxOf(quickParams('getPage'), { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(1);
+    route.answer = 'accept';
+    vi.stubEnv('RPA_POLICY', policyWith('all'));
+    await exec(ctxOf(quickParams('getPage'), { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls).toHaveLength(2);
+  });
+
+  it('Check Only and List Machines send nothing: they read', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith('all'));
+    await exec(signCtx({ checkOnly: true }));
+    await exec(ctxOf({ operation: 'listMachines' }));
+    expect(route.events).toEqual([]);
+  });
+});
+
+// The key commands, run on an operator's shell
+describe('audit: the key commands', () => {
+  const pem = () => generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }) as string;
+  const [A, B, C] = [pem(), pem(), pem()];
+  let n = 0;
+  const policyFile = (policy: object) => keyFile(`policy-${++n}.json`, `${json(policy)}\n`);
+  /** A new file name in the test folder, with nothing there yet: keys rotate writes its private key only to a new file. */
+  const newFile = () => join(dir, `rotated-${++n}.pem`);
+  const trustedOf = (file: string) => (JSON.parse(readFileSync(file, 'utf8')) as { signing: { trustedKeys: string[] } }).signing.trustedKeys;
+  const auditOf = (more: object = {}) => ({ url: RECEIVER, hmacKeyFile: KEY_FILE, ...more });
+  const keysRun = async (argv: string[], env: Record<string, string> = {}) => {
+    const outcome = await keysCommand(argv, env);
+    return { text: outcome.text ?? '', env: outcome.env as { ok: boolean; data?: Record<string, unknown> } };
+  };
+
+  it('keys trust, retire and revoke: one event each, after the change, with the key, the policy file and its hash before and after', async () => {
+    const file = policyFile({ version: 1, signing: { trustedKeys: [keyFingerprintOf(A), keyFingerprintOf(B)] }, audit: auditOf() });
+    const before = readFileSync(file, 'utf8');
+    const trust = await keysRun(['trust', keyFingerprintOf(C), '--policy-file', file]);
+    const after = readFileSync(file, 'utf8');
+    expect(trust.env.ok).toBe(true);
+    expect(route.events).toHaveLength(1);
+    expect(route.events[0]).toMatchObject({
+      v: 1, source: 'rpa-cli', event: 'key.trust', outcome: 'ok', actor: expect.stringMatching(/^operator:.+@.+$/), seq: 0,
+      key: { fingerprint: keyFingerprintOf(C) }, policyFile: file, previousPolicyHash: sha256(before), policyHash: sha256(after), trustedKeys: 3,
+    });
+    expect(trust.text).toContain(`Audited: the key.trust event ${route.events[0].id as string} was accepted by siem.example.com.`);
+    expect(trust.env.data?.audit).toEqual({ event: 'key.trust', sent: true, accepted: true, id: route.events[0].id, host: 'siem.example.com' });
+    await keysRun(['retire', keyFingerprintOf(A), '--policy-file', file]);
+    await keysRun(['revoke', keyFingerprintOf(B)], { RPA_POLICY_FILE: file });
+    expect(route.events.map((e) => e.event)).toEqual(['key.trust', 'key.retire', 'key.revoke']);
+    expect(route.events[2]).toMatchObject({ key: { fingerprint: keyFingerprintOf(B) }, trustedKeys: 1 });
+    // Each is waited for, and tried at once.
+    expect(route.now).toEqual([true, true, true]);
+    // Nothing changed, nothing sent.
+    await keysRun(['trust', keyFingerprintOf(C), '--policy-file', file]);
+    await keysRun(['revoke', keyFingerprintOf(C), '--policy-file', file]);
+    expect(route.events).toHaveLength(3);
+  });
+
+  it("keys rotate with the policy: key.rotate with the new key's id and fingerprint, never its private key", async () => {
+    const file = policyFile({ version: 1, audit: auditOf() });
+    const out = newFile();
+    const r = await keysRun(['rotate', '--out', out, '--policy-file', file]);
+    expect(r.env.ok).toBe(true);
+    expect(route.events).toHaveLength(1);
+    expect(route.events[0]).toMatchObject({
+      source: 'rpa-cli', event: 'key.rotate', outcome: 'ok', key: { id: r.env.data?.keyId, fingerprint: r.env.data?.fingerprint }, policyFile: file, policyHash: sha256(readFileSync(file, 'utf8')),
+    });
+    const all = json(route.events) + r.text;
+    for (const part of privateKeyParts(readFileSync(out, 'utf8'))) expect(all).not.toContain(part);
+    expect(all).not.toContain(KEY);
+    // RPA_POLICY_FILE as n8n has it does the same.
+    await keysRun(['rotate', '--out', newFile()], { RPA_POLICY_FILE: file });
+    expect(route.events.map((e) => e.event)).toEqual(['key.rotate', 'key.rotate']);
+  });
+
+  it('says plainly when a change was not audited, and makes the change all the same', async () => {
+    const fps = { trustedKeys: [keyFingerprintOf(A), keyFingerprintOf(B)] };
+    // keys rotate without a policy.
+    const bare = await keysRun(['rotate', '--out', newFile()]);
+    expect(bare.env.ok).toBe(true);
+    expect(bare.text).toContain('Not audited: no instance policy was given (--policy-file, or RPA_POLICY_FILE), so no key.rotate event was sent.');
+    expect(bare.env.data?.audit).toMatchObject({ event: 'key.rotate', sent: false });
+    // A policy without audit.
+    const plain = policyFile({ version: 1, signing: fps });
+    const noAudit = await keysRun(['trust', keyFingerprintOf(C), '--policy-file', plain]);
+    expect(noAudit.text).toContain('Not audited: the instance policy has no audit key, so no key.trust event was sent.');
+    // A key file this shell cannot read (the policy is n8n's, the key file mounted only there).
+    const elsewhere = policyFile({ version: 1, signing: fps, audit: auditOf({ hmacKeyFile: join(dir, 'not-here', 'rpa-audit-key') }) });
+    const noKey = await keysRun(['trust', keyFingerprintOf(C), '--policy-file', elsewhere]);
+    expect(noKey.env.ok).toBe(true);
+    expect(trustedOf(elsewhere)).toContain(keyFingerprintOf(C));
+    expect(noKey.text).toMatch(/Not audited: audit\.hmacKeyFile: .+, so no key\.trust event was sent\. Run this where n8n reads that key file, or record the change in the audit trail by hand\./);
+    expect(route.events).toEqual([]);
+    // A receiver that does not accept it.
+    route.answer = 'refuse';
+    const refused = await keysRun(['trust', keyFingerprintOf(C), '--policy-file', policyFile({ version: 1, signing: fps, audit: auditOf({ required: 'all' }) })]);
+    expect(refused.env.ok).toBe(true);
+    expect(refused.text).toContain('Not audited: the audit receiver at siem.example.com did not accept the key.trust event within 5 seconds. Record the change in the audit trail by hand.');
+    expect(refused.env.data?.audit).toMatchObject({ event: 'key.trust', sent: true, accepted: false });
+    expect(json(route.events) + refused.text + noKey.text).not.toContain(KEY);
   });
 });
 
@@ -550,6 +810,17 @@ describe('audit: the events page', () => {
     const rows = [...table.matchAll(/^\| `([a-z][a-z.-]*)` \|/gm)].map((m) => m[1]);
     expect([...rows].sort()).toEqual(Object.keys(NODE_AUDIT_EVENTS).sort());
     expect(new Set(rows).size).toBe(rows.length);
+  });
+
+  it('lists every event of the key commands, once, and says what is not audited', () => {
+    const page = readFileSync(new URL('../../../docs/reference/audit-events.md', import.meta.url), 'utf8');
+    const start = page.indexOf('\n### Events of the key commands\n');
+    expect(start).toBeGreaterThan(0);
+    const section = page.slice(start);
+    const table = section.slice(section.indexOf('\n| Event | When |')).split('\n\n')[0];
+    const rows = [...table.matchAll(/^\| `([a-z][a-z.-]*)` \|/gm)].map((m) => m[1]);
+    expect([...rows].sort()).toEqual(Object.keys(CLI_AUDIT_EVENTS).sort());
+    expect(page).toContain('**What sends no event.**');
   });
 });
 

@@ -20,6 +20,7 @@ policy closes these doors for the whole n8n instance:
 - **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
 - **Direct desktop runners**: you can turn them off.
 - **Audit events**: approvals, imports, runs and refusals go to your SIEM, and approvals or runs can require them.
+- **AI**: you can turn AI repair off, or allow it without screenshots, for every bot at once.
 
 Two switches outside the file make a policy a condition: a secret credential can refuse to be used, and the browser
 service and RPA Control can refuse a caller, on an n8n process that runs without one (see
@@ -108,7 +109,8 @@ runs looser on an older node.
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
 | `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. | Where the node sends its [audit events](#audit-events). Required with `audit`. |
 | `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. Required with `audit`. |
-| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s. Left out, nothing waits. |
+| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, PDF, Extract, Fill Form and Download; `all` both. Left out, nothing waits. |
+| `ai` | `"off"`, `"text"` or `"on"` | What the node may send to a chat model, for every bot on this instance, whatever a node or an approval says. `"off"`: no AI repair, for browser and desktop steps and in Import Steps (steps still run; a drift says the policy turned repair off, and a first run with empty steps, which is all AI, is refused). `"text"`: AI repair from the text view only, never a screenshot. `"on"`: the node's settings and the approval decide. Left out, `"on"`. A run takes the strictest of this key, the node's **AI Repair** and **Show the Model Screenshots**, and the approval's **AI Repair** and **Pictures**. |
 
 **A trusted key** is either:
 
@@ -200,6 +202,7 @@ The common causes:
 | `signing.trustedKeys is empty` | List at least one key, or leave `trustedKeys` out to accept every key of the credential that checks approvals. |
 | `acceptHmacUntil must be a day written as YYYY-MM-DD, no later than 2027-06-30` | Write the day as `2027-03-31`, on or before 2027-06-30, or leave the key out. |
 | `maxApprovalDays must be a whole number of days from 1 to 3,660` | Give a number such as `365`, without quotes. |
+| `ai must be one of "off", "text", "on"` | Write one of the three in lowercase and in double quotes, or leave the key out. |
 | `… names the same key as …`, `… names the same address as …`, `… repeats …` | Remove the second entry. |
 | `services.…url is not an address the node can use` | Keep only the scheme, host and port: no path, query, `*` or white space. |
 | `….fingerprints need a wss:// or https:// address` | Remove the fingerprints, or list the `wss://` or `https://` address. |
@@ -217,7 +220,12 @@ instance policy: the RPA Browser credential's Endpoint URL holds a query (?) or 
 instance policy: the RPA Browser credential uses Local Browser, and this n8n instance allows only the browser services its policy lists (services.browser). Use an RPA Browser credential for one of them.
 instance policy: the RPA Browser credential must pin one of the certificate fingerprints services.browser lists for wss://browser.example.com:3000, and it pins none.
 instance policy: direct desktop runners are turned off on this n8n instance (desktop.direct is false), so the RPA Desktop Runner credential is not used. Ask the n8n administrator how desktop steps run here.
+instance policy: ai is "off", so AI repair cannot make the first version of these steps. Give the node steps to run, or ask whoever keeps this n8n instance's policy file to allow AI.
 ```
+
+`ai` refuses only that first run. Otherwise it refuses nothing: the steps run, and on a drift the message ends with
+why AI repair did not run (`AI repair is off: the instance policy turns AI off (ai: "off") …`), or a failed desktop
+repair says the model had the text view only because of `ai: "text"`. Neither sends a `policy.refuse` audit event.
 
 The **Test** button of an RPA Browser or RPA Desktop Runner credential obeys the policy too, and so does the test n8n
 runs when such a credential is saved: an invalid policy, an address the policy does not list, Local Browser with
@@ -283,9 +291,10 @@ the run's audit record, as declared, next to the id and name of the client key (
 
 ## Audit events
 
-With the `audit` key, the node sends an event for every approval, rejection, import, run and policy refusal to an
-HTTPS receiver, signed like RPA Control's own ([Events of the RPA node](audit-events.md#events-of-the-rpa-node) lists
-them, with the fields, the delivery and how to check the signature). Three keys, and nothing else to set:
+With the `audit` key, the node sends an event for every approval, rejection, re-signing, import, run, item of a quick
+operation and policy refusal to an HTTPS receiver, signed like RPA Control's own, and so do the `keys` commands for
+each key they make or change ([Events of the RPA node](audit-events.md#events-of-the-rpa-node) lists them, with the
+fields, the delivery and how to check the signature). Three keys, and nothing else to set:
 
 ```jsonc
 {
@@ -303,12 +312,15 @@ them, with the fields, the delivery and how to check the signature). Three keys,
   a policy that asks for events never runs without them by mistake. The messages name the key, never its content.
 - Give the key file the same care as the policy: readable by n8n, writable only by an administrator. Whoever holds the
   key can make events the receiver accepts.
-- `required` makes Sign Steps (`approvals`), Run Steps (`runs`) or both (`all`) wait up to 5 s for the receiver to
-  accept the action's event. An approval that is not accepted is not stored, and a run that is not accepted does not
-  start; the message names the receiver's host and what to check. Without `required`, an event that cannot be delivered
-  never fails an action: it is counted, and the receiver sees the count.
+- `required` makes Sign Steps (`approvals`: approvals, rejections and re-signings), Run Steps and the quick operations
+  that drive a browser (`runs`), or both (`all`) wait up to 5 s for the receiver to accept the action's event. An
+  approval or a re-signing that is not accepted is not stored, and a run or an item that is not accepted does not
+  start; the message names the receiver's host and what to check
+  ([the table](audit-events.md#events-of-the-rpa-node)). Without `required`, an event that cannot be delivered never
+  fails an action: it is counted, and the receiver sees the count.
 - What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs` adds
-  two per Run Steps item, one before it starts and one after it ends, each waited for (up to 5 s), so a run of many
-  items takes that much longer, item by item.
+  two per Run Steps item, one before it starts and one after it ends, and one per item of Screenshot, Get Page, PDF,
+  Extract, Fill Form or Download before it starts, each waited for (up to 5 s), so a run of many items takes that much
+  longer, item by item.
 - Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
   unless `required` covers that action.
