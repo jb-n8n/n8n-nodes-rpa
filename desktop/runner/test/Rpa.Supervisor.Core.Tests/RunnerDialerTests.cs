@@ -102,8 +102,8 @@ public sealed class RunnerDialerTests : IAsyncLifetime
     [Fact]
     public async Task A_restarted_runners_new_fingerprint_is_read_at_the_next_attempt()
     {
-        var runner = Runner(SelfSigned("RPA Runner, restarted"));
-        var before = Fingerprint(SelfSigned("RPA Runner, before"));
+        var runner = Runner(SelfSigned("RPA Runner after its restart"));
+        var before = Fingerprint(SelfSigned("RPA Runner before its restart"));
         var reads = 0;
 
         using var socket = await Dialer(runner.Port, () => Interlocked.Increment(ref reads) == 1 ? before : Fingerprint(runner.Certificate), TimeSpan.FromSeconds(5))
