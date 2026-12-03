@@ -158,7 +158,7 @@ export class DirectRoute {
   private timer: NodeJS.Timeout | undefined;
   private inFlight: Promise<void> | undefined;
   /** The largest batch: halved on each 413 answer, for the life of the process. */
-  private limit = { events: DIRECT_DELIVERY.batchEvents, bytes: DIRECT_DELIVERY.batchBytes };
+  private limit: { events: number; bytes: number } = { events: DIRECT_DELIVERY.batchEvents, bytes: DIRECT_DELIVERY.batchBytes };
   private closed = false;
   private readonly o: Required<Omit<DirectRouteOptions, 'ca'>> & { ca?: string };
 

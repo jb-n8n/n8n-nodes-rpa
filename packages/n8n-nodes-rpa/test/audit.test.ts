@@ -111,7 +111,6 @@ function pageVerify(): (key: string, body: Buffer, header: unknown) => boolean {
   const code = /```js\n([\s\S]*?)```/.exec(page.slice(start))?.[1];
   if (!code) throw new Error('the events page has no JavaScript example');
   const require = (m: string) => (m === 'node:crypto' ? { createHmac, timingSafeEqual } : undefined);
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const make = new Function('require', `${code}\nreturn verify;`) as (r: typeof require) => (key: string, body: Buffer, header: unknown) => boolean;
   return make(require);
 }
@@ -516,7 +515,10 @@ describe('audit: the events page', () => {
     const start = page.indexOf('\n## Events of the RPA node\n');
     expect(start).toBeGreaterThan(0);
     const end = page.indexOf('\n## ', start + 1);
-    const rows = [...page.slice(start, end < 0 ? undefined : end).matchAll(/^\| `([a-z][a-z.-]*)` \|/gm)].map((m) => m[1]);
+    const section = page.slice(start, end < 0 ? undefined : end);
+    // The table of events: from its header to the first line that is not a row.
+    const table = section.slice(section.indexOf('\n| Event | When |')).split('\n\n')[0];
+    const rows = [...table.matchAll(/^\| `([a-z][a-z.-]*)` \|/gm)].map((m) => m[1]);
     expect([...rows].sort()).toEqual(Object.keys(NODE_AUDIT_EVENTS).sort());
     expect(new Set(rows).size).toBe(rows.length);
   });

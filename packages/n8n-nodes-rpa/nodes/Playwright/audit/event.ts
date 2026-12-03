@@ -59,6 +59,8 @@ export interface AuditBot {
 let nextSeq = 0;
 
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+/** Control characters and the line and paragraph separators (written as escapes: U+2028 and U+2029). */
+const UNSHOWABLE = new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]', 'g');
 function bareAddress(text: string): string {
   try {
     const u = new URL(text);
@@ -74,7 +76,7 @@ export function scrub(value: unknown, secrets: readonly (string | undefined | nu
     let text = value;
     // Longest first, so a secret that holds a shorter one is masked whole. Shorter than 4 characters is ordinary text.
     for (const s of [...secrets].filter((s): s is string => typeof s === 'string' && s.length >= 4).sort((a, b) => b.length - a.length)) text = text.split(s).join('[secret]');
-    text = text.replace(URL_IN_TEXT, bareAddress).replace(/[\u0000-\u001f\u007f-\u009f  ]/g, ' ');
+    text = text.replace(URL_IN_TEXT, bareAddress).replace(UNSHOWABLE, ' ');
     return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
   }
   if (value === null || typeof value !== 'object' || depth > 4) return typeof value === 'object' ? null : value;
@@ -246,7 +248,7 @@ export class RunTrail {
    * refusal names the start event it is `about`); nothing for an instance policy refusal, which policy.refuse records
    * (auditPolicyRefusals).
    */
-  async end(item: { ok: true; data?: INodeExecutionData } | { ok: false; item: INodeExecutionData }): Promise<void> {
+  async end(item: { ok: true; data?: INodeExecutionData } | { ok: false; item: INodeExecutionData }, name: string | null = null): Promise<void> {
     const actor = workflowActor(this.ctx);
     if (this.started) {
       const s = this.started;
@@ -264,7 +266,7 @@ export class RunTrail {
     await emitAudit(this.ctx, 'bot.refuse', {
       actor, outcome: 'refused', code: this.auditRefused ? 'audit_not_accepted' : codeOf(item.item) ?? 'config_error',
       ...(this.refusedByAudit ? { about: this.refusedByAudit } : {}),
-      bot: { name: typeof details.name === 'string' ? details.name : null, version: typeof details.version === 'number' ? details.version : null },
+      bot: { name: typeof details.name === 'string' ? details.name : name, version: typeof details.version === 'number' ? details.version : null },
     });
   }
 }
@@ -327,14 +329,12 @@ async function policyRefused(ctx: NodeContext, operation: string, message: strin
  * Continue On Fail) and the error that stops the execution (without it). The operation's result or error is unchanged.
  */
 export async function auditPolicyRefusals(ctx: NodeContext, operation: string, run: () => Promise<INodeExecutionData[][]>): Promise<INodeExecutionData[][]> {
-  let out: INodeExecutionData[][];
-  try {
-    out = await run();
-  } catch (error) {
+  // The operation's own error (a NodeOperationError) goes on unchanged once its event is sent.
+  const out = await run().catch(async (error: unknown) => {
     const message = error instanceof Error ? error.message : undefined;
     if (isPolicyRefusal(message)) await policyRefused(ctx, operation, message as string, (error as { context?: IDataObject }).context?.name);
-    throw error;
-  }
+    return await Promise.reject(error as Error);
+  });
   for (const items of out) {
     for (const item of items) {
       const json = item.json;

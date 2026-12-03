@@ -9,6 +9,7 @@ import {
 import { loadControlProtocol } from './control.js';
 import { properties, SUBTITLE } from './description/index.js';
 import { INPUTS_EXPRESSION, OUTPUTS_EXPRESSION } from './description/io.js';
+import { auditPolicyRefusals } from './audit/event.js';
 import { loadEngine, type Engine } from './engine.js';
 import { executeQuickOp } from './operations/quick.js';
 import { executeImportSteps } from './operations/importSteps.js';
@@ -114,7 +115,8 @@ export class Playwright implements INodeType {
     const operation = this.getNodeParameter('operation', 0);
     const run = typeof operation === 'string' ? DISPATCH[operation] : undefined;
     if (!run) throw new NodeOperationError(this.getNode(), `Unknown operation "${String(operation)}"`);
-    // Every operation runs under the instance policy: one that is set but not valid stops the node before any item.
-    return await underInstancePolicy(this, async () => await run(this, await loadEngine()));
+    // Every operation runs under the instance policy: one that is set but not valid stops the node before any item. Each
+    // item it refuses is an audit event (policy.refuse) when the policy sends events.
+    return await underInstancePolicy(this, async () => await auditPolicyRefusals(this, String(operation), async () => await run(this, await loadEngine())));
   }
 }

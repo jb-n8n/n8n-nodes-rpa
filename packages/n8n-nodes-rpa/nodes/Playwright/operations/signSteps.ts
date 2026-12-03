@@ -2,6 +2,7 @@ import { NodeOperationError, type IDataObject, type INodeExecutionData, type IPa
 import type { DesktopProposal, IntentChange, PortalPolicy, Proposal, Script, Step, StepSigner, TrustInput } from 'n8n-rpa-engine';
 import { checkUrl, ConfigError, CREDENTIALS, policyFor, readPostLabelLocal, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { auditNotAccepted, emitAudit, requiresAudit, workflowActor } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
 import {
@@ -288,7 +289,8 @@ export function signingPolicy(engine: Pick<Engine, 'effectivePolicy'>, script: S
 }
 
 type SignOutcome =
-  | { kind: 'record'; record: StepsRecord }
+  /** keyFingerprint: of the key pair that signed (none for an HMAC key or a rejection's record). */
+  | { kind: 'record'; record: StepsRecord; keyFingerprint?: string }
   | { kind: 'error'; item: INodeExecutionData; error: NodeOperationError };
 
 function refusal(ctx: NodeContext, i: number, reasons: string[], name: string | null, version: number | null): SignOutcome {
@@ -562,8 +564,9 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
   const shownName = p.name === null ? null : masker.mask(p.name);
   const refuse = (reasons: string[]): SignOutcome => refusal(ctx, i, reasons.map((r) => masker.mask(r)), shownName, p.version);
   // A record goes into the Data Table as is (masking would break the signature), so one carrying a secret is refused.
+  const signedWith = typeof key === 'string' ? {} : { keyFingerprint: key.key.fingerprint };
   const record = (r: StepsRecord): SignOutcome =>
-    recordMasker.containsSecret(JSON.stringify({ name: r.name, steps: r.steps })) ? refuse([RECORD_HOLDS_SECRET]) : { kind: 'record', record: r };
+    recordMasker.containsSecret(JSON.stringify({ name: r.name, steps: r.steps })) ? refuse([RECORD_HOLDS_SECRET]) : { kind: 'record', record: r, ...(r.status === 'active' ? signedWith : {}) };
 
   // An empty id would be bound as "no Site Login" (Run Steps refuses the same credential).
   if (siteLoginId === '') return refuse([SITE_LOGIN_NO_ID]);
@@ -817,6 +820,36 @@ async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature:
 }
 
 /**
+ * The audit event of one Sign Steps decision (audit/event.ts): bot.approve for a signed record, bot.reject for a
+ * rejection, and the one the node was asked for (Approved) with outcome refused when it refused. With audit.required
+ * approvals (or all), a record waits for its event to be accepted; when it is not, the outcome becomes a refusal that
+ * says what to check, and a second event says the decision was not stored (`about` the first).
+ */
+async function auditDecision(ctx: NodeContext, i: number, r: SignOutcome): Promise<SignOutcome> {
+  if (r.kind === 'error') {
+    let approved = true;
+    try {
+      approved = asBoolean(ctx.getNodeParameter('approved', i, false), false);
+    } catch {
+      approved = true;
+    }
+    const c = r.error.context as IDataObject;
+    await emitAudit(ctx, approved ? 'bot.approve' : 'bot.reject', {
+      actor: workflowActor(ctx), outcome: 'refused', code: c.configError === true ? 'config_error' : 'sign_refused',
+      bot: { name: typeof c.name === 'string' ? c.name : null, version: typeof c.version === 'number' ? c.version : null },
+    });
+    return r;
+  }
+  const event = r.record.status === 'active' ? 'bot.approve' : 'bot.reject';
+  const bot = { name: r.record.name, version: r.record.version, hash: r.record.hash, ...(r.keyFingerprint ? { keyFingerprint: r.keyFingerprint } : {}) };
+  const wait = await requiresAudit(ctx, 'approvals');
+  const sent = await emitAudit(ctx, event, { actor: `approver:${r.record.approvedBy}`, outcome: 'ok', bot }, { wait });
+  if (sent.accepted) return r;
+  await emitAudit(ctx, event, { actor: workflowActor(ctx), outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}), bot });
+  return refusal(ctx, i, [auditNotAccepted('approval', sent.host ?? 'the audit address')], r.record.name, r.record.version);
+}
+
+/**
  * Sign Steps: one steps-table record per input item, `active` (signed) or `rejected`. No browser is opened.
  * Refusals and configuration errors are error items under continue-on-fail (n8n routes them to the error output).
  * With Check Only on, one SigningCheck per item instead (checkOne): nothing is signed.
@@ -840,6 +873,9 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
       const message = errorMessage(error);
       r = { kind: 'error', item: configErrorItem(message, null, [{ item: i }]), error: error instanceof NodeOperationError ? error : configNodeError(ctx.getNode(), message, i) };
     }
+    // The decision's audit event, before its record exists: under audit.required approvals, a record whose event the
+    // receiver did not accept is not output, so no workflow can store it.
+    r = await auditDecision(ctx, i, r);
     if (r.kind === 'record') {
       out.push({ json: { ...r.record }, pairedItem: [{ item: i }] });
       continue;
