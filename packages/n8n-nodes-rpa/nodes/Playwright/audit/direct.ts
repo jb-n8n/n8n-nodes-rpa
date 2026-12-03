@@ -1,18 +1,28 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { request } from 'node:https';
+import { checkServerIdentity, type PeerCertificate } from 'node:tls';
 import { inspect } from 'node:util';
 
 /**
- * The direct route of audit events: from this n8n process straight to the receiver the instance policy names (audit.url),
- * over HTTPS, in the format RPA Control delivers its own events in (docs/reference/audit-events.md): POST, JSON lines
- * (`application/x-ndjson`, one event per line, each ending with a line feed), `X-RPA-Signature: sha256=<hex>` (the
- * HMAC-SHA256 of the body's bytes with the key of audit.hmacKeyFile), accepted on any 2xx answer.
+ * The delivery of the node's audit events from this n8n process, by one of two routes the instance policy chooses (one
+ * queue, two ways to send it), over HTTPS, in the format RPA Control delivers its own events in
+ * (docs/reference/audit-events.md): POST, JSON lines (`application/x-ndjson`, one event per line, each ending with a
+ * line feed), accepted on any 2xx answer.
+ * - The direct route (audit.hmacKeyFile): straight to the receiver at audit.url, with `X-RPA-Signature: sha256=<hex>`
+ *   (the HMAC-SHA256 of the body's bytes with the key of audit.hmacKeyFile).
+ * - The route through RPA Control (audit.clientKeyFile): to its /v1/audit, with `Authorization: Bearer` and the audit
+ *   key. A 200 means RPA Control stored the events; it delivers them to the receiver with its own, and keeps them until
+ *   then. With certificate fingerprints in services.control for that address, one of them must be in the chain the
+ *   server shows, checked before anything is sent.
  *
  * In memory: events wait in this process only. A failed delivery is tried again after a wait that doubles from
- * minBackoffMs to maxBackoffMs, for retryMs from the moment an event was made; then the event is dropped. At most
- * maxWaiting events wait (the oldest are dropped first). Every drop is counted, and the count rides on the next event
- * that is sent (`dropped`), so the receiver sees how many are missing where its `seq` numbers have a gap. Events that
- * wait when the process stops are lost: only audit.required (event.ts) makes an action wait for its event.
+ * minBackoffMs to maxBackoffMs; on the direct route for retryMs from the moment an event was made, then the event is
+ * dropped. Through RPA Control an event waits until it is stored (RPA Control answers, or answers again after a
+ * restart, an outage or a 429 for too many events waiting there), but a request RPA Control refuses as malformed or too
+ * large (400, 413) is split, down to one event, and that one event is dropped. At most maxWaiting events wait (the
+ * oldest are dropped first). Every drop is counted, and the count rides on the next event that is sent (`dropped`), so
+ * the receiver sees how many are missing where its `seq` numbers have a gap. Events that wait when the process stops
+ * are lost on either route: only audit.required (event.ts) makes an action wait for its event.
  *
  * What this never does: follow a redirect (a 3xx is a failed attempt), wait more than requestTimeoutMs for an answer,
  * read the answer's body, send anything but https://, or put the key, the address's path or an answer into a log, an
@@ -42,16 +52,25 @@ export const DIRECT_DELIVERY = Object.freeze({
   maxBackoffMs: 16_000,
 });
 
-/** Where events go: the receiver's address, its host (the only part shown), and the HMAC key (no JSON or inspection shows it). */
+/** RPA Control's path for audit events (rpa-control/1, CONTROL_PATHS.audit). */
+export const CONTROL_AUDIT_PATH = '/v1/audit';
+
+/**
+ * Where events go: the address, its host (the only part shown), the key (the HMAC key, or the audit key through RPA
+ * Control; no JSON or inspection shows it or the address), the route, and the fingerprints one of which the server's
+ * chain must hold (through RPA Control, when services.control lists some).
+ */
 export interface AuditTarget {
   readonly url: string;
   readonly host: string;
   readonly key: string;
+  readonly via: 'receiver' | 'control';
+  readonly pins: readonly string[];
 }
 
 /** An AuditTarget whose key and address no JSON, String() or util.inspect shows. */
-export function auditTarget(url: string, host: string, key: string): AuditTarget {
-  const target = { host } as AuditTarget;
+export function auditTarget(url: string, host: string, key: string, opts: { via?: 'receiver' | 'control'; pins?: readonly string[] } = {}): AuditTarget {
+  const target = { host, via: opts.via ?? 'receiver', pins: Object.freeze([...(opts.pins ?? [])]) } as AuditTarget;
   Object.defineProperty(target, 'url', { value: url, enumerable: false });
   Object.defineProperty(target, 'key', { value: key, enumerable: false });
   Object.defineProperty(target, 'toString', { value: () => '[audit receiver]', enumerable: false });
@@ -77,17 +96,46 @@ export interface PostFailure {
   code?: string;
 }
 
+/** The SHA-256 fingerprint of a certificate, 64 lowercase hex digits. */
+const fingerprintOf = (cert: PeerCertificate): string | undefined => {
+  try {
+    return new X509Certificate(cert.raw).fingerprint256.replace(/:/g, '').toLowerCase();
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The server's check with pinned fingerprints: the host name as always, then one certificate of the chain the server
+ * showed (its own, or one that issued it) must have one of the fingerprints. Runs in the handshake, before a byte of the
+ * request is sent.
+ */
+export function pinnedServerCheck(pins: readonly string[]) {
+  return (host: string, cert: PeerCertificate): Error | undefined => {
+    const wrong = checkServerIdentity(host, cert);
+    if (wrong) return wrong;
+    const seen = new Set<PeerCertificate>();
+    for (let c: PeerCertificate | undefined = cert; c && !seen.has(c); c = (c as { issuerCertificate?: PeerCertificate }).issuerCertificate) {
+      seen.add(c);
+      const fp = fingerprintOf(c);
+      if (fp !== undefined && pins.includes(fp)) return undefined;
+    }
+    return Object.assign(new Error('no pinned certificate in the chain'), { code: 'EPINNED' });
+  };
+}
+
 /**
  * POSTs a body to the target over HTTPS. Resolves on a 2xx answer; rejects with a PostFailure otherwise: { status } for
  * another answer (a redirect included: it is not followed), or { code } for no answer in time (ETIMEDOUT), a TLS or
- * network error (its code), or an address that is not https:// (ENOTHTTPS). The answer's body is not read.
+ * network error (its code; EPINNED: no pinned certificate in the chain), or an address that is not https:// (ENOTHTTPS).
+ * The answer's body is not read.
  */
 export function postBatch(target: AuditTarget, body: Buffer, opts: { timeoutMs?: number; ca?: string } = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     const fail = (f: PostFailure) => reject(f);
     let url: URL;
     try {
-      url = new URL(target.url);
+      url = target.via === 'control' ? new URL(CONTROL_AUDIT_PATH, target.url) : new URL(target.url);
     } catch {
       fail({ code: 'EINVALIDURL' });
       return;
@@ -101,11 +149,12 @@ export function postBatch(target: AuditTarget, body: Buffer, opts: { timeoutMs?:
       headers: {
         'Content-Type': 'application/x-ndjson',
         'Content-Length': String(body.length),
-        [SIGNATURE_HEADER]: signBody(target.key, body),
+        ...(target.via === 'control' ? { Authorization: `Bearer ${target.key}` } : { [SIGNATURE_HEADER]: signBody(target.key, body) }),
         'User-Agent': 'rpa-node',
       },
       minVersion: 'TLSv1.2',
       ...(opts.ca !== undefined ? { ca: opts.ca } : {}),
+      ...(target.pins.length > 0 ? { checkServerIdentity: pinnedServerCheck(target.pins), agent: false as const } : {}),
     });
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('no answer in time'), { code: 'ETIMEDOUT' })), opts.timeoutMs ?? DIRECT_DELIVERY.requestTimeoutMs);
     req.on('response', (res) => {
@@ -144,7 +193,7 @@ export interface DirectRouteOptions {
   requestTimeoutMs?: number;
 }
 
-const sameTarget = (a: AuditTarget, b: AuditTarget) => a === b || (a.url === b.url && a.key === b.key);
+const sameTarget = (a: AuditTarget, b: AuditTarget) => a === b || (a.url === b.url && a.key === b.key && a.via === b.via && a.pins.join() === b.pins.join());
 
 /** The delivery of one process: a queue in memory, one request at a time, in the order events were made. */
 export class DirectRoute {
@@ -253,8 +302,8 @@ export class DirectRoute {
   private pump(): Promise<void> {
     if (this.closed || this.sending !== undefined) return Promise.resolve();
     const now = this.o.now();
-    // Oldest first: the events past their time are at the front.
-    while (this.queue.length > 0 && now - this.queue[0].at >= this.o.retryMs) this.drop(this.queue.shift()!);
+    // Oldest first: the events past their time are at the front. Through RPA Control an event has no time limit.
+    while (this.queue.length > 0 && this.queue[0].target.via === 'receiver' && now - this.queue[0].at >= this.o.retryMs) this.drop(this.queue.shift()!);
     if (this.queue.length === 0) {
       this.attempts = 0;
       return Promise.resolve();
@@ -290,9 +339,19 @@ export class DirectRoute {
         this.sending = undefined;
         // Back to the front, in their order: the events behind them wait, so the receiver gets them in order.
         this.queue.unshift(...batch);
-        if (failure?.status === 413 && batch.length > 1) {
+        // RPA Control refuses a request it cannot store (400, 413) the same way every time: split, then dropped alone.
+        const refusedByControl = target.via === 'control' && (failure?.status === 400 || failure?.status === 413);
+        if ((failure?.status === 413 || refusedByControl) && batch.length > 1) {
           // Too large for the receiver: an answer, not an outage. Sent again at once in halves.
           this.limit = { events: Math.max(1, Math.floor(batch.length / 2)), bytes: Math.max(1, Math.floor(bytes / 2)) };
+          this.schedule(0);
+          return;
+        }
+        if (refusedByControl) {
+          // That event was the one refused: it is dropped (counted), and the batches go back to their full size (RPA
+          // Control takes as many events in one request as this sends).
+          this.drop(this.queue.shift()!);
+          this.limit = { events: DIRECT_DELIVERY.batchEvents, bytes: DIRECT_DELIVERY.batchBytes };
           this.schedule(0);
           return;
         }

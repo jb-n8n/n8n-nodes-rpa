@@ -202,12 +202,20 @@ Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CO
 request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
 abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
 the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
-its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+its 7 days, and the events behind it then go on. Each source is a lane of its own (RPA Control's events, and each
+audit key's), with its own order, backoff, batch size and 7 days, so one sender's refused event cannot hold back another
+sender's events. At least once, in order per source and process start (`instance`), with a stable `id` to drop repeats.
 Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
 an address the outbox keeps every event and delivers none.
 
 `control audit` (or `GET /v1/admin/audit`) shows where events go (the host only), the backlog and its oldest event, the
 abandoned events, and the last delivery and its last error.
+
+The RPA node's events can go the same way ([Through RPA Control](../../docs/reference/audit-events.md#through-rpa-control)):
+`POST /v1/audit` on the service listener takes them with an audit key (`control key create --audit`) and stores them in
+the outbox, once per key, `instance` and `seq`, with `source` `rpa-node` and the key's `clientKey` added; they are then
+delivered, abandoned and deleted as RPA Control's own events are. While 100,000 events of one audit key wait for
+delivery, its next request is refused with `429`. `src/audit-intake.mjs`; the protocol document has the request.
 
 ### Machine list
 
@@ -221,7 +229,7 @@ key or address. `src/machines-route.mjs`; the protocol document has the answer.
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
-connections; POST `{name, pools, queues, expiresAt?}`; POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
+connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (GET, POST `{name}`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
@@ -290,6 +298,7 @@ no other (the service checks the rest when it starts). In the Compose stack, whe
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>

@@ -75,7 +75,8 @@ function targetOf(policy: PolicyState): { target: AuditTarget; audit: AuditPolic
   if (key === undefined) return undefined;
   let target = TARGETS.get(policy);
   if (!target) {
-    target = auditTarget(policy.policy.audit.url, policy.policy.audit.host, key);
+    const audit = policy.policy.audit;
+    target = auditTarget(audit.url, audit.host, key, { via: audit.via, ...(audit.pins ? { pins: audit.pins } : {}) });
     TARGETS.set(policy, target);
   }
   return { target, audit: policy.policy.audit };
@@ -88,11 +89,13 @@ export function auditRequires(policy: PolicyState, what: 'approvals' | 'runs'): 
 }
 
 /** The reason an action covered by audit.required did not happen (lower case: it follows "Sign Steps refused: "). */
-export const auditNotAccepted = (what: 'approval' | 'run', host: string): string =>
-  `the audit receiver at ${host} did not accept the event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.`;
+export const auditNotAccepted = (what: 'approval' | 'run', host: string, via: 'receiver' | 'control' = 'receiver'): string =>
+  via === 'control'
+    ? `RPA Control at ${host} did not store the audit event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers from this n8n process, that the key in audit.clientKeyFile is an audit key that is not revoked, and with control audit that its events are being delivered (RPA Control refuses more while too many of the key's events wait).`
+    : `the audit receiver at ${host} did not accept the event of this ${what} within ${REQUIRED_WAIT_MS / 1000} seconds, and the instance policy requires it (audit.required), so ${what === 'approval' ? 'the approval was not stored' : 'the run did not start'}. Check that ${host} answers 2xx from this n8n process and checks X-RPA-Signature with the key in audit.hmacKeyFile.`;
 /** The same, as a sentence of its own. */
-export const auditNotAcceptedSentence = (what: 'approval' | 'run', host: string): string => {
-  const reason = auditNotAccepted(what, host);
+export const auditNotAcceptedSentence = (what: 'approval' | 'run', host: string, via: 'receiver' | 'control' = 'receiver'): string => {
+  const reason = auditNotAccepted(what, host, via);
   return `${reason[0].toUpperCase()}${reason.slice(1)}`;
 };
 
@@ -102,8 +105,10 @@ export interface Emitted {
   accepted: boolean;
   /** The event's id; undefined when no event was made (no audit in the policy). */
   id?: string;
-  /** The receiver's host, for a message. */
+  /** The receiver's host (or RPA Control's), for a message. */
   host?: string;
+  /** The route the event went by, for a message. */
+  via?: 'receiver' | 'control';
 }
 
 /**
@@ -158,7 +163,8 @@ export async function emitAudit(
     // A waited-for event is tried now, not after a backoff left by an earlier failure.
     const sent = directRoute().send(found.target, body, opts.wait ? { now: true } : {});
     const id = body.id as string;
-    if (!opts.wait) return { accepted: true, id, host: found.audit.host };
+    const to = { host: found.audit.host, via: found.audit.via };
+    if (!opts.wait) return { accepted: true, id, ...to };
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), REQUIRED_WAIT_MS);
@@ -166,7 +172,7 @@ export async function emitAudit(
     });
     const accepted = await Promise.race([sent, late]);
     clearTimeout(timer);
-    return { accepted, id, host: found.audit.host };
+    return { accepted, id, ...to };
   } catch {
     // A fault of this code: the event is lost, and the caller that waits refuses.
     return { accepted: !opts.wait };
@@ -219,7 +225,7 @@ export class RunTrail {
     }
     this.auditRefused = true;
     this.refusedByAudit = sent.id;
-    return auditNotAcceptedSentence('run', sent.host ?? 'the audit address');
+    return auditNotAcceptedSentence('run', sent.host ?? 'the audit address', sent.via);
   }
 
   /**
@@ -311,7 +317,7 @@ export async function auditQuickStart(ctx: NodeContext, s: { operation: string; 
   const sent = await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'ok' }, { wait, secrets });
   if (sent.accepted) return undefined;
   await emitAudit(ctx, 'operation.run', { ...facts, outcome: 'refused', code: 'audit_not_accepted', ...(sent.id ? { about: sent.id } : {}) }, { secrets });
-  return auditNotAcceptedSentence('run', sent.host ?? 'the audit address');
+  return auditNotAcceptedSentence('run', sent.host ?? 'the audit address', sent.via);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

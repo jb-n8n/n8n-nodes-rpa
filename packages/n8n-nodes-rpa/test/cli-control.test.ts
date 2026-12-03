@@ -104,6 +104,26 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(r.out).toContain(bound);
   });
 
+  it('key create --audit: an audit key with no pools or queues, printed once for the instance policy; listed as such', async () => {
+    const bound = `${CLIENT_KEY}@rpa.example.com`;
+    answer = (q) => (q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: null, revokedAt: null }] } }
+      : { status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+    const r = await control('key', 'create', '--audit', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0].body).toEqual({ name: 'n8n-audit', pools: [], queues: [], audit: true });
+    expect(count(r.out, bound)).toBe(1);
+    expect(r.out).toContain('audit.clientKeyFile');
+    for (const extra of [['--pools', 'finance'], ['--queues', 'q']]) {
+      expect((await control('key', 'create', '--audit', ...extra, ...auth())).code).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(1);
+    const listed = await control('key', 'list', ...auth());
+    expect(listed.out).toMatch(/^k-2  n8n-audit  audit events only\s+active$/m);
+    const j = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(j.out).data.clientKeys[0]).toMatchObject({ id: 'k-2', audit: true });
+  });
+
   it('a bare client key from RPA Control is not printed: the credential refuses one without its address', async () => {
     answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: ['finance'], queues: [], expiresAt: null, clientKey: CLIENT_KEY } });
     const r = await control('key', 'create', '--pools', 'finance', ...auth());
