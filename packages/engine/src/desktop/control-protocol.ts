@@ -32,7 +32,7 @@ export const CONTROL_HEADERS = Object.freeze({
 });
 
 /** The path prefix /v1 is the protocol version. */
-export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines' });
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit', review: '/v1/review' });
 
 /** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
 export const CONTROL_SECRET_PREFIXES = Object.freeze({
@@ -252,7 +252,7 @@ export const CONTROL_QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system
  * maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
  */
 export const CONTROL_QUEUE_NEXT = Object.freeze({
-  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 3600, maxWaitingClaims: 100,
 });
 /**
  * A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer
@@ -263,9 +263,10 @@ export const CONTROL_QUEUE_NEXT = Object.freeze({
 export const CONTROL_QUEUE_LIMITS = Object.freeze({
   maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
   maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
+  maxReviewItems: 100,
 });
-/** One audit event as JSON text, in UTF-8 bytes. */
-export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536 });
+/** POST /v1/audit: one event as JSON text (UTF-8 bytes), events in one request, the body (bytes). */
+export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });
 
 /** What the protocol refuses: `code` (a ControlErrorCode) and `field`, where the problem is ("$": the text as a whole). */
 export class ControlProtocolError extends Error {

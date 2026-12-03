@@ -2,7 +2,11 @@ import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectRunner } from '../src/desktop/client.js';
 import { createDesktopSurface } from '../src/desktop/surface.js';
-import { DEFAULT_LEASE_MS, defaultBusyWaitMs, runDesktopTask, type DesktopTaskInput, type DesktopTaskResult } from '../src/desktop/task.js';
+import {
+  DEFAULT_LEASE_MS, defaultBusyWaitMs, notStartedAfterFailure, ONE_SESSION_NO_FILES, runDesktopSession, runDesktopTask, type DesktopSessionInput, type DesktopTaskInput, type DesktopTaskResult,
+} from '../src/desktop/task.js';
+import type { ControlClock, ControlEndpoint } from '../src/desktop/control-client.js';
+import { FakeControl } from './fake-control.js';
 import { CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import { DESKTOP_STEPS_NEED_RUNNER, RUNNER_BUSY, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, desktopNotInteractive } from '../src/messages.js';
@@ -10,7 +14,7 @@ import { createMasker } from '../src/secrets/mask.js';
 import { signScript } from '../src/sign.js';
 import type { DesktopLocator } from '../src/types.js';
 import { NoRunError } from '../src/desktop/protocol.js';
-import { runBinaryTooLarge, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed } from '../src/messages.js';
+import { runBinaryTooLarge, runnerAppMissing, runnerAppNotAllowed, runnerTooOldFor, secretAppNotListed } from '../src/messages.js';
 import { MAX_RUN_BINARY_BYTES } from '../src/steps/limits.js';
 import { MAX_EXPECTED_FILE_BYTES } from '../src/steps/parse.js';
 import { newRunState, runSteps, type StepContext } from '../src/steps/run.js';
@@ -523,6 +527,209 @@ describe('desktop task: review follow-ups', () => {
     const r = failed(await run(doc([{ intent: 'Wait', waitFor: { target: uia('neverThere') }, timeoutMs: 5000 }])));
     expect({ code: r.code, message: r.message }).toEqual({
       code: 'runner_unavailable', message: 'Step 1 (Wait): no active run with this runId (the runner no longer has this run: its lease ran out or the runner restarted)',
+    });
+  });
+});
+
+describe('One Session for All Items', () => {
+  /** Each item tries to sign in with its own values and reads the answer: the sign-in window stays, so every item can run. */
+  const TRY = doc([
+    { intent: 'Type the user name', fill: { field: uia('txtUser'), value: '{{var.user}}' } },
+    { intent: 'Type the password', fill: { field: uia('txtPassword'), value: '{{var.password}}' } },
+    { intent: 'Try to sign in', click: uia('btnSignIn', 'Button'), expect: { visible: uia('lblError', 'Text') } },
+    { intent: 'Read the answer', read: { target: uia('lblError', 'Text'), as: 'answer' } },
+  ]);
+  const ITEMS = [{ user: 'alice-one', password: 'Wrong-pass-1' }, { user: 'bob-two', password: 'Wrong-pass-2' }, { user: 'carol-three', password: 'Wrong-pass-3' }];
+  const RIGHT = { user: DEMO_USER, password: DEMO_PASSWORD };
+  const session = (d: unknown, items: Record<string, string>[], more: Partial<DesktopSessionInput> = {}) =>
+    runDesktopSession({ script: d, trust: signed(d), runner: runner!.endpoint, items, defaultStepTimeoutMs: 2000, ...more });
+  /** The text of every value typed, in order. */
+  const typed = (r: FakeRunner) => r.requests.filter((q) => q.method === 'act').flatMap((q) => ((q.params.segments ?? []) as { text?: string }[]).flatMap((x) => (x.text ? [x.text] : [])));
+  const count = (r: FakeRunner, method: string) => r.methods().filter((m) => m === method).length;
+  type Answer = (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** Runs `before` as the runner receives a call, then answers it as the runner would. */
+  const beforeAnswer = (r: FakeRunner, before: (method: string, params: Record<string, unknown>) => void | Promise<void>) => {
+    const fake = r as unknown as { answer: Answer };
+    const answer = fake.answer.bind(fake);
+    fake.answer = async (m, params) => {
+      await before(m, params);
+      return answer(m, params);
+    };
+  };
+  const typesText = (params: Record<string, unknown>, text: string) => ((params.segments ?? []) as { text?: string }[]).some((x) => x.text === text);
+
+  it('three items, one session: one sign-in to the machine, one run, the app launched once, the steps once per item with its values', async () => {
+    runner = await FakeRunner.start();
+    const rs = await session(TRY, ITEMS);
+    expect(rs.map((r) => succeeded(r).outputs.map((o) => [o.as, o.text]))).toEqual([[['answer', 'Wrong user name or password']], [['answer', 'Wrong user name or password']], [['answer', 'Wrong user name or password']]]);
+    expect(['hello', 'run.begin', 'app.launch', 'run.end'].map((m) => count(runner!, m))).toEqual([1, 1, 1, 1]);
+    expect(runner.tcpConnections).toBe(1);
+    expect(typed(runner)).toEqual(['alice-one', 'Wrong-pass-1', 'bob-two', 'Wrong-pass-2', 'carol-three', 'Wrong-pass-3']);
+    const runId = runner.requests.find((q) => q.method === 'run.begin')!.params.runId;
+    expect(runner.requests.slice(1).every((q) => q.params.runId === runId)).toBe(true);
+    expect(runner.lastApp?.signInFailures).toBe(3);
+    expect(runner.methods().at(-1)).toBe('run.end');
+    expect(runner.run).toBeUndefined();
+  });
+
+  it('a failed item is reported on its own: the items before it keep their results, and the rest are not started', async () => {
+    runner = await FakeRunner.start();
+    const rs = await session(TRY, [ITEMS[0], RIGHT, ITEMS[2]]);
+    succeeded(rs[0]);
+    expect(failed(rs[1])).toMatchObject({ code: 'drift_detected' });
+    expect(failed(rs[1]).message).toMatch(/^Step 3 \(Try to sign in\)/);
+    expect(failed(rs[2])).toMatchObject({ code: 'not_started', message: notStartedAfterFailure(2), log: [] });
+    expect(rs[2]).not.toHaveProperty('submitted');
+    // Nothing of item 3 reached the machine, and the run ended once.
+    expect(typed(runner)).not.toContain('carol-three');
+    expect(count(runner, 'run.end')).toBe(1);
+    expect(notStartedAfterFailure(2)).toBe("Item 2 failed, and One Session for All Items stops at a failed item. None of this item's steps ran. Run the rest in another execution or use queue items.");
+  });
+
+  it('a value typed in item 1 is masked in item 2\'s error message and output, also when the runner echoes it', async () => {
+    runner = await FakeRunner.start({ echoTypedInErrors: true });
+    // Item 1 signs in; item 2's first step no longer finds the user name field, and the runner's error echoes the last
+    // text typed, which is item 1's password.
+    const rs = await session(doc(SIGN_IN), [RIGHT, { user: 'other-user-2', password: 'Other-pass-2' }, ITEMS[2]]);
+    succeeded(rs[0]);
+    const second = failed(rs[1]);
+    expect(second.code).toBe('drift_detected');
+    expect(second.message).toContain('(last typed: [secret])');
+    expect(JSON.stringify(rs)).not.toContain(DEMO_PASSWORD);
+    expect(failed(rs[2]).code).toBe('not_started');
+  });
+
+  it('the one budget covers every item: an item cut off by it fails, and the rest are not started', async () => {
+    runner = await FakeRunner.start();
+    beforeAnswer(runner, (m, params) => (m === 'act' && typesText(params, 'bob-two') ? new Promise((res) => setTimeout(res, 5000)) : undefined));
+    const rs = await session(TRY, ITEMS, { budgetMs: 1500 });
+    succeeded(rs[0]);
+    expect(failed(rs[1])).toMatchObject({ code: 'incomplete', message: 'run budget of 1500 ms ran out at "Type the user name"' });
+    expect(failed(rs[2]).code).toBe('not_started');
+    expect(typed(runner)).not.toContain('carol-three');
+  });
+
+  it('an item starts only while the time left is at least what the slowest item so far took', async () => {
+    runner = await FakeRunner.start();
+    beforeAnswer(runner, (m, params) => (m === 'act' && Array.isArray(params.segments) ? new Promise((res) => setTimeout(res, 500)) : undefined));
+    const rs = await session(TRY, ITEMS, { budgetMs: 3000 });
+    succeeded(rs[0]);
+    succeeded(rs[1]);
+    const third = failed(rs[2]);
+    expect(third.code).toBe('not_started');
+    expect(third.message).toMatch(/^The time left of the run's 3 s would not fit another item: the slowest item so far took \d+ s\. None of this item's steps ran\. Run the rest in another execution or use queue items\.$/);
+    expect(typed(runner)).not.toContain('carol-three');
+    expect(count(runner, 'run.end')).toBe(1);
+  });
+
+  it('steps that return a file are refused for every item before anything connects', async () => {
+    runner = await FakeRunner.start();
+    const rs = await session(E2E, ITEMS);
+    expect(rs.map((r) => [r.ok, !r.ok && r.code, !r.ok && r.message, !r.ok && r.configError])).toEqual(Array(3).fill([false, 'policy_violation', ONE_SESSION_NO_FILES, true]));
+    expect(runner.tcpConnections).toBe(0);
+  });
+
+  // A 0.2 runner ignores a condition key it does not know: a row step that reached it would act on the grid, not the
+  // row. So the 0.3 gate holds for every item, also for a later one, which sends no hello of its own.
+  const ROW_KIND = "a row target (a grid row named by a column's value)";
+  const OPEN_ORDER = { intent: 'Open the order', doubleClick: { uia: { path: [{ controlType: 'DataGrid', automationId: 'gridResults' }, { row: { column: 'Order', equals: 'ORD-1001' } }] } } };
+
+  it('on a 0.2 runner, steps with a row target are refused at item 1 after hello alone, and the rest are not started', async () => {
+    runner = await FakeRunner.start({ version: '0.2.0' });
+    const d = doc([...TRY.steps, OPEN_ORDER]);
+    const rs = await session(d, ITEMS);
+    expect(failed(rs[0])).toMatchObject({ code: 'runner_unavailable', message: runnerTooOldFor(ROW_KIND, '0.3.0'), log: [] });
+    // Nothing was written: no submit and a known outcome, so the node marks the item nothingWritten.
+    expect(rs[0]).not.toHaveProperty('submitted');
+    expect(rs[0]).not.toHaveProperty('outcomeUnknown');
+    expect(rs.slice(1).map((r) => failed(r).code)).toEqual(['not_started', 'not_started']);
+    expect(runner.methods()).toEqual(['hello']);
+  });
+
+  it('a later item of a session on a 0.2 runner whose steps hold a row target is refused before any of its steps; the item before it ran', async () => {
+    runner = await FakeRunner.start({ version: '0.2.0' });
+    // The items of a session share one step document: here it gains a row step after item 1, as the session reads item
+    // 2's variables. Unsigned, so that the changed document still passes the approval check and reaches the gate.
+    const d = doc([...TRY.steps]);
+    let sentBefore = -1;
+    const items = [ITEMS[0], ITEMS[1], ITEMS[2]];
+    Object.defineProperty(items, 1, {
+      get: () => {
+        d.steps = [...TRY.steps, OPEN_ORDER];
+        sentBefore = runner!.requests.length;
+        return ITEMS[1];
+      },
+    });
+    const rs = await runDesktopSession({ script: d, trust: { required: false }, runner: runner.endpoint, items, defaultStepTimeoutMs: 2000 });
+    expect(succeeded(rs[0]).outputs.map((o) => [o.as, o.text])).toEqual([['answer', 'Wrong user name or password']]);
+    expect(failed(rs[1])).toMatchObject({ code: 'runner_unavailable', message: runnerTooOldFor(ROW_KIND, '0.3.0'), log: [] });
+    expect(rs[1]).not.toHaveProperty('submitted');
+    expect(rs[1]).not.toHaveProperty('outcomeUnknown');
+    expect(failed(rs[2])).toMatchObject({ code: 'not_started', message: notStartedAfterFailure(2) });
+    // Nothing of item 2 reached the machine: after item 1, only the session's run.end.
+    expect(sentBefore).toBeGreaterThan(0);
+    expect(runner.requests.slice(sentBefore).map((q) => q.method)).toEqual(['run.end']);
+    expect(typed(runner)).not.toContain('bob-two');
+  });
+
+  describe('through RPA Control', () => {
+    const fakes: { close(): Promise<void> }[] = [];
+    afterEach(async () => {
+      for (const f of fakes.splice(0).reverse()) await f.close();
+    });
+    async function service(more: { resumable?: boolean } = {}) {
+      const machine = await FakeRunner.start();
+      fakes.push(machine);
+      const control = await FakeControl.start({ machines: [{ name: 'win-01', pool: 'erp', runner: machine }], heartbeatMs: 60_000, ...more });
+      fakes.push(control);
+      return { control, machine };
+    }
+    const endpoint = (c: FakeControl): ControlEndpoint => ({ url: c.url, clientKey: c.clientKey, ca: c.ca, pool: 'erp', waitMs: 30_000, run: { workflowId: 'wf-7', executionId: '1234' } });
+    /** A clock that never waits: its sleeps move its time. */
+    const clock = (): ControlClock => {
+      let t = 1_000_000;
+      return { now: () => t, random: () => 0.5, sleep: async (ms) => { t += ms; }, setTimer: () => () => undefined };
+    };
+    const through = (c: FakeControl, items: Record<string, string>[]) =>
+      runDesktopSession({ script: TRY, trust: signed(TRY), control: endpoint(c), items, defaultStepTimeoutMs: 2000 }, { controlClock: clock() });
+    const acts = (r: FakeRunner) => count(r, 'act');
+
+    it('one connection, one channel and one machine for every item; each result names them', async () => {
+      const { control, machine } = await service();
+      const rs = await through(control, ITEMS);
+      expect(rs.map((r) => [r.ok, r.machine, r.channel])).toEqual(Array(3).fill([true, 'win-01', control.channels[0].channel]));
+      expect(control.requests).toHaveLength(1);
+      expect(control.channels).toHaveLength(1);
+      expect(['run.begin', 'app.launch'].map((m) => count(machine, m))).toEqual([1, 1]);
+    });
+
+    it('a dropped connection that resumes: every item runs and no call is sent twice', async () => {
+      const { control, machine } = await service({ resumable: true });
+      let n = 0;
+      beforeAnswer(machine, (m) => { if (m === 'act' && ++n === 6) control.dropWorker(); });
+      const rs = await through(control, ITEMS);
+      expect(rs.every((r) => r.ok)).toBe(true);
+      expect(control.resumable[0].resumes).toBe(1);
+      expect(acts(machine)).toBe(12);
+      expect(typed(machine)).toEqual(['alice-one', 'Wrong-pass-1', 'bob-two', 'Wrong-pass-2', 'carol-three', 'Wrong-pass-3']);
+      expect(count(machine, 'run.begin')).toBe(1);
+    });
+
+    it('a dropped connection that does not resume: the item under way has an unknown outcome, the rest are not started', async () => {
+      const { control, machine } = await service();
+      const requests = machine.requests;
+      const push = requests.push.bind(requests);
+      requests.push = (...items) => {
+        const k = push(...items);
+        if (items.some((q) => q.method === 'act') && requests.filter((q) => q.method === 'act').length === 6) machine.dropConnections();
+        return k;
+      };
+      const rs = await through(control, ITEMS);
+      expect(rs[0].ok).toBe(true);
+      expect(failed(rs[1])).toMatchObject({ code: 'runner_unavailable', outcomeUnknown: true, machine: 'win-01' });
+      expect(failed(rs[2])).toMatchObject({ code: 'not_started', message: notStartedAfterFailure(2) });
+      expect(rs[2].outcomeUnknown).toBeUndefined();
+      expect(control.requests).toHaveLength(1);
     });
   });
 });

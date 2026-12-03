@@ -56,7 +56,8 @@ describe('playwright_steps is read and written only by the approval workflows, t
   });
   it.each(patterns)('the pattern %s', (name) => {
     expect(onTheTable(pattern(name))).toEqual([]);
-    expect(calls(pattern(name)).length).toBeGreaterThan(0);
+    // queue-add-items only adds queue items: it runs no steps, so it reads none.
+    expect(calls(pattern(name)).length > 0).toBe(name !== 'queue-add-items');
   });
   it.each(generated)('the workflow Import Steps writes (%s)', (_, w) => {
     expect(onTheTable(w as unknown as Flow)).toEqual([]);
@@ -81,9 +82,9 @@ describe('playwright_steps is read and written only by the approval workflows, t
       expect(inputs.schema.map((s) => s.id), `${w.name}: ${c.name}`).toEqual(['name', 'want']);
       expect(c.parameters, `${w.name}: ${c.name}`).toEqual(approvedStepsCall(undefined, inputs.value.name, inputs.value.want as (typeof APPROVED_STEPS_WANTS)[number]));
     }
-    // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1), the patterns (5) and
+    // The scheduled bot example (2), the coding agent access (3), the one-time sign-in code (1), the patterns (6) and
     // the generated workflows without the reader's ID (4).
-    expect(n).toBe(15);
+    expect(n).toBe(16);
   });
   it('every shipped Import Steps node that writes a bot is one the setup command gives the reader: no bot is handed over with its call unpicked', () => {
     // Writes a bot: Import Steps, not Try Only (a try writes no workflow). The setup command sets Options → Approved

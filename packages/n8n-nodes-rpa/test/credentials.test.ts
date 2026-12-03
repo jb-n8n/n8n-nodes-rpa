@@ -23,7 +23,7 @@ import { RpaStepVerifyApi } from '../credentials/RpaStepVerifyApi.credentials.js
 import { browserConfig, CREDENTIALS, desktopRunnerConfig, siteLoginConfig } from '../nodes/Playwright/config.js';
 import { browserTestResult, CREDENTIAL_TEST_WAIT_MS, rpaControlTestResult, scriptSigningResult, secretVariablesTestResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
 import {
-  loadControlProtocol, MAX_ANSWER_BYTES, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
+  keyExchangeSentence, loadControlProtocol, MAX_ANSWER_BYTES, RPA_CONTROL_CA_PRIVATE_KEY, RPA_CONTROL_CA_REFUSED, RPA_CONTROL_CREDENTIAL,
   RPA_CONTROL_KEY_ADDRESS_REFUSED, RPA_CONTROL_KEY_MISSING, RPA_CONTROL_KEY_UNBOUND, RPA_CONTROL_URL_MISSING, RPA_CONTROL_URL_REFUSED, rpaControlConfig,
   RPA_CONTROL_LEADER_WAIT_MS, rpaControlKeyElsewhere, rpaControlReplicasChanging,
 } from '../nodes/Playwright/control.js';
@@ -614,11 +614,12 @@ type Seen = { path: string; authorization?: string; upgrade?: string; host?: str
  */
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | 'hang' | 'drip' | 'endless' | 'switch';
 /**
- * A stand-in for RPA Control over http on 127.0.0.1 (or https on localhost with `tls`): it counts connections, records
- * every request, and answers as RPA Control does unless told otherwise: /healthz 200, the worker leg's upgrade request
- * 400 invalid_message (the key accepted, the missing machine or pool refused). `n` counts the requests, this one too.
+ * A stand-in for RPA Control over http on 127.0.0.1 (or https on localhost with `tls`, whose ecdhCurve limits the key
+ * exchange groups it accepts): it counts connections, records every request, and answers as RPA Control does unless
+ * told otherwise: /healthz 200, the worker leg's upgrade request 400 invalid_message (the key accepted, the missing
+ * machine or pool refused). `n` counts the requests, this one too.
  */
-async function fakeControl(o: { healthz?: (n: number) => Reply; connect?: (n: number) => Reply; tls?: { key: string; cert: string } } = {}) {
+async function fakeControl(o: { healthz?: (n: number) => Reply; connect?: (n: number) => Reply; tls?: { key: string; cert: string; ecdhCurve?: string } } = {}) {
   const seen: Seen[] = [];
   let connections = 0;
   const timers = new Set<NodeJS.Timeout>();
@@ -679,6 +680,17 @@ async function fakeControl(o: { healthz?: (n: number) => Reply; connect?: (n: nu
 const otherService = (at: string) =>
   `The service at ${at} did not answer as RPA Control: is this the RPA Control address, and does a proxy in front of it pass WebSocket upgrades? The test follows no redirect.`;
 const unreachableAt = (at: string) => `Could not reach RPA Control at ${at}: is it running, and is the address right?`;
+
+/**
+ * What a pass over TLS says of the key exchange between Node's default client and default server: both offer
+ * X25519MLKEM768 first (OpenSSL 3.5, Node 22.20 and 24.5 on), and Node 24.19 and later name it in getEphemeralKeyInfo().
+ * Node 22 returns {} for a hybrid group, and then the test says the runtime did not name it (written out here, as the
+ * operator reads it).
+ */
+const [NODE_MAJOR, NODE_MINOR] = process.versions.node.split('.').map(Number);
+const NAMES_HYBRID_GROUP = NODE_MAJOR > 24 || (NODE_MAJOR === 24 && NODE_MINOR >= 19);
+const NOT_NAMED = ' Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).';
+const HYBRID_SENTENCE = NAMES_HYBRID_GROUP ? ' Key exchange: X25519MLKEM768 (post-quantum).' : NOT_NAMED;
 
 describe('RPA Control credential', () => {
   it('has the RPA Control URL, the client key with its address in a password-type field and an optional CA certificate, none of them an expression, and no authenticate block', () => {
@@ -1135,7 +1147,7 @@ describe('RPA Control credential test', () => {
       expect(other.status).toBe('Error');
       expect(control.seen).toEqual([]);
       const trusted = await rpaControlTestResult({ url: control.url, clientKey, ca: tls.cert }, protocol, quick);
-      expect(trusted).toEqual({ status: 'OK', message: `Connected to RPA Control at https://localhost:${control.port}: it accepted the client key.` });
+      expect(trusted).toEqual({ status: 'OK', message: `Connected to RPA Control at https://localhost:${control.port}: it accepted the client key.${HYBRID_SENTENCE}` });
       expect(control.seen.map((s) => [s.path, s.authorization])).toEqual([['/healthz', undefined], ['/v1/connect', `Bearer ${key}`]]);
     } finally {
       await control.close();
@@ -1150,7 +1162,7 @@ describe('RPA Control credential test', () => {
     setDefaultCACertificates([...defaults, tls.cert]);
     try {
       const clientKey = boundTo(newKey(), control.url);
-      expect(await rpaControlTestResult({ url: control.url, clientKey }, protocol, quick)).toEqual({ status: 'OK', message: `Connected to RPA Control at ${control.url}: it accepted the client key.` });
+      expect(await rpaControlTestResult({ url: control.url, clientKey }, protocol, quick)).toEqual({ status: 'OK', message: `Connected to RPA Control at ${control.url}: it accepted the client key.${HYBRID_SENTENCE}` });
       const other = await rpaControlTestResult({ url: control.url, clientKey, ca: selfSignedCert('other-authority.example').cert }, protocol, quick);
       expect(other.status).toBe('Error');
       expect(other.message).toMatch(/has a certificate n8n does not trust/);
@@ -1159,5 +1171,46 @@ describe('RPA Control credential test', () => {
       setDefaultCACertificates(defaults);
       await control.close();
     }
+  });
+
+  it('a pass names the key exchange of the connection that carried the key: post-quantum or not, and nothing when the runtime does not say', async () => {
+    const protocol = await loadControlProtocol();
+    const tls = selfSignedCert('localhost');
+    const passes = async (ecdhCurve: string) => {
+      const control = await fakeControl({ tls: { ...tls, ecdhCurve } });
+      try {
+        return (await rpaControlTestResult({ url: control.url, clientKey: boundTo(newKey(), control.url), ca: tls.cert }, protocol, quick)).message;
+      } finally {
+        await control.close();
+      }
+    };
+    const connected = (port: string) => `Connected to RPA Control at https://localhost:${port}: it accepted the client key.`;
+    const portOf = (message: string) => /localhost:(\d+):/.exec(message)?.[1] ?? '';
+    // A server that accepts only a classical group: every runtime names it.
+    const classical = await passes('X25519');
+    expect(classical).toBe(`${connected(portOf(classical))} Key exchange: X25519 (not post-quantum).`);
+    // A server that accepts only the hybrid group: named on Node 24.19 and later, not on Node 22.
+    const hybrid = await passes('X25519MLKEM768');
+    expect(hybrid).toBe(`${connected(portOf(hybrid))}${HYBRID_SENTENCE}`);
+  });
+
+  it('keyExchangeSentence reads only a group name the runtime reports; on TLS 1.3 without one it says the runtime did not name it', () => {
+    const socket = (info: unknown, protocol: unknown = 'TLSv1.3') => ({ getEphemeralKeyInfo: () => info, getProtocol: () => protocol });
+    expect(keyExchangeSentence(socket({ type: 'TLSGroup', name: 'X25519MLKEM768' }))).toBe(' Key exchange: X25519MLKEM768 (post-quantum).');
+    expect(keyExchangeSentence(socket({ type: 'TLSGroup', name: 'SecP256r1MLKEM768' }))).toBe(' Key exchange: SecP256r1MLKEM768 (post-quantum).');
+    expect(keyExchangeSentence(socket({ type: 'ECDH', name: 'prime256v1', size: 256 }))).toBe(' Key exchange: prime256v1 (not post-quantum).');
+    expect(keyExchangeSentence(socket({ type: 'ECDH', name: 'X25519', size: 253 }, 'TLSv1.2'))).toBe(' Key exchange: X25519 (not post-quantum).');
+    // No name: on TLS 1.3 (Node.js 22 and a hybrid group) the sentence says so; on TLS 1.2, or with no protocol, nothing.
+    for (const info of [{}, null, undefined, { type: 'DH', size: 2048 }, { name: 'X25519 MLKEM768' }, { name: 7 }]) {
+      expect(keyExchangeSentence(socket(info))).toBe(NOT_NAMED);
+      expect(keyExchangeSentence(socket(info, 'TLSv1.2'))).toBe('');
+      expect(keyExchangeSentence(socket(info, null))).toBe('');
+      expect(keyExchangeSentence({ getEphemeralKeyInfo: () => info })).toBe('');
+    }
+    expect(keyExchangeSentence({ getEphemeralKeyInfo: () => { throw new Error('closed'); } })).toBe('');
+    expect(keyExchangeSentence({ getEphemeralKeyInfo: () => ({}), getProtocol: () => { throw new Error('closed'); } })).toBe('');
+    // A plain http socket has no such method.
+    expect(keyExchangeSentence({ remoteAddress: '127.0.0.1' })).toBe('');
+    expect(keyExchangeSentence(undefined)).toBe('');
   });
 });

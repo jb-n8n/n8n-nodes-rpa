@@ -10,6 +10,7 @@ import { USE_CASE_WORDS } from 'n8n-rpa-engine';
 import { Workflow, type INodeParameters, type INodeProperties, type INodeTypes } from 'n8n-workflow';
 import { afterAll, describe, expect, it } from 'vitest';
 import { LOG_FAILED_ROW, LOG_RUN_ROW, STOP_MESSAGE } from '../nodes/Playwright/import/workflow.js';
+import { PAYLOAD_HINT, SUBMITTED_DEFAULT } from '../nodes/Playwright/description/queues.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { builderOf, patternJson, readPatterns } from '../scripts/build-patterns.mjs';
@@ -37,7 +38,16 @@ const nodeTypesProvider = {
   getKnownTypes: () => ({}),
 } as unknown as NonNullable<Parameters<typeof validateWorkflow>[1]>['nodeTypesProvider'];
 
+/** The bots on a schedule, each with its run log. */
 const NAMES = ['bot-with-repair', 'desktop-bot', 'many-logins-code-export', 'one-bot-schedule'];
+/** The work queue patterns: one adds the work, the other works it. */
+const QUEUE_NAMES = ['queue-add-items', 'queue-work-items'];
+const ALL = [...NAMES, ...QUEUE_NAMES].sort();
+/** The patterns whose workflow runs the bot's steps: every one but queue-add-items. */
+const RUNS_STEPS = ALL.filter((n) => n !== 'queue-add-items');
+const TRIGGER = 'n8n-nodes-rpa.rpaQueueTrigger';
+/** Each pattern's workflow name: the bot's, and queue-add-items' after it. */
+const workflowName = (name: string, bot: string) => (name === 'queue-add-items' ? `RPA bot: ${bot}, add to queue` : `RPA bot: ${bot}`);
 const BOT = 'line-item export';
 const built = readPatterns();
 const flowOf = (name: string): Flow => workflowFor(PATTERNS.find((p) => p.name === name)!, BOT) as Flow;
@@ -58,9 +68,9 @@ function strings(value: unknown, path = ''): [string, string][] {
 const options = (n: Node) => (n.parameters.options ?? {}) as Record<string, unknown>;
 
 describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
-  it('are the four patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
-    expect(built.map((p) => p.name)).toEqual(NAMES);
-    expect(PATTERNS.map((p) => p.name).sort()).toEqual(NAMES);
+  it('are the six patterns, each with its code and the JSON its code builds (pnpm --filter n8n-nodes-rpa templates writes it)', () => {
+    expect(built.map((p) => p.name)).toEqual(ALL);
+    expect(PATTERNS.map((p) => p.name).sort()).toEqual(ALL);
     for (const p of built) {
       expect(p.before, `template-src/patterns/${p.name}/workflow.json is stale: run pnpm --filter n8n-nodes-rpa templates`).toBe(p.after);
       const own = PATTERNS.find((x) => x.name === p.name)!;
@@ -71,7 +81,7 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
     }
   });
 
-  it.each(NAMES)('%s builds and validates as create_workflow_from_code does: no error, no warning', (name) => {
+  it.each(ALL)('%s builds and validates as create_workflow_from_code does: no error, no warning', (name) => {
     const { code } = built.find((p) => p.name === name)!;
     const builder = builderOf(code);
     const graph = builder.validate({ nodeTypesProvider });
@@ -87,9 +97,9 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
     expect(patternJson(name, codeFor(PATTERNS.find((p) => p.name === name)!, BOT))).toEqual(flowOf(name));
   });
 
-  it.each(NAMES)('%s imports as a well-formed workflow', (name) => {
+  it.each(ALL)('%s imports as a well-formed workflow', (name) => {
     const w = flowOf(name);
-    expect(w.name).toBe(`RPA bot: ${BOT}`);
+    expect(w.name).toBe(workflowName(name, BOT));
     expect(w).not.toHaveProperty('id');
     expect(w.settings).toMatchObject({ executionOrder: 'v1' });
     expect(new Set(w.nodes.map((n) => n.name)).size).toBe(w.nodes.length);
@@ -111,11 +121,12 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
       expect(loaded.getNode(n.name)!.parameters).toMatchObject(n.parameters as INodeParameters);
       for (const key of Object.keys(n.parameters)) expect(PARAMETER_NAMES, `${n.name}: ${key}`).toContain(key);
       for (const key of Object.keys(options(n))) expect(OPTION_NAMES, `${n.name}: options.${key}`).toContain(key);
-      expect(n.onError).toBe('continueErrorOutput');
+      // A bot on a schedule: every RPA node's failure reaches the run log. The queue patterns: the work queue tests below.
+      if (NAMES.includes(name)) expect(n.onError).toBe('continueErrorOutput');
     }
     // The tables: only their own columns.
     const columns: Record<string, string[]> = { [STEPS_TABLE]: STEPS_TABLE_COLUMNS.map((c) => c.name), [RUN_TABLE]: RUN_TABLE_COLUMNS.map((c) => c.name) };
-    for (const n of w.nodes.filter((x) => x.type === 'n8n-nodes-base.dataTable' && x.parameters.resource === 'row' && x.name !== 'Get accounts')) {
+    for (const n of w.nodes.filter((x) => x.type === 'n8n-nodes-base.dataTable' && x.parameters.resource === 'row' && !['Get accounts', 'Get work'].includes(x.name))) {
       const p = n.parameters as { dataTableId: { value: string }; filters?: { conditions: { keyName: string }[] }; columns?: { schema?: { id: string }[] } };
       expect(columns[p.dataTableId.value], n.name).toBeDefined();
       for (const c of p.filters?.conditions ?? []) expect(columns[p.dataTableId.value]).toContain(c.keyName);
@@ -174,7 +185,7 @@ describe('the patterns: SDK code the MCP takes, JSON n8n imports', () => {
 describe('the patterns run only approved steps', () => {
   const SIGN_FIELDS = ['approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'checkOnly'];
 
-  it.each(NAMES)('%s: no Sign Steps node, no approver field, no address', (name) => {
+  it.each(ALL)('%s: no Sign Steps node, no approver field, no address', (name) => {
     const w = flowOf(name);
     for (const n of rpaNodes(w)) {
       expect(n.parameters.operation).not.toBe('signSteps');
@@ -185,10 +196,14 @@ describe('the patterns run only approved steps', () => {
     expect(built.find((p) => p.name === name)!.code).not.toMatch(/signSteps|approverAllowlist|[\w.+-]+@[\w-]+\.[\w.]+/);
   });
 
-  it.each(NAMES)('%s: every setting that must be typed is typed, at its default; Options is never one expression', (name) => {
+  it.each(ALL)('%s: every setting that must be typed is typed, at its default; Options is never one expression', (name) => {
+    expect(rpaNodes(flowOf(name)).filter((n) => n.parameters.operation === 'runSteps')).toHaveLength(RUNS_STEPS.includes(name) ? 1 : 0);
     for (const n of rpaNodes(flowOf(name))) {
-      expect(n.parameters.requireSignedSteps).toBe(true);
-      expect(typeof n.parameters.options).toBe('object');
+      // The work queue operations have no Options and no steps.
+      if (n.parameters.operation === 'runSteps') {
+        expect(n.parameters.requireSignedSteps).toBe(true);
+        expect(typeof n.parameters.options).toBe('object');
+      } else expect(n.parameters, n.name).not.toHaveProperty('options');
       const o = options(n);
       for (const key of ['allowPrivateNetwork', 'allowUnsignedWrites', 'deliverUnconfirmed', 'breakerResetKey', 'repairResetKey', 'showModelScreenshots', 'tryOnly', 'signInsPerHour']) {
         expect(o, `${n.name}: options.${key}`).not.toHaveProperty(key);
@@ -201,11 +216,14 @@ describe('the patterns run only approved steps', () => {
     }
   });
 
-  it.each(NAMES)('%s: holds no secret: no credential value, no typed password, credentials only as placeholders', (name) => {
+  it.each(ALL)('%s: holds no secret: no credential value, no typed password, credentials only as placeholders', (name) => {
     const w = flowOf(name);
     for (const n of w.nodes) expect(n.credentials ?? {}, n.name).toEqual({});
     for (const [path, value] of strings(w.nodes.map((n) => n.parameters))) {
-      if (/password|secret|token|totp/i.test(path.split('.').pop() ?? '')) expect(value, path).toBe('');
+      const key = path.split('.').pop() ?? '';
+      // Lock Token is the claimed item's, read from the RPA Queue Trigger: no secret is typed there.
+      if (key.endsWith('lockToken')) expect(value, path).toBe("={{ $('RPA Queue Trigger').first().json.lockToken }}");
+      else if (/password|secret|token|totp/i.test(key)) expect(value, path).toBe('');
     }
     for (const n of rpaNodes(w)) {
       for (const v of ((options(n).variables as { values?: { name: string; value: string }[] } | undefined)?.values ?? [])) expect(v.value).toMatch(/^$|^=\{\{ \$json\.\w+ \}\}$/);
@@ -297,6 +315,135 @@ describe('desktop-bot and bot-with-repair', () => {
   });
 });
 
+describe('the work queue patterns: queue-add-items adds the work, queue-work-items works it', () => {
+  const ITEM_ID = "={{ $('RPA Queue Trigger').first().json.id }}";
+  const LOCK_TOKEN = "={{ $('RPA Queue Trigger').first().json.lockToken }}";
+
+  it('queue-add-items: on a schedule or by hand, Get work (the person\'s, off until picked) gives one queue item per row, each with its reference', () => {
+    const w = flowOf('queue-add-items');
+    for (const t of ['Run the bot', 'On a schedule']) expect(targets(w, t)).toEqual(['Get work']);
+    expect(byName(w, 'Get work')).toMatchObject({ disabled: true, parameters: { resource: 'row', operation: 'get', returnAll: true, dataTableId: { value: '' } } });
+    expect(targets(w, 'Get work')).toEqual(['Add queue items']);
+    expect(rpaNodes(w).map((n) => n.name)).toEqual(['Add queue items']);
+    const add = byName(w, 'Add queue items');
+    // One item per row (no Execute Once), the queue left for the person, the row's reference and the row as the payload.
+    expect(add.executeOnce).toBeUndefined();
+    expect(add.parameters).toMatchObject({ operation: 'addQueueItems', queue: '', reference: '={{ $json.reference }}', payload: '={{ $json }}' });
+    expect(add.parameters).not.toHaveProperty('queueOptions');
+    // It runs no steps and reads no approved steps.
+    expect(w.nodes.some((n) => n.type === 'n8n-nodes-base.executeWorkflow')).toBe(false);
+  });
+
+  it('queue-add-items: a row whose reference the queue holds is skipped, never added twice; a refused add stops the run as failed', () => {
+    const w = flowOf('queue-add-items');
+    const add = byName(w, 'Add queue items');
+    expect(String(add.notes)).toMatch(/reference the queue holds already comes out with added false and the id of that item: skipped, never added twice/);
+    expect(String(byName(w, 'Fill in').parameters.content)).toMatch(/Running it twice adds nothing twice: a row whose reference the queue holds already is skipped\. A row without a reference is added every time\./);
+    // Data: each row's item, added or skipped; nothing more to do. error: the rows not added, and the run fails.
+    expect(add.onError).toBe('continueErrorOutput');
+    expect(targets(w, 'Add queue items', 0)).toEqual([]);
+    expect(targets(w, 'Add queue items', 1)).toEqual(['Stop and Error']);
+    const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { error: 'queue_not_found: no queue named work.' }, $input: { all: () => [{}, {}] } });
+    expect(message).toBe('Add queue items did not add 2 of the rows. The first: queue_not_found: no queue named work. Running the workflow again is safe: a row whose reference the queue holds already is skipped, not added twice.');
+    // The payload fill warns of secrets as the node does.
+    expect(PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'payload')!.why).toContain(PAYLOAD_HINT);
+  });
+
+  it('queue-work-items: the RPA Queue Trigger claims one item per execution; the approved steps, then Extend lock, then Run steps through RPA Control', () => {
+    const w = flowOf('queue-work-items');
+    const trigger = byName(w, 'RPA Queue Trigger');
+    expect(trigger).toMatchObject({ type: TRIGGER, typeVersion: 1, parameters: { queue: '', itemsAtOnce: 1 } });
+    // No other trigger: an item comes only from a claim.
+    expect(w.nodes.filter((n) => /trigger/i.test(n.type)).map((n) => n.name)).toEqual(['RPA Queue Trigger']);
+    expect(targets(w, 'RPA Queue Trigger')).toEqual(['Get active steps']);
+    expect(byName(w, 'Get active steps').parameters).toEqual(approvedStepsCall(undefined, BOT, 'active'));
+    expect(targets(w, 'Get active steps')).toEqual(['Extend lock']);
+    expect(targets(w, 'Extend lock', 0)).toEqual(['Run steps']);
+    // One item is one transaction of under an hour: the lock starts again, for an hour, right before the run.
+    const extend = byName(w, 'Extend lock') as Node & { notesInFlow?: boolean };
+    expect(extend.parameters).toEqual(expect.objectContaining({ operation: 'extendQueueItem', queueItemId: ITEM_ID, lockToken: LOCK_TOKEN, lockSeconds: 3600 }));
+    expect(extend).toMatchObject({ notesInFlow: true, notes: 'One item is one transaction of under an hour; an item whose work outlasts its lock goes to review.' });
+    const run = byName(w, 'Run steps');
+    expect(run.parameters).toMatchObject({
+      operation: 'runSteps', runsOn: 'desktop', desktopConnection: 'control', controlTarget: 'pool', pool: '', requireSignedSteps: true, aiRepair: false,
+      steps: "={{ $('Get active steps').first().json.steps ?? '' }}",
+      signature: "={{ $('Get active steps').first().json.signature }}",
+      approvedBy: "={{ $('Get active steps').first().json.approvedBy }}",
+      options: { name: BOT, expectedVersion: "={{ $('Get active steps').first().json.version }}" },
+    });
+    const { code } = built.find((p) => p.name === 'queue-work-items')!;
+    expect(code).not.toMatch(/rpaDesktopRunnerApi|playwrightBrowserApi|playwrightSiteLoginApi/);
+    // It keeps no run log of its own: RPA Control keeps each item's outcome, error and attempts.
+    expect(JSON.stringify(w)).not.toContain(RUN_TABLE);
+  });
+
+  it('queue-work-items: every claimed item reaches Complete Queue Item: done, a business failure, or a system failure for every failure after the claim', () => {
+    const w = flowOf('queue-work-items');
+    const completes = rpaNodes(w).filter((n) => n.parameters.operation === 'completeQueueItem');
+    expect(completes.map((n) => [n.name, n.parameters.outcome])).toEqual(expect.arrayContaining([['Complete done', 'done'], ['Complete business failure', 'business'], ['Complete system failure', 'system']]));
+    expect(completes).toHaveLength(3);
+    // Each finds the item by the trigger's, with .first(): one execution holds one item.
+    for (const n of [...completes, byName(w, 'Extend lock')]) expect(n.parameters, n.name).toMatchObject({ queueItemId: ITEM_ID, lockToken: LOCK_TOKEN });
+    // The run's data: a business rule (false until a person writes it) decides between business failure and done.
+    expect(targets(w, 'Run steps', 0)).toEqual(['Refused by a business rule?']);
+    const rule = byName(w, 'Refused by a business rule?');
+    expect(rule).toMatchObject({ type: 'n8n-nodes-base.if', typeVersion: 2.2 });
+    const conditions = (rule.parameters.conditions as { conditions: { leftValue: string; operator: { type: string; operation: string } }[] }).conditions;
+    expect(conditions).toEqual([expect.objectContaining({ leftValue: '={{ false }}', operator: expect.objectContaining({ type: 'boolean', operation: 'true' }) })]);
+    expect(targets(w, 'Refused by a business rule?', 0)).toEqual(['Complete business failure']);
+    expect(targets(w, 'Refused by a business rule?', 1)).toEqual(['Complete done']);
+    // Every RPA node after the claim that can fail before its outcome is recorded sends its error to Complete system failure.
+    for (const name of ['Extend lock', 'Run steps']) {
+      expect(byName(w, name).onError, name).toBe('continueErrorOutput');
+      expect(targets(w, name, 1), name).toEqual(['Complete system failure']);
+    }
+    // A Complete that fails stops the execution (n8n's default): its error is the outcome not recorded.
+    for (const n of completes) expect(n.onError, n.name).toBeUndefined();
+    expect(targets(w, 'Complete system failure')).toEqual(['Stop and Error']);
+    for (const n of ['Complete done', 'Complete business failure']) expect(targets(w, n)).toEqual([]);
+    // Nothing is left without an outcome: every node but the stickies is on the way from the trigger.
+    const reached = new Set<string>(['RPA Queue Trigger']);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const from of [...reached]) for (const out of w.connections[from]?.main ?? []) for (const c of out) if (!reached.has(c.node)) grew = reached.add(c.node).size > 0;
+    }
+    expect([...reached].sort()).toEqual(w.nodes.filter((n) => n.type !== STICKY).map((n) => n.name).sort());
+  });
+
+  it('queue-work-items: a system failure runs again only when the run says nothing was written; a bot that writes before it can fail is told to send it to review', () => {
+    const w = flowOf('queue-work-items');
+    const system = byName(w, 'Complete system failure') as Node & { notesInFlow?: boolean };
+    // The node's own defaults, written out: the error of the item that comes in, and A Write May Have Gone Out on
+    // unless it is a Run Steps error that says nothing was written.
+    expect(system.parameters).toMatchObject({ outcome: 'system', errorText: "={{ $json.error ?? '' }}", submitted: SUBMITTED_DEFAULT });
+    const submitted = (json: Record<string, unknown>) => evaluate(String(system.parameters.submitted), { $json: json });
+    expect(submitted({ error: 'timeout', details: { code: 'timeout', nothingWritten: true } })).toBe(false);
+    expect(submitted({ error: 'timeout', details: { code: 'timeout' } })).toBe(true);
+    expect(submitted({ error: 'lock_lost: the lock ran out.', details: { code: 'lock_lost' } })).toBe(true);
+    expect(submitted({})).toBe(true);
+    expect(system.notesInFlow).toBe(true);
+    expect(system.notes).toBe('Nothing written: the item runs again. If your steps write before they can fail, turn on A Write May Have Gone Out: the item goes to review instead of a second run.');
+    const sticky = String(byName(w, 'Every item reaches Complete').parameters.content);
+    expect(sticky).toContain('**Extend lock**: one item is one transaction of under an hour; an item whose work outlasts its lock goes to review.');
+    expect(sticky).toMatch(/If your steps write \(save, send, submit\) before they can fail, turn on \*\*A Write May Have Gone Out\*\*: the item then goes to review, where a person decides, instead of a second run that could write twice\./);
+    expect(sticky).toContain('**If Extend lock fails**, the item goes to review although nothing ran');
+    expect(sticky).toContain('**If this workflow fails before the item is completed** (Get active steps, say), the execution fails and the item goes to review when its lock runs out.');
+    expect(PATTERNS.find((p) => p.name === 'queue-work-items')!.fill.find((f) => f.node === 'Complete system failure')).toMatchObject({ field: 'submitted', decidedBy: 'person' });
+    // The execution ends as failed, with the item and what RPA Control made of it.
+    const message = evaluate(String(byName(w, 'Stop and Error').parameters.errorMessage), { $json: { id: 'qi-7', status: 'new', attempt: 1 } });
+    expect(message).toBe('Queue item qi-7 failed. RPA Control recorded a system failure and set it to new (new: it runs again; review: a person decides; failed: no attempts left). Its error is on the item in RPA Control.');
+  });
+
+  it('the two name the same queue: each fill says so, and the person names it', () => {
+    const add = PATTERNS.find((p) => p.name === 'queue-add-items')!.fill.find((f) => f.field === 'queue')!;
+    const work = PATTERNS.find((p) => p.name === 'queue-work-items')!.fill.find((f) => f.field === 'queue')!;
+    expect(add).toMatchObject({ node: 'Add queue items', decidedBy: 'person' });
+    expect(work).toMatchObject({ node: 'RPA Queue Trigger', decidedBy: 'person' });
+    expect(add.why).toContain("the same as on the bot's queue-work-items workflow");
+    expect(work.why).toContain("the same as on the bot's queue-add-items workflow");
+  });
+});
+
 describe('npx n8n-nodes-rpa workflow new', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rpa-workflow-new-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -319,7 +466,7 @@ describe('npx n8n-nodes-rpa workflow new', () => {
         expect(f.why.length).toBeGreaterThan(20);
         expect(f.field, `${p.name}: ${f.node} ${f.field}`).not.toMatch(FORBIDDEN_FILL);
         if (f.field.startsWith('credentials.')) {
-          expect(n.type === RPA || n.type.includes('lmChat'), f.node).toBe(true);
+          expect(n.type === RPA || n.type === TRIGGER || n.type.includes('lmChat'), f.node).toBe(true);
           expect(f.why).toMatch(/by its id/);
         } else {
           // A field the pattern sets, or an RPA option it leaves for the agent to add (desktop variables).
@@ -334,8 +481,15 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     }
   });
 
-  it('every pattern binds RPA Step Verification on Run steps and never RPA Step Signing: a workflow that runs a bot cannot approve one', () => {
+  it('every pattern that runs steps binds RPA Step Verification on Run steps and never RPA Step Signing: a workflow that runs a bot cannot approve one', () => {
     for (const p of PATTERNS) {
+      expect(p.code + p.json, p.name).not.toContain('playwrightScriptSigningApi');
+      expect(p.fill.map((f) => f.field), p.name).not.toContain('credentials.playwrightScriptSigningApi');
+      if (!RUNS_STEPS.includes(p.name)) {
+        // queue-add-items runs no steps: no step credential at all.
+        expect(p.code, p.name).not.toMatch(/rpaStepVerifyApi|rpaDesktopRunnerApi|playwrightBrowserApi|playwrightSiteLoginApi/);
+        continue;
+      }
       // The code binds the credentials (the JSON leaves them to pick): only the verify credential, never the signing one.
       expect(p.code, p.name).toContain("rpaStepVerifyApi: newCredential('RPA Step Verification')");
       expect(p.code + p.json, p.name).not.toContain('playwrightScriptSigningApi');
@@ -358,10 +512,10 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     for (const f of fills) expect(f.why, f.node).toContain('With the approvals in a project of their own (setup --profile enterprise), you do not see it and a bot of yours may not call it: leave this to the person, who wires it into the bot.');
   });
 
-  it('every pattern lists RPA: Approved steps to pick on each of its calls, by its id: the bot never reads playwright_steps', () => {
+  it('every pattern that runs steps lists RPA: Approved steps to pick on each of its calls, by its id: the bot never reads playwright_steps', () => {
     for (const p of PATTERNS) {
       const calls = flowOf(p.name).nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps').map((n) => n.name);
-      expect(calls.length, p.name).toBeGreaterThan(0);
+      expect(calls.length > 0, p.name).toBe(RUNS_STEPS.includes(p.name));
       expect(p.fill.filter((f) => f.field === 'workflowId' && calls.includes(f.node)).map((f) => f.node).sort(), p.name).toEqual(calls.sort());
       // Its id from the entry's doctor: the reader is not available in MCP, and the agent's user may not open its project.
       for (const f of p.fill.filter((x) => calls.includes(x.node))) expect(f.why).toContain("RPA: Approved steps, which the setup command made and published: its id from the entry's doctor (the item RPA: Approved steps, its id), as { __rl: true, mode: 'id', value: '<its id>' }");
@@ -402,7 +556,7 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     for (const bot of ['a', 'line-item-export', 'Sales report 2', 'x.y_z', 'x'.repeat(95), 'Müller-Bericht', '견적 내보내기', 'Отчёт 2']) expect(BOT_NAME.test(bot), bot).toBe(true);
     for (const p of PATTERNS) {
       expect(codeFor(p, '견적 내보내기')).toContain('const BOT = "견적 내보내기";');
-      expect((workflowFor(p, 'Müller-Bericht') as { name: string }).name).toBe('RPA bot: Müller-Bericht');
+      expect((workflowFor(p, 'Müller-Bericht') as { name: string }).name).toBe(workflowName(p.name, 'Müller-Bericht'));
     }
     for (const argv of [['--bot', BOT], ['--pattern', 'sk-typed-secret-0123', '--bot', BOT], ['--pattern', 'desktop-bot', '--bot', BOT, '--format', 'yaml'], ['--pattern', 'desktop-bot'], ['extra', '--pattern', 'desktop-bot', '--bot', BOT], ['--token', 'x']]) {
       const r = workflowNew(argv);

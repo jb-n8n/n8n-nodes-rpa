@@ -119,10 +119,10 @@ test('a handler that throws or rejects: 500 internal_error, no detail in the ans
     control.service.route('POST', '/v1/queues/q/items', () => {
       throw Object.assign(new Error('secret detail rpa_et_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), { detail: 'row values' });
     });
-    control.service.route('POST', '/v1/audit', async () => {
+    control.service.route('POST', '/v1/machines/test', async () => {
       throw new Error('another secret detail');
     });
-    for (const path of ['/v1/queues/q/items', '/v1/audit']) {
+    for (const path of ['/v1/queues/q/items', '/v1/machines/test']) {
       const r = await get(service, path, { method: 'POST', body: '{}' });
       assert.equal(r.status, 500);
       assert.deepEqual(JSON.parse(r.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });

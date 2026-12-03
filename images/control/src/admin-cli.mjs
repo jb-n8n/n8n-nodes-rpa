@@ -10,9 +10,12 @@
 //   machines
 //   approve | release | revoke <machine name>
 //   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>] (at least one of the two)
+//   key create --audit [--name <name>] [--expires <RFC 3339 time>]
 //   key list
 //   key rotate <id> [--expires <RFC 3339 time>]
 //   key revoke <id> [--value <value id>]
+//   queue create <name>
+//   item resolve <id> --to new|done|failed
 //   audit
 // --json prints RPA Control's answer as it came. Exit codes (as npx n8n-nodes-rpa control): 0 done, 1 usage, 2 refused
 // or unreachable.
@@ -29,18 +32,23 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
   approve | release | revoke <machine name>                change a machine's status
   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
+  key create --audit [--name <name>] [--expires <time>]    make an audit key: it only posts the RPA node's audit
+                                                           events (audit.clientKeyFile), and reaches no pool or queue
   key list                                                 list the client keys (id, name, scope, state; never a key)
   key rotate <id> [--expires <time>]                       make a second value of a client key (shown once); both
                                                            work until you revoke the old one
   key revoke <id> [--value <value id>]                     turn a client key off at once and end its connections; with
                                                            --value, end only that value (as key rotate and key list show it)
+  queue create <name>                                      make a work queue (a client key reaches it once it names it)
+  item resolve <id> --to new|done|failed                   decide an item in review: new runs it again (a write that
+                                                           went out may be made twice), done or failed ends it
   audit                                                    the audit outbox: where events go, the backlog, the last error
 A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
 The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
-const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value']);
+const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value', '--to']);
 const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
 
@@ -60,6 +68,7 @@ function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--json') json = true;
+    else if (a === '--audit') flags.audit = true;
     else if (FLAGS.has(a)) {
       if (i + 1 >= argv.length) throw new UsageError(`${a} needs a value`);
       flags[a.slice(2)] = argv[++i];
@@ -120,8 +129,9 @@ function request({ words, flags }) {
   if (command === 'key' && rest.length === 1 && rest[0] === 'create') {
     const pools = list(flags.pools, 'a pool name');
     const queues = list(flags.queues, 'a queue name');
-    if (pools.length + queues.length === 0) throw new UsageError('key create needs --pools, --queues or both: a client key reaches at least one pool or queue');
-    const body = { name: named(flags.name ?? 'n8n', 'a key name'), pools, queues };
+    if (flags.audit && pools.length + queues.length > 0) throw new UsageError('key create --audit takes no --pools or --queues: an audit key only posts audit events');
+    if (!flags.audit && pools.length + queues.length === 0) throw new UsageError('key create needs --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key)');
+    const body = { name: named(flags.name ?? (flags.audit ? 'n8n-audit' : 'n8n'), 'a key name'), pools, queues, ...(flags.audit ? { audit: true } : {}) };
     if (flags.expires !== undefined) {
       body.expiresAt = expiry(flags.expires);
       if (!body.expiresAt) throw new UsageError('--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)');
@@ -144,8 +154,17 @@ function request({ words, flags }) {
     if (!UUID.test(flags.value)) throw new UsageError('--value needs the id of a value, a UUID, as `key rotate` and `key list` show it');
     return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/values/${flags.value.toLowerCase()}/revoke`];
   }
+  if (command === 'queue' && rest.length === 2 && rest[0] === 'create') return ['POST', '/v1/admin/queues', { name: named(rest[1], 'a queue name') }];
+  if (command === 'item' && rest.length === 2 && rest[0] === 'resolve') {
+    if (!matchesFormat('queueItemId', rest[1])) throw new UsageError('an item id is 1 to 64 of A-Z a-z 0-9 _ -, as the review mail and List Review Items show it');
+    if (!RESOLVE_TO.includes(flags.to)) throw new UsageError('item resolve needs --to new, done or failed: new runs the item again, done and failed end it');
+    return ['POST', `/v1/admin/items/${rest[1]}/resolve`, { to: flags.to }];
+  }
   throw new UsageError(USAGE);
 }
+
+/** What `item resolve --to` takes: what an admin may make of an item in review. */
+const RESOLVE_TO = ['new', 'done', 'failed'];
 
 /** A value of a client key as `key list` shows it (a key with two values): which, its id, its times, its connections. */
 function valueLine(v, which) {
@@ -185,7 +204,8 @@ function text(method, path, json) {
     if (json.clientKeys.length === 0) return 'No client key has been made yet.';
     return json.clientKeys
       .map((k) => {
-        const line = [k.id, k.name, `pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  ');
+        const scope = k.audit ? ['audit events only'] : [`pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`];
+        const line = [k.id, k.name, ...scope, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  ');
         const values = Array.isArray(k.values) && k.values.length === 2 && !k.revokedAt ? [valueLine(k.values[0], 'old'), valueLine(k.values[1], 'new')] : [];
         return [line, ...values].join('\n');
       })
@@ -203,8 +223,18 @@ function text(method, path, json) {
     return `Value ${json.value.id} of client key ${json.name} (${json.id}) is revoked since ${json.value.revokedAt}; the connections it opened were ended. The key works with its other value.`;
   }
   if (path.endsWith('/revoke') && path.startsWith('/v1/admin/client-keys/')) return `Client key ${json.name} (${json.id}) is revoked since ${json.revokedAt}; its connections here were ended.`;
+  if (path === '/v1/admin/client-keys' && json.audit) {
+    return `Audit key ${json.name}: it posts the RPA node's audit events and nothing else. Shown this once; put it in the file the instance policy's audit.clientKeyFile names:\n${json.clientKey}`;
+  }
   if (path === '/v1/admin/client-keys') {
     return `Client key ${json.name} for pools ${json.pools.join(', ')}. Shown this once; paste it into the RPA Control credential in n8n:\n${json.clientKey}`;
+  }
+  if (method === 'POST' && path === '/v1/admin/queues') {
+    return `Work queue ${json.name} is made. A client key reaches it once it names it: control key create --queues ${json.name}`;
+  }
+  if (path.startsWith('/v1/admin/items/') && path.endsWith('/resolve')) {
+    const what = json.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${json.status} and is not run again`;
+    return `Item ${json.id}${json.reference !== undefined ? ` (reference ${json.reference})` : ''} of queue ${json.queue} is decided: ${what}.`;
   }
   if (path === '/v1/admin/machines') {
     if (json.machines.length === 0) return 'No machine has enrolled yet.';

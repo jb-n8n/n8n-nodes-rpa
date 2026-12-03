@@ -4,7 +4,8 @@
 # npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
 # Build context: this directory (images/control). Compose and Kubernetes run this same image; a database is not in it.
 # Base image pinned by digest (the tag is kept for readability); Dependabot proposes digest updates. The service needs
-# Node 22.14 or later (package.json engines).
+# Node 22.20 or later (package.json engines): the first Node 22 whose OpenSSL (3.5) has the hybrid post-quantum key
+# exchange of TLS 1.3 (X25519MLKEM768); the image test checks it in the built image.
 
 FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 

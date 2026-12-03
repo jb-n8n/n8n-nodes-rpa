@@ -640,6 +640,21 @@ The patterns: `one-bot-schedule` (one bot on a schedule), `many-logins-code-expo
 one-time code, optional exports, each file written to disk and a run log; a file it cannot write, such as one in a
 folder that is not there, is a run log row and the other logins go on), `desktop-bot` (a Windows desktop bot) and
 `bot-with-repair` (a bot that repairs itself with AI; the repaired steps go to **RPA: Approve by email** for a person).
-`--bot` is the name the steps were approved under. Every pattern runs only the approved row, which it gets from **RPA:
-Approved steps**, signs nothing and holds no secret. Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
+`--bot` is the name the steps were approved under. Every pattern that runs a bot runs only the approved row, which it
+gets from **RPA: Approved steps**; no pattern signs anything or holds a secret.
+
+Two patterns make the shape that RPA Control's work queues are for, one workflow each, on the same queue:
+`queue-add-items` reads the work from a table on a schedule and adds one queue item per row, with the row's reference.
+A row whose reference the queue holds already is skipped, never added twice (it comes out with `added: false` and the
+id of the item that holds it), so a second run adds nothing twice; a row without a reference is added every time.
+`queue-work-items` is the bot: the **RPA Queue Trigger** starts one execution per item, **Extend lock** asks for an
+hour from the start of the run (one item is one transaction of under an hour; an item whose work outlasts its lock
+goes to review), **Run steps** runs the approved desktop steps through RPA Control with the item's payload in its
+variables, and every item reaches **Complete Queue Item**: Done, a Business Failure when the person's rule on **Refused
+by a business rule?** says so, or a System Failure for every failure after the claim. A System Failure runs the item
+again only when the run says nothing was written; if the bot's steps write before they can fail, the person turns on
+**A Write May Have Gone Out** on **Complete system failure**, which sends the item to review instead. The queue's name,
+the pool and the rule are the person's to give.
+
+Fill in what `data.fill` lists (`decidedBy` says whether you or the person): bind each credential by its
 id after `list_credentials`, never by type alone. Then create it in the project the setup command worked in.

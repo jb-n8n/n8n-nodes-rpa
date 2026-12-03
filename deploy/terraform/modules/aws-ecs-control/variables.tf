@@ -2,7 +2,7 @@
 # database role passwords the module makes (with rds) are generated write-only, so no secret enters the plan or state.
 
 variable "name" {
-  description = "Name of the ECS service and prefix of every resource (load balancer, target group, security groups, role, log group, secrets, database). At most 28 characters: the target group and the load balancer append nothing, the security groups append -lb, -task and -db."
+  description = "Name of the ECS service and prefix of every resource (load balancer, target group, security groups, roles, task definitions, log group, secrets, database). At most 28 characters: the target group and the load balancer append nothing, the security groups append -lb, -task and -db."
   type        = string
   default     = "rpa-control"
 
@@ -102,6 +102,8 @@ variable "load_balancer" {
     hold the load balancer only and none of the task's subnet_ids: anything else in them could choose the address
     RPA Control counts it under.
     allowed_cidrs: the machines' address ranges that may reach 443. n8n_security_group_ids are admitted as well.
+    ssl_policy (application only): default ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09, TLS 1.3 and 1.2 with hybrid
+    post-quantum key exchange (ML-KEM) offered on TLS 1.3; ELBSecurityPolicy-TLS13-1-3-PQ-2025-09 for TLS 1.3 only.
   EOT
   type = object({
     type            = optional(string, "network")
@@ -109,7 +111,7 @@ variable "load_balancer" {
     subnet_ids      = optional(list(string))
     allowed_cidrs   = list(string)
     certificate_arn = optional(string)
-    ssl_policy      = optional(string, "ELBSecurityPolicy-TLS13-1-2-2021-06")
+    ssl_policy      = optional(string, "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
   })
 
   validation {
@@ -188,7 +190,7 @@ variable "database_url_secret_arn" {
 }
 
 variable "migrate_database_url_secret_arn" {
-  description = "With database_url_secret_arn: the secret holding the owner role's postgres:// URL. Each task start then runs the migration step with it, in a container of its own, before RPA Control starts. Null: you run the migrations yourself (entrypoint.sh migrate) before each upgrade."
+  description = "With database_url_secret_arn: the secret holding the owner role's postgres:// URL. The module then makes the migration task (<name>-migrate), the only task that reads it, and runs it on apply (migrate_on_apply). Null: no migration task; you run the migrations yourself (entrypoint.sh migrate) before each upgrade."
   type        = string
   default     = null
 
@@ -200,6 +202,12 @@ variable "migrate_database_url_secret_arn" {
     condition     = var.migrate_database_url_secret_arn == null || var.rds == null
     error_message = "migrate_database_url_secret_arn goes with database_url_secret_arn; with rds the module makes the owner role's secret itself."
   }
+}
+
+variable "migrate_on_apply" {
+  description = "true (the default): terraform apply runs the migration task once for each new revision of it (a new image, a changed setting), waits for it and fails unless it succeeded, before the service takes the new task definition. Needs the AWS CLI v2 and sh where Terraform runs, with credentials of its own (README: Migration step). false: apply does not run it; run the migrate_command output before each upgrade (README: Upgrades without the AWS CLI)."
+  type        = bool
+  default     = true
 }
 
 variable "database_cidrs" {
@@ -246,13 +254,15 @@ variable "database_ca_pem" {
 variable "rds" {
   description = <<-EOT
     A PostgreSQL instance this module creates for RPA Control: private, encrypted, with its master password managed by
-    RDS in Secrets Manager (never in state, never given to the task) and two generated role passwords, the owner's (for
-    the migration step) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
-    user (README: Database roles on RDS). Null: give database_url_secret_arn instead.
+    RDS in Secrets Manager (never in state, never given to a task) and two generated role passwords, the owner's (for
+    the migration task only) and the runtime role's (for RPA Control). The roles are made once, by you, with the master
+    user (README: Database roles on RDS). PostgreSQL 18 (the default) gets a parameter group whose ssl_groups puts
+    the hybrid post-quantum group X25519MLKEM768 first; 16 and 17 keep RDS's default group and a classical TLS key
+    exchange. Null: give database_url_secret_arn instead.
   EOT
   type = object({
     instance_class        = optional(string, "db.t4g.small")
-    engine_version        = optional(string, "16")
+    engine_version        = optional(string, "18")
     allocated_storage     = optional(number, 20)
     multi_az              = optional(bool, true)
     deletion_protection   = optional(bool, true)
@@ -264,6 +274,10 @@ variable "rds" {
   })
   default = null
 
+  validation {
+    condition     = var.rds == null ? true : can(regex("^[0-9]+(\\.[0-9]+)?$", var.rds.engine_version))
+    error_message = "rds.engine_version must be a PostgreSQL version, a major (18) or a major and minor (18.1)."
+  }
   validation {
     condition     = var.rds == null ? true : var.rds.backup_retention_days >= 1 && var.rds.backup_retention_days <= 35
     error_message = "rds.backup_retention_days must be 1 to 35: an RPA Control database without backups loses its machines and keys."
@@ -378,7 +392,7 @@ variable "admin_security_group_ids" {
 }
 
 variable "allow_newer_schema" {
-  description = "true only to run the previous release on a database the next one migrated, a rollback by one release (RPA_CONTROL_ALLOW_NEWER_SCHEMA, for the migration step and RPA Control). Set it back to false after you roll forward."
+  description = "true only to run the previous release on a database the next one migrated, a rollback by one release (RPA_CONTROL_ALLOW_NEWER_SCHEMA, for the migration task and RPA Control). Set it back to false after you roll forward."
   type        = bool
   default     = false
 }

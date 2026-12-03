@@ -6,7 +6,7 @@
 
 
 export interface PlaywrightV2Params {
-  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines';
+  operation?: 'screenshot' | 'getPage' | 'pdf' | 'extract' | 'fillForm' | 'download' | 'runSteps' | 'signSteps' | 'importSteps' | 'listMachines' | 'addQueueItems' | 'getNextQueueItem' | 'completeQueueItem' | 'extendQueueItem' | 'deferQueueItem' | 'listReviewItems';
 /**
  * This only chooses which credentials and fields the node asks for, and the steps themselves decide where they run
  * @hint Choosing A browser or A Windows desktop app removes a credential whose slot it hides
@@ -407,6 +407,13 @@ export interface PlaywrightV2Params {
  */
     waitForMachine?: number | Expression<number>;
 /**
+ * Whether every input item runs in one session on one machine: one sign-in, one start of the app, then the steps once per item with that item's Variables. Only Options → Variables may differ between items. The session stops at the first failed item, and the items after it fail with not_started. Must be set directly, not with an expression.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @default false
+ */
+    oneSessionForAllItems?: boolean;
+/**
  * A step document { name?, version?, startUrl?, steps: [...] } or a bare array of steps, as JSON text or an object. Map it from an item with an expression, for example {{ $json.steps }}. Empty means a first run, which needs AI Repair.
  * @hint Verbs and JSON shape: docs/reference/steps.md in the repository
  * @displayOptions.show { operation: ["runSteps"] }
@@ -594,6 +601,94 @@ export interface PlaywrightV2Params {
  * @displayOptions.hide { source: ["recording"] }
  */
     idPattern?: string | Expression<string>;
+/**
+ * The work queue's name in RPA Control: 1 to 63 letters, digits, dots, underscores or hyphens. The RPA Control credential's client key must name it.
+ * @displayOptions.show { operation: ["addQueueItems", "getNextQueueItem"] }
+ * @required when the displayOptions conditions above match
+ */
+    queue?: string | Expression<string>;
+/**
+ * What the bot needs to work the item, as a JSON object of at most 256 KiB, for example the invoice number and the amount
+ * @hint Never put a secret (a password, a token, a key) in a payload: RPA Control stores it as given, hands it to every claimer and shows it to its admins. Put the name of an n8n credential in it instead.
+ * @displayOptions.show { operation: ["addQueueItems"] }
+ * @default {}
+ */
+    payload?: IDataObject | string | Expression<string>;
+/**
+ * The item's own key, unique in the queue, such as an invoice number: 1 to 256 characters. An item whose reference the queue holds already is skipped and reported with that item's id.
+ * @hint Strongly advised: with a reference, adding the same item again (a workflow run twice, a request sent again) skips it instead of adding it twice
+ * @displayOptions.show { operation: ["addQueueItems"] }
+ */
+    reference?: string | Expression<string>;
+/**
+ * Options
+ * @displayOptions.show { operation: ["addQueueItems"] }
+ * @default {}
+ */
+    queueOptions?: {
+    /** From 0 (the default) to 100: a higher priority is claimed sooner; within a priority, the oldest first
+     * @default 0
+     */
+    priority?: number | Expression<number>;
+    /** Not claimed before this time, at most 30 days ahead. A time that has passed adds the item as ready.
+     */
+    deferUntil?: string | Expression<string>;
+  };
+/**
+ * How many items to claim at most, 1 to 50. Each comes out as its own item.
+ * @displayOptions.show { operation: ["getNextQueueItem"] }
+ * @default 1
+ */
+    maxItems?: number | Expression<number>;
+/**
+ * How long the item stays locked for this workflow: long enough for the bot to wait for a machine and run. When it runs out before the item is completed, the item goes to review. Extend Queue Item Lock gives a longer run more time.
+ * @hint RPA Control grants at most its queue lock setting (3,600 seconds unless set otherwise); the item says what was granted in lockSeconds
+ * @displayOptions.show { operation: ["getNextQueueItem", "extendQueueItem"] }
+ * @default 900
+ */
+    lockSeconds?: number | Expression<number>;
+/**
+ * The id of the claimed item, from the RPA Queue Trigger's item by default. With Get Next Queue Item instead, map its id, for example {{ $('Get Next Queue Item').item.json.id }}.
+ * @displayOptions.show { operation: ["completeQueueItem", "extendQueueItem", "deferQueueItem"] }
+ * @default ={{ $('RPA Queue Trigger').item.json.id }}
+ */
+    queueItemId?: string | Expression<string>;
+/**
+ * The lockToken of the claimed item, from the RPA Queue Trigger's item by default. An item from a test run of the trigger has none: a test only shows the next item and claims nothing.
+ * @displayOptions.show { operation: ["completeQueueItem", "extendQueueItem", "deferQueueItem"] }
+ * @default ={{ $('RPA Queue Trigger').item.json.lockToken }}
+ */
+    lockToken?: string | Expression<string>;
+/**
+ * Every item a workflow claims must reach Complete Queue Item, on success and on failure: set On Error to Continue (using error output) on the nodes after the claim, and send that output to Complete Queue Item as a System Failure. An item that is never completed goes to review when its lock runs out, and a person must decide it.
+ * @displayOptions.show { operation: ["completeQueueItem"] }
+ * @default done
+ */
+    outcome?: 'done' | 'business' | 'system' | Expression<string>;
+/**
+ * Optional: what the item gave, as a JSON object of at most 256 KiB, kept with the item. Never put a secret in it.
+ * @displayOptions.show { operation: ["completeQueueItem"] }
+ * @default {}
+ */
+    result?: IDataObject | string | Expression<string>;
+/**
+ * Why the item failed, kept with the item (cut at 8,192 characters). By default the error of the item that comes in, such as Run Steps' error output.
+ * @displayOptions.show { operation: ["completeQueueItem"], outcome: ["business", "system"] }
+ * @default ={{ $json.error ?? '' }}
+ */
+    errorText?: string | Expression<string>;
+/**
+ * Whether a write (a form sent, a button pressed) may have gone out before it broke: the item then goes to review and is never tried again by itself. System failures are tried again only when the bot says nothing was written; everything else goes to review. By default on, unless the item that comes in is a Run Steps error that says nothing was written (details.nothingWritten).
+ * @displayOptions.show { operation: ["completeQueueItem"], outcome: ["system"] }
+ * @default ={{ $json.details?.nothingWritten !== true }}
+ */
+    submitted?: boolean | Expression<boolean>;
+/**
+ * When the item may be claimed again: 30 seconds to 30 days ahead. Its attempt is given back.
+ * @displayOptions.show { operation: ["deferQueueItem"] }
+ * @required when the displayOptions conditions above match
+ */
+    deferUntil?: string | Expression<string>;
 /**
  * Whether the login breaker, the run lock and the record of a failed AI repair are kept in Redis, so that every n8n worker shares them. Turn it on when n8n runs in queue mode and the node has a Site Login or AI Repair, then attach an RPA Redis credential.
  * @displayOptions.show { operation: ["runSteps", "importSteps"] }

@@ -108,7 +108,7 @@ describe('RPA node', () => {
   it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser; the RPA Desktop Runner slot when Direct', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
       name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
-      displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
+      displayOptions: { show: { operation: ['runSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });

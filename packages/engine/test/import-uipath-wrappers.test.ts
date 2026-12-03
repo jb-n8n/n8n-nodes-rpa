@@ -190,7 +190,8 @@ describe('UiPath blocks: the standard state-machine template', () => {
       name: 'Invoice Approval',
       nodes: [
         { kind: 'browser', sequence: 1, displayName: 'Use Browser Chrome: Invoice portal' },
-        { kind: 'untranslated', activity: 'GetQueueItem', displayName: 'Get Transaction Item', note: 'this activity has no step equivalent in this release' },
+        // Get Transaction Item is the work queue claim it is in RPA Control.
+        { kind: 'queue', operation: 'getNext', activity: 'GetQueueItem', displayName: 'Get Transaction Item', queue: 'InvoicesToApprove' },
         { kind: 'browser', sequence: 2, displayName: 'Use Browser Chrome: Approve an invoice' },
       ],
     });
@@ -205,7 +206,10 @@ describe('UiPath blocks: the standard state-machine template', () => {
       { at: 'Main.xaml: Transition_2', kind: 'dropped', what: 'Transition "System Exception (failed initialization)"', reason: 'its trigger and action (1 activity) only log or comment, which the steps do not need', notNeeded: true },
       { at: 'Main.xaml: Transition_1', kind: 'dropped', what: 'Transition "Successful"', reason: 'its trigger and action (1 activity) only log or comment, which the steps do not need', notNeeded: true },
       { at: 'Main.xaml: State_2', kind: 'converted', what: 'State "Get Transaction Data"', reason: 'state 2 of 4: its entry (1 activity) gave no UI steps' },
-      { at: 'Framework/GetTransactionData.xaml: GetQueueItem_1', kind: 'untranslated', what: 'Get Transaction Item', reason: 'GetQueueItem: this activity has no step equivalent in this release' },
+      {
+        at: 'Framework/GetTransactionData.xaml: GetQueueItem_1', kind: 'converted', what: 'Get Transaction Item',
+        reason: 'GetQueueItem: it became Get Next Queue Item on the work queue InvoicesToApprove, which claims one item with its lock token; in n8n the RPA Queue Trigger usually starts one execution per item instead',
+      },
       { at: 'Main.xaml: Transition_4', kind: 'untranslated', what: 'Transition "No Data"', reason: 'its trigger and action (2 activities) were not imported: the steps do not move between states' },
       { at: 'Main.xaml: State_3', kind: 'converted', what: 'State "Process Transaction"', reason: 'state 3 of 4: the steps from its entry (2 activities): Open invoices.example.com/invoices, Type into Invoice number, Click Open' },
       {
@@ -216,7 +220,7 @@ describe('UiPath blocks: the standard state-machine template', () => {
       { at: 'Main.xaml: TryCatch_1', kind: 'untranslated', what: 'Catch Exception', reason: 'the catch branch (1 activity) was not imported: give the n8n node an error output or the workflow an error workflow' },
       { at: 'Main.xaml: State_4', kind: 'converted', what: 'State "End Process"', reason: 'state 4 of 4: the steps from its entry (1 activity): Open invoices.example.com, Click Sign out' },
     ]);
-    expect(leftOut(r)).toEqual(['General Business Process', 'Get Transaction Item', 'Transition "No Data"', 'Catch BusinessRuleException', 'Catch Exception']);
+    expect(leftOut(r)).toEqual(['General Business Process', 'Transition "No Data"', 'Catch BusinessRuleException', 'Catch Exception']);
   });
 
   it('a state machine whose states are joined by references only loses no state: the initial state, along the transitions, then the unreached ones in file order', () => {

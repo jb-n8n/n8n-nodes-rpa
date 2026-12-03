@@ -67,6 +67,61 @@ test('key create: prints the bound client key once, for the RPA Control credenti
   assert.equal(count(r.out, bound), 1);
 });
 
+test('key create --audit: an audit key, with no pools or queues, printed once for the instance policy; listed as such', async () => {
+  const bound = `${CLIENT_KEY}@rpa.example.com`;
+  const answer = () => ({ status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+  const r = await cli(['key', 'create', '--audit'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent[0].body, { name: 'n8n-audit', pools: [], queues: [], audit: true });
+  assert.equal(count(r.out, bound), 1);
+  assert.match(r.out, /audit\.clientKeyFile/);
+  assert.deepEqual((await cli(['key', 'create', '--audit', '--name', 'siem', '--expires', '2027-06-30'], { answer })).sent[0].body, { name: 'siem', pools: [], queues: [], audit: true, expiresAt: '2027-06-30T00:00:00.000Z' });
+  for (const argv of [['key', 'create', '--audit', '--pools', 'finance'], ['key', 'create', '--audit', '--queues', 'q']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, []);
+  }
+  const listed = await cli(['key', 'list'], { answer: () => ({ status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, revokedAt: null }] } }) });
+  assert.match(listed.out, /^k-2  n8n-audit  audit events only  active$/m);
+});
+
+test('queue create: the queue name alone, on the admin API, and how a client key reaches it', async () => {
+  const answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
+  const r = await cli(['queue', 'create', 'invoices'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/queues', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices' }, redirect: 'manual' }]);
+  assert.equal(r.out, 'Work queue invoices is made. A client key reaches it once it names it: control key create --queues invoices\n');
+  assert.deepEqual(JSON.parse((await cli(['queue', 'create', 'invoices', '--json'], { answer })).out), { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' });
+  for (const argv of [['queue', 'create'], ['queue', 'create', '-bad'], ['queue', 'create', 'in voices'], ['queue', 'create', 'a', 'b'], ['queue', 'list']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, [], argv.join(' '));
+  }
+  assert.match((await cli(['queue', 'create', 'x'.repeat(64)], { answer })).err, /a queue name is 1 to 63 of A-Z a-z 0-9 \. _ -/);
+  const taken = await cli(['queue', 'create', 'invoices'], { answer: () => ({ status: 409, body: { error: 'name_taken', message: 'That name is taken.' } }) });
+  assert.equal(taken.code, 2);
+  assert.match(taken.err, /^RPA Control refused: name_taken/);
+});
+
+test('item resolve: an item in review becomes new, done or failed, on the admin API; anything else is refused before it is sent', async () => {
+  const answer = (q) => ({ status: 200, body: { id: '42', reference: 'INV-1', status: q.body.to, attempts: 2, queue: 'invoices', createdAt: 'x', updatedAt: 'x' } });
+  const r = await cli(['item', 'resolve', '42', '--to', 'failed'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent, [{ url: 'http://127.0.0.1:8081/v1/admin/items/42/resolve', method: 'POST', authorization: `Bearer ${ADMIN_KEY}`, body: { to: 'failed' }, redirect: 'manual' }]);
+  assert.equal(r.out, 'Item 42 (reference INV-1) of queue invoices is decided: it is failed and is not run again.\n');
+  assert.equal((await cli(['item', 'resolve', '42', '--to', 'new'], { answer })).out, 'Item 42 (reference INV-1) of queue invoices is decided: it is claimed again, as its next attempt.\n');
+  assert.deepEqual((await cli(['item', 'resolve', '42', '--to', 'done'], { answer })).sent[0].body, { to: 'done' });
+  for (const argv of [['item', 'resolve', '42'], ['item', 'resolve', '42', '--to', 'review'], ['item', 'resolve', '42', '--to', 'NEW'], ['item', 'resolve', '4/2', '--to', 'done'], ['item', 'resolve', '--to', 'done'], ['item', 'resolve', '42', '--to']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, [], argv.join(' '));
+  }
+  assert.match((await cli(['item', 'resolve', '42'], { answer })).err, /--to new, done or failed/);
+  const notInReview = await cli(['item', 'resolve', '42', '--to', 'done'], { answer: () => ({ status: 409, body: { error: 'invalid_state', message: 'Only an item in review can be resolved.' } }) });
+  assert.equal(notInReview.code, 2);
+  assert.equal(notInReview.err, 'RPA Control refused: invalid_state (Only an item in review can be resolved.)\n');
+});
+
 test('machines, approve, release, revoke: the admin API paths, by name', async () => {
   const answer = (q) => (q.method === 'GET'
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }

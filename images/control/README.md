@@ -3,7 +3,7 @@
 The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package holds its
 Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
 listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a
-pool) and the admin API. The work queue API is added in a later release. To install it with the compose stack and run
+pool), the work queues and the admin API. To install it with the compose stack and run
 a first bot through it: [Desktop bots through RPA Control](../../docs/install/rpa-control.md).
 
 ## Running the service
@@ -12,9 +12,11 @@ a first bot through it: [Desktop bots through RPA Control](../../docs/install/rp
 node --disable-sigusr1 src/server.mjs
 ```
 
-RPA Control needs Node 22.14 or later (`engines` in `package.json`). `--disable-sigusr1` keeps `SIGUSR1` from opening
-the Node inspector, which would let anything that can signal the process run code in it; `npm start` passes it. An
-older Node stops at once with "bad option", before any log line.
+RPA Control needs Node 22.20 or later (`engines` in `package.json`): the first Node 22 whose OpenSSL (3.5) has the
+hybrid post-quantum key exchange of TLS 1.3 ([Post-quantum key exchange](#post-quantum-key-exchange)). The image has
+it. `--disable-sigusr1` keeps `SIGUSR1` from opening the Node inspector, which would let anything that can signal the
+process run code in it; `npm start` passes it. A Node older than 22.14 stops at once with "bad option", before any log
+line; one from 22.14 to 22.19 starts and logs at error level that no TLS connection is post-quantum.
 
 At start it reads its settings, checks the database schema as the runtime role (it never migrates: run the migration
 step first, see below) and opens two listeners:
@@ -91,6 +93,7 @@ rollback.
 | `RPA_CONTROL_SERVICE_LISTEN` | `[host:]port` of the service listener (an IPv6 host in brackets). | `8080`, every address |
 | `RPA_CONTROL_TLS_CERT_FILE` | A file holding the service listener's certificate chain in PEM, the server's own certificate first (64 KiB at most). With `RPA_CONTROL_TLS_KEY_FILE` the service listener serves HTTPS and WSS itself. | none: plain HTTP |
 | `RPA_CONTROL_TLS_KEY_FILE` | A file holding that certificate's private key in PEM, unencrypted: a secret file like the others. Set both or neither. | none |
+| `RPA_CONTROL_TLS_POST_QUANTUM` | `prefer` or `require` ([Post-quantum key exchange](#post-quantum-key-exchange)). `prefer`: Node's own key exchange groups, the hybrid post-quantum `X25519MLKEM768` first when the client has it, a classical group otherwise. `require`: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`) and refuses every other client. `require` needs the two TLS files above. | `prefer` |
 | `RPA_CONTROL_SERVICE_MAX_CONNECTIONS` | Connections the service listener holds at most, 64 to 65536. | `8192` |
 | `RPA_CONTROL_ADMIN_LISTEN` | `[host:]port` of the admin listener; must be another port. A port alone means every address. | `127.0.0.1:8081` |
 | `RPA_CONTROL_TRUSTED_PROXIES` | Addresses or CIDR ranges of the proxies in front of the service. When a connection comes from one, the per-address limits count the client address it reports in `X-Forwarded-For` (the nearest one no trusted proxy added); otherwise they count the connection's address. IPv6 addresses count by their /64. Refused: an IPv4 range wider than /8, an IPv6 range wider than /16, an IPv4-mapped IPv6 address or range (`::ffff:…`: write the IPv4 form), and an IPv6 range that holds the IPv4-mapped addresses (such as `::/16`, which would match every IPv4 client). | none |
@@ -136,8 +139,9 @@ trusted root certificates of the Windows machine and the **CA Certificate** fiel
 TLS is served one of two ways:
 
 - **By RPA Control itself**: set `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`. The service listener then
-  serves HTTPS and WSS (TLS 1.2 or later, Node's default cipher suites; a handshake that has not finished within 10 s is
-  dropped). The admin listener stays plain HTTP on its own port. The files are read once, at start: restart RPA Control
+  serves HTTPS and WSS (TLS 1.2 or later, Node's default cipher suites and key exchange groups, which put the hybrid
+  post-quantum `X25519MLKEM768` first; with `RPA_CONTROL_TLS_POST_QUANTUM=require`, TLS 1.3 with a hybrid ML-KEM group
+  only; a handshake that has not finished within 10 s is dropped). The admin listener stays plain HTTP on its own port. The files are read once, at start: restart RPA Control
   after renewing the certificate. Once the certificate has expired the container shows unhealthy, because the image's
   health check validates it (and so do the machines and n8n). Start fails with one line when one of the two is set without the other, a file
   cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
@@ -147,6 +151,41 @@ TLS is served one of two ways:
 - **By a TLS proxy or load balancer in front**: leave both unset; the service listener serves plain HTTP to the proxy,
   and `RPA_CONTROL_PUBLIC_HOSTS` is the proxy's host and port, not the listener's. List the proxy's own addresses in
   `RPA_CONTROL_TRUSTED_PROXIES`. Keep the plain listener on a network only the proxy reaches.
+
+### Post-quantum key exchange
+
+A hybrid ML-KEM key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) combines ML-KEM with a
+classical key exchange, so traffic recorded today cannot be decrypted later with a quantum computer. It exists in TLS
+1.3 only. Node's OpenSSL has it from Node 22.20 (24.5 on Node 24).
+
+- **`prefer`** (the default) changes nothing in what the listener accepts: Node's own groups, `X25519MLKEM768` first,
+  so a client that has it gets it and any other client gets a classical group. On a runtime without the hybrid groups
+  RPA Control still starts and logs at error level that no TLS connection is post-quantum.
+- **`require`** makes the service listener accept TLS 1.3 with one of the three hybrid groups only, and refuse every
+  other client in the TLS handshake. At start RPA Control logs one line that says so. It refuses to start without
+  `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE` (with a proxy in front, the proxy's settings decide the key
+  exchange) and on a runtime without the hybrid groups.
+
+What `require` means for each client of the service listener:
+
+- **n8n** (the RPA node: runs and the credential test) offers `X25519MLKEM768` when n8n runs on Node 22.20 or later
+  (24.5 or later on Node 24). On an older Node it is refused.
+- **Windows machines** use Windows' own TLS. It offers a hybrid ML-KEM group only on the Windows builds Microsoft lists
+  ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)),
+  and only after an administrator turned the groups on: they are off by default
+  ([Windows fleet](../../docs/install/windows-fleet.md), section Post-quantum key exchange; `rpa status` on the
+  machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
+  included.
+- **The image's health check** is a Node client of the image's own Node: it passes.
+- **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's. We have not tested whether it
+  offers a hybrid group; if it does not, the probes fail and the pods are never ready. The Helm chart has no value for
+  this setting and no way to add an environment variable in this version, so it runs with `prefer`.
+- **The AWS network load balancer's HTTPS health check** (Terraform module `aws-ecs-control`, `type = "network"`) is a
+  client of AWS's. We have not tested whether it offers a hybrid group; if it does not, every task fails the check and
+  ECS replaces it again and again. The module has no input for this setting in this version, so it runs with `prefer`.
+
+How to check what a connection got: the RPA Control credential test in n8n names the key exchange ([Post-quantum
+cryptography](../../docs/reference/security.md#post-quantum-cryptography)).
 
 ### Metrics
 
@@ -202,12 +241,20 @@ Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CO
 request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
 abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
 the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
-its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+its 7 days, and the events behind it then go on. Each source is a lane of its own (RPA Control's events, and each
+audit key's), with its own order, backoff, batch size and 7 days, so one sender's refused event cannot hold back another
+sender's events. At least once, in order per source and process start (`instance`), with a stable `id` to drop repeats.
 Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
 an address the outbox keeps every event and delivers none.
 
 `control audit` (or `GET /v1/admin/audit`) shows where events go (the host only), the backlog and its oldest event, the
 abandoned events, and the last delivery and its last error.
+
+The RPA node's events can go the same way ([Through RPA Control](../../docs/reference/audit-events.md#through-rpa-control)):
+`POST /v1/audit` on the service listener takes them with an audit key (`control key create --audit`) and stores them in
+the outbox, once per key, `instance` and `seq`, with `source` `rpa-node` and the key's `clientKey` added; they are then
+delivered, abandoned and deleted as RPA Control's own events are. While 100,000 events of one audit key wait for
+delivery, its next request is refused with `429`. `src/audit-intake.mjs`; the protocol document has the request.
 
 ### Machine list
 
@@ -216,14 +263,43 @@ that key may use (name, pool, status, version, online, busy, last seen and the p
 for the RPA node's List Machines. It never takes the admin key, shows nothing of another pool, and holds no machine id,
 key or address. `src/machines-route.mjs`; the protocol document has the answer.
 
+### Work queues
+
+`POST /v1/queues/<queue>/items` (add), `/v1/queues/<queue>/next` (claim, or peek) and `/v1/items/<id>/complete`,
+`/extend` and `/defer` on the service listener, with a client key that names the queue (an audit key, which only posts
+audit events, is refused 403 `forbidden` by name) ([Work queues](../../docs/reference/rpa-control-protocol.md#work-queues) in the protocol document). They run on the
+replica that leads. A waiting claim holds no database connection: it waits in memory and is tried again when an item
+of its queue may be ready. Every 5 seconds the leader's sweeper moves items whose lock ran out to `review` (audit event
+`queue.item.review`, an alert), deferred items whose time came to `new`, and deletes `done` and `failed` items older
+than the queue's retention (30 days). A queue's lock is 3,600 seconds (an item whose work outlasts it goes to `review`); this
+version has no setting to change it, nor a queue's attempts (3) or retention. No log line, metric or audit event holds a payload, a result or an error text.
+`src/queues.mjs`.
+
+`control queue create <name>` makes a queue (POST `/v1/admin/queues`), and `control item resolve <id> --to
+new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`): `new` runs it again, so a write
+that went out may be made twice; `done` and `failed` end it.
+
+### Review list
+
+`GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
+oldest first and at most 100, each with its queue, id, reference, attempt, reason (`submitted` or `lock_expired`) and
+since when, and how many are in review in all; never a payload, a result or an error text. An audit key is refused
+403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
+RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
+answer.
+
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
-connections; POST `{name, pools, queues, expiresAt?}`; POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
+connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
-`queues` (GET, POST `{name}`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+`queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
+100 at a time by id, with `next` when there are more, each with its reference, attempts, failure kind, error text and
+times but never its payload or result), `items` (GET `items/<id>`: one item with its payload and result; POST
+`items/<id>/resolve` `{to}`: an item in `review` becomes `new`, `done` or `failed`, with the audit event
+`queue.item.resolve`; any other status is `409` `invalid_state`) and `audit` (GET: the audit outbox, [Audit delivery](#audit-delivery)). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
 off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
 client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
@@ -290,9 +366,12 @@ no other (the service checks the rest when it starts). In the Compose stack, whe
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
+docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control item resolve <id> --to failed
 docker compose exec control /opt/rpa-control/entrypoint.sh control audit
 ```
 

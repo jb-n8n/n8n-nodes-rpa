@@ -1,6 +1,6 @@
 // `npx n8n-nodes-rpa control …`: an RPA Control admin's commands, through RPA Control's admin API (its admin listener):
-// enrollment tokens, the machines (list, approve, release, revoke), client keys for n8n (create, list, rotate, revoke)
-// and the state of the audit outbox (audit). A person runs them.
+// enrollment tokens, the machines (list, approve, release, revoke), client keys for n8n (create, list, rotate, revoke),
+// work queues (queue create), items in review (item resolve) and the state of the audit outbox (audit). A person runs them.
 //
 // The admin key comes from a file (--admin-key-file) or standard input (--admin-key-stdin), never from the command line:
 // any argument that looks like one of RPA Control's secrets (rpa_ak_, rpa_ck_, rpa_et_, rpa_cs_, rpa_ch_) is refused
@@ -22,6 +22,10 @@ const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** RPA Control's name rule (the protocol's name format, `formats.name` in its constants.json): machines, pools, queues, keys. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const NAME_RULE = '1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit';
+/** A work queue item's id (the protocol's `formats.queueItemId`). */
+const ITEM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** What `item resolve --to` takes: what an admin may make of an item in review. */
+const RESOLVE_TO = ['new', 'done', 'failed'];
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
 const MAX_KEY_FILE_BYTES = 8192;
@@ -36,8 +40,10 @@ const FLAGS = {
   name: { type: 'string' },
   pools: { type: 'string' },
   queues: { type: 'string' },
+  audit: { type: 'boolean' },
   expires: { type: 'string' },
   value: { type: 'string' },
+  to: { type: 'string' },
 } as const;
 
 type Json = Record<string, any>;
@@ -250,10 +256,10 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
       const valueOf = (v: Json) => ({ id: v.id, createdAt: v.createdAt, expiresAt: v.expiresAt ?? null, expired: v.expired === true, connections: Number(v.connections ?? 0) });
       const clientKeys = (r.json.clientKeys as Json[]).map((k) => ({
-        id: k.id, name: k.name, pools: k.pools, queues: k.queues, createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
+        id: k.id, name: k.name, pools: k.pools, queues: k.queues, ...(k.audit === true ? { audit: true } : {}), createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
         ...(Array.isArray(k.values) ? { values: (k.values as Json[]).map(valueOf) } : {}),
       }));
-      const rows = clientKeys.map((k) => [k.id, k.name, `pools ${(k.pools ?? []).join(',') || '-'}`, `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
+      const rows = clientKeys.map((k) => [k.id, k.name, k.audit ? 'audit events only' : `pools ${(k.pools ?? []).join(',') || '-'}`, k.audit ? '' : `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
       const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
       // A key with two values (a rotation under way): the old and the new value, each with its open connections.
       const valueLine = (v: ReturnType<typeof valueOf>, which: string) => {
@@ -321,14 +327,16 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         text: `Client key ${printable(String(k.name))} (${printable(String(k.id))}) is revoked since ${printable(k.revokedAt)}. Workers that use it are refused from now on, and its connections on the replica that answered were ended.`,
       };
     }
-    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>], control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>] (or --audit), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
     const pools = nameList(values.pools);
     const queues = nameList(values.queues);
+    const audit = values.audit === true;
     if (!pools || !queues) return usageError(command, `--pools and --queues take names separated by commas, each ${NAME_RULE}.`, CONTROL_USAGE);
-    if (pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue.', CONTROL_USAGE);
-    const name = values.name ?? 'n8n';
+    if (audit && pools.length + queues.length > 0) return usageError(command, 'control key create --audit takes no --pools or --queues: an audit key only posts audit events.', CONTROL_USAGE);
+    if (!audit && pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key).', CONTROL_USAGE);
+    const name = values.name ?? (audit ? 'n8n-audit' : 'n8n');
     if (!NAME.test(name)) return usageError(command, `--name needs ${NAME_RULE}.`, CONTROL_USAGE);
-    const body: Json = { name, pools, queues };
+    const body: Json = { name, pools, queues, ...(audit ? { audit: true } : {}) };
     if (values.expires !== undefined) {
       body.expiresAt = expiry(values.expires);
       if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
@@ -340,6 +348,15 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       return failed(command, 'KEY_NOT_BOUND', 'RPA Control did not hand out the client key with its address (rpa_ck_…@host), so it is not shown: the RPA Control credential takes only that form.', 'Upgrade RPA Control to the version of this command, then make the key again (the one made now is unused: an admin can revoke it).');
     }
     const k = r.json;
+    if (audit) {
+      const text = [
+        `Audit key "${printable(String(k.name))}"${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}: it posts the RPA node's audit events to RPA Control and nothing else.`,
+        "It is shown this once (RPA Control keeps only its hash). Save it, as it is, in the file the instance policy's audit.clientKeyFile names, readable by n8n only:",
+        '',
+        clientKey,
+      ].join('\n');
+      return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: [], queues: [], audit: true, expiresAt: k.expiresAt, clientKey } }, text };
+    }
     const text = [
       `Client key "${printable(String(k.name))}" for pools ${pools.join(', ') || 'none'} and queues ${queues.join(', ') || 'none'}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}.`,
       'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:',
@@ -349,7 +366,39 @@ async function perform(command: string, origin: string, keys: string[], sub: str
     return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: k.queues, expiresAt: k.expiresAt, clientKey } }, text };
   }
 
-  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke or audit.', CONTROL_USAGE);
+  if (sub === 'queue') {
+    const name = args[1];
+    if (args[0] !== 'create' || args.length !== 2 || !NAME.test(name)) {
+      return usageError(command, `Give the name of one work queue (${NAME_RULE}): npx n8n-nodes-rpa control queue create <name>.`, CONTROL_USAGE);
+    }
+    const r = await call(origin, keys, 'POST', '/v1/admin/queues', { name });
+    if ('unreachable' in r || r.status !== 201 || typeof r.json?.name !== 'string') return refused(command, origin, r);
+    const made = printable(String(r.json.name));
+    return {
+      env: { ok: true, command, data: { name: r.json.name, createdAt: r.json.createdAt ?? null } },
+      text: `Work queue ${made} is made. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues ${made}.`,
+    };
+  }
+
+  if (sub === 'item') {
+    const id = args[1];
+    if (args[0] !== 'resolve' || args.length !== 2 || !ITEM_ID.test(id)) {
+      return usageError(command, 'Give the id of one item in review, as the review mail and List Review Items show it: npx n8n-nodes-rpa control item resolve <id> --to new|done|failed.', CONTROL_USAGE);
+    }
+    const to = values.to;
+    if (!RESOLVE_TO.includes(to)) return usageError(command, '--to needs new, done or failed: new runs the item again (a write that went out may be made twice), done and failed end it.', CONTROL_USAGE);
+    const r = await call(origin, keys, 'POST', `/v1/admin/items/${id}/resolve`, { to });
+    if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
+    // Only the fields shown here: whatever else an answer holds (its error text) is neither printed nor passed on.
+    const item = { id: r.json.id, ...(typeof r.json.reference === 'string' ? { reference: r.json.reference } : {}), queue: r.json.queue, status: r.json.status, attempts: r.json.attempts };
+    const what = item.status === 'new' ? 'it is claimed again, as its next attempt' : `it is ${printable(item.status)} and is not run again`;
+    return {
+      env: { ok: true, command, data: item },
+      text: `Item ${printable(String(item.id))}${item.reference !== undefined ? ` (reference ${printable(item.reference)})` : ''} of queue ${printable(String(item.queue))} is decided: ${what}.`,
+    };
+  }
+
+  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
 }
 
 /** `control` with its arguments (after `control`). */
@@ -362,9 +411,9 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   if ('env' in read) return read;
   const { values, positionals } = read;
   const [sub, ...args] = positionals;
-  const command = sub === 'key' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
+  const command = sub === 'key' || sub === 'queue' || sub === 'item' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
   if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
-  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke or audit.', CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list, key rotate, key revoke, queue create, item resolve or audit.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
   const keys = await adminKey(command, values);

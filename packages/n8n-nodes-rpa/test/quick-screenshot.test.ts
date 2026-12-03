@@ -412,7 +412,7 @@ describe('Screenshot becomes the default operation', () => {
     for (const file of readdirSync(dir).filter((f) => f.endsWith('.json'))) {
       const wf = JSON.parse(readFileSync(new URL(file, dir), 'utf8')) as { nodes: { type: string; name: string; parameters: IDataObject }[] };
       for (const n of wf.nodes.filter((x) => x.type === 'n8n-nodes-rpa.playwright')) {
-        expect(n.parameters.operation, `${file}: "${n.name}" must set operation`).toMatch(/^(screenshot|getPage|pdf|extract|fillForm|download|runSteps|signSteps|importSteps|listMachines)$/);
+        expect(n.parameters.operation, `${file}: "${n.name}" must set operation`).toMatch(/^(screenshot|getPage|pdf|extract|fillForm|download|runSteps|signSteps|importSteps|listMachines|listReviewItems)$/);
       }
     }
   });

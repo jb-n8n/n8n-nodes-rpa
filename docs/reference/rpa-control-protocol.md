@@ -698,6 +698,10 @@ answer is `200`:
 connection) can add its items a second time: nothing tells the two adds apart. With a reference, the second add skips
 the items the first one added and reports their ids.
 
+**A reference is not private.** It is shown to everyone who may sign in to the RPA Control console, whatever their
+role, and written to audit events and log lines. Use a business id such as an invoice or order number: never a secret,
+and never personal data such as a person's name or email address.
+
 A reference stays taken as long as its item is kept: RPA Control deletes items that are `done` or `failed` after the
 queue's retention time (30 days by default), and keeps items in `review` until an admin resolves them.
 
@@ -724,9 +728,11 @@ fairness rule between workflows. This is plain HTTP long polling: there is no qu
 `rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
 100 published queue triggers; give more triggers another key.
 
-**The lock.** A queue's lock setting is the most one claim or extend is granted: **900 seconds** (15 minutes) unless
-set otherwise, at most 3,600. This version has no admin option to change it, so every queue grants at most 900
-seconds; a run that may take longer extends its lock before it runs out.
+**The lock.** A queue's lock setting is the most one claim or extend is granted: **3,600 seconds** (one hour) unless
+set otherwise, the most a lock can be. This version has no admin option to change it. A claim asks for the lock it
+needs (`lockSeconds`), and a worker that asks for more holds an item longer when it crashes. An item whose work
+outlasts its lock goes to review, never back to `new`: one item should be one transaction of under an hour, or extend
+its lock before it runs out.
 
 **Peek.** A claim with `peek: true` answers at once, whatever `waitMs` says, with up to `max` items that are `new`
 (the next ones a claim would take), without `lockToken`, `lockedUntil` and `lockSeconds`, and changes nothing: no item
@@ -813,7 +819,7 @@ a lock), `done`, `failed` and `review` (a person decides). A failed item has a `
 | `in_progress` | Deferred | `deferred`, the attempt given back |
 | `in_progress` | Its lock runs out with no result | `review`, whatever the attempts, with an audit event saying the lock ran out |
 | `review`, after its lock ran out, not completed since | Completed with the item's lock token | as from `in_progress` |
-| `review` | An admin resolves it | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
+| `review` | An admin resolves it (the console's Queues page, or the admin API) | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
 
 **Review on lock expiry.** An item whose lock runs out never goes back to `new` by itself: nobody reported a result,
 so a write may have gone out, and a second run could make it again, or run beside a slow claimer still at work. The
@@ -823,18 +829,69 @@ of such an item stays `lock_lost`. Only "system failure, nothing submitted" is t
 
 RPA Control records an audit event when an item fails and when it goes to `review`.
 
+### The review list
+
+`GET /v1/review` on the service listener, with `Authorization: Bearer rpa_ck_…` (the client key; never the admin
+key). It answers `200` with the items in `review` of the queues the key names, and no others; a key that names no queue
+gets an empty list. A key names a queue with one right, to add and to claim, and this asks for that right. The replica
+that leads answers it; another answers `503` `not_leader`, and the node asks again. It is how the RPA node's List Review
+Items reads RPA Control.
+
+```json
+{ "items": [ { "queue": "invoices", "id": "42", "reference": "INV-1001", "attempt": 2, "reason": "lock_expired",
+               "since": "2026-12-03T09:30:00.000Z" } ],
+  "total": 1 }
+```
+
+| Field | Value |
+|---|---|
+| `items` | The items in review, the oldest first (by `since`, then id), at most **100**. |
+| `queue`, `id`, `reference` | The item's queue as stored, its id, and its reference when it has one. |
+| `attempt` | The attempt the item was on. |
+| `reason` | `submitted`: its claimer completed it as a system failure after a write may have gone out. `lock_expired`: its lock ran out with no result. An item that went to review as `lock_expired` reads `submitted` once its claimer reports a system failure after a write. |
+| `since` | When the item last changed: when it went to review, or when its claimer reported on it since. |
+| `total` | How many items of those queues are in review, listed or not. |
+
+The answer holds no payload, result, error text or lock token. The key is looked up before anything else of the request
+is read: a missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and an audit key `403`
+`forbidden`, in the words of the queue routes. An admin decides an item with `POST /v1/admin/items/<id>/resolve` on the
+admin API (`control item resolve <id> --to new|done|failed`).
+
 ## Audit intake
 
-The body of `POST /v1/audit` is specified with audit delivery. What is fixed: one event is at most 65,536 bytes;
-a sender numbers its events with `instance` (a random UUID it makes each time its process starts) and `seq` (counting
-from 0 within that instance); RPA Control takes the event's source from the authenticated client key, never from the
-body, and stores each source, instance and seq once.
+`POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
+this alone (`control key create --audit`). The key is looked up before anything else of the request is read: a
+missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and a key for pools or queues is `403`
+`forbidden`. An audit key is `403` `forbidden` on every other request of this protocol (the worker leg, the machine
+list, the work queues).
+
+The body is JSON lines, `Content-Type: application/x-ndjson`: one event per line, each line ending with a line feed, at
+most 100 events and 1 MiB in all (more: `413` `too_large`). An event is a JSON object of at most 65,536 bytes (more:
+`413`) with these fields, and any others, which RPA Control keeps as sent:
+
+| Field | Value |
+|---|---|
+| `v` | `1`. |
+| `id` | A UUID in lowercase. |
+| `time` | A time. |
+| `instance` | A UUID in lowercase: the sender makes a new one each time its process starts. |
+| `seq` | A whole number from 0, counting the sender's events within `instance`. |
+| `event` | The event's name: two to four parts of lowercase letters, digits and `-`, joined by `.`, such as `bot.run`. |
+
+Anything else, an object nested deeper than 32 levels, or a text with a NUL character, is `400` `invalid_message` for
+the whole request, naming the line. RPA Control takes the event's source from the key, never from the body: it stores
+each event with `source` set to `rpa-node` and the key's `id` and `name` added as `clientKey`, and it stores each
+`instance` and `seq` once per key (a repeat is counted, not stored). It answers `200` with `{"stored": <n>,
+"repeated": <n>}` once every event of the request is in its database, in the order of the lines, and stores nothing of
+a request it refuses. While too many of the key's events wait for delivery (see the audit events page), it answers
+`429` `rate_limited` with `Retry-After`. A sender sends a request again on `429`, `503` and any failure without an
+answer; a request refused with `400` or `413` would be refused again, so it is split or dropped.
 
 ## Availability
 
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
-work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+work queue API, the audit intake) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
 channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
@@ -1172,11 +1229,12 @@ this section's tables with `constants.json`.
 | Feature tokens in a list | 32 | `maxFeatures` |
 | Fragments of one WebSocket message; least fragment a sender sends | 8,192; 16 KiB | `maxFragments`, `minFragmentBytes` |
 | Enrollment token: uses; lifetime | 500; 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
-| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 900 s; 100 | `queueNext` |
+| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 3,600 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
-| Audit event | 65,536 bytes | `auditLimits` |
+| Review list: items in one answer | 100 | `queueLimits` |
+| Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
 ## Versions
 

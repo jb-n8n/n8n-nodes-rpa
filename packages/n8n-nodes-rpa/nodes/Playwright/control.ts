@@ -28,14 +28,62 @@ export interface ControlProtocol {
   parseSecret(kind: 'clientKey', secret: unknown): string;
   /** An error answer's code and message, or throws. */
   parseErrorAnswer(text: unknown): { error: string; message: string };
-  /** The protocol's paths: `connect` is the worker leg, `machines` the machine list. */
-  paths: { readonly connect: string; readonly machines: string };
+  /** The protocol's paths: `connect` is the worker leg, `machines` the machine list, `review` the items in review. */
+  paths: { readonly connect: string; readonly machines: string; readonly review: string };
   /** The protocol's error codes (CONTROL_ERRORS): the only words of an answer a message shows. */
   errors: ReadonlySet<string>;
   /** The protocol's wait before the next try (reconnectDelayMs): full-jitter backoff, with a Retry-After as its floor. */
   reconnectDelayMs(input: { action: 'retry'; attempt: number; retryAfterSeconds?: number; random: number }): number;
   /** A Retry-After's whole seconds from the values of the answer's headers, or null when it has none the protocol reads. */
   retryAfterSeconds(values: string[]): number | null;
+  /** The work queue routes: paths, parsers and limits (queue-client.ts). */
+  queue: QueueProtocol;
+}
+
+/** A work queue item as a claim hands it out; a peeked one has no lock fields. */
+export interface QueueItem {
+  id: string;
+  reference?: string;
+  payload: Record<string, unknown>;
+  attempt: number;
+  lockToken?: string;
+  lockedUntil?: string;
+  lockSeconds?: number;
+}
+/** An item's state after complete, extend or defer. `status` and `failureKind` are kept as RPA Control says them. */
+export interface QueueItemState {
+  id: string;
+  status: string;
+  attempt: number;
+  failureKind?: string;
+  lockedUntil?: string;
+  lockSeconds?: number;
+  deferUntil?: string;
+}
+export interface QueueAddItem { reference?: string; payload: Record<string, unknown>; priority?: number; deferUntil?: string }
+
+/**
+ * RPA Control's work queue messages, from its protocol module: the path builders, a parser for every body the node
+ * sends (checked before it is sent, so a refusal names the field here and not in RPA Control) and for every answer, and
+ * the limits. Each parser throws a ControlProtocolError ({ code, field }) whose message never holds a value.
+ */
+export interface QueueProtocol {
+  queuePath(queue: string, action: 'next' | 'items'): string;
+  itemPath(id: string, action: 'complete' | 'extend' | 'defer'): string;
+  parseAdd(text: string): { items: QueueAddItem[] };
+  parseAddAnswer(text: string): { added: { index: number; id: string }[]; skipped: { index: number; reference: string; id: string }[] };
+  parseClaim(text: string): unknown;
+  parseClaimAnswer(text: string): { items: QueueItem[] };
+  parseComplete(text: string): unknown;
+  parseExtend(text: string): unknown;
+  parseDefer(text: string): unknown;
+  parseItemAnswer(text: string): QueueItemState;
+  next: { readonly maxItems: number; readonly maxWaitMs: number; readonly minLockSeconds: number; readonly maxLockSeconds: number; readonly maxLimit: number };
+  limits: {
+    readonly maxPayloadBytes: number; readonly maxResultBytes: number; readonly maxErrorChars: number; readonly maxClaimAnswerBytes: number;
+    readonly maxAddItems: number; readonly maxAddBytes: number; readonly maxReferenceChars: number; readonly maxPriority: number;
+    readonly minDeferSeconds: number; readonly maxDeferSeconds: number; readonly maxReviewItems: number;
+  };
 }
 
 /** Where the module is beside this file once built (dist/nodes/Playwright → dist/control). A constant, as in engine.ts. */
@@ -53,10 +101,17 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
       audienceOf: messages.audienceOf,
       parseSecret: messages.parseSecret,
       parseErrorAnswer: messages.parseErrorAnswer,
-      paths: { connect: limits.CONTROL_PATHS.connect, machines: limits.CONTROL_PATHS.machines },
+      paths: { connect: limits.CONTROL_PATHS.connect, machines: limits.CONTROL_PATHS.machines, review: limits.CONTROL_PATHS.review },
       errors: new Set(Object.keys(limits.CONTROL_ERRORS)),
       reconnectDelayMs: messages.reconnectDelayMs,
       retryAfterSeconds: messages.retryAfterSeconds,
+      queue: {
+        queuePath: messages.queuePath, itemPath: messages.itemPath,
+        parseAdd: messages.parseQueueAdd, parseAddAnswer: messages.parseQueueAddAnswer, parseClaim: messages.parseQueueClaim,
+        parseClaimAnswer: messages.parseQueueClaimAnswer, parseComplete: messages.parseQueueComplete, parseExtend: messages.parseQueueExtend,
+        parseDefer: messages.parseQueueDefer, parseItemAnswer: messages.parseQueueItemAnswer,
+        next: limits.QUEUE_NEXT, limits: limits.QUEUE_LIMITS,
+      },
     }));
     // A failed import is not kept: the next call tries again.
     protocol.catch(() => loaded.delete(dir));
@@ -110,7 +165,7 @@ export function clientKeyRefused(key: string): string {
  * The value fn returns, or undefined when it throws. A refusal is then thrown outside the catch block (the community
  * lint reads every throw in a catch as an error n8n should wrap).
  */
-function attempt<T>(fn: () => T): T | undefined {
+export function attempt<T>(fn: () => T): T | undefined {
   try {
     return fn();
   } catch {
@@ -222,13 +277,41 @@ export interface RpaControlCheckOptions {
   resolve?: (host: string) => Promise<{ address: string; family: number }>;
 }
 
-interface Answer { status: number; retryAfter?: string; body: string }
+/**
+ * An answer: its status, its Retry-After as sent, at most the read part of its body, and the sentence about the key
+ * exchange of the connection that carried it (keyExchangeSentence).
+ */
+export interface Answer { status: number; retryAfter?: string; body: string; keyExchange: string }
+
+/** What a TLS 1.3 test says when the runtime names no group: Node.js 22 names classical groups only. */
+export const KEY_EXCHANGE_NOT_NAMED =
+  ' Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).';
+
+/**
+ * The sentence a test adds about the key exchange of the TLS connection that carried a request, from Node's
+ * getEphemeralKeyInfo() on its socket: the group's name, post-quantum when it is an ML-KEM group (X25519MLKEM768 and
+ * the other hybrids). On TLS 1.3 without a name, KEY_EXCHANGE_NOT_NAMED: Node.js 22 returns {} for a hybrid group
+ * (Node.js 24.19 and later name it), and nothing is inferred from that. Empty for plain http and for TLS 1.2 without a
+ * name.
+ */
+export function keyExchangeSentence(socket: unknown): string {
+  const tls = socket as { getEphemeralKeyInfo?: () => unknown; getProtocol?: () => unknown } | null | undefined;
+  const report = tls?.getEphemeralKeyInfo;
+  if (typeof report !== 'function') return '';
+  const info = attempt(() => report.call(socket));
+  const name = typeof info === 'object' && info !== null ? (info as { name?: unknown }).name : undefined;
+  if (typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+    return ` Key exchange: ${name} (${/MLKEM/i.test(name) ? 'post-quantum' : 'not post-quantum'}).`;
+  }
+  const protocol = typeof tls?.getProtocol === 'function' ? attempt(() => tls.getProtocol?.call(socket)) : undefined;
+  return protocol === 'TLSv1.3' ? KEY_EXCHANGE_NOT_NAMED : '';
+}
 
 /**
  * A lookup that resolves the host name once and gives that address to every request that asks: both requests of the
  * test reach the same address. The name still decides SNI, the certificate check and Host.
  */
-function pinnedLookup(resolve: NonNullable<RpaControlCheckOptions['resolve']>): LookupFunction {
+export function pinnedLookup(resolve: NonNullable<RpaControlCheckOptions['resolve']>): LookupFunction {
   let pinned: Promise<{ address: string; family: number }> | undefined;
   return ((hostname: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
     pinned ??= resolve(hostname);
@@ -239,21 +322,50 @@ function pinnedLookup(resolve: NonNullable<RpaControlCheckOptions['resolve']>): 
   }) as unknown as LookupFunction;
 }
 
-/** One GET to the endpoint's own address: no proxy, no redirect followed, at most MAX_ANSWER_BYTES of body read. */
-function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number, lookup: LookupFunction, maxBytes = MAX_ANSWER_BYTES): Promise<Answer> {
+/** One request to an RPA Control endpoint (send). */
+export interface ControlRequest {
+  method: 'GET' | 'POST';
+  /** The protocol's path: it replaces any path of the endpoint, which has none. */
+  path: string;
+  headers: OutgoingHttpHeaders;
+  /** A JSON body (POST), sent as application/json. */
+  body?: string;
+  /** How long the whole exchange may take, the answer's body included. */
+  timeoutMs: number;
+  lookup: LookupFunction;
+  /** The most of an answer's body read (MAX_ANSWER_BYTES unless given). */
+  maxBytes?: number;
+  /** Ends the request at once (a trigger that stops): it then fails with the code ABORTED. */
+  signal?: AbortSignal;
+}
+
+/**
+ * One request to the endpoint's own address (the one its client key is bound to: rpaControlConfig): no proxy, no
+ * redirect followed (an answer 3xx is an answer like any other, and its Location is never read), TLS verified (with the
+ * credential's CA Certificate alone when it is filled), at most maxBytes of body read. Every request the node and the
+ * RPA Queue Trigger make to RPA Control goes through here.
+ */
+export function send(endpoint: RpaControlEndpoint, r: ControlRequest): Promise<Answer> {
   return new Promise((resolve, reject) => {
-    const url = new URL(path, endpoint.origin);
+    const url = new URL(r.path, endpoint.origin);
     const tls = url.protocol === 'https:';
-    const options = { method: 'GET', headers, agent: false as const, lookup, ...(tls ? { rejectUnauthorized: true, ...(endpoint.ca ? { ca: endpoint.ca } : {}) } : {}) };
-    const timer = setTimeout(() => req.destroy(Object.assign(new Error('no answer'), { code: 'TIMEOUT' })), timeoutMs);
+    const body = r.body === undefined ? undefined : Buffer.from(r.body, 'utf8');
+    const headers = body === undefined ? r.headers : { ...r.headers, 'Content-Type': 'application/json', 'Content-Length': String(body.length) };
+    const options = { method: r.method, headers, agent: false as const, lookup: r.lookup, ...(tls ? { rejectUnauthorized: true, ...(endpoint.ca ? { ca: endpoint.ca } : {}) } : {}) };
+    const maxBytes = r.maxBytes ?? MAX_ANSWER_BYTES;
+    const timer = setTimeout(() => req.destroy(Object.assign(new Error('no answer'), { code: 'TIMEOUT' })), r.timeoutMs);
+    const onAbort = () => req.destroy(Object.assign(new Error('stopped'), { code: 'ABORTED' }));
     const done = <T>(settle: (v: T) => void) => (v: T) => {
       clearTimeout(timer);
+      r.signal?.removeEventListener('abort', onAbort);
       settle(v);
     };
     const onAnswer = (res: IncomingMessage) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8') });
+      // Read while the connection is open: a closed socket no longer reports its key exchange.
+      const keyExchange = keyExchangeSentence(res.socket);
+      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8'), keyExchange });
       res.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > maxBytes) {
@@ -268,16 +380,24 @@ function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHe
     const req = (tls ? httpsRequest : httpRequest)(url, options, onAnswer);
     // A service that upgrades: the socket is closed at once, nothing is read from it or written to it.
     req.on('upgrade', (res: IncomingMessage, socket) => {
+      const keyExchange = keyExchangeSentence(socket);
       socket.destroy();
-      done(resolve)({ status: res.statusCode ?? 101, body: '' });
+      done(resolve)({ status: res.statusCode ?? 101, body: '', keyExchange });
     });
     req.on('error', (error) => {
       // Nothing more is read or sent on a request that failed: its socket is closed at once.
       req.destroy();
       done(reject)(error);
     });
-    req.end();
+    if (r.signal?.aborted) onAbort();
+    else r.signal?.addEventListener('abort', onAbort, { once: true });
+    req.end(body);
   });
+}
+
+/** One GET to the endpoint's own address (send). */
+function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number, lookup: LookupFunction, maxBytes = MAX_ANSWER_BYTES): Promise<Answer> {
+  return send(endpoint, { method: 'GET', path, headers, timeoutMs, lookup, maxBytes });
 }
 
 const TLS_UNTRUSTED = new Set([
@@ -290,7 +410,7 @@ const TLS_UNTRUSTED = new Set([
  * failure keeps its code, which tells an admin what to fix, and so does an address that answers without TLS or a host
  * name that does not resolve; anything else before TLS (refused, no answer in time, reset, not HTTP) is one message.
  */
-function unreachable(error: unknown, at: string): string {
+export function unreachable(error: unknown, at: string): string {
   const code = (error as { code?: unknown } | undefined)?.code;
   if (typeof code === 'string' && TLS_UNTRUSTED.has(code)) {
     return `RPA Control at ${at} has a certificate n8n does not trust (${code}). If your own certificate authority made it, paste that authority's certificate in CA Certificate.`;
@@ -305,26 +425,26 @@ function unreachable(error: unknown, at: string): string {
 }
 
 /** What is said of a client key RPA Control refused (the credential test and List Machines say it alike). */
-const controlKeyRefused = (at: string) => `RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`;
+export const controlKeyRefused = (at: string) => `RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`;
 
 /** What is said of an answer that is not one of RPA Control's: never its status or its text. */
-const notRpaControl = (at: string) =>
+export const notRpaControl = (at: string) =>
   `The service at ${at} did not answer as RPA Control: is this the RPA Control address, and does a proxy in front of it pass WebSocket upgrades? The test follows no redirect.`;
 
 /** The code of an error answer when it is one of the protocol's codes, or undefined: no other word of an answer is shown. */
-const codeOf = (body: string, protocol: ControlProtocol): string | undefined => {
+export const codeOf = (body: string, protocol: ControlProtocol): string | undefined => {
   const code = attempt(() => protocol.parseErrorAnswer(body).error);
   return code !== undefined && protocol.errors.has(code) ? code : undefined;
 };
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /**
- * One GET (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
+ * One request (`once`), asked again while RPA Control answers 503 with the code not_leader and only then (another 503, or a
  * 4xx, is final). Each wait is the protocol's backoff with the answer's Retry-After as its floor; no wait begins that
  * would end after RPA_CONTROL_LEADER_WAIT_MS since the first try, and the last answer is then returned (`leaderless`).
  * A request that fails ends the call, as it did.
  */
-async function getWhileNotLeader(once: () => Promise<Answer>, protocol: ControlProtocol, options: RpaControlCheckOptions): Promise<{ answer: Answer; code: string | undefined; leaderless: boolean }> {
+export async function getWhileNotLeader(once: () => Promise<Answer>, protocol: ControlProtocol, options: RpaControlCheckOptions): Promise<{ answer: Answer; code: string | undefined; leaderless: boolean }> {
   const { sleep = realSleep, now = Date.now, random = Math.random } = options;
   const started = now();
   for (let attempt = 0; ; attempt++) {
@@ -347,7 +467,8 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved.
  * Only RPA Control's own answers count: 400 invalid_message, or 429 rate_limited (a key at one of its caps), pass;
  * 401 unauthorized is a refused key; 429 too_many_connections, and 503 not_leader after every try, mean busy, with the
- * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown.
+ * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown. A pass names
+ * the key exchange of the connection that carried the key, when the runtime reports it (keyExchangeSentence).
  */
 export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
   const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
@@ -378,9 +499,9 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
   const { answer, code, leaderless } = waited;
   if (leaderless) return fail(`${rpaControlReplicasChanging(at)} The client key was not checked.`);
   const status = answer.status;
-  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
+  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.${answer.keyExchange}` };
   if (status === 429 && code === 'rate_limited') {
-    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
+    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.${answer.keyExchange}` };
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
   if (status === 429 && code === 'too_many_connections') {
@@ -447,13 +568,88 @@ function machinesOf(body: string): ControlMachine[] | undefined {
  * messages, and none holds the key.
  */
 export async function listRpaControlMachines(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<ControlMachineList> {
+  const read = await readControlList(endpoint, protocol, protocol.paths.machines, MAX_MACHINE_LIST_BYTES, machinesOf, { list: 'the machine list', missing: NO_MACHINE_LIST }, options);
+  return read.ok ? { ok: true, machines: read.value } : read;
+}
+
+/** One item in review as List Review Items shows it: never its payload, result or error text. */
+export interface ControlReviewItem {
+  queue: string;
+  id: string;
+  reference: string | null;
+  attempt: number;
+  /** submitted (a system failure after a write may have gone out) or lock_expired (its lock ran out with no result). */
+  reason: string;
+  /** When the item went to review, or when its claimer last reported on it since. */
+  since: string;
+  /** How many items of the key's queues are in review, listed or not (the list holds the oldest, at most 100). */
+  total: number;
+}
+
+/** The fields of an item List Review Items outputs, in order (docs/reference/operations.md names the same). */
+export const CONTROL_REVIEW_FIELDS = ['queue', 'id', 'reference', 'attempt', 'reason', 'since', 'total'] as const;
+
+export type ControlReviewList = { ok: true; items: ControlReviewItem[] } | { ok: false; message: string };
+
+/** The most of the review list read: at most 100 items of a few hundred bytes each. */
+export const MAX_REVIEW_LIST_BYTES = 1024 * 1024;
+
+const NO_REVIEW_LIST = (at: string) =>
+  `RPA Control at ${at} has no review list (not_found): it is older than this node. Update RPA Control to the version of this node's package.`;
+
+/** The items in review of an answer as RPA Control sends them, or undefined when the answer is not that: only these fields are kept. */
+function reviewItemsOf(body: string, max: number): ControlReviewItem[] | undefined {
+  const parsed = attempt(() => JSON.parse(body) as unknown);
+  const answer = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { items?: unknown; total?: unknown }) : undefined;
+  if (!answer || !Array.isArray(answer.items) || answer.items.length > max) return undefined;
+  const total = answer.total;
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < answer.items.length) return undefined;
+  const out: ControlReviewItem[] = [];
+  for (const entry of answer.items) {
+    if (typeof entry !== 'object' || entry === null) return undefined;
+    const r = entry as Record<string, unknown>;
+    const queue = textOf(r.queue, 63);
+    const id = textOf(r.id, 64);
+    const reason = textOf(r.reason, 32);
+    const since = textOf(r.since, 40);
+    if (!queue || !id || !reason || !since || typeof r.attempt !== 'number' || !Number.isSafeInteger(r.attempt)) return undefined;
+    out.push({ queue, id, reference: textOf(r.reference, 256) ?? null, attempt: r.attempt, reason, since, total });
+  }
+  return out;
+}
+
+/**
+ * The items in review of the queues the client key names: GET /v1/review, as List Machines asks for its list (the
+ * client key, never an admin key; no proxy, no redirect, TLS verified, one resolved address; asked again on not_leader).
+ * Which queues it sees is RPA Control's decision by the key's scope. The failures name no key.
+ */
+export async function listRpaControlReviewItems(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<ControlReviewList> {
+  const max = protocol.queue.limits.maxReviewItems;
+  const read = await readControlList(endpoint, protocol, protocol.paths.review, MAX_REVIEW_LIST_BYTES, (body) => reviewItemsOf(body, max), {
+    list: 'the review list',
+    missing: NO_REVIEW_LIST,
+    forbidden: (at) => `RPA Control at ${at} refused the client key for the review list (forbidden): it is an audit key, which only posts audit events. Use a client key that names the queues.`,
+  }, options);
+  return read.ok ? { ok: true, items: read.value } : read;
+}
+
+/**
+ * One list RPA Control answers a client key (the machine list, the review list): GET `path` at the endpoint's own
+ * address, with the client key. The request is made as the credential test makes its own: no proxy, no redirect, TLS
+ * verified, one resolved address; a replica that does not lead (503 not_leader) is asked again. The failures are the
+ * test's own messages, and none holds the key.
+ */
+async function readControlList<T>(
+  endpoint: RpaControlEndpoint, protocol: ControlProtocol, path: string, maxBytes: number, parse: (body: string) => T | undefined,
+  words: { list: string; missing: (at: string) => string; forbidden?: (at: string) => string }, options: RpaControlCheckOptions,
+): Promise<{ ok: true; value: T } | { ok: false; message: string }> {
   const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
   const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
   const at = endpoint.origin;
-  const fail = (message: string): ControlMachineList => ({ ok: false, message: message.split(endpoint.clientKey).join('[client key]') });
+  const fail = (message: string) => ({ ok: false as const, message: message.split(endpoint.clientKey).join('[client key]') });
   let waited;
   try {
-    waited = await getWhileNotLeader(() => get(endpoint, protocol.paths.machines, { Authorization: `Bearer ${endpoint.clientKey}` }, timeoutMs, lookup, MAX_MACHINE_LIST_BYTES), protocol, options);
+    waited = await getWhileNotLeader(() => get(endpoint, path, { Authorization: `Bearer ${endpoint.clientKey}` }, timeoutMs, lookup, maxBytes), protocol, options);
   } catch (error) {
     return fail(unreachable(error, at));
   }
@@ -461,15 +657,16 @@ export async function listRpaControlMachines(endpoint: RpaControlEndpoint, proto
   if (leaderless) return fail(rpaControlReplicasChanging(at));
   const { status, body } = waited.answer;
   if (status === 200) {
-    const machines = machinesOf(body);
-    return machines ? { ok: true, machines } : fail(notRpaControl(at));
+    const value = parse(body);
+    return value ? { ok: true, value } : fail(notRpaControl(at));
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
+  if (status === 403 && code === 'forbidden' && words.forbidden) return fail(words.forbidden(at));
   // The listener's own 404 for a path it does not serve ({ error: "not_found" }, not one of the protocol's codes).
-  if (status === 404 && (attempt(() => JSON.parse(body) as { error?: unknown })?.error === 'not_found')) return fail(NO_MACHINE_LIST(at));
+  if (status === 404 && (attempt(() => JSON.parse(body) as { error?: unknown })?.error === 'not_found')) return fail(words.missing(at));
   if (status === 429 && (code === 'rate_limited' || code === 'too_many_connections')) {
     return fail(`RPA Control at ${at} is busy (${code}): ask again in a minute.`);
   }
-  if (code) return fail(`RPA Control at ${at} answered ${code} instead of the machine list: ask again, and if it stays, RPA Control's log says why.`);
+  if (code) return fail(`RPA Control at ${at} answered ${code} instead of ${words.list}: ask again, and if it stays, RPA Control's log says why.`);
   return fail(notRpaControl(at));
 }

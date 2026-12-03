@@ -5,7 +5,7 @@ import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
 import { RunTrail, verifiedKeyFingerprint } from '../audit/event.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
+import { configNodeError, markNothingWritten, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan, runOne, siteLoginGuard, type GuardSpec, type RunOneResult } from '../execute.js';
 import { openGuardStore, type GuardStore, type GuardStoreDeps } from '../guard-store.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
@@ -15,7 +15,8 @@ import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
 import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
-import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopStepsItem } from './runDesktopSteps.js';
+import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopSession, runDesktopStepsItem } from './runDesktopSteps.js';
+import { ONE_SESSION } from '../description/runSteps.js';
 import {
   approvalHints, approvalKeys, checkApprovalRequired, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
 } from './runStepsParams.js';
@@ -56,14 +57,19 @@ export function fingerprintOf(engine: Engine, raw: unknown, trust: TaskInput['tr
 async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
-  /** A configuration error item; `submitted` when the engine refused after a write had already left the browser. */
-  const configError = (message: string, name: string | null, submitted = false): ItemOutcome => {
+  /**
+   * A configuration error item. `wrote`: 'no' (the default) when nothing was written, which every refusal before the run
+   * can say, and the engine's refusals that say no write left (`nothingWritten`); 'yes' when the engine refused after a
+   * write had already left the browser (`submitted`); 'unknown' when the node cannot know (the run threw).
+   */
+  const configError = (message: string, name: string | null, wrote: 'no' | 'yes' | 'unknown' = 'no'): ItemOutcome => {
     const item = configErrorItem(message, name, paired);
     const error = configNodeError(node, message, i);
-    if (submitted) {
+    if (wrote === 'yes') {
       (item.json.details as IDataObject).submitted = true;
       Object.assign(error.context, { submitted: true });
     }
+    if (wrote === 'no') markNothingWritten(item, error);
     return { kind: 'error', item, error };
   };
 
@@ -119,6 +125,9 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
       Object.assign(item.json.details as IDataObject, { lane: ran.lane, submitted: ran.submitted === true }, ran.passwordChanged ? { passwordChanged: true } : {});
     }
     if (account) (item.json.details as IDataObject).account = account;
+    // What the engine said it wrote, or nothing for a refusal before the run (a blocked sign-in, a start page refused).
+    const wrote = ran ? ran.submitted === true : 'ok' in f ? f.submitted === true : false;
+    if (!wrote) (item.json.details as IDataObject).nothingWritten = true;
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   };
 
@@ -208,7 +217,8 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     const guard = guardFor ? guardFor(await openGuardStore(ctx, i, deps)) : undefined;
     ran = await runOne(ctx, engine, { itemIndex: i, ...(guard ? { guard } : {}), input });
   } catch (error) {
-    return configError(errorMessage(error), id.name);
+    // The run threw: whether a write left before is not known, so the item does not say nothing was written.
+    return configError(errorMessage(error), id.name, 'unknown');
   }
   if (ran.kind === 'blocked') return failure({ code: ran.code, message: ran.message, ...(ran.passwordChanged ? { passwordChanged: true as const } : {}) });
   const r = ran.result;
@@ -222,7 +232,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     });
   }
   if (!r.ok) {
-    if (r.configError) return configError(r.message, id.name, r.submitted === true);
+    if (r.configError) return configError(r.message, id.name, r.submitted === true ? 'yes' : 'no');
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const message = `${withVariableHint(r.message)}${hint}`;
     return failure({ ...r, message: failedRepair ? `${message}${/[.!?]$/.test(message) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : message });
@@ -257,6 +267,9 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
   const shape = (data: INodeExecutionData[], repaired: INodeExecutionData[]) => (withRepaired ? [data, repaired] : [data]);
   const refused = checkMaxItems(ctx, items);
   if (refused) return shape(refused, []);
+  // One Session for All Items (any saved value but off; an expression is refused inside): one desktop session for every item.
+  const oneSession = rawParameter(ctx, ONE_SESSION);
+  if (oneSession !== undefined && oneSession !== false) return shape(await executeOneSession(ctx, engine, items.length), []);
   const data: INodeExecutionData[] = [];
   const repaired: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -284,4 +297,26 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
     if (outcome.repaired && withRepaired) repaired.push(outcome.repaired);
   }
   return shape(data, repaired);
+}
+
+/**
+ * Run Steps with One Session for All Items (runDesktopSession): every item's audit end first, since every start went
+ * out before the session connected; then the items in order, as executeRunSteps outputs them. Without Continue On Fail
+ * the first failed item's error stops the execution, as it does for items run one by one.
+ */
+async function executeOneSession(ctx: NodeContext, engine: Engine, count: number): Promise<INodeExecutionData[]> {
+  const ran = await runDesktopSession(ctx, engine, count);
+  for (const [i, { outcome, trail }] of ran.entries()) {
+    await trail.end(outcome.kind === 'error' ? { ok: false, item: outcome.item } : { ok: true, ...(outcome.data ? { data: outcome.data } : {}) }, stepsNameOf(ctx, i));
+  }
+  const data: INodeExecutionData[] = [];
+  for (const { outcome } of ran) {
+    if (outcome.kind === 'error') {
+      if (!ctx.continueOnFail()) throw outcome.error;
+      data.push(outcome.item);
+    } else if (outcome.data) {
+      data.push(outcome.data);
+    }
+  }
+  return data;
 }

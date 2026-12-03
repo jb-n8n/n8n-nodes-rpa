@@ -1,7 +1,7 @@
 // Writes the templates' long expressions from their readable source files: `pnpm --filter n8n-nodes-rpa templates`.
 //
 // templates/*.json stay the files n8n loads and the source of everything else (nodes, positions, notes, stickies). Each
-// parameter over 300 characters that holds {{ … }} has a source file in template-src/<template>/. This script folds
+// expression parameter (an "=" first) over 300 characters that holds {{ … }} has a source file in template-src/<template>/. This script folds
 // each source file and puts the result in place of that one JSON string in the template's text, so no other byte of
 // the file changes. On a clean checkout it changes nothing. test/template-sources.test.ts checks that every source file
 // folds to its parameter and that every long parameter has a source file.
@@ -27,8 +27,15 @@
 // template holds the shape written out, as if typed there. The arguments are split at the commas outside brackets and
 // quotes (an argument holds no regular expression literal with a quote or a bracket in it), and may use NAME(…) and
 // the other pieces. A parameter's name stands for the argument wherever it is a whole word in the piece: name it
-// apart from the piece's other words. Such a piece is used only as NAME(…), and only in source files and in pieces
+// apart from the piece's other words. Each argument goes in within parentheses, and the written piece too (one
+// identifier, number or string literal, or text already within one pair, goes in as it is), so each means what it
+// means where it is written, whatever operator stands beside the parameter or the call; a
+// parameter must therefore be a value in the piece: the build refuses one in a string, after a dot, as an object key
+// or before =>, = , ++ or -- (checkShape). Such a piece is used only as NAME(…), and only in source files and in pieces
 // with parameters.
+//
+// The step editor page: scripts/build-editor.mjs builds it from editor/, and this script writes it, as plain text, into
+// the Step editor page node of RPA: Import and approve a bot (withEditorPage). test/step-editor.test.ts checks it.
 //
 // The package's version: written into every template (stampTemplate), from package.json, so nobody types it. Each
 // template gets its stamp (nodes/Playwright/shipped-workflows.ts: { id, version } as the hidden parameter shippedWorkflow
@@ -44,9 +51,11 @@
 // its tag.
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
+import { Script } from 'node:vm';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildEditorPage } from './build-editor.mjs';
 import { compareVersions, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY } from '../nodes/Playwright/shipped-workflows.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -134,9 +143,84 @@ function argumentsAt(text, open) {
   throw new Error(`a call that does not close: ${text.slice(Math.max(0, open - 40), open + 40)}`);
 }
 
-/** Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it. */
+/**
+ * An argument written into a piece as it is: one identifier, one number or one string literal. Any other argument goes
+ * in within parentheses, so that it keeps its meaning whatever stands around its parameter in the piece: without them
+ * `a ? b : ''` put into `listLabel === '' ? x : y` would read `a ? b : ('' === '' ? x : y)`.
+ */
+const BARE = /^(?:[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/;
+
+/** Whether `text` is one parenthesized expression: its first "(" closes at its last character. */
+function enclosed(text) {
+  if (!text.startsWith('(')) return false;
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (`'"\``.includes(c)) quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c) && --depth === 0) return i === text.length - 1;
+  }
+  return false;
+}
+/** Text as it goes into other text: as it is when BARE or enclosed, else within parentheses. */
+const closed = (text) => (BARE.test(text) || enclosed(text) ? text : `(${text})`);
+
+/**
+ * Refuses a piece with parameters whose parameter stands where an argument within parentheses would not be an
+ * expression, or would mean something else: in a string, after a dot (a property name), as an object key or
+ * shorthand, before `=>`, `=`, `++` or `--`. Each parameter must be a value the piece reads.
+ */
+function checkShape(name, { params, text }) {
+  const word = new RegExp(`\\b(?:${params.join('|')})\\b`, 'y');
+  /** The parameter that starts at i, if one does. */
+  const paramAt = (i) => {
+    if (/[\w$]/.test(text[i - 1] ?? '')) return undefined;
+    word.lastIndex = i;
+    return word.test(text) ? text.slice(i, word.lastIndex) : undefined;
+  };
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+      else if (paramAt(i)) throw new Error(`${name}: its parameter ${paramAt(i)} is inside a string`);
+      continue;
+    }
+    if (`'"\``.includes(c)) {
+      quote = c;
+      continue;
+    }
+    const p = paramAt(i);
+    if (!p) continue;
+    const after = text.slice(i + p.length).trimStart();
+    // A spread (...p) takes a value; one dot reads a property.
+    if (/(?<!\.\.)\.$/.test(text.slice(0, i).trimEnd())) throw new Error(`${name}: its parameter ${p} stands after a dot, as a property name`);
+    const not = /^(=>|=(?!=)|\+\+|--)/.exec(after);
+    if (not) throw new Error(`${name}: its parameter ${p} stands before ${not[1]}, not as a value`);
+    i += p.length - 1;
+  }
+  // An object key or shorthand, or any other place where "(argument)" is not an expression, is no longer JavaScript.
+  // Compiled only, never run.
+  const written = text.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), '(rpaArgument)');
+  try {
+    new Script(`(${written});`);
+  } catch (e) {
+    throw new Error(`${name}: a parameter stands where an argument within parentheses is not a value (${e.message})`);
+  }
+}
+
+/**
+ * Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it, the piece
+ * and each argument within parentheses (closed).
+ */
 function filler(shapes) {
   if (!shapes.size) return (text) => text;
+  for (const [name, shape] of shapes) checkShape(name, shape);
   const names = [...shapes.keys()].join('|');
   const fill = (text, within = []) => {
     const calls = new RegExp(`\\b(${names})\\(`, 'g');
@@ -148,9 +232,10 @@ function filler(shapes) {
       const { params, text: shape } = shapes.get(name);
       const { args, end } = argumentsAt(text, m.index + call.length - 1);
       if (args.length !== params.length) throw new Error(`${name} takes ${params.length} arguments (${params.join(', ')}), not ${args.length}: ${text.slice(m.index, end)}`);
-      const filled = args.map((a) => fill(a, within));
+      const filled = args.map((a) => closed(fill(a, within)));
       const written = shape.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), (p) => filled[params.indexOf(p)]);
-      out += text.slice(at, m.index) + fill(written, [...within, name]);
+      // The piece within parentheses too, so that it is one value beside whatever stands around its call.
+      out += text.slice(at, m.index) + closed(fill(written, [...within, name]));
       at = end;
       calls.lastIndex = end;
     }
@@ -216,17 +301,36 @@ export function parameterAt(workflow, node, parameter) {
   return pathOf(parameter).reduce((v, k) => (v === null || typeof v !== 'object' ? undefined : v[k]), n.parameters);
 }
 
-/** Every parameter of a workflow over LONG characters that holds {{ … }}, by node and path. */
+/** Every expression parameter of a workflow over LONG characters that holds {{ … }}, by node and path. */
 export function longParameters(workflow) {
   const found = [];
   const walk = (v, path, node) => {
     if (typeof v === 'string') {
-      if (v.length > LONG && v.includes('{{')) found.push({ node, parameter: path });
+      // Only an expression ("=" first): a plain text such as the step editor page is never evaluated.
+      if (v.length > LONG && v.startsWith('=') && v.includes('{{')) found.push({ node, parameter: path });
     } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`, node));
     else if (v !== null && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k, node);
   };
   for (const n of workflow.nodes) walk(n.parameters, '', n.name);
   return found;
+}
+
+/**
+ * Where the step editor page goes (scripts/build-editor.mjs builds it): a plain text, never an expression, so n8n serves
+ * the same bytes to every visit.
+ */
+export const EDITOR_PAGE = { template: 'import-and-approve-a-bot.json', node: 'Step editor page', parameter: 'responseBody' };
+const EDITOR_TEMPLATE = join(TEMPLATES, EDITOR_PAGE.template);
+
+/** The import template's text with the step editor page as built now in its node: only that JSON string changes. */
+export async function withEditorPage(before, page) {
+  const built = page ?? (await buildEditorPage());
+  const old = parameterAt(JSON.parse(before), EDITOR_PAGE.node, EDITOR_PAGE.parameter);
+  if (typeof old !== 'string') throw new Error(`templates/${EDITOR_PAGE.template} has no text parameter ${EDITOR_PAGE.parameter} on a node "${EDITOR_PAGE.node}"`);
+  if (old === built) return { before, after: before };
+  const needle = JSON.stringify(old);
+  if (before.split(needle).length !== 2) throw new Error(`the step editor page's JSON string is not once in templates/${EDITOR_PAGE.template}`);
+  return { before, after: before.replace(needle, () => JSON.stringify(built)) };
 }
 
 /** Each template that has source files: its text now, and its text with every folded source written in. */
@@ -423,6 +527,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       writeFileSync(file, after);
       console.log(`templates/${template}: written`);
     }
+  }
+  const page = await withEditorPage(readFileSync(EDITOR_TEMPLATE, 'utf8'));
+  if (page.after === page.before) console.log(`templates/${EDITOR_PAGE.template}: step editor page unchanged`);
+  else {
+    writeFileSync(EDITOR_TEMPLATE, page.after);
+    console.log(`templates/${EDITOR_PAGE.template}: step editor page written`);
   }
   for (const { template, file, before, after } of stamped()) {
     if (after === before) {

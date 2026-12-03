@@ -13,6 +13,7 @@ import { RPA_NODE_TYPE } from '../nodes/Playwright/node-type.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
 import { CONFIG_GUIDANCE, GUIDANCE } from '../nodes/Playwright/errors.js';
+import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT, QUEUE_OPERATIONS } from '../nodes/Playwright/description/queues.js';
 import { WORKFLOW_NODE_TYPES } from './fixtures.js';
 import { tablesNotMadeFirst } from './tables-made-first.js';
 
@@ -21,10 +22,11 @@ const NODE_TYPE = `${PACKAGE.name}.playwright`;
 const STICKY = 'n8n-nodes-base.stickyNote';
 const COLOUR = { green: 4, gold: 2, grey: 7 } as const;
 /**
- * The only n8n expressions a generated workflow holds: the signed row Run steps reads from its own Get active steps, by
- * that node's name (escaped by jsName). UiPath text never becomes one.
+ * The only n8n expressions a generated workflow holds: the signed row Run steps reads from its own Get active steps, and
+ * the claimed item's id and lock token a Complete or Defer reads from its Get Next Queue Item, each by that node's name
+ * (escaped by jsName). UiPath text never becomes one.
  */
-const OWN_EXPRESSION = /^=\{\{ \$\('(?:[A-Za-z0-9 _.,:()-]|\\u[0-9a-f]{4})*'\)\.first\(\)\.json\.(?:steps \?\? ''|signature|approvedBy|version) \}\}$/;
+const OWN_EXPRESSION = /^=\{\{ \$\('(?:[A-Za-z0-9 _.,:()-]|\\u[0-9a-f]{4})*'\)\.first\(\)\.json\.(?:steps \?\? ''|signature|approvedBy|version|id|lockToken) \}\}$/;
 /** Run steps' four values, read from the Get active steps named `get`. */
 const rowRead = (get: string) => ({ steps: fromRow(get, 'steps'), signature: fromRow(get, 'signature'), approvedBy: fromRow(get, 'approvedBy'), expectedVersion: fromRow(get, 'version') });
 /** S3's Input Binary Field: the name Run steps gave its last file, with the imported draft's name as the fallback. */
@@ -123,7 +125,8 @@ function lint(w: WorkflowJson): void {
   // The only node an expression names ($('…')) is the Get active steps that feeds a Run steps, its name escaped (jsName).
   // The run log's own expressions name two nodes of the generator's: Create run log table and Log failed run.
   for (const n of w.nodes) for (const [, v] of strings(n.parameters)) if (v.startsWith('=') && /\$\(/.test(v) && !LOG_EXPRESSIONS.includes(v)) expect(v).toMatch(OWN_EXPRESSION);
-  for (const n of w.nodes.filter((x) => x.type === NODE_TYPE)) {
+  // Each Run steps reads its row from the Get active steps before it. (The work queue operations run no steps.)
+  for (const n of w.nodes.filter((x) => x.type === NODE_TYPE && x.parameters.operation === 'runSteps')) {
     const into = (name: string) => Object.entries(w.connections).filter(([, c]) => c.main?.some((out) => out.some((t) => t.node === name))).map(([from]) => from);
     let feeds = into(n.name);
     expect(feeds, n.name).toHaveLength(1);
@@ -143,7 +146,8 @@ function lint(w: WorkflowJson): void {
   const names = new Set(properties.map((p) => p.name));
   const optionNames = new Set(((properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[]).map((o) => o.name));
   for (const n of w.nodes.filter((x) => x.type === NODE_TYPE)) {
-    expect(n.parameters.operation).toBe('runSteps');
+    // Run steps, or a work queue operation from a UiPath queue activity.
+    expect(['runSteps', ...QUEUE_OPERATIONS]).toContain(n.parameters.operation);
     for (const [key, value] of Object.entries(n.parameters)) {
       expect(names).toContain(key);
       if (key === 'options') for (const o of Object.keys(value as Record<string, unknown>)) expect(optionNames).toContain(o);
@@ -151,7 +155,7 @@ function lint(w: WorkflowJson): void {
   }
   // Runs as generated: no repair branch, so no Chat model (a credential) and no Approve steps (a workflow to pick); each
   // browser Run steps' note says how to add it. Data feeds the flow and Log run; the error output feeds Log failed run.
-  const runs = w.nodes.filter((x) => x.type === NODE_TYPE);
+  const runs = w.nodes.filter((x) => x.type === NODE_TYPE && x.parameters.operation === 'runSteps');
   for (const n of runs) {
     expect(n.parameters.aiRepair, n.name).toBe(false);
     expect(n.parameters, n.name).not.toHaveProperty('goal');
@@ -370,6 +374,96 @@ describe('buildWorkflow', () => {
     // Both branches empty: both outputs go on.
     const both = buildWorkflow(flowOf([{ kind: 'if', expression: 'x', then: [], else: [], displayName: 'If' }, { kind: 'wait', seconds: 1, displayName: 'Next' }]), [], { name: 'b' });
     expect(targets(both, 'If')).toEqual([['Next'], ['Next']]);
+  });
+
+  it('UiPath queue activities become the RPA node\'s work queue operations, wired in the flow, with RPA Control to pick', () => {
+    const h = buildWorkflow(flowOf([
+      { kind: 'queue', operation: 'add', activity: 'AddQueueItem', displayName: 'Add Queue Item', queue: 'Invoices', reference: 'INV-1', priority: 100, deferUntil: '2026-12-24T09:00:00', payload: [{ name: 'Amount', literal: '120.50' }, { name: 'Vendor', expr: 'row("Vendor").ToString' }, { name: 'ApiPassword' }] },
+      { kind: 'queue', operation: 'getNext', activity: 'GetQueueItem', displayName: 'Get Transaction Item', queue: 'Invoices' },
+      { kind: 'browser', sequence: 1, displayName: 'Use Browser Chrome: Portal' },
+      { kind: 'queue', operation: 'complete', activity: 'SetTransactionStatus', displayName: 'Set Transaction Status', outcome: 'done' },
+      { kind: 'queue', operation: 'complete', activity: 'SetTransactionStatus', displayName: 'Set unknown', outcome: 'system', submitted: true, errorText: 'Refused', note: 'UiPath set the status with txStatus: it goes to review' },
+      { kind: 'queue', operation: 'defer', activity: 'PostponeTransactionItem', displayName: 'Postpone', deferUntil: '2026-12-24T09:00:00' },
+    ]), [draft('portal-1')], { name: 'portal' });
+    lint(h);
+    // In the flow's order, each after the one before: nothing disabled, no credential set (Set once names RPA Control).
+    expect(targets(h, 'Add Queue Item')).toEqual([['Get Transaction Item']]);
+    expect(targets(h, 'Set Transaction Status')).toEqual([['Set unknown']]);
+    expect(targets(h, 'Set unknown')).toEqual([['Postpone']]);
+    const queueNodes = ['Add Queue Item', 'Get Transaction Item', 'Set Transaction Status', 'Set unknown', 'Postpone'].map((n) => byName(h, n));
+    for (const n of queueNodes) {
+      expect(n.type, n.name).toBe(NODE_TYPE);
+      expect(n.disabled, n.name).toBeUndefined();
+      expect(n.credentials, n.name).toBeUndefined();
+      expect(n.notes, n.name).toMatch(/^UiPath (AddQueueItem|GetQueueItem|SetTransactionStatus|PostponeTransactionItem)\./);
+    }
+    expect(content(byName(h, 'Set once'))).toContain('- **RPA Control**, its client key naming the queue: **Add Queue Item**, **Get Transaction Item**, **Set Transaction Status**, **Set unknown**, **Postpone**');
+    // Add: the literals as they were; the payload's names, a value only where UiPath gave a literal one.
+    const add = byName(h, 'Add Queue Item');
+    expect(add.parameters).toEqual({
+      operation: 'addQueueItems', queue: 'Invoices', reference: 'INV-1', payload: JSON.stringify({ Amount: '120.50', Vendor: '', ApiPassword: '' }, null, 2),
+      queueOptions: { priority: 100, deferUntil: '2026-12-24T09:00:00' },
+    });
+    expect(add.notes).toContain('Payload: write the value of Vendor (UiPath: row("Vendor").ToString), ApiPassword for each item.');
+    expect(add.notes).toContain(PAYLOAD_HINT);
+    // Get Next: one item, and every claimed item must reach Complete.
+    expect(byName(h, 'Get Transaction Item').parameters).toEqual({ operation: 'getNextQueueItem', queue: 'Invoices' });
+    expect(byName(h, 'Get Transaction Item').notes).toContain(COMPLETE_EVERY_ITEM);
+    // Complete and Defer find the item that Get Next claimed.
+    const claimed = { queueItemId: "={{ $('Get Transaction Item').first().json.id }}", lockToken: "={{ $('Get Transaction Item').first().json.lockToken }}" };
+    expect(byName(h, 'Set Transaction Status').parameters).toEqual({ operation: 'completeQueueItem', ...claimed, outcome: 'done' });
+    // A status the import could not read: a system failure that goes to review, never a second run.
+    expect(byName(h, 'Set unknown').parameters).toEqual({ operation: 'completeQueueItem', ...claimed, outcome: 'system', errorText: 'Refused', submitted: true });
+    expect(byName(h, 'Set unknown').notes).toBe('UiPath SetTransactionStatus. UiPath set the status with txStatus: it goes to review.');
+    expect(byName(h, 'Postpone').parameters).toEqual({ operation: 'deferQueueItem', ...claimed, deferUntil: '2026-12-24T09:00:00' });
+    // n8n keeps every parameter: each is one the operation shows.
+    const playwright = new Playwright();
+    const nodeTypes = { getByName: () => playwright, getByNameAndVersion: () => playwright, getKnownTypes: () => ({}) } as unknown as INodeTypes;
+    const loaded = new Workflow({ nodes: structuredClone(queueNodes) as unknown as INode[], connections: {}, active: false, nodeTypes });
+    for (const n of queueNodes) expect(loaded.getNode(n.name)!.parameters, n.name).toMatchObject(n.parameters as object);
+
+    // Without a claim before it, Complete keeps the node's default (the RPA Queue Trigger's item) and says so; a value
+    // that could be an expression is never taken.
+    const lone = buildWorkflow(flowOf([
+      { kind: 'queue', operation: 'complete', activity: 'SetTransactionStatus', displayName: 'Set', outcome: 'business', errorText: '={{ 1 }}' },
+      { kind: 'queue', operation: 'add', activity: 'AddQueueItem', displayName: 'Add', queue: '{{ x }}', reference: '=evil' },
+    ]), [], { name: 'lone' });
+    expect(byName(lone, 'Set').parameters).toEqual({ operation: 'completeQueueItem', outcome: 'business' });
+    expect(byName(lone, 'Set').notes).toContain("Item ID and Lock Token: the RPA Queue Trigger's item as they come; map them from the item this workflow claimed otherwise.");
+    expect(byName(lone, 'Add').parameters).toMatchObject({ queue: '', reference: '' });
+    expect(byName(lone, 'Add').notes).toContain('Queue: UiPath\'s value looks like an n8n expression');
+    expect(byName(lone, 'Add').notes).toContain('Reference: UiPath\'s value looks like an n8n expression');
+  });
+
+  it('a queue payload value the project types into a password field is never copied, whatever its name', () => {
+    // Not the Site Login's password: a value the bot types into a password field, under an innocent name in the payload.
+    const typed = 'Queue-pw-7731';
+    const esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    const target = (sel: string) => `<uix:TargetAnchorable FullSelectorArgument="${esc(sel)}" />`;
+    const typeInto = (name: string, sel: string, text: string) => `<uix:NTypeInto DisplayName="Type Into '${name}'" Text="${esc(text)}"><uix:NTypeInto.Target>${target(sel)}</uix:NTypeInto.Target></uix:NTypeInto>`;
+    const xaml = `<Activity x:Class="Main" xmlns="http://schemas.microsoft.com/netfx/2009/xaml/activities" xmlns:scg="clr-namespace:System.Collections.Generic;assembly=mscorlib" xmlns:ui="http://schemas.uipath.com/workflow/activities" xmlns:uix="http://schemas.uipath.com/workflow/activities/uix" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><Sequence DisplayName="Main">
+<uix:NApplicationCard DisplayName="Use Browser Chrome: Portal"><uix:NApplicationCard.Body><ActivityAction x:TypeArguments="x:Object"><Sequence DisplayName="Do">
+${typeInto('User', "<webctrl tag='INPUT' type='text' id='user' />", SECRETS.username)}
+${typeInto('Password', "<webctrl tag='INPUT' type='password' id='pw' />", typed)}
+<uix:NClick DisplayName="Click 'Sign in'"><uix:NClick.Target>${target("<webctrl tag='BUTTON' aaname='Sign in' />")}</uix:NClick.Target></uix:NClick>
+<uix:NClick DisplayName="Click 'Open'"><uix:NClick.Target>${target("<webctrl tag='BUTTON' aaname='Open' />")}</uix:NClick.Target></uix:NClick>
+</Sequence></ActivityAction></uix:NApplicationCard.Body><uix:NApplicationCard.TargetApp><uix:TargetApp BrowserType="Chrome" Url="https://portal.example.com/" /></uix:NApplicationCard.TargetApp></uix:NApplicationCard>
+<ui:AddQueueItem DisplayName="Add Queue Item" QueueType="Invoices"><ui:AddQueueItem.ItemInformation><scg:Dictionary x:TypeArguments="x:String, Argument">
+<InArgument x:TypeArguments="x:String" x:Key="Amount">120.50</InArgument>
+<InArgument x:TypeArguments="x:String" x:Key="Notes">${typed}</InArgument>
+</scg:Dictionary></ui:AddQueueItem.ItemInformation></ui:AddQueueItem>
+</Sequence></Activity>`;
+    const r = importSource('uipath', xaml, { ...OPTS, name: 'queue-secret', download: undefined });
+    const add = r.flow?.nodes.find((n): n is Extract<FlowNode, { kind: 'queue' }> => n.kind === 'queue');
+    // The name stays for a person to map; the value is left empty, with a note and a report line.
+    expect(add?.payload).toEqual([{ name: 'Amount', literal: '120.50' }, { name: 'Notes' }]);
+    expect(add?.note).toContain('The value of Notes was not copied');
+    expect(r.report.items).toContainEqual(expect.objectContaining({ kind: 'secret', what: 'Notes' }));
+    const w = buildWorkflow(r.flow!, r.drafts, { name: 'queue-secret' });
+    lint(w);
+    expect(byName(w, 'Add Queue Item').parameters).toMatchObject({ payload: JSON.stringify({ Amount: '120.50', Notes: '' }, null, 2) });
+    expect(JSON.stringify(w)).not.toContain(typed);
+    expect(JSON.stringify(r)).not.toContain(typed);
   });
 
   it('the workflow loads in n8n-workflow', () => {

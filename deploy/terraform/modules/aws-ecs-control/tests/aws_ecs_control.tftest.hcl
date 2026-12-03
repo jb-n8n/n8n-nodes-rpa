@@ -46,8 +46,16 @@ mock_provider "aws" {
     values = { arn = "arn:aws:ecs:eu-west-1:123456789012:task-definition/rpa-control:1" }
   }
   override_resource {
+    target = aws_ecs_task_definition.migrate
+    values = { arn = "arn:aws:ecs:eu-west-1:123456789012:task-definition/rpa-control-migrate:1" }
+  }
+  override_resource {
     target = aws_iam_role.execution
     values = { arn = "arn:aws:iam::123456789012:role/rpa-control-execution" }
+  }
+  override_resource {
+    target = aws_iam_role.migrate_execution
+    values = { arn = "arn:aws:iam::123456789012:role/rpa-control-migrate-execution" }
   }
   override_resource {
     target = aws_db_instance.this
@@ -55,6 +63,10 @@ mock_provider "aws" {
       address = "rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com"
       port    = 5432
     }
+  }
+  override_resource {
+    target = aws_db_parameter_group.this
+    values = { name = "rpa-control-20261203000000000000000001" }
   }
   override_resource {
     target = aws_secretsmanager_secret.role
@@ -194,8 +206,12 @@ run "every_secret_is_a_file_and_never_in_the_service_environment" {
     error_message = "The execution role reads exactly the task's secrets."
   }
   assert {
-    condition     = length(jsondecode(aws_ecs_task_definition.this.container_definitions)) == 1
-    error_message = "Without migrate_database_url_secret_arn the task runs no migration step."
+    condition = (
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)) == 1 &&
+      length(aws_ecs_task_definition.migrate) == 0 && length(aws_iam_role.migrate_execution) == 0 &&
+      length(terraform_data.migrate) == 0 && output.migrate_command == null
+    )
+    error_message = "Without migrate_database_url_secret_arn there is no migration step: no migration task, no run on apply, no command."
   }
 }
 
@@ -323,10 +339,10 @@ run "tls_at_an_application_load_balancer" {
     condition = (
       aws_lb_listener.this.protocol == "HTTPS" && aws_lb_listener.this.port == 443 &&
       aws_lb_listener.this.certificate_arn == "arn:aws:acm:eu-west-1:123456789012:certificate/01234567-89ab-cdef-0123-456789abcdef" &&
-      aws_lb_listener.this.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-2021-06" &&
+      aws_lb_listener.this.ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09" &&
       aws_lb_target_group.this.protocol == "HTTP" && aws_lb.this.drop_invalid_header_fields == true
     )
-    error_message = "application: HTTPS 443 with the ACM certificate and a TLS 1.2+ policy, plain HTTP to the service listener."
+    error_message = "application: HTTPS 443 with the ACM certificate and a TLS 1.2+ policy with hybrid post-quantum key exchange, plain HTTP to the service listener."
   }
   assert {
     condition = (
@@ -353,7 +369,7 @@ run "tls_at_an_application_load_balancer" {
   }
 }
 
-run "a_migration_step_with_the_owner_role_only" {
+run "the_service_task_runs_one_container_without_the_owner_secret" {
   command = plan
 
   variables {
@@ -362,24 +378,153 @@ run "a_migration_step_with_the_owner_role_only" {
 
   assert {
     condition = (
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].name == "migrate" &&
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].essential == false &&
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command == ["migrate"] &&
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets == [{ name = "RPA_ECS_DATABASE_URL", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf" }] &&
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].mountPoints == [{ sourceVolume = "migrate-tmp", containerPath = "/tmp", readOnly = false }]
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)) == 1 &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].name == "rpa-control" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command == ["serve"] &&
+      !can(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].dependsOn) &&
+      [for v in aws_ecs_task_definition.this.volume : v.name] == ["tmp"]
     )
-    error_message = "The migrate container gets the owner role's URL only, on a /tmp of its own."
+    error_message = "The service's task runs RPA Control alone: no migrate container, no dependsOn, one /tmp volume."
   }
   assert {
     condition = (
-      jsondecode(aws_ecs_task_definition.this.container_definitions)[1].dependsOn == [{ containerName = "migrate", condition = "SUCCESS" }] &&
-      !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].secrets), "db-owner")
+      !strcontains(aws_ecs_task_definition.this.container_definitions, "db-owner") &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets[0] == { name = "RPA_ECS_DATABASE_URL", valueFrom = var.database_url_secret_arn }
     )
-    error_message = "RPA Control starts after a successful migration and never gets the owner role."
+    error_message = "The service's task names the runtime role's secret and never the owner role's."
+  }
+  assert {
+    condition = (
+      !strcontains(aws_iam_role_policy.execution.policy, "db-owner") &&
+      toset(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource) == toset([var.database_url_secret_arn, var.tls_certificate_secret_arn, var.tls_key_secret_arn])
+    )
+    error_message = "The service's execution role cannot read the owner role's secret."
   }
 }
 
-run "a_rollback_by_one_release_allows_the_newer_schema_in_both_containers" {
+run "a_one_off_migration_task_with_the_owner_role_only" {
+  command = plan
+
+  variables {
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.migrate[0].family == "rpa-control-migrate" &&
+      aws_ecs_task_definition.migrate[0].requires_compatibilities == toset(["FARGATE"]) &&
+      aws_ecs_task_definition.migrate[0].task_role_arn == null &&
+      aws_ecs_task_definition.migrate[0].execution_role_arn == "arn:aws:iam::123456789012:role/rpa-control-migrate-execution" &&
+      [for v in aws_ecs_task_definition.migrate[0].volume : v.name] == ["tmp"] &&
+      length(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)) == 1
+    )
+    error_message = "The migration is a task definition of its own, on Fargate, with its own execution role, no task role and its own /tmp."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].name == "migrate" &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].image == var.image &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].essential == true &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].command == ["migrate"] &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].secrets == [{ name = "RPA_ECS_DATABASE_URL", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf" }] &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].mountPoints == [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }] &&
+      contains(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].environment, { name = "RPA_CONTROL_DATABASE_URL_FILE", value = "/tmp/rpa-secrets/database_url" })
+    )
+    error_message = "The migrate container runs entrypoint.sh migrate with the same image and the owner role's URL only, as a file."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].readonlyRootFilesystem == true &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].privileged == false &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"] &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].entryPoint == jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].logConfiguration == jsondecode(aws_ecs_task_definition.this.container_definitions)[0].logConfiguration
+    )
+    error_message = "The migrate container has the service's hardening, entry shell and log configuration."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.migrate_execution[0].policy).Statement[0].Resource == ["arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"] &&
+      length([for s in jsondecode(aws_iam_role_policy.migrate_execution[0].policy).Statement : s if s.Action == "secretsmanager:GetSecretValue"]) == 1 &&
+      !strcontains(aws_iam_role_policy.migrate_execution[0].policy, "db-url") && !strcontains(aws_iam_role_policy.migrate_execution[0].policy, "tls-")
+    )
+    error_message = "The migration's execution role reads the owner role's secret and no other."
+  }
+}
+
+run "the_migration_runs_on_apply_before_the_service" {
+  command = plan
+
+  variables {
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+  }
+
+  assert {
+    condition = (
+      length(terraform_data.migrate) == 1 &&
+      terraform_data.migrate[0].triggers_replace == "arn:aws:ecs:eu-west-1:123456789012:task-definition/rpa-control-migrate:1" &&
+      terraform_data.migrate[0].input == {
+        RPA_CLUSTER           = "arn:aws:ecs:eu-west-1:123456789012:cluster/automation"
+        RPA_REGION            = "eu-west-1"
+        RPA_TASK_DEFINITION   = "arn:aws:ecs:eu-west-1:123456789012:task-definition/rpa-control-migrate:1"
+        RPA_SUBNETS           = "subnet-0aaaaaaaaaaaaaaa1,subnet-0aaaaaaaaaaaaaaa2"
+        RPA_SECURITY_GROUP    = "sg-0bbbbbbbbbbbbbbbb"
+        RPA_LOG_GROUP         = "/ecs/rpa-control"
+        RPA_LOG_STREAM_PREFIX = "rpa-control"
+      }
+    )
+    error_message = "Each new migration task definition (a new image, a changed setting) is run once on apply, in the task's subnets and security group, and the script gets names and IDs only, never a secret."
+  }
+  assert {
+    condition = (
+      can(regex("depends_on\\s*=\\s*\\[aws_lb_listener\\.this, terraform_data\\.migrate\\]", file("${path.module}/main.tf"))) &&
+      can(regex("interpreter\\s*=\\s*\\[\"sh\"\\]\\s+command\\s*=\\s*\"\\$\\{path\\.module\\}/scripts/run-migration\\.sh\"\\s+environment\\s*=\\s*self\\.input", file("${path.module}/migrate.tf")))
+    )
+    error_message = "The service waits for the migration, which runs the module's script with the input above as its only values."
+  }
+  assert {
+    condition = (
+      startswith(file("${path.module}/scripts/run-migration.sh"), "#!/bin/sh\n") &&
+      can(regex("(?m)^set -eu$", file("${path.module}/scripts/run-migration.sh"))) &&
+      !can(regex("set -[a-z]*x|set -o xtrace|describe-tasks[^\\n]*--output json|overrides", file("${path.module}/scripts/run-migration.sh")))
+    )
+    error_message = "The script stops on the first error, never traces its commands, and never prints the task's overrides or a describe-tasks dump."
+  }
+  assert {
+    condition     = strcontains(output.migrate_command, "aws ecs run-task --region eu-west-1 --cluster arn:aws:ecs:eu-west-1:123456789012:cluster/automation --task-definition rpa-control-migrate --launch-type FARGATE")
+    error_message = "The module outputs the command that runs the migration by hand."
+  }
+}
+
+run "the_opt_out_runs_no_migration_on_apply" {
+  command = plan
+
+  variables {
+    migrate_database_url_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-db-owner-AbCdEf"
+    migrate_on_apply                = false
+  }
+
+  assert {
+    condition     = length(terraform_data.migrate) == 0 && length(aws_ecs_task_definition.migrate) == 1 && length(aws_iam_role.migrate_execution) == 1
+    error_message = "migrate_on_apply = false: the migration task is made, but apply does not run it."
+  }
+  assert {
+    condition = (
+      strcontains(output.migrate_command, "--task-definition rpa-control-migrate --launch-type FARGATE") &&
+      strcontains(output.migrate_command, "subnets=[subnet-0aaaaaaaaaaaaaaa1,subnet-0aaaaaaaaaaaaaaa2],securityGroups=[sg-0bbbbbbbbbbbbbbbb],assignPublicIp=DISABLED") &&
+      strcontains(output.migrate_command, "aws ecs wait tasks-stopped") &&
+      strcontains(output.migrate_command, "exitCode") &&
+      !strcontains(output.migrate_command, "secretsmanager")
+    )
+    error_message = "The command runs the latest migration task definition in the task's network, waits for it and prints its exit code, naming no secret."
+  }
+  assert {
+    condition     = anytrue([for n in output.notes : strcontains(n, "migrate_command")])
+    error_message = "The notes say to run migrate_command before each upgrade."
+  }
+}
+
+run "a_rollback_by_one_release_allows_the_newer_schema_in_both_tasks" {
   command = plan
 
   variables {
@@ -388,10 +533,10 @@ run "a_rollback_by_one_release_allows_the_newer_schema_in_both_containers" {
   }
 
   assert {
-    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.this.container_definitions) :
+    condition = alltrue([for c in concat(jsondecode(aws_ecs_task_definition.this.container_definitions), jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)) :
       contains(c.environment, { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = "1" })
     ])
-    error_message = "allow_newer_schema sets RPA_CONTROL_ALLOW_NEWER_SCHEMA=1 for the migrate step and for RPA Control."
+    error_message = "allow_newer_schema sets RPA_CONTROL_ALLOW_NEWER_SCHEMA=1 for the migration task and for RPA Control."
   }
 }
 
@@ -435,17 +580,28 @@ run "an_rds_database_with_generated_role_passwords" {
   }
   assert {
     condition = (
-      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment, {
+      length(jsondecode(aws_ecs_task_definition.this.container_definitions)) == 1 &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, {
         name  = "RPA_CONTROL_DATABASE_URL"
         value = "postgres://rpa_control_app@rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/tmp/rpa-secrets/database_ca.pem"
       }) &&
-      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, {
+      contains(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].environment, {
         name  = "RPA_CONTROL_DATABASE_URL"
         value = "postgres://rpa_control_owner@rpa-control.abcdefghijkl.eu-west-1.rds.amazonaws.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/tmp/rpa-secrets/database_ca.pem"
       }) &&
-      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[1].environment, { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "/tmp/rpa-secrets/database_password" })
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "/tmp/rpa-secrets/database_password" }) &&
+      contains(jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].environment, { name = "RPA_CONTROL_DATABASE_PASSWORD_FILE", value = "/tmp/rpa-secrets/database_password" })
     )
-    error_message = "RDS: the runtime role runs RPA Control, the owner role migrates, each URL without a password, TLS checked."
+    error_message = "RDS: the runtime role runs RPA Control, the owner role migrates in a task of its own, each URL without a password, TLS checked."
+  }
+  assert {
+    # The mock gives both role secrets the same ARN, so the given-database runs above check which one each task reads.
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets[0] == { name = "RPA_ECS_DATABASE_PASSWORD", valueFrom = aws_secretsmanager_secret.role["app"].arn } &&
+      jsondecode(aws_ecs_task_definition.migrate[0].container_definitions)[0].secrets == [{ name = "RPA_ECS_DATABASE_PASSWORD", valueFrom = aws_secretsmanager_secret.role["owner"].arn }] &&
+      !strcontains(aws_iam_role_policy.migrate_execution[0].policy, "rds!") && length(terraform_data.migrate) == 1
+    )
+    error_message = "RDS: the service reads the runtime role's password, the migration task the owner's only (never the master secret), and the migration runs on apply."
   }
   assert {
     condition     = alltrue([for v in aws_secretsmanager_secret_version.role : v.secret_string_wo_version == 1])
@@ -458,6 +614,57 @@ run "an_rds_database_with_generated_role_passwords" {
     ])
     error_message = "The execution role reads the role passwords and the TLS secrets, never the RDS master secret."
   }
+}
+
+run "an_rds_database_on_postgresql_18_prefers_post_quantum_key_exchange" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = {}
+  }
+
+  assert {
+    condition = (
+      aws_db_instance.this[0].engine_version == "18" &&
+      aws_db_parameter_group.this[0].family == "postgres18" &&
+      length(aws_db_parameter_group.this[0].parameter) == 1 &&
+      alltrue([for p in aws_db_parameter_group.this[0].parameter : p.name == "ssl_groups" && p.value == "X25519MLKEM768:X25519:prime256v1" && p.apply_method == "immediate"]) &&
+      aws_db_instance.this[0].parameter_group_name == "rpa-control-20261203000000000000000001"
+    )
+    error_message = "PostgreSQL 18 by default, with ssl_groups offering the hybrid ML-KEM group first and nothing else changed."
+  }
+}
+
+run "an_rds_database_on_postgresql_16_or_17_keeps_the_default_parameter_group" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { engine_version = "17.6" }
+  }
+
+  assert {
+    condition     = aws_db_instance.this[0].engine_version == "17.6" && length(aws_db_parameter_group.this) == 0
+    error_message = "PostgreSQL 16 and 17 cannot select a hybrid group: no parameter group, RDS's default."
+  }
+}
+
+run "refuses_an_rds_engine_version_that_is_not_a_version" {
+  command = plan
+
+  variables {
+    database_url_secret_arn = null
+    database_cidrs          = []
+    database_ca_pem         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    rds                     = { engine_version = "latest" }
+  }
+
+  expect_failures = [var.rds]
 }
 
 run "the_admin_listener_for_admin_hosts_only" {

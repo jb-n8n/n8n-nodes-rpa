@@ -10,6 +10,8 @@
 // a device or a directory is refused at once instead of hanging the start or filling memory. The service listener's
 // certificate and key (RPA_CONTROL_TLS_CERT_FILE, RPA_CONTROL_TLS_KEY_FILE) are PEM files read the same way; the key is a
 // secret like the others (8 KiB at most, never shown), the certificate chain may be up to 64 KiB.
+// RPA_CONTROL_TLS_POST_QUANTUM=require holds that listener to TLS 1.3 with a hybrid ML-KEM key exchange; a runtime that
+// cannot do it is refused at start, and with the default (prefer) it is reported at start instead.
 //
 // An RPA_CONTROL_ name this version does not know is refused when it is close to a known one (the same after removing
 // underscores, case and a plural ending, or at most two edits away), naming both: a misspelt switch must not quietly
@@ -50,6 +52,8 @@ export const SETTINGS = Object.freeze({
     "a file holding the service listener's certificate chain in PEM, the server's own certificate first; with RPA_CONTROL_TLS_KEY_FILE the service listener serves HTTPS and WSS itself (TLS 1.2 or later)",
   RPA_CONTROL_TLS_KEY_FILE:
     "a file holding that certificate's private key in PEM, unencrypted; set both or neither (without them the service listener serves plain HTTP, for a TLS proxy in front)",
+  RPA_CONTROL_TLS_POST_QUANTUM:
+    "prefer (the default) or require. prefer: Node's own key exchange groups, the hybrid post-quantum X25519MLKEM768 first when the client has it. require: the service listener accepts only TLS 1.3 with a hybrid ML-KEM key exchange (X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024) and refuses every other client; needs RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE",
   RPA_CONTROL_TRUSTED_PROXIES:
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
@@ -103,6 +107,13 @@ export const MAX_SECRET_FILE_BYTES = 8192;
 export const MAX_CERTIFICATE_FILE_BYTES = 65_536;
 /** The oldest TLS version the service listener accepts. */
 export const TLS_MIN_VERSION = 'TLSv1.2';
+/**
+ * The hybrid ML-KEM key exchange groups of TLS 1.3 (each an ML-KEM key exchange combined with a classical one), most
+ * preferred first: with RPA_CONTROL_TLS_POST_QUANTUM=require they are the only groups the service listener accepts.
+ */
+export const POST_QUANTUM_GROUPS = Object.freeze(['X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024']);
+/** The runtimes whose OpenSSL (3.5) has those groups, as the messages name them. */
+export const POST_QUANTUM_NODE = 'Node.js 22.20 or later (24.5 or later on Node.js 24)';
 /** The widest trusted-proxy ranges accepted: wider ones would let most of the internet choose its own address. */
 const MIN_IPV4_PREFIX = 8;
 const MIN_IPV6_PREFIX = 16;
@@ -472,7 +483,44 @@ function audit(env, readFile) {
 
 const TLS_CERT = 'RPA_CONTROL_TLS_CERT_FILE';
 const TLS_KEY = 'RPA_CONTROL_TLS_KEY_FILE';
+const TLS_POST_QUANTUM = 'RPA_CONTROL_TLS_POST_QUANTUM';
 const errorCode = (err) => (typeof err?.code === 'string' ? err.code : 'error');
+
+/**
+ * The service listener's TLS options for a RPA_CONTROL_TLS_POST_QUANTUM mode. prefer (and undefined) sets no group:
+ * Node's own list, which with OpenSSL 3.5 puts X25519MLKEM768 first and falls back to classical groups for a client
+ * without it. require: TLS 1.3 only (hybrid groups do not exist in TLS 1.2) and the hybrid groups only.
+ */
+export function serviceTlsOptions(postQuantum) {
+  return postQuantum === 'require' ? { minVersion: 'TLSv1.3', ecdhCurve: POST_QUANTUM_GROUPS.join(':') } : { minVersion: TLS_MIN_VERSION };
+}
+
+/**
+ * Whether this runtime has the hybrid ML-KEM key exchange: its OpenSSL is 3.5 or later and makes a TLS context with
+ * POST_QUANTUM_GROUPS (an OpenSSL that does not know one of them refuses the list). Without it, no TLS connection RPA
+ * Control makes or takes is post-quantum.
+ */
+export function postQuantumRuntime(openssl = process.versions.openssl) {
+  const [major, minor] = String(openssl ?? '').split('.').map((n) => Number.parseInt(n, 10));
+  if (!(major > 3 || (major === 3 && minor >= 5))) return false;
+  try {
+    createSecureContext(serviceTlsOptions('require'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** This runtime as the messages name it: the Node.js and OpenSSL versions. */
+const runtimeName = () => `Node.js ${process.versions.node} with OpenSSL ${process.versions.openssl}`;
+
+/** RPA_CONTROL_TLS_POST_QUANTUM: prefer (also when unset) or require. */
+function postQuantumMode(env) {
+  const raw = value(env, TLS_POST_QUANTUM);
+  if (raw === '' || raw === 'prefer') return 'prefer';
+  if (raw === 'require') return 'require';
+  throw new ConfigError(`${TLS_POST_QUANTUM} must be prefer or require`);
+}
 
 /** A PEM file's text: no NUL or other control character than line ends and tabs, and a -----BEGIN line. */
 function pemFile(env, name, readFile, maxBytes) {
@@ -488,12 +536,21 @@ function pemFile(env, name, readFile, maxBytes) {
  * (the listener then serves plain HTTP, for a TLS proxy in front). Refused: one without the other, a file that cannot
  * be read or holds no PEM certificate or key, an encrypted key, a key that is not the first certificate's. A public host
  * name the certificate does not name is pushed onto `warnings`. The key is kept as a property JSON, logs, String() and
- * util.inspect do not show; no message holds a path or any part of a file.
+ * util.inspect do not show; no message holds a path or any part of a file. `postQuantum` is the listener's
+ * RPA_CONTROL_TLS_POST_QUANTUM mode: require is refused without the two files (TLS then ends at the proxy in front, whose
+ * own settings decide the key exchange) and on a runtime without the hybrid groups (`postQuantumReady` false).
  */
-function tls(env, readFile, hosts, warnings) {
+function tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady }) {
   const certSet = value(env, TLS_CERT) !== '';
   const keySet = value(env, TLS_KEY) !== '';
-  if (!certSet && !keySet) return undefined;
+  if (!certSet && !keySet) {
+    if (postQuantum === 'require') {
+      throw new ConfigError(
+        `${TLS_POST_QUANTUM}=require needs ${TLS_CERT} and ${TLS_KEY}: without them the service listener serves plain HTTP, and the key exchange is decided by the TLS proxy in front`,
+      );
+    }
+    return undefined;
+  }
   if (certSet !== keySet) {
     const [missing, given] = certSet ? [TLS_KEY, TLS_CERT] : [TLS_CERT, TLS_KEY];
     throw new ConfigError(
@@ -530,8 +587,13 @@ function tls(env, readFile, hosts, warnings) {
       `${TLS_KEY} does not fit the certificate in ${TLS_CERT}: the key must be the private key of the first certificate in that file (the server's own, before its issuers)`,
     );
   }
+  if (postQuantum === 'require' && !postQuantumReady) {
+    throw new ConfigError(
+      `${TLS_POST_QUANTUM}=require needs ${POST_QUANTUM_NODE}, whose OpenSSL 3.5 has the hybrid ML-KEM key exchange, and this is ${runtimeName()}`,
+    );
+  }
   try {
-    createSecureContext({ cert, key, minVersion: TLS_MIN_VERSION });
+    createSecureContext({ cert, key, ...serviceTlsOptions(postQuantum) });
   } catch (err) {
     throw new ConfigError(`${TLS_CERT} and ${TLS_KEY} cannot be used for TLS (${errorCode(err)})`);
   }
@@ -542,9 +604,9 @@ function tls(env, readFile, hosts, warnings) {
       warnings.push(`the certificate in ${TLS_CERT} does not name ${host}, a host of RPA_CONTROL_PUBLIC_HOSTS: machines and n8n that dial it refuse the connection`);
     }
   }
-  const settings = { cert };
+  const settings = { cert, postQuantum };
   Object.defineProperty(settings, 'key', { value: key, enumerable: false });
-  Object.defineProperty(settings, inspect.custom, { value: () => '{ cert: [PEM certificate chain], key: [hidden] }' });
+  Object.defineProperty(settings, inspect.custom, { value: () => `{ cert: [PEM certificate chain], key: [hidden], postQuantum: ${postQuantum} }` });
   Object.defineProperty(settings, 'toString', { value: () => '[TLS settings]' });
   return Object.freeze(settings);
 }
@@ -690,12 +752,13 @@ export function loadAdminCliConfig(env = process.env, { readFile = readSecretFil
 /**
  * Reads the settings. Throws ConfigError (a message for the operator, never a secret, a value or a file path) when one
  * is missing or wrong. Returns a frozen object; `warnings` lists the RPA_CONTROL_ names this version ignores and the
- * public host names the TLS certificate does not name, for the service to log at error level. `tls` is the service
- * listener's certificate and key, or undefined for plain HTTP.
+ * public host names the TLS certificate does not name, and a runtime without the hybrid post-quantum key exchange, for
+ * the service to log at error level. `tls` is the service listener's certificate, key and RPA_CONTROL_TLS_POST_QUANTUM
+ * mode, or undefined for plain HTTP.
  * @param {Record<string, string | undefined>} [env]
- * @param {{ readFile?: (path: string) => string }} [io] for tests
+ * @param {{ readFile?: (path: string) => string, postQuantumReady?: () => boolean }} [io] for tests
  */
-export function loadConfig(env = process.env, { readFile = readSecretFile } = {}) {
+export function loadConfig(env = process.env, { readFile = readSecretFile, postQuantumReady = postQuantumRuntime } = {}) {
   // Secrets in the environment first, before anything else is read, so a refused secret is the first message.
   if ((env.PGPASSWORD ?? '') !== '') {
     throw new ConfigError('PGPASSWORD is set, and secrets are read from files only: unset it and use RPA_CONTROL_DATABASE_URL_FILE or RPA_CONTROL_DATABASE_PASSWORD_FILE');
@@ -723,6 +786,15 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     throw new ConfigError('RPA_CONTROL_ADMIN_LISTEN must use another port than RPA_CONTROL_SERVICE_LISTEN: the admin listener is a separate port with its own network rules');
   }
   const hosts = publicHosts(env);
+  const postQuantum = postQuantumMode(env);
+  const ready = postQuantumReady();
+  // prefer starts on any runtime, but then nothing is post-quantum: the listener, the database, audit delivery and the
+  // identity provider all use this runtime's OpenSSL.
+  if (postQuantum === 'prefer' && !ready) {
+    warnings.push(
+      `this runtime (${runtimeName()}) has no hybrid ML-KEM key exchange, so no TLS connection of RPA Control is post-quantum: run it on ${POST_QUANTUM_NODE}, as the RPA Control image does`,
+    );
+  }
   return Object.freeze({
     publicHosts: Object.freeze(hosts),
     database: database(env, readFile),
@@ -733,7 +805,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
     adminKey: adminKey(env, readFile),
     audit: audit(env, readFile),
-    tls: tls(env, readFile, hosts, warnings),
+    tls: tls(env, readFile, hosts, warnings, { postQuantum, postQuantumReady: ready }),
     console: consoleSettings(env, readFile),
     warnings: Object.freeze(warnings),
   });

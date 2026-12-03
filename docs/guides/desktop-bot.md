@@ -116,7 +116,12 @@ values. It uses your project's **RPA Step Signing** credential whatever its name
 `RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
 takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
 A signing key it finds is kept as it is, also an HMAC key (0.2): the line says so, and `--replace-signing-key` makes a
-key pair in its place. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
+key pair in its place. It overwrites an HMAC key, which nothing shows again: have that key at hand first, as
+[From 0.2 to key-pair approvals](../reference/security.md#from-02-to-key-pair-approvals) says. There is no copy of
+the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the file
+`keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
+`N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means a new key pair and every bot approved
+again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
 Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
 another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
 upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with
@@ -138,7 +143,7 @@ this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
-   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`.
+   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
 2. Run the command and paste the key when it asks `n8n API key (not shown):`.
 3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
 
@@ -261,6 +266,35 @@ changes data, whatever its label, including ones you never clicked while recordi
 ([Windows guide](../install/windows.md#8-allow-your-own-app)); **Allow this app…** adds only the buttons you
 recorded, and a partial list is not enough. While the policy lists none, the repair stops at the first changed command
 and the approval email and the **Repaired Steps** item say so (`stopReason` `no_write_control`).
+
+## One Session for All Items
+
+Each input item of **Run steps** is one run: the machine signs the bot user in, the app starts, the steps run, and the
+app closes. For many items, such as one invoice per row of a spreadsheet, turn on **One Session for All Items** on the
+**Run steps** node (it shows unless **Runs On** is **A browser**). Then every input item runs in one session on one
+machine: one sign-in, one start of the app, then the steps once per item with that item's **Options → Variables**,
+and one output item per input item, in order.
+
+- The steps run once per item from where the previous item left the app, so write them to end where they start:
+  for example, open a record from the main window, change it, save it and close it again.
+- Only **Options → Variables** may differ between items. The steps and their approval, **Desktop Connection**, the
+  machine or pool, the credentials, **Max Seconds**, **Timeout** and the secret variables must be the same for every
+  item, or nothing runs and the node says which item differs. An item's data never sends the session to another
+  machine or another app.
+- The session stops at the first failed item: after a failure nobody knows what the app shows (a dialog, a
+  half-filled form, a save that went through), so no later item runs blind. That item fails as one run would, with
+  `submitted` when a write went out. The items before it keep their results, and every item after it fails with
+  `not_started` (`submitted` is false: none of its steps ran), so you can run those again.
+- One time limit covers the whole session: **Options → Max Seconds** (plus the wait for a free machine through RPA
+  Control), at most 10 minutes in all. An item starts only while the time left is at least what the slowest item so
+  far took; the rest fail with `not_started`. For more items than fit, split them over several executions, or put
+  them in queue items that each execution takes a share of.
+- Not with **AI Repair** (a repair starts the app afresh in a run of its own) and not with steps that return a file
+  (`expectFile`): the items share one export folder, so an item could get an earlier item's file. Both are refused
+  before anything connects.
+- Through RPA Control the session is one connection, one machine and one channel. A dropped connection that resumes
+  goes on unseen and sends no step twice. One that cannot resume ends the session: the item under way says its
+  outcome is unknown and names the machine, and the items after it are `not_started`.
 
 ## Through RPA Control
 

@@ -104,6 +104,64 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(r.out).toContain(bound);
   });
 
+  it('key create --audit: an audit key with no pools or queues, printed once for the instance policy; listed as such', async () => {
+    const bound = `${CLIENT_KEY}@rpa.example.com`;
+    answer = (q) => (q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: null, revokedAt: null }] } }
+      : { status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+    const r = await control('key', 'create', '--audit', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0].body).toEqual({ name: 'n8n-audit', pools: [], queues: [], audit: true });
+    expect(count(r.out, bound)).toBe(1);
+    expect(r.out).toContain('audit.clientKeyFile');
+    for (const extra of [['--pools', 'finance'], ['--queues', 'q']]) {
+      expect((await control('key', 'create', '--audit', ...extra, ...auth())).code).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(1);
+    const listed = await control('key', 'list', ...auth());
+    expect(listed.out).toMatch(/^k-2  n8n-audit  audit events only\s+active$/m);
+    const j = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(j.out).data.clientKeys[0]).toMatchObject({ id: 'k-2', audit: true });
+  });
+
+  it('queue create: the queue name alone, on the admin API, and how a client key reaches it; anything else is refused before it is sent', async () => {
+    answer = () => ({ status: 201, body: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
+    const r = await control('queue', 'create', 'invoices', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/queues', authorization: `Bearer ${ADMIN_KEY}`, body: { name: 'invoices' } }]);
+    expect(r.out).toContain('Work queue invoices is made. A client key reaches it once it names it: npx n8n-nodes-rpa control key create --queues invoices.');
+    const j = await control('queue', 'create', 'invoices', '--json', ...auth());
+    expect(JSON.parse(j.out)).toMatchObject({ ok: true, command: 'control queue create', data: { name: 'invoices', createdAt: '2026-12-03T09:00:00.000Z' } });
+    for (const args of [['queue', 'create'], ['queue', 'create', 'in voices'], ['queue', 'create', 'x'.repeat(64)], ['queue', 'create', 'a', 'b'], ['queue', 'list']]) {
+      expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(2);
+    answer = () => ({ status: 409, body: { error: 'name_taken', message: 'That name is taken.' } });
+    const taken = await control('queue', 'create', 'invoices', '--json', ...auth());
+    expect(taken.code).toBe(EXIT.problems);
+    expect(JSON.parse(taken.out).error).toMatchObject({ code: 'NAME_TAKEN' });
+  });
+
+  it('item resolve: an item in review becomes new, done or failed on the admin API, and the error text of the answer is never shown', async () => {
+    answer = (q) => ({ status: 200, body: { id: '42', reference: 'INV-1', status: (q.body as { to: string }).to, attempts: 2, error: 'secret page text', queue: 'invoices', createdAt: 'x', updatedAt: 'x' } });
+    const r = await control('item', 'resolve', '42', '--to', 'failed', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen).toEqual([{ method: 'POST', path: '/v1/admin/items/42/resolve', authorization: `Bearer ${ADMIN_KEY}`, body: { to: 'failed' } }]);
+    expect(r.out).toContain('Item 42 (reference INV-1) of queue invoices is decided: it is failed and is not run again.');
+    expect((await control('item', 'resolve', '42', '--to', 'new', ...auth())).out).toContain('it is claimed again, as its next attempt.');
+    const j = await control('item', 'resolve', '42', '--to', 'done', '--json', ...auth());
+    expect(JSON.parse(j.out)).toEqual({ ok: true, command: 'control item resolve', data: { id: '42', reference: 'INV-1', queue: 'invoices', status: 'done', attempts: 2 } });
+    expect(r.out + j.out).not.toContain('secret page text');
+    for (const args of [['item', 'resolve', '42'], ['item', 'resolve', '42', '--to', 'review'], ['item', 'resolve', '42', '--to', 'NEW'], ['item', 'resolve', '4/2', '--to', 'done'], ['item', 'resolve', '--to', 'done'], ['item', 'list']]) {
+      expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(3);
+    answer = () => ({ status: 409, body: { error: 'invalid_state', message: 'Only an item in review can be resolved.' } });
+    const notInReview = await control('item', 'resolve', '42', '--to', 'done', '--json', ...auth());
+    expect(notInReview.code).toBe(EXIT.problems);
+    expect(JSON.parse(notInReview.out).error).toMatchObject({ code: 'INVALID_STATE' });
+  });
+
   it('a bare client key from RPA Control is not printed: the credential refuses one without its address', async () => {
     answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: ['finance'], queues: [], expiresAt: null, clientKey: CLIENT_KEY } });
     const r = await control('key', 'create', '--pools', 'finance', ...auth());

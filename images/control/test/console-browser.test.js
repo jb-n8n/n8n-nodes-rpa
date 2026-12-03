@@ -283,7 +283,7 @@ async function asksToSignIn(context, url) {
   return r.status() === 303 && r.headers().location?.startsWith('/console/login?');
 }
 
-test('in Chromium, through the replica that does not lead: sign in, open the pages, make a token, end a session after its confirm page, sign out', { skip: browserSkip, timeout: 120_000 }, async () => {
+test('in Chromium, through the replica that does not lead: sign in, open the pages, make a token, end a session after its confirm page, resolve a queue item, sign out', { skip: browserSkip, timeout: 120_000 }, async () => {
   await withReplicas(async ({ browser, pool, a, b, front, issuer }) => {
     await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('PC-DEMO-01', 'finance', 'key-of-PC-DEMO-01', 'pending'), ('PC-DEMO-02', 'finance', 'key-of-PC-DEMO-02', 'active')");
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
@@ -352,11 +352,42 @@ test('in Chromium, through the replica that does not lead: sign in, open the pag
     assert.ok(await asksToSignIn(other, `${front.origin}/console`), 'her next page asks to sign in');
     await other.close();
 
+    // The Queues page, a queue's items in review (one with a reference made of markup, shown as text), the page that
+    // says what each choice does, and Mark it done.
+    await pool.query("INSERT INTO queues (name) VALUES ('invoices'), ('orders')");
+    await pool.query(`INSERT INTO items (queue, reference, status, attempts, outcome, failure_kind, payload, created_at) VALUES
+      ('invoices', 'INV-1001', 'review', 1, 'system', 'system', '{"demo":"payload"}', now() - interval '2 hours'),
+      ('invoices', '<img src=x onerror=alert(1)>', 'review', 2, NULL, NULL, '{}', now() - interval '90 minutes'),
+      ('invoices', 'INV-1003', 'new', 0, NULL, NULL, '{}', now() - interval '25 minutes'),
+      ('invoices', 'INV-1004', 'new', 0, NULL, NULL, '{}', now() - interval '5 minutes'),
+      ('invoices', 'INV-0999', 'done', 1, 'done', NULL, '{}', now() - interval '1 day'),
+      ('orders', 'PO-77', 'new', 0, NULL, NULL, '{}', now() - interval '3 minutes')`);
+    await page.goto(`${front.origin}/console/queues`);
+    assert.match(await main(), /invoices[\s\S]*orders/);
+    await shot(page, '08-queues');
+    await page.locator('a[href="/console/queues/review?queue=invoices"]').click();
+    await page.waitForURL(`${front.origin}/console/queues/review?queue=invoices`);
+    assert.match(await main(), /<img src=x onerror=alert\(1\)>/, 'the reference, as text');
+    assert.equal(await page.locator('main img').count(), 0, 'no image from a reference');
+    await shot(page, '09-queue-review');
+    const first = (await pool.query("SELECT id::text AS id FROM items WHERE reference = 'INV-1001'")).rows[0].id;
+    await page.locator(`a[href="/console/items/${first}/resolve"]`).click();
+    await page.waitForURL(`${front.origin}/console/items/${first}/resolve`);
+    assert.match(await main(), /may do that write twice/);
+    assert.doesNotMatch(await main(), /payload/);
+    await shot(page, '10-resolve-confirm');
+    const resolved = await submit(page.locator('form[action$="/resolve"]:has(input[name="to"][value="done"]) button'));
+    assert.equal(resolved.status(), 200);
+    assert.match(await main(), /of invoices is done/);
+    await shot(page, '11-resolved');
+    const [resolve] = (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = 'queue.item.resolve'")).rows.map((r) => r.event);
+    assert.deepEqual([resolve.actor, resolve.via, resolve.reason, resolve.to], [`user:${ADA.sub}`, 'console', 'console', 'done']);
+
     // Sign out: the session row is gone, and the next page asks to sign in.
     const out = await submit(page.locator('form[action="/console/logout"] button'));
     assert.equal(out.status(), 303);
     assert.equal(page.url(), `${front.origin}/console/signed-out`);
-    await shot(page, '08-signed-out');
+    await shot(page, '12-signed-out');
     assert.equal(await count(pool, 'SELECT count(*)::int AS n FROM sessions'), 0);
     assert.ok(!(await context.cookies()).some((c) => c.name === SESSION_COOKIE), 'no session cookie');
     assert.ok(await asksToSignIn(context, `${front.origin}/console/machines`), 'the next page asks to sign in');

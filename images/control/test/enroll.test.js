@@ -535,7 +535,7 @@ test('a client key is looked up by its hash: id and scopes, nothing when unknown
     };
     const good = await add('NULL', "now() + interval '1 hour'");
     assert.deepEqual(await lookupClientKey(pool, good.secret), {
-      id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'], valueId: good.valueId, expiresAt: good.expiresAt.toISOString(),
+      id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'], audit: false, valueId: good.valueId, expiresAt: good.expiresAt.toISOString(),
     });
     const revoked = await add('now()');
     const expired = await add('NULL', "now() - interval '1 second'");

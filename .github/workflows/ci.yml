@@ -400,12 +400,12 @@ jobs:
 
   # RPA Control's database tests (images/control): the schema and migrations against a real Postgres, directly and
   # through PgBouncer in transaction mode, which is how production runs, on the Postgres majors we support (17 is the
-  # one docker-compose.queue.yml pins). The tests run as the documented owner role (not a superuser) and one test
+  # one docker-compose.queue.yml pins, 18 the one the aws-ecs-control module's RDS database defaults to). The tests run as the documented owner role (not a superuser) and one test
   # uses the runtime role; the superuser only creates both roles in the setup step. RPA_CONTROL_REQUIRE_DB=1 makes a
   # missing database fail the run instead of skipping the tests, which is why this job is a required check: the
   # packages job runs these tests without a database, so they skip there. A required matrix job, like deploy: when the
   # change filter does not need it, each step is skipped (the legs still report under their names and pass); a job-level
-  # skip would report one unexpanded name and never the two required ones. The console's sign-in runs against a real
+  # skip would report one unexpanded name and never the required ones. The console's sign-in runs against a real
   # identity provider here too: a Keycloak (pinned by digest) over HTTPS with a certificate for localhost made in the job,
   # started before the install so that it is up by the time the tests run (images/control/test/console-keycloak.test.js;
   # the console tests need the database, so they belong to this job rather than one of their own).
@@ -419,6 +419,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 18: the major the aws-ecs-control module's RDS database defaults to (ssl_groups with ML-KEM). Not a
+          # required check yet; 16 and 17 are.
+          - postgres: 18
+            postgres_image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
           - postgres: 17
             postgres_image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
           - postgres: 16
