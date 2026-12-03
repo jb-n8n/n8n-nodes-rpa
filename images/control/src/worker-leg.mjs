@@ -24,7 +24,7 @@ import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest, parseSecret, secretHash } from '../protocol/messages.mjs';
 import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
-import { createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
+import { answerPing, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
 import { refuseUpgrade } from './http.mjs';
 import { foldName } from './names.mjs';
 import { createPools } from './pools.mjs';
@@ -84,7 +84,9 @@ export async function lookupClientKey(db, presentedKey) {
  */
 export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {} }) {
   const L = { ...WORKER_LEG_LIMITS, ...limits };
-  const data = createDataChannels({ log, publicHosts, openTimeoutMs: L.openTimeoutMs });
+  /** Whether the entry is still its machine's live leg: an open sent on any other is never joined. */
+  const isLive = (entry) => registry.get(entry.machineId) === entry;
+  const data = createDataChannels({ log, publicHosts, isLive, openTimeoutMs: L.openTimeoutMs });
   /** client key id -> { waiting, channels } */
   const perKey = new Map();
   /** Waiting workers (in the line, or with an open on its way). */
@@ -119,8 +121,9 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       for (const w of pools.waitingFor(change.machineId)) endWait(w, 'machine_revoked');
     }
     if (change.type === 'drop' || change.type === 'detach') {
-      // Every data channel closes with its machine leg.
+      // Every data channel closes with its machine leg, and every open still pending on it is given up.
       for (const [, a] of active) if (a.machineId === change.machineId) a.handle.close();
+      data.cancelMachine(change.machineId, change.type === 'drop' ? change.code : 'machine_gone');
     }
   });
 
@@ -196,7 +199,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
         return endWait(waiter, err instanceof WsProtocolError ? err.closeCode : 1002);
       }
       for (const f of frames) {
-        if (f.opcode === OPCODE.ping) socket.write(serverFrame(OPCODE.pong, f.payload));
+        if (f.opcode === OPCODE.ping) answerPing(socket, f.payload);
         else if (f.opcode === OPCODE.close) return endWait(waiter, 1000);
         else if (f.opcode !== OPCODE.pong) return endWait(waiter, 'invalid_message');
       }
@@ -248,21 +251,29 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     entry.leg.send(message.open(channel, nonce));
     data.expect(channel, { entry, nonce }).then(
       (opened) => joined(waiter, entry, channel, opened),
-      () => {
-        // Not opened in time: the machine waits for its next heartbeat, the waiter goes back to the head of the line.
+      (err) => {
         if (entry.channel === channel) entry.channel = undefined;
-        entry.skip = true;
-        if (!waiter.gone()) pools.requeueFirst(waiter);
-        else pools.pump();
+        // Not opened in time: the machine waits for its next heartbeat.
+        if (err.code === 'open_timeout') entry.skip = true;
+        // The machine asked for by id was revoked while its open was pending: the wait ends as revoked.
+        if (err.code === 'machine_revoked' && waiter.machineId === entry.machineId) endWait(waiter, 'machine_revoked');
+        backToLine(waiter);
       },
     );
   }
 
+  /** A waiter whose open came to nothing goes back to the head of the line (unless it has left it). */
+  function backToLine(waiter) {
+    if (!waiter.gone()) pools.requeueFirst(waiter);
+    else pools.pump();
+  }
+
   function joined(waiter, entry, channel, { socket, head }) {
-    if (waiter.gone()) {
+    // Checked in the same step that pairs the sockets: the open's leg must still be the machine's live one.
+    if (waiter.gone() || !isLive(entry)) {
       writeClose(socket, 1001);
       if (entry.channel === channel) entry.channel = undefined;
-      pools.pump();
+      backToLine(waiter);
       return;
     }
     waiter.done = true;

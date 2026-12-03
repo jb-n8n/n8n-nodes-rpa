@@ -9,11 +9,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
+import { Duplex } from 'node:stream';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { encodeRunMetadata, newSecret, publicKeyText, secretHash } from '../protocol/messages.mjs';
+import { dataAuthorization, dataPath, encodeRunMetadata, newSecret, publicKeyObject, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { encodeFrame, OPCODE, openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { FakeMachine } from '../protocol/fake-machine.mjs';
-import { joinChannel, relayFrames } from '../src/channels.mjs';
+import { joinChannel, MAX_PONG_BACKLOG_BYTES, relayFrames } from '../src/channels.mjs';
 import { migrate } from '../src/db.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createMachineLeg } from '../src/machine-leg.mjs';
@@ -365,6 +366,93 @@ test('a data channel needs the signature of the machine the open was sent to', a
   }, { rows: [row] });
 });
 
+/**
+ * A machine leg held by the test instead of a machine: attached as the machine leg attaches one, with a first heartbeat
+ * that says free. `opens` collects the opens sent on it; dataChannel(open) opens that channel signed as the machine would.
+ */
+function standIn(registry, row, port) {
+  const opens = [];
+  const leg = { send: (text) => opens.push(JSON.parse(text)), end() {}, probe: async () => false };
+  const entry = registry.attach({ machineId: row.id, name: row.name, pool: row.pool, key: publicKeyObject(row.publicKey), leg }, registry.dropCount(row.id));
+  registry.heartbeat(row.id, { version: '0.3.0', busy: false });
+  const dataChannel = (open) => {
+    const signature = signText(row.privateKey, signedText('data', { audience: `127.0.0.1:${port}`, machineId: row.id, channel: open.channel, nonce: open.nonce }));
+    return openWebSocket(`http://127.0.0.1:${port}${dataPath(open.channel)}`, { headers: { Authorization: dataAuthorization(row.id, signature) } })
+      .then(({ conn }) => conn, (e) => e);
+  };
+  const opened = async () => {
+    await within((async () => { while (opens.length === 0) await sleep(5); })(), 3000, 'an open');
+    return opens[opens.length - 1];
+  };
+  return { entry, leg, opens, opened, dataChannel };
+}
+
+test('a machine dropped while its open is pending is not joined: its data channel is refused, and a waiter for it ends as revoked', async () => {
+  const a = machine();
+  const b = machine({ name: 'win-02' });
+  await withService(async ({ worker, registry, port }) => {
+    const m = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance');
+    const open = await m.opened();
+    a.status = 'revoked';
+    await registry.dropMachine(a.id, 'machine_revoked');
+    const refused = await m.dataChannel(open);
+    assert.ok(refused instanceof UpgradeRefusedError, 'the data channel of a dropped machine is refused');
+    assert.equal(refused.status, 401);
+    await sleep(100);
+    assert.deepEqual(w.texts, [], 'the worker is not sent ready for that machine');
+
+    // A waiter for that one machine, whose open is pending when it is revoked, ends with machine_revoked.
+    const mb = standIn(registry, b, port);
+    const wb = await worker(KEY, 'machine=win-02');
+    await mb.opened();
+    b.status = 'revoked';
+    await registry.dropMachine(b.id, 'machine_revoked');
+    const closed = await within(wb.closed, 3000, 'the close');
+    assert.deepEqual([closed.code, closed.reason], [4410, 'machine_revoked']);
+  }, { rows: [a, b], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('a machine whose leg closed while its open is pending is not joined; the waiter is served by the next machine of the pool', async () => {
+  const a = machine();
+  const b = machine({ name: 'win-02' });
+  await withService(async ({ worker, registry, port }) => {
+    const ma = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance');
+    const open = await ma.opened();
+    registry.detach(a.id, ma.leg);
+    const refused = await ma.dataChannel(open);
+    assert.ok(refused instanceof UpgradeRefusedError, 'the data channel of a detached machine is refused');
+    assert.equal(refused.status, 401);
+    const mb = standIn(registry, b, port);
+    const conn = await mb.dataChannel(await mb.opened());
+    assert.ok(!(conn instanceof Error), 'the next machine opens its channel');
+    assert.equal((await w.ready()).machine, 'win-02');
+    conn.destroy();
+  }, { rows: [a, b], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('a data channel for an open sent on a leg that a new leg of the same machine replaced is refused', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, port }) => {
+    const old = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance');
+    const open = await old.opened();
+    // The machine signs in again: its new leg replaces the old one, which is not detached as the current entry.
+    const now = standIn(registry, a, port);
+    const refused = await old.dataChannel(open);
+    assert.ok(refused instanceof UpgradeRefusedError, 'the open of the replaced leg is refused');
+    assert.equal(refused.status, 401);
+    await sleep(100);
+    assert.deepEqual(w.texts, []);
+    // The waiter is back in the line at once, and the new leg is sent its own open.
+    const conn = await now.dataChannel(await now.opened());
+    assert.ok(!(conn instanceof Error));
+    assert.equal((await w.ready()).machine, 'win-01');
+    conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
 test('the service listener serves the worker leg and the data channels', async () => {
   const control = createControl({ config: testConfig(), pool: fakePool(), log: memoryLog().log });
   await control.listen(LOOPBACK);
@@ -465,6 +553,26 @@ test('a worker closing with 4423 is told to the caller as runner_busy', async ()
   await within((async () => { while (ended.length === 0) await sleep(5); })(), 3000, 'the end');
   assert.deepEqual(ended, [{ runnerBusy: true }]);
   workerClient.destroy();
+  machineClient.destroy();
+});
+
+test('a peer that sends pings and never reads does not make the service hold pongs without bound; data still passes', async () => {
+  // The worker's end of the channel as a stream whose writes never complete: a peer that does not read.
+  const worker = new Duplex({ read() {}, write() {} });
+  const [[machineClient, machineEnd]] = await socketPairs(1);
+  joinChannel({ worker, machine: machineEnd, ready: '{"type":"ready"}', onEnd: () => {} });
+  let peak = 0;
+  for (let i = 0; i < 10_000; i++) {
+    worker.push(encodeFrame(OPCODE.ping, Buffer.alloc(125, 0x70), true));
+    peak = Math.max(peak, worker.writableLength);
+  }
+  await sleep(50);
+  peak = Math.max(peak, worker.writableLength);
+  assert.ok(peak <= MAX_PONG_BACKLOG_BYTES + 2 + 125, `held ${peak} bytes toward a peer that does not read`);
+  const atMachine = frames(machineClient);
+  worker.push(encodeFrame(OPCODE.text, Buffer.from('still here'), true));
+  assert.deepEqual(await atMachine.all(2 + 10), [{ fin: true, opcode: OPCODE.text, payload: 'still here' }]);
+  worker.destroy();
   machineClient.destroy();
 });
 

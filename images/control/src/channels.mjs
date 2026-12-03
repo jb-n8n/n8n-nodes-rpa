@@ -23,6 +23,11 @@ import { audienceOfHost } from './machine-leg.mjs';
 const CLOSE = Object.freeze({ normal: 1000, goingAway: 1001, protocolError: 1002, tooBig: 1009 });
 /** The longest frame header: 2 bytes, 8 of length, 4 of mask. */
 const MAX_HEADER = 14;
+/**
+ * The most bytes a socket may hold unsent for a pong to be written to it: a few control frames (2 bytes of header and
+ * at most 125 of payload each). A peer that sends pings and does not read gets no more pongs until it reads.
+ */
+export const MAX_PONG_BACKLOG_BYTES = 4 * (2 + 125);
 
 class Breach extends Error {
   constructor(closeCode) {
@@ -232,6 +237,16 @@ export function writeClose(socket, code, reason = '') {
 export const serverFrame = (opcode, payload) => Buffer.concat([frameHeader(true, opcode, payload.length), payload]);
 
 /**
+ * Answers a ping (its payload is at most 125 bytes: the frame rules refuse a longer one) while the socket holds fewer
+ * than MAX_PONG_BACKLOG_BYTES unsent; over that the pong is dropped. Returns whether it was written.
+ */
+export function answerPing(socket, payload) {
+  if (socket.destroyed || payload.length > 125 || socket.writableLength >= MAX_PONG_BACKLOG_BYTES) return false;
+  socket.write(serverFrame(OPCODE.pong, payload));
+  return true;
+}
+
+/**
  * Joins a waiting worker to a machine's data channel: sends the worker `ready` (one text message), then relays frames
  * both ways. When either side closes, breaks the frame rules or drops, both sides are closed (the other with 1001 and
  * an empty reason) and onEnd({ runnerBusy }) is called once: runnerBusy when the worker closed with runner_busy's close
@@ -250,7 +265,7 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
   };
   const side = (self, other, isWorker, head) => {
     const onControl = (opcode, payload) => {
-      if (opcode === OPCODE.ping) self.write(serverFrame(OPCODE.pong, payload));
+      if (opcode === OPCODE.ping) answerPing(self, payload);
       if (opcode !== OPCODE.close) return;
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
       const runnerBusy = isWorker && code === CONTROL_ERRORS.runner_busy.close;
@@ -281,9 +296,11 @@ const MESSAGES = Object.freeze({
 
 /**
  * The data channels the service waits for: expect() after an open, upgrade() for GET /v1/data/<channel>.
- * @param {{ log: any, publicHosts: readonly string[], openTimeoutMs?: number }} options
+ * isLive(entry): whether the entry an open was sent on is still the machine's live leg (not dropped, detached or
+ * replaced); a data channel for any other is refused, and its open is cancelled with code 'machine_gone'.
+ * @param {{ log: any, publicHosts: readonly string[], isLive: (entry: any) => boolean, openTimeoutMs?: number }} options
  */
-export function createDataChannels({ log, publicHosts, openTimeoutMs = CONTROL_LIMITS.openTimeoutMs }) {
+export function createDataChannels({ log, publicHosts, isLive, openTimeoutMs = CONTROL_LIMITS.openTimeoutMs }) {
   /** channel id -> { entry, nonce, resolve, reject, timer } */
   const pending = new Map();
 
@@ -295,7 +312,7 @@ export function createDataChannels({ log, publicHosts, openTimeoutMs = CONTROL_L
     }
   });
 
-  return {
+  const api = {
     /**
      * Waits for the machine of `entry` to open `channel`, signing `nonce`. Resolves with { socket, head } (the
      * upgraded socket, answered 101, and the bytes that came with the upgrade); rejects after openTimeoutMs, or on
@@ -311,12 +328,18 @@ export function createDataChannels({ log, publicHosts, openTimeoutMs = CONTROL_L
       });
     },
 
-    cancel(channel) {
+    /** Rejects the pending open of `channel` with `code` (default 'cancelled'). */
+    cancel(channel, code = 'cancelled') {
       const p = pending.get(channel);
       if (!p) return;
       pending.delete(channel);
       clearTimeout(p.timer);
-      p.reject(Object.assign(new Error('cancelled'), { code: 'cancelled' }));
+      p.reject(Object.assign(new Error('the open was cancelled'), { code }));
+    },
+
+    /** Rejects every pending open sent to the machine with `code`: the machine was dropped or its leg closed. */
+    cancelMachine(machineId, code) {
+      for (const [channel, p] of [...pending]) if (p.entry.machineId === machineId) api.cancel(channel, code);
     },
 
     get pending() {
@@ -345,6 +368,13 @@ export function createDataChannels({ log, publicHosts, openTimeoutMs = CONTROL_L
         refuseUpgrade(socket, 400, 'invalid_message', MESSAGES.invalid_message);
         return;
       }
+      // Signed by the machine, but on a leg that is no longer its live one: refused, and the open given up at once.
+      if (!isLive(p.entry)) {
+        log.info('upgrade refused', { listener: 'service', path: '/v1/data/', status: 401, error: 'unauthorized' });
+        refuseUpgrade(socket, 401, 'unauthorized', MESSAGES.unauthorized);
+        api.cancel(request.channel, 'machine_gone');
+        return;
+      }
       pending.delete(request.channel);
       clearTimeout(p.timer);
       socket.pause();
@@ -354,7 +384,8 @@ export function createDataChannels({ log, publicHosts, openTimeoutMs = CONTROL_L
 
     /** Rejects every pending open (the stop). */
     close() {
-      for (const channel of [...pending.keys()]) this.cancel(channel);
+      for (const channel of [...pending.keys()]) api.cancel(channel);
     },
   };
+  return api;
 }
