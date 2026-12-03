@@ -36,7 +36,7 @@ const EXPORTS = [
   'ScriptShapeError', 'SignInPolicyError', 'StatementError', 'StepKeyError', 'StepSigningKey', 'TOTP_CODE_REFUSED',
   'TOTP_SECRET_NOT_BASE32', 'TOTP_SECRET_TOO_SHORT', 'UNVERIFIED_COUNT_FLAG', 'USE_CASE_WORDS', 'VALUE_NOT_TAKEN',
   'WENT_IN_CIRCLES', 'WORKFLOW_CODE', 'WRITE_STEPS_INVALID', 'absoluteHttpUrl', 'adoptDraft', 'agentSystemPrompt',
-  'allowableFound', 'applyChoices', 'approvalRefused', 'binaryName', 'blockedActionAddress', 'build', 'buildProposal', 'candidatesFor',
+  'allowableFound', 'applyChoices', 'approvalRefused', 'binaryName', 'blockedActionAddress', 'browserPolicyRequired', 'build', 'buildProposal', 'candidatesFor',
   'candidatesOf', 'canonicalize', 'changeListMatches', 'checkDesktopTrust', 'checkDocument', 'checkFile',
   'checkRequest', 'checkTrust', 'clampBudget', 'classifyFailure', 'codeWorkflowFailed', 'compileProposal',
   'connectRunner', 'controlConnectRequest', 'controlReconnectAction', 'controlReconnectDelayMs', 'costSentence',

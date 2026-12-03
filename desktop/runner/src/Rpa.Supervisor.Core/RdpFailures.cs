@@ -43,7 +43,7 @@ public static class RdpFailures
             _ when AccountRefused.Contains(reason) || extended == ExtendedFreshCredentials => (SessionFailure.WrongPassword,
                 $"Windows refused the sign-in of {user} because of its password or account ({numbers})."),
             PasswordExpired or PasswordMustChange => (SessionFailure.PasswordExpired,
-                $"The password of {user} has expired or must be changed ({numbers}). Set a new one and store it for the RPA Supervisor again."),
+                $"The password of {user} has expired or must be changed ({numbers}). Set a new one and store it for the RPA Supervisor with rpa set-password."),
             _ when extended == ExtendedNotAllowed => (SessionFailure.NotAllowed,
                 $"{user} may not sign in through Remote Desktop; it needs to be in the Remote Desktop Users group ({numbers})."),
             _ when (reason & 0xFF) == SecurityLayerClass => (SessionFailure.Refused,

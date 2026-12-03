@@ -36,10 +36,13 @@ declare module 'n8n-rpa-gate' {
     active: number; capacity: number; draining: boolean; sessionsTotal: number;
     refused: { capacity: number; draining: number; unauthorized: number; forbidden: number; bad_request: number };
   }
-  /** With `tls` the server is an https.Server (clients connect with wss); `tlsRequestDeadlineMs` is for tests. */
+  /**
+   * With `tls` the server is an https.Server (clients connect with wss); `tlsRequestDeadlineMs` is for tests. With
+   * `requirePolicy` (BROWSER_GATE_REQUIRE_POLICY) an upgrade without X-RPA-Policy-Hash gets 403 `rpa-browser policy_invalid`.
+   */
   export function createGate(opts: {
     token: string; upstreamHost?: string; upstreamPort: number; upstreamPath: string; maxSessions?: number;
-    tls?: { key: string; cert: string }; tlsRequestDeadlineMs?: number;
+    tls?: { key: string; cert: string }; tlsRequestDeadlineMs?: number; requirePolicy?: boolean;
   }): import('node:http').Server & { stats(): GateStats; drain(timeoutMs: number): Promise<'idle' | 'timeout'> };
 }
 declare module 'n8n-rpa-gate/selfsigned' {

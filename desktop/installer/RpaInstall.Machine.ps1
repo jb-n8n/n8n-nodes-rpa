@@ -1891,7 +1891,7 @@ function Unregister-RpaTask([string]$Name) {
 # RPA Supervisor reads (desktop/runner/src/Rpa.Supervisor.Core/InstallFile.cs): the idle time, the ports the runner and
 # the browser listen on behind it (their port + 10000, on 127.0.0.1), and the addresses it listens on, which are those
 # the runner and the browser listen on in the signed-in mode; without a browser there is no browser port. The user is
-# a local user's plain name there. signInChanges are the records of what -AutoSignIn and -Unattended changed;
+# a local user's plain name there, or DOMAIN\name. signInChanges are the records of what -AutoSignIn and -Unattended changed;
 # -Leftovers is the list an earlier uninstall left of what it could not put back, or nothing. No password goes in.
 function New-RpaInstallRecord {
   param([string]$Version, [hashtable]$Account, [hashtable]$Parameters, [hashtable]$Plan, $Previous, $Leftovers)
@@ -1933,6 +1933,11 @@ function New-RpaInstallRecord {
     allowFrom     = $allowFrom
     publicNetwork = $publicNetwork
     mode          = 'signedIn'
+  }
+  # The bot user's desktop size, which an administrator sets in install.json for the RPA Supervisor (screenWidth and
+  # screenHeight): kept as it is.
+  foreach ($field in 'screenWidth', 'screenHeight') {
+    if ($Previous -and $null -ne $Previous.$field) { $record[$field] = $Previous.$field }
   }
   # The name or address n8n reaches this machine at (rpa connection puts it into the lines): this run's, else the one
   # an earlier run recorded. No field without one.
@@ -2044,11 +2049,14 @@ function Start-RpaTasks {
 # (Restore-RpaSignInChange). ----
 
 # The bot user into Remote Desktop Users, which Windows' default rights let sign in through Remote Desktop, unless it
-# is a member already, directly or through another group. Then only the membership this run added is recorded.
+# is a member already, directly or through another group (for a domain user also through a group of its domain). Then
+# only the membership this run added is recorded, by the account's SID: the local group changes, never the account.
 function Add-RpaRemoteDesktopUser([hashtable]$Run) {
   Add-RpaNativeTypes
   $group = (Get-RpaAccountName (New-Object Security.Principal.SecurityIdentifier $script:RemoteDesktopUsers)).Split('\')[-1]
-  if (@([RpaAccounts]::LocalGroups($Run.Account.Name)) -contains $group) { return }
+  $member = $Run.Account.Name
+  if ($Run.Account.IsDomain) { $member = $Run.Account.Qualified }
+  if (@([RpaAccounts]::LocalGroups($member)) -contains $group) { return }
   Add-RpaSignInChange $Run ([ordered]@{ kind = 'group'; key = $script:RemoteDesktopUsers; name = $Run.Sid; value = $Run.Account.Display })
   Add-LocalGroupMember -SID $script:RemoteDesktopUsers -Member $Run.Sid
 }

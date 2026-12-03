@@ -131,8 +131,20 @@ export const GROUP_VAR_WORDS = ', and its value is neither true nor false: set '
 /** The guidance of that configuration error: the variable is set on Run Steps, never in the Site Login. */
 export const GROUP_VAR_GUIDANCE =
   "An optional group's run variable is neither true nor false. Set it to true or false in Run Steps → Options → Variables (an expression may read the item), or leave it empty to skip the group's steps.";
-/** The guidance of a configuration error: an optional group's variable has its own, the rest the general one. */
-export const configGuidanceFor = (message: string): string => (message.includes(GROUP_VAR_WORDS) ? GROUP_VAR_GUIDANCE : CONFIG_GUIDANCE);
+/**
+ * A configuration error of an item that the instance policy's check gave: "policy_invalid: …" (policy.ts
+ * PolicyInvalidError), so far only a secret credential with Require Instance Policy on, on a process without a policy.
+ * Its item carries `details.code` policy_invalid, like the error items of an invalid policy.
+ */
+export const isPolicyInvalid = (message: string): boolean => message.startsWith('policy_invalid: ');
+/** The guidance of that error: who sets the policy, and who may turn the switch off. */
+export const POLICY_REQUIRED_GUIDANCE =
+  "The credential's owner turned on Require Instance Policy, so its secrets are used only on an n8n process that runs under a valid instance policy. The n8n administrator sets RPA_POLICY_FILE on every n8n process that runs workflows (docs/reference/instance-policy.md); only the credential's owner can turn the switch off.";
+/** The guidance of a configuration error: an optional group's variable and a policy refusal have their own, the rest the general one. */
+export const configGuidanceFor = (message: string): string =>
+  isPolicyInvalid(message) ? POLICY_REQUIRED_GUIDANCE : message.includes(GROUP_VAR_WORDS) ? GROUP_VAR_GUIDANCE : CONFIG_GUIDANCE;
+/** The `code` of a configuration error: policy_invalid for a policy refusal, else none. */
+export const configCodeFor = (message: string): 'policy_invalid' | null => (isPolicyInvalid(message) ? 'policy_invalid' : null);
 /** The guidance for a step document that goes to approval as written and fails the check Sign Steps will make: nothing ran. */
 export const CHECKED_NOT_RUN =
   "The steps were checked against the rules that Sign Steps and Run Steps apply, and were not run: the message says which rule they break. Correct the step document, or the Site Login's settings, and import it again.";

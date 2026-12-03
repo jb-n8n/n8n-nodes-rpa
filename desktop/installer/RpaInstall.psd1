@@ -24,6 +24,8 @@
     'Invoke-RpaInstallPlan'
     'Invoke-RpaUninstall'
     'Get-RpaUninstallSummary'
+    'Get-RpaPasswordTargets'
+    'Set-RpaBotPassword'
   )
   CmdletsToExport   = @()
   VariablesToExport = @()

@@ -1,10 +1,10 @@
 import { NodeOperationError, type INodeExecutionData } from 'n8n-workflow';
-import type { OutputSpec, SaveTrace } from 'n8n-rpa-engine';
+import type { BrowserEndpoint, OutputSpec, SaveTrace } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, HIDDEN_BY_RUNS_ON, MAX_SECONDS, RUNS_ON_NAMES, RUNS_ON_OPERATIONS, runsOnDefault, type RunsOn } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { configErrorItem } from '../output.js';
-import { allowedBrowser } from '../policy-gate.js';
+import { allowedBrowser, secretCredential } from '../policy-gate.js';
 
 export const asString = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : v === undefined || v === null ? fallback : String(v));
 export const asBoolean = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : fallback);
@@ -24,10 +24,11 @@ export const SITE_LOGIN_NO_ID = 'The RPA Site Login credential has no id. Save t
 export const BROWSER_CREDENTIAL_NEEDED = 'This operation runs in a browser: attach an RPA Browser credential.';
 
 /**
- * The RPA Browser credential's data. The credential is not marked required (Run Steps with desktop steps needs the RPA
- * Desktop Runner instead), so every operation that runs a browser refuses here, naming it, when it is not attached.
+ * The RPA Browser credential's endpoint, allowed by the instance policy and carrying its hash (policy-gate.ts
+ * allowedBrowser). The credential is not marked required (Run Steps with desktop steps needs the RPA Desktop Runner
+ * instead), so every operation that runs a browser refuses here, naming it, when it is not attached.
  */
-export async function browserCredentials(ctx: NodeContext, i: number, missing = BROWSER_CREDENTIAL_NEEDED): Promise<Record<string, unknown>> {
+export async function browserEndpoint(ctx: NodeContext, i: number, missing = BROWSER_CREDENTIAL_NEEDED): Promise<BrowserEndpoint> {
   if (credentialId(ctx, CREDENTIALS.browser) === undefined) throw new ConfigError(`${missing}${slotNote(ctx, CREDENTIALS.browser)}`);
   return await allowedBrowser(ctx, await ctx.getCredentials(CREDENTIALS.browser, i));
 }
@@ -62,14 +63,16 @@ export function slotNote(ctx: NodeContext, type: string): string {
 const SECRET_READ_FAILURE = /^(?:Could not load secrets|External secrets \(\$secrets\) are not supported on Engine v2 yet)$/;
 
 /**
- * The RPA Site Login's data as n8n resolves it for this item (an external secrets reference is already its value).
+ * The RPA Site Login's data as n8n resolves it for this item (an external secrets reference is already its value), read
+ * through the instance policy's check (policy-gate.ts secretCredential): with Require Instance Policy on and no valid
+ * policy, policy_invalid, and nothing of it is used.
  * When n8n cannot read a secret it throws; the error then says so and that no sign-in was tried, and keeps n8n's message
  * and its description (the only text that tells a store that cannot be reached from a secret that was not found).
  * Any other error passes through unchanged.
  */
 export async function siteLoginData(ctx: NodeContext, i: number): Promise<Record<string, unknown>> {
   let failure: unknown;
-  const data = await ctx.getCredentials(CREDENTIALS.siteLogin, i).catch((error: unknown) => {
+  const data = await secretCredential(ctx, CREDENTIALS.siteLogin, i).catch((error: unknown) => {
     failure = error;
     return undefined;
   });

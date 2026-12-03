@@ -123,5 +123,17 @@ export class PlaywrightSiteLoginApi implements ICredentialType {
       description:
         'POST requests the site makes to read data (some sites, such as SAP, post on every screen), as POST host/path, one per line. * matches letters, digits and _ . ( ) = ~ - (and %3D) within one part of the path, never / ; or another % code, so write the rest exactly (for example ZSRV;v=0002). Listed requests pass in every run, repairs included, without any check of what they send, and are listed in the approval evidence. On SAP the same endpoints also save data: sign in with an SAP user that can only display, and name the exact service, not *. Forms that change data belong in Forms It May Submit.',
     },
+    {
+      displayName: 'Require Instance Policy',
+      name: 'requireInstancePolicy',
+      // Decides where the secrets may be used: set by the credential's owner, never read from an item.
+      noDataExpression: true,
+      type: 'boolean',
+      // Off by default: n8n stores no value left at its default and fills the default in on every run, so a credential
+      // saved before this field existed reads exactly as one left off, and runs as before.
+      default: false,
+      description:
+        "Whether the RPA node may use this sign-in only on an n8n process that runs under a valid instance policy (RPA_POLICY_FILE or RPA_POLICY). On, a run on a process without one stops with policy_invalid before its user name, password or TOTP Secret is used. Off (the default, and every credential saved before this field): used as before.",
+    },
   ];
 }

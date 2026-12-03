@@ -2,7 +2,7 @@
 # The test takes down what an earlier run left, starts it, runs a planned failover, kills the master and stops it again:
 #   REDIS_SENTINEL_TEST_PROJECT=<compose project, or 1 for one per run> pnpm --filter n8n-nodes-rpa exec vitest run test/redis-sentinel.integration.test.ts
 # All five share the network namespace of `net`, so each listens on 127.0.0.1:<its port> there, and `net` publishes
-# those ports on the host's 127.0.0.1: the addresses the sentinels hand out (127.0.0.1:57220 or :57221) work from the host as they are, on Docker Desktop too. Test-only passwords, from the environment into each
+# those ports on the host's 127.0.0.1: the addresses the sentinels hand out (127.0.0.1:28420 or :28421) work from the host as they are, on Docker Desktop too. Test-only passwords, from the environment into each
 # server's configuration file (never on a command line).
 name: rpa-redis-sentinel-test
 
@@ -38,7 +38,7 @@ x-sentinel: &sentinel
     - -c
     - |
       printf '%s\n' "port $$SENTINEL_PORT" "sentinel announce-ip 127.0.0.1" "requirepass $$SENTINEL_PASSWORD" \
-        "sentinel sentinel-pass $$SENTINEL_PASSWORD" "sentinel monitor mymaster 127.0.0.1 57220 2" \
+        "sentinel sentinel-pass $$SENTINEL_PASSWORD" "sentinel monitor mymaster 127.0.0.1 28420 2" \
         "sentinel auth-pass mymaster $$REDIS_PASSWORD" "sentinel down-after-milliseconds mymaster 3000" \
         "sentinel failover-timeout mymaster 10000" > /tmp/sentinel.conf
       exec redis-sentinel /tmp/sentinel.conf
@@ -54,21 +54,21 @@ services:
     init: true
     command: ["sleep", "infinity"]
     ports:
-      - "127.0.0.1:57220-57224:57220-57224"
+      - "127.0.0.1:28420-28424:28420-28424"
   master:
     <<: *redis
-    environment: { <<: *env, REDIS_PORT: "57220", REPLICA_OF: "" }
+    environment: { <<: *env, REDIS_PORT: "28420", REPLICA_OF: "" }
   replica:
     <<: *redis
-    environment: { <<: *env, REDIS_PORT: "57221", REPLICA_OF: "replicaof 127.0.0.1 57220" }
+    environment: { <<: *env, REDIS_PORT: "28421", REPLICA_OF: "replicaof 127.0.0.1 28420" }
     depends_on:
       master: { condition: service_healthy }
   sentinel-1:
     <<: *sentinel
-    environment: { <<: *env, SENTINEL_PORT: "57222" }
+    environment: { <<: *env, SENTINEL_PORT: "28422" }
   sentinel-2:
     <<: *sentinel
-    environment: { <<: *env, SENTINEL_PORT: "57223" }
+    environment: { <<: *env, SENTINEL_PORT: "28423" }
   sentinel-3:
     <<: *sentinel
-    environment: { <<: *env, SENTINEL_PORT: "57224" }
+    environment: { <<: *env, SENTINEL_PORT: "28424" }
