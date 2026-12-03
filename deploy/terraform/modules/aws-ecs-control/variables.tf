@@ -295,6 +295,54 @@ variable "admin_key_expires" {
   }
 }
 
+variable "audit_url" {
+  description = "The collector's https:// address RPA Control delivers its audit events to (RPA_CONTROL_AUDIT_URL; docs/reference/audit-events.md), without a query, user name or #fragment. HTTPS only, and the collector's certificate is always checked. Null (the default): events stay in RPA Control's database."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_url == null || can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.audit_url))
+    error_message = "audit_url must be an https:// address with a host, an optional port and path, and no query, user name or #fragment."
+  }
+}
+
+variable "audit_hmac_key_secret_arn" {
+  description = "The secret holding the HMAC key that signs every audit delivery (X-RPA-Signature), at least 32 characters, for example the output of openssl rand -hex 32; the collector checks with the same key. Required with audit_url."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_url == null ? var.audit_hmac_key_secret_arn == null : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.audit_hmac_key_secret_arn))
+    error_message = "audit_hmac_key_secret_arn is required with audit_url (a full Secrets Manager secret ARN, ending in the 6-character suffix), and only with it."
+  }
+}
+
+variable "audit_ca_pem" {
+  description = "The PEM certificate(s) of the CA that issued the collector's certificate, when that is not a public CA; not a secret: written to /tmp/rpa-secrets/audit_ca.pem in the task (RPA_CONTROL_AUDIT_CA_FILE). Null: the public CAs only."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_ca_pem == null || (var.audit_url != null && can(regex("-----BEGIN CERTIFICATE-----", var.audit_ca_pem)))
+    error_message = "audit_ca_pem must hold PEM certificates, and is only for an audit_url."
+  }
+}
+
+variable "audit_cidrs" {
+  description = "Where the audit collector is: the task may reach these ranges on the port of audit_url (443 when it names none). Required with audit_url."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.audit_cidrs : can(cidrhost(c, 0)) && !startswith(cidrhost(c, 0), "169.254.")])
+    error_message = "audit_cidrs must be CIDRs outside the link-local range, for example 192.0.2.10/32."
+  }
+  validation {
+    condition     = (var.audit_url == null) == (length(var.audit_cidrs) == 0)
+    error_message = "audit_cidrs is required with audit_url (the task's only egress to the collector is to these ranges), and only with it."
+  }
+}
+
 variable "admin_security_group_ids" {
   description = "Security groups that may reach the admin listener (8081: admin API, /metrics) on the task's address, for example a bastion or the metrics scraper. Empty (the default): the admin listener stays on the task's loopback and nothing reaches it. It is never on the load balancer."
   type        = list(string)

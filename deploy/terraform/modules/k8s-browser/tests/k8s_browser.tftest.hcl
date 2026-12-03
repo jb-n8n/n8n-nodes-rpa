@@ -631,6 +631,122 @@ run "control_with_tls_at_an_ingress" {
   }
 }
 
+run "control_audit_maps_to_the_chart_values" {
+  command = plan
+
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit = {
+        url      = "https://siem.example.com:8443/rpa-audit"
+        hmac_key = { secret_name = "rpa-control-audit" }
+        ca       = { config_map_name = "rpa-control-audit-ca" }
+        to       = [{ cidr = "192.0.2.10/32" }]
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.this.values[0]).control.audit == {
+        url           = "https://siem.example.com:8443/rpa-audit"
+        hmacKeySecret = { name = "rpa-control-audit", key = "hmac-key" }
+        caConfigMap   = { name = "rpa-control-audit-ca", key = "ca.crt" }
+      } &&
+      yamldecode(helm_release.this.values[0]).control.networkPolicy.audit == { to = [{ ipBlock = { cidr = "192.0.2.10/32" } }] }
+    )
+    error_message = "control.audit maps to the chart's audit values: the key by Secret name and key only, the collector as a NetworkPolicy peer."
+  }
+  assert {
+    condition = alltrue([
+      for k in keys(yamldecode(helm_release.this.values[0]).control.audit) :
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.control.properties.audit.properties), k)
+    ])
+    error_message = "An audit value name the module writes is not in the chart's schema."
+  }
+}
+
+run "control_without_audit_writes_no_audit_values" {
+  command = plan
+
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition = (
+      !contains(keys(yamldecode(helm_release.this.values[0]).control), "audit") &&
+      !contains(keys(yamldecode(helm_release.this.values[0]).control.networkPolicy), "audit")
+    )
+    error_message = "Without control.audit the module writes no audit values: the chart's default (no delivery) applies."
+  }
+}
+
+run "refuses_control_audit_without_its_key" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit           = { url = "https://siem.example.com/rpa-audit", hmac_key = { secret_name = "" }, to = [{ cidr = "192.0.2.10/32" }] }
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_audit_over_plain_http" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit           = { url = "http://siem.example.com/rpa-audit", hmac_key = { secret_name = "rpa-control-audit" }, to = [{ cidr = "192.0.2.10/32" }] }
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_audit_without_the_collector_behind_the_network_policy" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit           = { url = "https://siem.example.com/rpa-audit", hmac_key = { secret_name = "rpa-control-audit" } }
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "control_tls_at_an_ingress_trusts_no_proxy_by_default" {
   command = plan
 

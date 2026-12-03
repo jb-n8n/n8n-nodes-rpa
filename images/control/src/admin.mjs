@@ -152,16 +152,16 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
 
   /**
    * The route behind the admin key: 401 first; then a key.use event naming the action (a string, or a function of the
-   * path); then the handler, its errors as answers.
+   * path); then the handler, its errors as answers. The handler gets that event ({ id, seq }) as its fourth argument.
    */
   const guarded = (action, handler) => async (req, res, ctx) => {
     if (!authorized(req)) {
       audit?.refusedAdmin(ctx.address);
       return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
-    await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
+    const used = await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
     try {
-      return await handler(req, res, ctx);
+      return await handler(req, res, ctx, used);
     } catch (err) {
       if (err instanceof BadRequest || err instanceof TokenRequestError) {
         return ctx.error(400, 'invalid_message', err.message);
@@ -313,7 +313,8 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
   }));
 
   // ---- audit
-  admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx) => ctx.json(200, await auditStatus(pool, config.audit))));
+  // The key.use this request just wrote is left out of the backlog: an idle system shows none, not its own request.
+  admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx, used) => ctx.json(200, await auditStatus(pool, config.audit, { except: used.id }))));
 
   // ---- queues
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {

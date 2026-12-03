@@ -92,9 +92,11 @@ default, so a release without it upgrades in place). It adds:
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
   listener from the named pods and namespaces of `control.networkPolicy.admin.from` only
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
+- with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
+  `control.audit.hmacKeySecret`, and egress to `control.networkPolicy.audit.to` on the address's port
 
 Every secret comes from an existing Secret, mounted as a file; the chart never takes a secret as a value. The operator
-guide, with the secrets, the values, the TLS choices, the admin commands and upgrades:
+guide, with the secrets, the values, the TLS choices, audit delivery, the admin commands and upgrades:
 [RPA Control on Kubernetes and Amazon ECS](../../../docs/install/rpa-control-kubernetes.md).
 
 ## Checks

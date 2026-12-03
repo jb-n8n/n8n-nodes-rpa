@@ -339,6 +339,10 @@ variable "control" {
     balancer's ranges; proxy: only the proxy). admin_from: named namespaces and pods (no cidr) that may reach the admin
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
+    audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
+    fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. ca: a ConfigMap with the CA
+    certificate of a collector whose certificate a private CA issued. to: where the collector is (egress on the
+    address's port; required while network_policy_enabled). Null (the default): events stay in RPA Control's database.
   EOT
   type = object({
     image = object({
@@ -401,6 +405,22 @@ variable "control" {
       interval = optional(string, "30s")
       labels   = optional(map(string), {})
     }), {})
+    audit = optional(object({
+      url = string
+      hmac_key = object({
+        secret_name = string
+        key         = optional(string, "hmac-key")
+      })
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
     resources = optional(any)
   })
   default = null
@@ -470,5 +490,16 @@ variable "control" {
       !var.control.service_monitor.enabled || (var.network_policy_enabled && length(var.control.admin_from) > 0)
     )
     error_message = "control.service_monitor needs network_policy_enabled and admin_from (your Prometheus pods): otherwise /metrics is on the loopback or blocked."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      var.control.audit == null ? true : (
+        can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.control.audit.url)) &&
+        var.control.audit.hmac_key.secret_name != "" &&
+        alltrue([for p in var.control.audit.to : (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))]) &&
+        (!var.network_policy_enabled || length(var.control.audit.to) > 0)
+      )
+    )
+    error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
   }
 }

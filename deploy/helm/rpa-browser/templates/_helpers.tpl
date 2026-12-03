@@ -263,6 +263,12 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- ternary "8081" "127.0.0.1:8081" (eq .Values.networkPolicy.enabled true) -}}
 {{- end -}}
 
+{{/* The port of control.audit.url (https://host[:port]/path; values.schema.json holds that form): 443 when it names none. */}}
+{{- define "rpa-browser.controlAuditPort" -}}
+{{- $parts := trimPrefix "https://" .Values.control.audit.url | splitList "/" | first | splitList ":" -}}
+{{- ternary (last $parts) "443" (eq (len $parts) 2) -}}
+{{- end -}}
+
 {{/* The host of the first public host, without its port: the Ingress's host. */}}
 {{- define "rpa-browser.controlIngressHost" -}}
 {{- first .Values.control.publicHosts | splitList ":" | first -}}
@@ -312,6 +318,11 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- if and $c.adminKey.existingSecret (empty $c.adminKey.expires) -}}
 {{- fail "control.adminKey.expires is required with control.adminKey.existingSecret: an RFC 3339 time when the admin key stops working, for example 2027-01-31T00:00:00Z" -}}
 {{- end -}}
+{{- if $c.audit.url -}}
+{{- $_ = required "control.audit.hmacKeySecret.name is required with control.audit.url: an existing Secret whose key holds the HMAC key that signs every delivery, at least 32 characters (openssl rand -hex 32 > hmac-key && kubectl create secret generic rpa-control-audit --from-file=hmac-key=hmac-key)" $c.audit.hmacKeySecret.name -}}
+{{- else if or $c.audit.hmacKeySecret.name $c.audit.caConfigMap.name $c.networkPolicy.audit.to -}}
+{{- fail "control.audit.hmacKeySecret, control.audit.caConfigMap and control.networkPolicy.audit.to need control.audit.url, the collector's https:// address: set it too, or none of them (events then stay in RPA Control's database)" -}}
+{{- end -}}
 {{- if eq $c.tls.mode "pod" -}}
 {{- $_ = required "control.tls.existingSecret is required with control.tls.mode pod: a kubernetes.io/tls Secret with the certificate for the public hosts (or set control.tls.mode proxy for TLS at an ingress)" $c.tls.existingSecret -}}
 {{- if $c.trustedProxies -}}
@@ -329,13 +340,18 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- if empty $c.networkPolicy.database.to -}}
 {{- fail "control.networkPolicy.database.to is required while networkPolicy.enabled: where RPA Control's database is (an ipBlock or a podSelector); egress is DNS and the database only" -}}
 {{- end -}}
+{{- if and $c.audit.url (empty $c.networkPolicy.audit.to) -}}
+{{- fail "control.networkPolicy.audit.to is required with control.audit.url while networkPolicy.enabled: where the audit collector is (an ipBlock, or a podSelector for one in the cluster); egress is DNS, the database and the collector only" -}}
+{{- end -}}
 {{- $metadata := include "rpa-browser.metadataRanges" . | fromJsonArray -}}
-{{- range $c.networkPolicy.database.to -}}
+{{- range $what := list "database" "audit" -}}
+{{- range (get $c.networkPolicy $what).to -}}
 {{- with .ipBlock -}}
 {{- $cidr := .cidr -}}
 {{- range $m := $metadata -}}
 {{- if or (include "rpa-browser.cidrContains" (dict "outer" $m "inner" $cidr)) (include "rpa-browser.cidrContains" (dict "outer" $cidr "inner" $m)) -}}
-{{- fail (printf "control.networkPolicy.database.to: %s overlaps the metadata range %s; name the database's own range" $cidr $m) -}}
+{{- fail (printf "control.networkPolicy.%s.to: %s overlaps the metadata range %s; name the %s's own range" $what $cidr $m (ternary "database" "collector" (eq $what "database"))) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

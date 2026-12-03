@@ -21,6 +21,7 @@ import {
 } from '../src/audit.mjs';
 import { ConfigError, loadConfig, SETTINGS } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
+import { runMigrate } from '../src/migrate.mjs';
 import { createMetrics, METRIC_NAMES } from '../src/metrics.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
@@ -126,6 +127,25 @@ test('audit settings that are wrong, missing or misspelt are refused at start, n
   ]) {
     refused(() => settings(env, files), re);
   }
+});
+
+test('the migration step (the first thing migrate-and-serve runs) logs a refused audit setting in its own sentence, not as a failed migration', async () => {
+  const mem = memoryLog();
+  let exited;
+  const proc = { exitCode: undefined, exit: (code) => { exited = code; } };
+  // No database is reached: the settings are refused first.
+  await runMigrate({
+    env: { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL: 'postgres://rpa_control@127.0.0.1:1/rpa_control', RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/collector' },
+    log: mem.log,
+    proc,
+  });
+  await until(() => exited !== undefined, 2000, 'the exit');
+  assert.equal(exited, 1);
+  const [line, ...rest] = mem.entries();
+  assert.deepEqual(rest, [], 'one line');
+  assert.equal(line.level, 'error');
+  assert.match(line.msg, /^RPA_CONTROL_AUDIT_HMAC_KEY_FILE is required with RPA_CONTROL_AUDIT_URL: every delivery is signed/);
+  assert.ok(!mem.text().includes('cannot migrate'), mem.text());
 });
 
 // ---- the signature
@@ -799,7 +819,13 @@ test('control audit: the admin API answers where events go (the host only), the 
     assert.deepEqual(Object.keys(a.json).sort(), ['abandoned', 'backlog', 'endpoint', 'lastDeliveredAt', 'lastError', 'lastErrorAt', 'oldestUndeliveredAt', 'oldestUndeliveredSeconds']);
     assert.equal(a.json.endpoint, 'siem.example.com');
     assert.ok(!JSON.stringify(a.json).includes('/collector'));
-    assert.equal(a.json.backlog, 1, 'the key.use of the request itself');
+    // An idle system shows no backlog: the key.use of the request itself is written, and left out of what it reports.
+    assert.equal(a.json.backlog, 0, 'the request does not count its own key.use');
+    assert.equal(a.json.oldestUndeliveredAt, null);
     assert.equal(a.json.lastError, null);
+    // The next request sees the one before it (nothing is delivered here), and again not itself.
+    const b = await call(admin, 'GET', '/v1/admin/audit');
+    assert.equal(b.json.backlog, 1, 'the key.use of the request before');
+    assert.match(b.json.oldestUndeliveredAt, /^\d{4}-\d\d-\d\dT/);
   }, ENDPOINT);
 });

@@ -106,7 +106,18 @@ ConfigMap and its key, never given, so none enters Terraform state:
   }
 ```
 
-The variable's description lists every field. What to create first, the TLS choices, the admin commands and upgrades:
+Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
+signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port):
+
+```hcl
+    audit = {
+      url      = "https://siem.example.com/rpa-audit"
+      hmac_key = { secret_name = "rpa-control-audit" }
+      to       = [{ cidr = "192.0.2.10/32" }]
+    }
+```
+
+The variable's description lists every field. What to create first, the TLS choices, audit delivery, the admin commands and upgrades:
 [RPA Control on Kubernetes and Amazon ECS](../../../../docs/install/rpa-control-kubernetes.md).
 
 ## Inputs

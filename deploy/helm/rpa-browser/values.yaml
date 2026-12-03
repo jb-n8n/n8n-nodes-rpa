@@ -225,6 +225,23 @@ control:
     key: admin-key
     # Required with existingSecret: when the key stops working, an RFC 3339 time (2027-01-31T00:00:00Z).
     expires: ""
+  # Audit delivery to your SIEM (docs/reference/audit-events.md). Empty url (the default): events stay in RPA Control's
+  # database and nothing else changes.
+  audit:
+    # The collector's https:// address (RPA_CONTROL_AUDIT_URL), without a query, user name or #fragment. HTTPS only, and
+    # its certificate is always checked.
+    url: ""
+    # Required with url: an existing Secret whose key holds the HMAC key that signs every delivery
+    # (RPA_CONTROL_AUDIT_HMAC_KEY_FILE), at least 32 characters, the same key the collector checks with:
+    # openssl rand -hex 32 > hmac-key && kubectl create secret generic rpa-control-audit --from-file=hmac-key=hmac-key
+    hmacKeySecret:
+      name: ""
+      key: hmac-key
+    # A ConfigMap holding the PEM certificate of the CA that issued the collector's certificate, when that is not a public
+    # one (RPA_CONTROL_AUDIT_CA_FILE). Empty: the public CAs only.
+    caConfigMap:
+      name: ""
+      key: ca.crt
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false
   # Refuse a worker that sends no policy hash (RPA_CONTROL_REQUIRE_POLICY).
@@ -260,9 +277,13 @@ control:
       from: []
     database:
       # Required: where the database is (egress on port), for example [{ipBlock: {cidr: 10.0.20.0/24}}] or a podSelector.
-      # Egress is DNS (egress.dns above) and this, nothing else.
+      # Egress is DNS (egress.dns above), this and the audit collector below, nothing else.
       to: []
       port: 5432
+    audit:
+      # Required with control.audit.url: where the collector is (egress on the address's port, 443 when it names none),
+      # for example [{ipBlock: {cidr: 192.0.2.10/32}}], or a podSelector for one in the cluster.
+      to: []
   serviceMonitor:
     # A Prometheus Operator ServiceMonitor for /metrics on the admin listener. Needs networkPolicy.admin.from.
     enabled: false

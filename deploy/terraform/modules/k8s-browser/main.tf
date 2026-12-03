@@ -24,7 +24,9 @@ locals {
 
   # The chart's control section. Null without control; control_values then adds nothing, so a release that runs only the
   # browser service keeps its values (a for expression, not a conditional: the two branches' types differ).
-  control_chart = var.control == null ? null : {
+  # Audit delivery adds control.audit and control.networkPolicy.audit only when control.audit is set, so a release
+  # without it keeps its values.
+  control_chart = var.control == null ? null : merge({
     enabled = true
     image = {
       repository = var.control.image.repository
@@ -67,7 +69,7 @@ locals {
       annotations   = try(var.control.ingress.annotations, {})
       tlsSecretName = try(var.control.ingress.tls_secret_name, "")
     }
-    networkPolicy = {
+    networkPolicy = merge({
       service = { from = [
         for p in var.control.service_from : merge(
           p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
@@ -89,9 +91,27 @@ locals {
           p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
         )
       ], port = var.control.database_port }
-    }
+      }, var.control.audit == null ? {} : {
+      audit = { to = [
+        for p in var.control.audit.to : merge(
+          p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ] }
+    })
     serviceMonitor = var.control.service_monitor
-  }
+    }, var.control.audit == null ? {} : {
+    audit = merge(
+      {
+        url           = var.control.audit.url
+        hmacKeySecret = { name = var.control.audit.hmac_key.secret_name, key = var.control.audit.hmac_key.key }
+      },
+      var.control.audit.ca == null ? {} : {
+        caConfigMap = { name = var.control.audit.ca.config_map_name, key = var.control.audit.ca.key }
+      },
+    )
+  })
   control_values = { for k, v in { control = local.control_chart } : k => (
     merge(v, var.control.resources == null ? {} : { resources = var.control.resources })
   ) if v != null }

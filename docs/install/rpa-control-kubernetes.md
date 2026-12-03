@@ -86,8 +86,16 @@ printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > a
 kubectl -n rpa create secret generic rpa-control-admin --from-file=admin-key=admin-key
 ```
 
-Then remove the folder: `rm admin-key app.url owner.url && cd && rmdir ~/rpa-control-secrets`. The admin commands run
-inside the pod, which reads the key from its own file, so you do not need a copy.
+**The audit key**, when RPA Control delivers its audit events to your SIEM ([Audit delivery](#audit-delivery)): every
+delivery is signed with it, and your collector checks the signature with the same key, so give the collector a copy:
+
+```sh
+openssl rand -hex 32 > hmac-key
+kubectl -n rpa create secret generic rpa-control-audit --from-file=hmac-key=hmac-key
+```
+
+Then remove the folder: `rm -f admin-key hmac-key app.url owner.url && cd && rmdir ~/rpa-control-secrets`. The admin
+commands run inside the pod, which reads the key from its own file, so you do not need a copy.
 
 ## 4. The values
 
@@ -202,6 +210,36 @@ control:
   Control's 20 s pings, as in the annotations above for ingress-nginx.
 - `control.service.type` stays `ClusterIP`, and the chart refuses `control.ingress.enabled` with TLS in the pod.
 
+### Audit delivery
+
+RPA Control records every run, every enrollment and every change an admin makes
+([Audit events](../reference/audit-events.md)). Without more values these events stay in its database. To deliver them
+to your SIEM, give the collector's `https://` address and the Secret with the key of section 3:
+
+```yaml
+control:
+  audit:
+    url: https://siem.example.com/rpa-audit
+    hmacKeySecret:
+      name: rpa-control-audit
+  networkPolicy:
+    audit:
+      to:
+        - ipBlock:
+            cidr: 192.0.2.10/32
+```
+
+- The address is HTTPS only, without a query, a user name or a `#fragment`, and the collector's certificate is always
+  checked. One that a private CA issued: put that CA's certificate in a ConfigMap
+  (`kubectl -n rpa create configmap rpa-control-audit-ca --from-file=ca.crt=<the CA's certificate>.pem`) and set
+  `control.audit.caConfigMap.name: rpa-control-audit-ca`.
+- `control.networkPolicy.audit.to` is where the collector is (with `networkPolicy.enabled`): the pod may connect there on
+  the address's port (443 when it names none), and nowhere else besides DNS and the database. The chart refuses an
+  address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
+  covers a cloud metadata address.
+- `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
+  the last delivery error.
+
 ## 5. Install
 
 ```sh
@@ -297,7 +335,7 @@ to start on it until you allow it. Run `helm upgrade` with the previous `control
 `control.database.allowNewerSchema: true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`); `helm rollback` alone restores the old
 values without that switch. Turn the switch off again when you roll forward.
 
-**A new certificate or a new admin key** in an existing Secret: RPA Control reads files at start only, so run
+**A new certificate, admin key or audit key** in an existing Secret: RPA Control reads files at start only, so run
 `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
 
 ## 8. What is not there yet

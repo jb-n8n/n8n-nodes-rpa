@@ -123,8 +123,8 @@ runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now
 Events stored before an address is set are delivered once it is, oldest first.
 
 **Watching it.** `control audit` (in the image: `entrypoint.sh control audit`; from another computer:
-`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when, how
-many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
+`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when (not
+counting the `key.use` of that request itself, so an idle system shows none), how many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
 `ECONNREFUSED` or `ETIMEDOUT`; never the address, the answer or a key). The metrics on the admin listener:
 `rpa_control_audit_outbox_pending` (the backlog), `rpa_control_audit_outbox_lag_seconds` (the age of the oldest
 undelivered event), `rpa_control_audit_outbox_abandoned`, and per replica `rpa_control_audit_delivered_total` and

@@ -113,6 +113,17 @@ spec:
             - name: RPA_CONTROL_ADMIN_KEY_EXPIRES
               value: {{ $c.adminKey.expires | quote }}
             {{- end }}
+            {{- if $c.audit.url }}
+            # Audit delivery: signed with the key of control.audit.hmacKeySecret, over HTTPS only.
+            - name: RPA_CONTROL_AUDIT_URL
+              value: {{ $c.audit.url | quote }}
+            - name: RPA_CONTROL_AUDIT_HMAC_KEY_FILE
+              value: /run/secrets/rpa-control/audit/hmac-key
+            {{- if $c.audit.caConfigMap.name }}
+            - name: RPA_CONTROL_AUDIT_CA_FILE
+              value: /etc/rpa-control/audit-ca/ca.crt
+            {{- end }}
+            {{- end }}
           # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
           # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
           # served by readiness than by restarts.
@@ -158,6 +169,16 @@ spec:
               mountPath: /etc/rpa-control/database-ca
               readOnly: true
             {{- end }}
+            {{- if $c.audit.url }}
+            - name: audit-hmac-key
+              mountPath: /run/secrets/rpa-control/audit
+              readOnly: true
+            {{- if $c.audit.caConfigMap.name }}
+            - name: audit-ca
+              mountPath: /etc/rpa-control/audit-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -199,6 +220,24 @@ spec:
             items:
               - key: {{ $c.database.caConfigMap.key }}
                 path: ca.crt
+        {{- end }}
+        {{- if $c.audit.url }}
+        - name: audit-hmac-key
+          secret:
+            secretName: {{ $c.audit.hmacKeySecret.name }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.audit.hmacKeySecret.key }}
+                path: hmac-key
+        {{- if $c.audit.caConfigMap.name }}
+        - name: audit-ca
+          configMap:
+            name: {{ $c.audit.caConfigMap.name }}
+            defaultMode: 292 # 0444
+            items:
+              - key: {{ $c.audit.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
         {{- end }}
       {{- with $c.nodeSelector }}
       nodeSelector:
