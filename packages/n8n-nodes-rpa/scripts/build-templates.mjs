@@ -27,7 +27,10 @@
 // template holds the shape written out, as if typed there. The arguments are split at the commas outside brackets and
 // quotes (an argument holds no regular expression literal with a quote or a bracket in it), and may use NAME(…) and
 // the other pieces. A parameter's name stands for the argument wherever it is a whole word in the piece: name it
-// apart from the piece's other words. Such a piece is used only as NAME(…), and only in source files and in pieces
+// apart from the piece's other words. Each argument goes in within parentheses (one identifier, number or string
+// literal goes in as it is), so it means what it means at the call, whatever operator stands beside its parameter; a
+// parameter must therefore be a value in the piece: the build refuses one in a string, after a dot, as an object key
+// or before =>, = , ++ or -- (checkShape). Such a piece is used only as NAME(…), and only in source files and in pieces
 // with parameters.
 //
 // The step editor page: scripts/build-editor.mjs builds it from editor/, and this script writes it, as plain text, into
@@ -47,6 +50,7 @@
 // its tag.
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
+import { Script } from 'node:vm';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,9 +142,65 @@ function argumentsAt(text, open) {
   throw new Error(`a call that does not close: ${text.slice(Math.max(0, open - 40), open + 40)}`);
 }
 
-/** Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it. */
+/**
+ * An argument written into a piece as it is: one identifier, one number or one string literal. Any other argument goes
+ * in within parentheses, so that it keeps its meaning whatever stands around its parameter in the piece: without them
+ * `a ? b : ''` put into `listLabel === '' ? x : y` would read `a ? b : ('' === '' ? x : y)`.
+ */
+const BARE = /^(?:[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/;
+
+/**
+ * Refuses a piece with parameters whose parameter stands where an argument within parentheses would not be an
+ * expression, or would mean something else: in a string, after a dot (a property name), as an object key or
+ * shorthand, before `=>`, `=`, `++` or `--`. Each parameter must be a value the piece reads.
+ */
+function checkShape(name, { params, text }) {
+  const word = new RegExp(`\\b(?:${params.join('|')})\\b`, 'y');
+  /** The parameter that starts at i, if one does. */
+  const paramAt = (i) => {
+    if (/[\w$]/.test(text[i - 1] ?? '')) return undefined;
+    word.lastIndex = i;
+    return word.test(text) ? text.slice(i, word.lastIndex) : undefined;
+  };
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+      else if (paramAt(i)) throw new Error(`${name}: its parameter ${paramAt(i)} is inside a string`);
+      continue;
+    }
+    if (`'"\``.includes(c)) {
+      quote = c;
+      continue;
+    }
+    const p = paramAt(i);
+    if (!p) continue;
+    const after = text.slice(i + p.length).trimStart();
+    // A spread (...p) takes a value; one dot reads a property.
+    if (/(?<!\.\.)\.$/.test(text.slice(0, i).trimEnd())) throw new Error(`${name}: its parameter ${p} stands after a dot, as a property name`);
+    const not = /^(=>|=(?!=)|\+\+|--)/.exec(after);
+    if (not) throw new Error(`${name}: its parameter ${p} stands before ${not[1]}, not as a value`);
+    i += p.length - 1;
+  }
+  // An object key or shorthand, or any other place where "(argument)" is not an expression, is no longer JavaScript.
+  // Compiled only, never run.
+  const written = text.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), '(rpaArgument)');
+  try {
+    new Script(`(${written});`);
+  } catch (e) {
+    throw new Error(`${name}: a parameter stands where an argument within parentheses is not a value (${e.message})`);
+  }
+}
+
+/**
+ * Writes out each call of a piece with parameters: NAME(x, y) becomes the piece's text with x and y in it, each within
+ * parentheses unless it is BARE.
+ */
 function filler(shapes) {
   if (!shapes.size) return (text) => text;
+  for (const [name, shape] of shapes) checkShape(name, shape);
   const names = [...shapes.keys()].join('|');
   const fill = (text, within = []) => {
     const calls = new RegExp(`\\b(${names})\\(`, 'g');
@@ -152,7 +212,7 @@ function filler(shapes) {
       const { params, text: shape } = shapes.get(name);
       const { args, end } = argumentsAt(text, m.index + call.length - 1);
       if (args.length !== params.length) throw new Error(`${name} takes ${params.length} arguments (${params.join(', ')}), not ${args.length}: ${text.slice(m.index, end)}`);
-      const filled = args.map((a) => fill(a, within));
+      const filled = args.map((a) => fill(a, within)).map((a) => (BARE.test(a) ? a : `(${a})`));
       const written = shape.replace(new RegExp(`\\b(?:${params.join('|')})\\b`, 'g'), (p) => filled[params.indexOf(p)]);
       out += text.slice(at, m.index) + fill(written, [...within, name]);
       at = end;

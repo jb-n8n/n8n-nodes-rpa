@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { buildEditorPage } from '../scripts/build-editor.mjs';
 import { EDITOR_PAGE, withEditorPage } from '../scripts/build-templates.mjs';
 import { EDITOR_NODE, templateNodes, updatedNodes } from '../setup/template.mjs';
-import { template5 as t, NOT_ADOPTABLE, REVIEW, byName, changePath, evaluate, jsonFormFields, load, nodesRan, resolved, runImport, settingsJson, targets } from './template-harness.js';
+import { template5 as t, NOT_ADOPTABLE, REVIEW, byName, changePath, escapeHtml, evaluate, jsonFormFields, load, nodesRan, resolved, runImport, settingsJson, targets } from './template-harness.js';
 
 const PAGE_NODE = 'Step editor page';
 const PATH = '0d5f0b6e-3c8a-4c55-9a3e-2f1f9c1d7a10';
@@ -137,6 +137,28 @@ describe('import-and-approve-a-bot.json: the step editor', () => {
     expect(changed.some((f) => f.fieldName === 'editedSteps')).toBe(false);
     expect(String(changed.at(-1)!.html)).toContain('To use edited steps, choose Reject, then on the import form leave Bot file empty, type the bot\'s name and choose Change the steps as JSON.');
     expect(changed.find((f) => f.fieldName === 'decision_0')?.fieldOptions?.values.map((v) => v.option)).toEqual(['Approve and sign', 'Reject']);
+  });
+
+  it('a step list\'s name with markup in it is shown as text, in the editor link and wherever the review page names the list', () => {
+    // A step document's name comes from whoever submits the import (a coding agent, a pasted file).
+    const IMG = '<img src=x onerror=alert(1)>';
+    const SCRIPT = '"><script>';
+    const htmlOf = (fields: ReturnType<typeof reviewOf>) => fields.filter((f) => f.fieldType === 'html').map((f) => String(f.html)).join('\n');
+    const two = reviewOf(fresh([list(DOC, IMG), list(DOC, SCRIPT)]));
+    const page = htmlOf(two);
+    expect(page).not.toMatch(/<img|<script|onerror=alert\(1\)>/i);
+    expect(links(two.at(-1)!.html).map((l) => l.text)).toEqual([`Open ${escapeHtml(IMG)} in the step editor`, `Open ${escapeHtml(SCRIPT)} in the step editor`]);
+    expect(page).toContain(`<h3>1 of 2: ${escapeHtml(IMG)}, version 1</h3>`);
+    expect(page).toContain(`<h3>2 of 2: ${escapeHtml(SCRIPT)}, version 1</h3>`);
+    // Field labels are text, not html: n8n escapes < and > in them (n8n-workflow tryToParseJsonToFormFields).
+    expect(two.find((f) => f.fieldName === 'decision_0')?.fieldLabel).toBe(`${IMG}: Decision`);
+    expect(two.find((f) => f.fieldName === 'decision_1')?.fieldLabel).toBe(`${SCRIPT}: Decision`);
+    // One list of that name, with and without an editor path: no tag either, and the link names no list.
+    for (const path of [PATH, '']) {
+      const one = reviewOf(fresh([list(DOC, IMG)]), path);
+      expect(htmlOf(one), path).not.toMatch(/<img|<script|onerror=alert\(1\)>/i);
+      expect(links(one.at(-2)!.html).map((l) => l.text)).toEqual(path ? ['Open these steps in the step editor'] : []);
+    }
   });
 
   it('the change page links the approved steps, beside its box for changed steps', () => {
