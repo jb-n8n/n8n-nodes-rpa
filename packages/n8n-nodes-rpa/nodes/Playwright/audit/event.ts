@@ -312,7 +312,8 @@ export async function auditQuickStart(ctx: NodeContext, s: { operation: string; 
 export function isPolicyRefusal(message: unknown): boolean {
   return typeof message === 'string' && (message.startsWith('instance policy: ') || message.startsWith(`${POLICY_INVALID}: `));
 }
-const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys)\b/;
+// `ai` only where the policy refuses a run that is all AI (a first run): "instance policy: ai is "off", ...".
+const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|ai(?= is "))\b/;
 
 /** One policy.refuse for a refusal by the instance policy. */
 async function policyRefused(ctx: NodeContext, operation: string, message: string, name: unknown): Promise<void> {
