@@ -4,6 +4,15 @@ using System.Security.Principal;
 
 namespace Rpa.Supervisor.Core.Tests;
 
+/// <summary>A theory that needs Windows; on any other system it is skipped (as WindowsFact).</summary>
+public sealed class WindowsTheoryAttribute : TheoryAttribute
+{
+    public WindowsTheoryAttribute()
+    {
+        if (!OperatingSystem.IsWindows()) Skip = "needs Windows (file access lists)";
+    }
+}
+
 /// <summary>connection.json as rpa enroll writes it and the RPA Supervisor reads it (Rpa.Supervisor's ProtectedFile,
 /// compiled into this project): written for SYSTEM and Administrators only, also when someone else made a file of the
 /// name first, and read only when nobody else may change it. Each test works in a folder of its own under the temporary
@@ -96,28 +105,27 @@ public sealed class ProtectedFileWindowsTests : IDisposable
         Assert.Equal(Settings, ProtectedFile.Read(Target));
     }
 
-    [WindowsFact]
-    public void Read_refuses_a_file_another_account_may_change_and_keeps_it()
+    // {me} is this account's SID.
+    [WindowsTheory]
+    [InlineData("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)", "its access list lets S-1-5-32-545 use it")]
+    [InlineData("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{me})", "its access list lets {me} use it")]
+    [InlineData("O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)", "its access list takes entries from the folder it is in")]
+    [InlineData("O:{me}D:P(A;;FA;;;SY)(A;;FA;;;BA)", "its owner is {me}, not SYSTEM or Administrators")]
+    [InlineData("O:BAD:P(D;;FA;;;BG)(A;;FA;;;SY)(A;;FA;;;BA)", "its access list has an entry of a kind the RPA Supervisor does not make")]
+    public void Read_refuses_a_file_another_account_may_change_and_keeps_it(string sddl, string problem)
     {
-        var cases = new (string Sddl, string Problem)[]
-        {
-            ("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)", "its access list lets S-1-5-32-545 use it"),
-            ($"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{ThisAccount})", $"its access list lets {ThisAccount} use it"),
-            ("O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)", "its access list takes entries from the folder it is in"),
-            ($"O:{ThisAccount}D:P(A;;FA;;;SY)(A;;FA;;;BA)", $"its owner is {ThisAccount}, not SYSTEM or Administrators"),
-            ("O:BAD:P(D;;FA;;;BG)(A;;FA;;;SY)(A;;FA;;;BA)", "its access list has an entry of a kind the RPA Supervisor does not make"),
-        };
-        foreach (var (sddl, problem) in cases)
-        {
-            var path = Path.Combine(_folder, $"connection-{Guid.NewGuid():N}.json");
-            Plant(path, sddl, Settings);
+        sddl = sddl.Replace("{me}", ThisAccount, StringComparison.Ordinal);
+        problem = problem.Replace("{me}", ThisAccount, StringComparison.Ordinal);
+        var path = Path.Combine(_folder, "connection.json");
+        Plant(path, sddl, Settings);
+        var planted = Descriptor(path).GetSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
 
-            var refused = Assert.Throws<InvalidDataException>(() => ProtectedFile.Read(path));
+        var refused = Record.Exception(() => ProtectedFile.Read(path));
 
-            Assert.Contains(problem, refused.Message);
-            Assert.DoesNotContain("rpa.example.com", refused.Message);
-            Assert.True(File.Exists(path), $"{sddl} was removed");
-        }
+        Assert.True(refused is InvalidDataException, $"a file planted as {sddl} and stored as {planted} was read ({refused?.GetType().Name})");
+        Assert.Contains(problem, refused!.Message);
+        Assert.DoesNotContain("rpa.example.com", refused.Message);
+        Assert.True(File.Exists(path), "the file was removed");
     }
 
     [WindowsFact]
