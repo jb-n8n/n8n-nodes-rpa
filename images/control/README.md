@@ -35,9 +35,9 @@ both listeners carries `Cache-Control: no-store`, so no cache in between serves 
 **On Kubernetes**, point the liveness and readiness probes at `/healthz` on the service listener (port 8080 by
 default; `scheme: HTTPS` when RPA Control serves TLS itself, which the kubelet does without checking the certificate):
 the admin listener is on `127.0.0.1` and a probe from the kubelet cannot reach it there. The image's own health check
-asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set. It needs no
-CA in a trust store: it trusts the certificate in that file and checks it against the first of
-`RPA_CONTROL_PUBLIC_HOSTS`, so a certificate that does not name that host makes the container unhealthy. To scrape
+asks the same `/healthz` on the container's loopback, over HTTPS when `RPA_CONTROL_TLS_CERT_FILE` is set, validating
+the certificate: the file is its only trust anchor (no CA has to be in a trust store) and the name is checked against
+the first of `RPA_CONTROL_PUBLIC_HOSTS`. To scrape
 `/metrics`, set `RPA_CONTROL_ADMIN_LISTEN` to the pod's address (`$(POD_IP):8081` from the downward API, or `8081` for
 every address) and add a NetworkPolicy that admits only the metrics scraper to that port.
 
@@ -123,7 +123,8 @@ TLS is served one of two ways:
 - **By RPA Control itself**: set `RPA_CONTROL_TLS_CERT_FILE` and `RPA_CONTROL_TLS_KEY_FILE`. The service listener then
   serves HTTPS and WSS (TLS 1.2 or later, Node's default cipher suites; a handshake that has not finished within 10 s is
   dropped). The admin listener stays plain HTTP on its own port. The files are read once, at start: restart RPA Control
-  after renewing the certificate. Start fails with one line when one of the two is set without the other, a file
+  after renewing the certificate. Once the certificate has expired the container shows unhealthy, because the image's
+  health check validates it (and so do the machines and n8n). Start fails with one line when one of the two is set without the other, a file
   cannot be read or holds no PEM certificate or key, the key is encrypted, or the key is not the first certificate's.
   A host of `RPA_CONTROL_PUBLIC_HOSTS` the certificate does not name is logged at error level at start (machines and n8n
   would refuse the connection). The Compose stack's `desktop` profile works this way: `RPA_CONTROL_HOST`, optionally

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../src/config.mjs';
 import { createControl } from '../src/server.mjs';
 import { fakePool, get, LOOPBACK, memoryLog, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
-import { testCertificate } from './tls-helpers.js';
+import { issuedCertificate, testCa, testCertificate } from './tls-helpers.js';
 
 const SERVER = testCertificate('rpa.example.com');
 const CERT_PATH = '/run/secrets/rpa-control/tls_cert.pem';
@@ -18,8 +18,8 @@ const KEY_PATH = '/run/secrets/rpa-control/tls_key.pem';
 const HEALTHCHECK = fileURLToPath(new URL('../healthcheck.mjs', import.meta.url));
 
 /** A config with the service listener's certificate and key (read from a map, as testConfig reads the database URL). */
-function tlsConfig() {
-  const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, [CERT_PATH]: SERVER.cert, [KEY_PATH]: SERVER.key };
+function tlsConfig(served = SERVER) {
+  const files = { '/run/secrets/db-url': `postgres://rpa_control_app:${TEST_PASSWORD}@127.0.0.1:1/rpa_control`, [CERT_PATH]: served.cert, [KEY_PATH]: served.key };
   const env = { RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_DATABASE_URL_FILE: '/run/secrets/db-url', RPA_CONTROL_TLS_CERT_FILE: CERT_PATH, RPA_CONTROL_TLS_KEY_FILE: KEY_PATH };
   return loadConfig(env, { readFile: (path) => files[path] });
 }
@@ -110,21 +110,33 @@ function healthcheck(env) {
   });
 }
 
-test('the image\'s health check asks /healthz over HTTPS when the TLS settings are set, trusting the served certificate file only', { timeout: 20_000 }, async () => {
-  const tlsEnv = { RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com' };
-  const other = testCertificate('rpa.example.com');
+test('the image\'s health check asks /healthz over HTTPS when the TLS settings are set, validating against the configured certificate', { timeout: 30_000 }, async () => {
+  const ca = testCa('RPA test CA');
+  const otherCa = testCa('Another test CA');
+  const configured = issuedCertificate(ca);
+  const env = (served) => ({ RPA_CONTROL_TLS_CERT_FILE: configured.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: served });
+  const at = (service) => `127.0.0.1:${new URL(service).port}`;
+  // Served and configured are the same certificate, issued by a CA in no trust store: healthy.
   await withControl(async ({ service }) => {
-    const listen = `127.0.0.1:${new URL(service).port}`;
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv }), 0, 'HTTPS on loopback, the name checked against the public host');
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen }), 1, 'plain HTTP to a TLS listener fails');
-    // The certificate is checked: another certificate file, or a public host it does not name, fails the check.
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_TLS_CERT_FILE: other.certFile }), 1, 'another certificate');
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com:8443' }), 1, 'another name');
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv, RPA_CONTROL_TLS_CERT_FILE: `${SERVER.certFile}.missing` }), 1, 'no file');
-  });
+    assert.equal(await healthcheck(env(at(service))), 0, 'the configured certificate');
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com:8443,other.example.com' }), 0, 'the first public host, port dropped');
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com' }), 1, 'a public host the certificate does not name');
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_TLS_CERT_FILE: `${configured.certFile}.missing` }), 1, 'a file that cannot be read');
+    const { RPA_CONTROL_TLS_CERT_FILE: _file, ...plain } = env(at(service));
+    assert.equal(await healthcheck(plain), 1, 'plain HTTP to a TLS listener');
+  }, tlsConfig(configured));
+  // The listener presents another certificate for the same name, from another CA.
   await withControl(async ({ service }) => {
-    const listen = `127.0.0.1:${new URL(service).port}`;
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen }), 0, 'plain HTTP');
-    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: listen, ...tlsEnv }), 1, 'HTTPS to a plain listener fails');
+    assert.equal(await healthcheck(env(at(service))), 1);
+  }, tlsConfig(issuedCertificate(otherCa)));
+  // The listener presents the configured certificate, but it has expired.
+  const expired = issuedCertificate(ca, 'rpa.example.com', { notBefore: new Date(Date.now() - 30 * 86_400_000), notAfter: new Date(Date.now() - 86_400_000) });
+  await withControl(async ({ service }) => {
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_TLS_CERT_FILE: expired.certFile }), 1);
+  }, tlsConfig(expired));
+  // Without the TLS settings: plain HTTP, and HTTPS to a plain listener fails.
+  await withControl(async ({ service }) => {
+    assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: at(service) }), 0);
+    assert.equal(await healthcheck(env(at(service))), 1);
   }, testConfig());
 });
