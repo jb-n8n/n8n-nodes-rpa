@@ -35,7 +35,8 @@ function Get-Rows($Database, [string]$Query, [int]$Fields) {
   [void](Invoke-Member $view 'Execute' InvokeMethod @())
   try {
     while ($null -ne ($record = Invoke-Member $view 'Fetch' InvokeMethod @())) {
-      $rows.Add([string[]]@(1..$Fields | ForEach-Object { [string](Invoke-Member $record 'StringData' GetProperty @($_)) }))
+      # [int]: the pipeline's $_ is wrapped in a PSObject, which the COM call refuses as a type mismatch.
+      $rows.Add([string[]]@(1..$Fields | ForEach-Object { [string](Invoke-Member $record 'StringData' GetProperty @([int]$_)) }))
     }
   } finally { [void](Invoke-Member $view 'Close' InvokeMethod @()) }
   , $rows
