@@ -1,0 +1,302 @@
+// The worker leg of rpa-control/1: GET /v1/connect on the service listener, where an n8n worker asks for a machine.
+//
+// The checks, in the protocol's order: the client key, looked up before anything else of the request is parsed or
+// decoded (a caller without a valid key gets 401 and learns nothing about the rest); the key's caps on waiting connects
+// and open channels (429 rate_limited with Retry-After); the query and headers with the protocol's parser (400; resume
+// is refused in version 1); the policy hash when RPA_CONTROL_REQUIRE_POLICY=1 (403 policy_invalid; only its presence
+// is checked); the key's scope (403 forbidden, also for a machine or pool that does not exist; names compared without
+// ASCII case); a revoked machine asked for by name (410); with waitMs=0, a free machine now (409 no_free_machine).
+// The run metadata (X-RPA-Run) and the policy hash are declared, not verified: no decision depends on them, and they
+// are never logged.
+//
+// Then 101 at once, a ping every pingIntervalMs while the worker waits in the line (pools.mjs), and, once a machine has
+// opened its data channel, exactly one `ready` naming the machine and the channel; from the next message on, the
+// connection is the pass-through (channels.mjs). A wait that ends without a machine closes with the error's close code
+// and the code as reason: no_free_machine after waitMs, machine_revoked when the machine asked for is revoked,
+// not_leader at the stop. A worker that closes with runner_busy keeps that machine from being offered until its next
+// heartbeat. RPA Control never forwards a peer's close code.
+//
+// Client keys: the option lookupClientKey(presentedKey) resolves to { id, name, pools, queues } or undefined; the
+// service passes lookupClientKey(db, presentedKey) of secrets.mjs, which reads the client_keys table.
+import { ControlProtocolError } from '../protocol/errors.mjs';
+import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
+import { closeFor, message, newChannelId, newNonce, parseClientKey, parseConnectRequest } from '../protocol/messages.mjs';
+import { acceptKey, FrameReader, isWebSocketKey, OPCODE, WsProtocolError } from '../protocol/ws.mjs';
+import { answerPing, createDataChannels, joinChannel, serverFrame, writeClose } from './channels.mjs';
+import { refuseUpgrade } from './http.mjs';
+import { foldName } from './names.mjs';
+import { createPools } from './pools.mjs';
+
+/** The limits of the worker leg: the protocol's constants, and the per-key caps (a choice of RPA Control). */
+export const WORKER_LEG_LIMITS = Object.freeze({
+  pingIntervalMs: CONTROL_LIMITS.pingIntervalMs,
+  openTimeoutMs: CONTROL_LIMITS.openTimeoutMs,
+  maxDataMessageBytes: CONTROL_LIMITS.maxDataMessageBytes,
+  /** Connects of one client key waiting for a machine at once. */
+  maxWaitingPerKey: 100,
+  /** Data channels of one client key open at once. */
+  maxChannelsPerKey: 100,
+});
+
+const MESSAGES = Object.freeze({
+  unauthorized: 'The client key is not valid.',
+  rate_limited: 'This client key is over one of its caps.',
+  invalid_message: 'The request does not follow the protocol.',
+  resume: 'Resuming a data channel is not supported by this version.',
+  too_large: 'A header of the request is too large.',
+  policy_invalid: 'RPA Control requires the policy hash of the instance (X-RPA-Policy-Hash).',
+  forbidden: 'This client key does not reach that machine or pool.',
+  machine_revoked: 'The machine was revoked.',
+  no_free_machine: 'No machine was free.',
+  internal_error: 'RPA Control could not answer this request.',
+});
+
+/**
+ * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: any, publicHosts: readonly string[],
+ *   requirePolicy: boolean, lookupClientKey: (key: string) => Promise<{ id: string, pools: string[], queues: string[] } | undefined>,
+ *   limits?: Partial<typeof WORKER_LEG_LIMITS> }} options
+ */
+export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, lookupClientKey, limits = {} }) {
+  const L = { ...WORKER_LEG_LIMITS, ...limits };
+  /** Whether the entry is still its machine's live leg: an open sent on any other is never joined. */
+  const isLive = (entry) => registry.get(entry.machineId) === entry;
+  const data = createDataChannels({ log, publicHosts, isLive, openTimeoutMs: L.openTimeoutMs });
+  /** client key id -> { waiting, channels } */
+  const perKey = new Map();
+  /** Waiting workers (in the line, or with an open on its way). */
+  const waiters = new Set();
+  /** channel id -> { machineId, handle } of the joined channels. */
+  const active = new Map();
+  const pools = createPools({ registry, open });
+
+  const counts = (id) => {
+    let c = perKey.get(id);
+    if (!c) perKey.set(id, (c = { waiting: 0, channels: 0 }));
+    return c;
+  };
+  const release = (id) => {
+    const c = perKey.get(id);
+    if (c && c.waiting === 0 && c.channels === 0) perKey.delete(id);
+  };
+  const overCap = (id) => {
+    const c = perKey.get(id);
+    return c !== undefined && (c.waiting >= L.maxWaitingPerKey || c.channels >= L.maxChannelsPerKey);
+  };
+
+  function refuse(socket, code, text = MESSAGES[code]) {
+    const status = CONTROL_ERRORS[code].http;
+    const retry = status === 429 || status === 503 ? { 'Retry-After': String(CONTROL_LIMITS.retryAfterSeconds) } : {};
+    log.info('upgrade refused', { listener: 'service', path: '/v1/connect', status, error: code });
+    refuseUpgrade(socket, status, code, text, retry);
+  }
+
+  registry.subscribe((change) => {
+    if (change.type === 'drop' && change.code === 'machine_revoked') {
+      for (const w of pools.waitingFor(change.machineId)) endWait(w, 'machine_revoked');
+    }
+    if (change.type === 'drop' || change.type === 'detach') {
+      // Every data channel closes with its machine leg, and every open still pending on it is given up.
+      for (const [, a] of active) if (a.machineId === change.machineId) a.handle.close();
+      data.cancelMachine(change.machineId, change.type === 'drop' ? change.code : 'machine_gone');
+    }
+  });
+
+  async function connect(req, socket, head) {
+    socket.on('error', () => {});
+    let key;
+    try {
+      key = parseClientKey(req.headers);
+    } catch {
+      return refuse(socket, 'unauthorized');
+    }
+    let client;
+    try {
+      client = await lookupClientKey(key);
+    } catch (err) {
+      log.error('could not look up a client key', { error: err });
+      return refuse(socket, 'internal_error');
+    }
+    if (!client) return refuse(socket, 'unauthorized');
+    if (overCap(client.id)) return refuse(socket, 'rate_limited');
+
+    const q = req.url.indexOf('?');
+    let request;
+    try {
+      request = parseConnectRequest(q < 0 ? '' : req.url.slice(q + 1), req.headers);
+    } catch (err) {
+      if (!(err instanceof ControlProtocolError)) throw err;
+      return refuse(socket, err.code === 'too_large' ? 'too_large' : 'invalid_message');
+    }
+    if (request.target.resume !== undefined) return refuse(socket, 'invalid_message', MESSAGES.resume);
+    if (requirePolicy && request.policyHash === undefined) return refuse(socket, 'policy_invalid');
+
+    const scope = new Set(client.pools.map(foldName));
+    let target;
+    try {
+      if (request.target.machine !== undefined) {
+        const row = await registry.findMachineByName(request.target.machine);
+        if (!row || !scope.has(foldName(row.pool))) return refuse(socket, 'forbidden');
+        if (row.status === 'revoked') return refuse(socket, 'machine_revoked');
+        target = pools.target({ machineId: row.id });
+      } else {
+        if (!scope.has(foldName(request.target.pool)) || !(await registry.poolExists(request.target.pool))) return refuse(socket, 'forbidden');
+        target = pools.target({ pool: request.target.pool });
+      }
+    } catch (err) {
+      log.error('could not look up the target of a connect', { error: err });
+      return refuse(socket, 'internal_error');
+    }
+    if (request.waitMs === 0 && !pools.hasFree(target)) return refuse(socket, 'no_free_machine');
+    // Checked again: other connects of this key may have started waiting while this one looked things up.
+    if (overCap(client.id)) return refuse(socket, 'rate_limited');
+    if (socket.destroyed) return undefined;
+    if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !isWebSocketKey(req.headers['sec-websocket-key'])) {
+      return refuse(socket, 'invalid_message');
+    }
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(req.headers['sec-websocket-key'])}\r\nCache-Control: no-store\r\n\r\n`);
+    wait(socket, head, client, request, target);
+    return undefined;
+  }
+
+  /** The worker waits in the line: pinged, reading only pongs, pings and a close. */
+  function wait(socket, head, client, request, target) {
+    counts(client.id).waiting++;
+    const waiter = { ...target, client, run: request.run, policyHash: request.policyHash, socket, done: false, left: false };
+    waiter.gone = () => waiter.done || socket.destroyed;
+    waiters.add(waiter);
+    const reader = new FrameReader(true, CONTROL_LIMITS.maxPreAuthMessageBytes);
+    const onData = (chunk) => {
+      let frames;
+      try {
+        frames = reader.push(chunk);
+      } catch (err) {
+        return endWait(waiter, err instanceof WsProtocolError ? err.closeCode : 1002);
+      }
+      for (const f of frames) {
+        if (f.opcode === OPCODE.ping) answerPing(socket, f.payload);
+        else if (f.opcode === OPCODE.close) return endWait(waiter, 1000);
+        else if (f.opcode !== OPCODE.pong) return endWait(waiter, 'invalid_message');
+      }
+      return undefined;
+    };
+    waiter.stopReading = () => socket.off('data', onData);
+    socket.on('data', onData);
+    socket.on('close', () => leaveWait(waiter));
+    // The worker ended its side (the server's sockets allow half-open): it has left the line.
+    socket.on('end', () => {
+      if (waiter.done) return;
+      leaveWait(waiter);
+      socket.destroy();
+    });
+    waiter.pinger = setInterval(() => socket.write(serverFrame(OPCODE.ping, Buffer.alloc(0))), L.pingIntervalMs);
+    waiter.expiry = setTimeout(() => endWait(waiter, 'no_free_machine'), request.waitMs);
+    if (head?.length) onData(head);
+    socket.resume();
+    if (!waiter.done) pools.enqueue(waiter);
+  }
+
+  function leaveWait(waiter) {
+    if (waiter.left) return;
+    waiter.left = true;
+    clearInterval(waiter.pinger);
+    clearTimeout(waiter.expiry);
+    pools.remove(waiter);
+    waiters.delete(waiter);
+    counts(waiter.client.id).waiting--;
+    release(waiter.client.id);
+  }
+
+  /** Ends a wait: with an error code's close (and the code as reason), or a close code with an empty reason. */
+  function endWait(waiter, code) {
+    if (waiter.done) return;
+    waiter.done = true;
+    leaveWait(waiter);
+    waiter.stopReading();
+    const close = typeof code === 'number' ? { code, reason: '' } : closeFor(code);
+    writeClose(waiter.socket, close.code, close.reason);
+  }
+
+  /** The line gave the waiter a machine: reserve it, send it `open`, and wait for its data channel. */
+  function open(waiter, entry) {
+    const channel = newChannelId();
+    const nonce = newNonce();
+    entry.channel = channel;
+    entry.openedChannels.add(channel);
+    entry.leg.send(message.open(channel, nonce));
+    data.expect(channel, { entry, nonce }).then(
+      (opened) => joined(waiter, entry, channel, opened),
+      (err) => {
+        if (entry.channel === channel) entry.channel = undefined;
+        // Not opened in time: the machine waits for its next heartbeat.
+        if (err.code === 'open_timeout') entry.skip = true;
+        // The machine asked for by id was revoked while its open was pending: the wait ends as revoked.
+        if (err.code === 'machine_revoked' && waiter.machineId === entry.machineId) endWait(waiter, 'machine_revoked');
+        backToLine(waiter);
+      },
+    );
+  }
+
+  /** A waiter whose open came to nothing goes back to the head of the line (unless it has left it). */
+  function backToLine(waiter) {
+    if (!waiter.gone()) pools.requeueFirst(waiter);
+    else pools.pump();
+  }
+
+  function joined(waiter, entry, channel, { socket, head }) {
+    // Checked in the same step that pairs the sockets: the open's leg must still be the machine's live one.
+    if (waiter.gone() || !isLive(entry)) {
+      writeClose(socket, 1001);
+      if (entry.channel === channel) entry.channel = undefined;
+      // The machine holds that channel until it sees the close: not offered again before its next heartbeat.
+      entry.skip = true;
+      backToLine(waiter);
+      return;
+    }
+    waiter.done = true;
+    leaveWait(waiter);
+    waiter.stopReading();
+    const c = counts(waiter.client.id);
+    c.channels++;
+    const ready = message.ready({ machine: entry.name, channel, features: entry.heartbeat?.features });
+    const handle = joinChannel({
+      worker: waiter.socket,
+      machine: socket,
+      machineHead: head,
+      ready,
+      maxMessageBytes: L.maxDataMessageBytes,
+      onEnd: () => {
+        active.delete(channel);
+        c.channels--;
+        release(waiter.client.id);
+        if (entry.channel === channel) entry.channel = undefined;
+        // Not offered again until its next heartbeat: the last one predates the channel, and the machine may not have
+        // seen it close yet (or its runner refused the run as busy, which is told the same way).
+        entry.skip = true;
+        pools.pump();
+      },
+    });
+    active.set(channel, { machineId: entry.machineId, handle });
+    log.info('data channel opened', { machineId: entry.machineId, clientKeyId: waiter.client.id });
+  }
+
+  return {
+    connect,
+    data: data.upgrade,
+    /** Workers waiting for a machine on this replica. */
+    get waiting() {
+      return waiters.size;
+    },
+    /** Data channels open on this replica. */
+    get channelsOpen() {
+      return active.size;
+    },
+    /** The stop: waiters and channels are closed with not_leader's close code; pending opens are dropped. */
+    async close() {
+      const { code } = closeFor('not_leader');
+      for (const w of [...waiters]) endWait(w, 'not_leader');
+      for (const [, a] of [...active]) a.handle.close(code);
+      data.close();
+      pools.close();
+    },
+  };
+}
