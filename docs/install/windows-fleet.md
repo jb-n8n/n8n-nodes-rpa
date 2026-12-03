@@ -44,7 +44,11 @@ sha256sum -c rpa-windows-x64.msi.sha256
 ```
 
 In PowerShell, compare `(Get-FileHash rpa-windows-x64.msi -Algorithm SHA256).Hash` with the hash in
-`rpa-windows-x64.msi.sha256`.
+`rpa-windows-x64.msi.sha256`. The `0.3.0-beta` pre-releases are not code-signed, and the final release will be: until
+then the attestation and the SHA-256 are how you check the MSI, and `rpa-windows-x64.zip` with the same two commands
+(its own `.sha256`). Windows shows an unsigned MSI as from an unknown publisher: started by hand, User Account Control
+says **Publisher: Unknown**, and a copy a browser downloaded can get a SmartScreen warning first. Pushed with
+`msiexec /qn` as SYSTEM (Intune, Configuration Manager) it shows nothing, and neither tool needs a signed MSI.
 
 ```
 msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>
@@ -196,6 +200,11 @@ It removes the service, the scheduled tasks, the programs and the package. It ke
 `C:\ProgramData\RPA Runner` (with `connection.json`), the bot user, and the machine key in the Windows key store. The
 machine stops connecting to RPA Control. On RPA Control's side, `control revoke <name>` refuses it for good.
 
-To install it again under the same name, run `control release <name>` on RPA Control's side first, then push the
-install line with a new token: the new install makes a new machine key. To remove the data and the user too, follow
-[section 9 of the Windows guide](windows.md#9-upgrade-and-uninstall).
+To install it again under the same name, run `control release <name>` on RPA Control's side first, then push the install
+line with a new token: the new install makes a new machine key. The uninstall removed the bot user's stored password, so
+that line needs `BOTPASSWORD` (a domain user's line has it already): without it the install stops with 1603, its `RPA:`
+line names `BOTPASSWORD`, and it changes nothing. For a bot user the install made, nobody knows its password: on the
+machine, set a new one (`Set-LocalUser -Name rpa-runner -Password (Read-Host 'New password' -AsSecureString)`), remove
+`C:\ProgramData\RPA Runner\runner-certificate.pfx.bin` (the runner cannot read it after a new password, and makes a new
+one), and give that password as `BOTPASSWORD`. To remove the data and the user too, follow [section 9 of the Windows
+guide](windows.md#9-upgrade-and-uninstall).

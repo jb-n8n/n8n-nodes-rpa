@@ -70,7 +70,7 @@ the command to check it elsewhere). It unpacks into `C:\Program Files\RPA packag
 administrators can change that folder, and starts `Install-Rpa.ps1` with the parameters you gave. A failed hash or
 attestation check stops it before anything is unpacked; the check of the folder's access rules comes after the unpack,
 before the installer starts. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
-zip you downloaded already (with its `.sha256` beside it).
+zip you downloaded already (with its `.sha256` beside it). Pre-releases are not code-signed; the final release will be.
 
 ### Through RPA Control
 

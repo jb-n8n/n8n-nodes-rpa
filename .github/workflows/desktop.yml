@@ -1586,7 +1586,8 @@ jobs:
   # Control refuses (1603, nothing the run made is left) and with a good one (the machine enrolled and online, no
   # inbound firewall rule), a failed upgrade (1603, the earlier product back and the machine online), /i of the newer
   # build (an upgrade that keeps the enrollment), and /x (the service, the tasks and the program files gone; the data
-  # and the bot user kept). The token and the passwords must not be in any MSI log, install.log, the supervisor's log,
+  # and the bot user kept). Then the install line again under the same name: with BOTPASSWORD it installs; without it,
+  # it stops (1603, BOTPASSWORD named, what /x kept unchanged), and a new password given as BOTPASSWORD installs. The token and the passwords must not be in any MSI log, install.log, the supervisor's log,
   # the registry Windows Installer keeps, or the command line of any process but msiexec.exe. The MSI logs are not
   # uploaded.
   msi:

@@ -1488,6 +1488,17 @@ Describe 'Get-RpaInstallPlan' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false; Force = $true }) -Facts $signedIn
       $plan.Refusals.Count | Should -Be 0
       $plan.Unattended | Should -BeFalse
+      # Under the MSI (msiexec /x ran the uninstaller), the same stop names the MSI's properties: BOTPASSWORD above all.
+      $msi = @{ WithBrowser = $false; Unattended = $true; UnattendedGiven = $true; Force = $true; FromMsi = $true }
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters $msi) -Facts $afterUninstall
+      $plan.Refusals | Should -BeExactly @('rpa-runner was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of rpa-runner as BOTPASSWORD. When the installer made rpa-runner, nobody knows its password: set a new one for rpa-runner on this machine, remove runner-certificate.pfx.bin from the data directory (the runner cannot read it after a new password, and makes a new one), and give that as BOTPASSWORD. To have a person sign rpa-runner in instead, give SIGNINMODE=signedin.')
+      $plan.Steps.Count | Should -Be 0
+      $domain = $afterUninstall.Clone()
+      $domain.UserIsDomain = $true
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters ($msi + @{ User = 'CORP\rpa-bot' })) -Facts $domain
+      $plan.Refusals | Should -BeExactly @('CORP\rpa-bot was the bot user of an unattended install, and the uninstall removed the password stored for it. Give its password as BOTPASSWORD. To have a person sign CORP\rpa-bot in instead, give SIGNINMODE=signedin.')
+      $msi.UserPassword = New-TestPassword
+      (Get-RpaInstallPlan -Parameters (New-TestParameters $msi) -Facts $afterUninstall).Refusals.Count | Should -Be 0
       # The supervisor's folder of another user's install says nothing about this user.
       $other = $afterUninstall.Clone()
       $other.EarlierUsers = @(@{ Sid = 'S-1-5-21-1-2-3-1002'; Name = 'rpa-old' })

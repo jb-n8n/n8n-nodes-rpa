@@ -563,7 +563,7 @@ jobs:
           fence="${tick}${tick}${tick}"
           {
             if [ "$PRERELEASE" = true ]; then
-              echo "This is a pre-release of the Windows package, for testing."
+              echo "This is a pre-release of the Windows package, for testing. It is not code-signed; the final release will be. Check each file with its SHA-256 and its build attestation, as below."
               echo
             fi
             cat "$RUNNER_TEMP/notes/release-notes.md"
@@ -605,7 +605,7 @@ jobs:
             echo
             echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. ${tick}rpa-windows-x64.msi.cdx.json${tick} is the MSI's: the package's components and its custom action with the WiX Toolset packages in it. Each has a build attestation too."
             echo
-            echo "${tick}rpa-windows-x64.msi${tick} is not code-signed either. The administrator's guide: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/docs/install/windows-fleet.md"
+            echo "${tick}rpa-windows-x64.msi${tick} is not code-signed either: started by hand, Windows shows it as from an unknown publisher (User Account Control says **Publisher: Unknown**), and a copy a browser downloaded can get a SmartScreen warning first. Pushed with ${tick}msiexec /qn${tick} as SYSTEM (Intune, Configuration Manager), it shows nothing. The administrator's guide: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/docs/install/windows-fleet.md"
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"

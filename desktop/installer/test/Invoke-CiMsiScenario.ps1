@@ -19,6 +19,14 @@
 #      one product registered, the same machine id, online again; the token, used up by step 2, is not needed.
 #   4. msiexec /x: the service, the tasks, the firewall rules and the program files are gone; the data directory (with
 #      connection.json) and the bot user stay, and the MSI log says so.
+#   4a. As docs/install/windows-fleet.md (section 9) says to install again under the same name: control release, then
+#      the install line again with a new token. For the existing user with BOTPASSWORD (the line a domain user needs):
+#      0, enrolled and online. Then msiexec /x again.
+#   4b. The same line without BOTPASSWORD, as for a bot user the install made (whose password nobody knows; the installer
+#      cannot tell the two apart): 1603. Its RPA: line names BOTPASSWORD, and the data directory, the user and the
+#      machine keys the uninstall kept are as they were.
+#   4c. The way out that line and the page give: a new password for that user, its runner certificate removed, and the
+#      same line with BOTPASSWORD and the token of 4b, which the stop did not use: 0, enrolled and online. Then /x.
 #   5. Neither the enrollment token, the bot user's password nor the proxy's password is in any MSI log, install.log,
 #      the supervisor's log, the registry Windows Installer keeps for the product, or the command line of any process
 #      started during the test other than msiexec.exe itself, which the administrator gave them to (process creation
@@ -136,6 +144,11 @@ try {
   $logFailed = Join-Path $Out 'msi-2b-failed-upgrade.log'
   $log3 = Join-Path $Out 'msi-3-upgrade.log'
   $log4 = Join-Path $Out 'msi-4-uninstall.log'
+  $log4a = Join-Path $Out 'msi-4a-reinstall.log'
+  $log4aRemove = Join-Path $Out 'msi-4a-uninstall.log'
+  $log4b = Join-Path $Out 'msi-4b-refused.log'
+  $log4c = Join-Path $Out 'msi-4c-reinstall.log'
+  $log4cRemove = Join-Path $Out 'msi-4c-uninstall.log'
 
   # ---- 1. A made-up token (the token's form, not a secret): RPA Control refuses it at the last step.
   $title = 'a first install RPA Control refuses leaves nothing'
@@ -287,11 +300,96 @@ try {
     } catch { Complete-Case '4' $title $_ }
   }
 
+  # The name -MachineName is free again on RPA Control (control release <name>).
+  function Invoke-CiRelease([string]$MachineName) {
+    Invoke-RestMethod -Method Post -Uri "$($control.Admin)/v1/admin/machines/$MachineName/release" -Headers $control.Headers | Out-Null
+    Write-Host "  released $MachineName on RPA Control"
+  }
+  # What an uninstall keeps, as text to compare: each entry of the data directory (path, size, time, owner and access
+  # rules), the bot user -BotUser (SID, enabled, when its password was set) and the files of the machine key store.
+  function Get-KeptState([string]$BotUser) {
+    $lines = [Collections.Generic.List[string]]::new()
+    foreach ($item in @(Get-Item -LiteralPath $data -Force) + @(Get-ChildItem -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue)) {
+      $acl = try { (Get-Acl -LiteralPath $item.FullName).Sddl } catch { 'unreadable' }
+      $size = if ($item.PSIsContainer) { '' } else { $item.Length }
+      $lines.Add(('{0} | {1} | {2:o} | {3}' -f $item.FullName.Substring($data.Length), $size, $item.LastWriteTimeUtc, $acl))
+    }
+    $account = Get-LocalUser -Name $BotUser
+    $lines.Add(('user {0} | {1} | {2:o}' -f $account.SID.Value, $account.Enabled, $account.PasswordLastSet))
+    foreach ($key in @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'Microsoft\Crypto\Keys') -Force -File)) { $lines.Add(('key {0} | {1} | {2:o}' -f $key.Name, $key.Length, $key.LastWriteTimeUtc)) }
+    $lines -join "`n"
+  }
+
+  # ---- 4a. Install again under the same name, as windows-fleet.md says: the existing user, with BOTPASSWORD.
+  $title = 'after msiexec /x, the install line again with a new token installs for an existing user given with BOTPASSWORD'
+  if (Start-Case '4a' $title '4') {
+    try {
+      Invoke-CiRelease $Name
+      $again = New-CiToken $control $Pool
+      $secrets += $again
+      $code = Invoke-Msiexec "/i `"$Msi`" $common ENROLLMENT_TOKEN=$again" $log4a
+      Assert ($code -eq 0 -or $code -eq 3010) "the install line again installs (exit code $code)"
+      $record = Get-Content -Raw -LiteralPath (Join-Path $install 'install.json') -Encoding UTF8 | ConvertFrom-Json
+      Assert ($record.connection -eq 'outbound' -and $record.mode -eq 'unattended' -and $record.user -eq $User) "install.json records an unattended install for $User that dials out"
+      $machine = Wait-CiMachineOnline $control $Name
+      Assert ((Get-Content -Raw -LiteralPath (Join-Path $data 'connection.json') | ConvertFrom-Json).machineId -eq $machine.machineId) "connection.json names the machine RPA Control lists online as $Name"
+      $code = Invoke-Msiexec "/x $(@(Get-RpaProducts)[0].PSChildName)" $log4aRemove
+      Assert (($code -eq 0 -or $code -eq 3010) -and (Get-RpaProducts).Count -eq 0) "msiexec /x removes it again (exit code $code)"
+      Complete-Case '4a' $title $null
+    } catch { Complete-Case '4a' $title $_ }
+  }
+
+  # ---- 4b. The install line again without BOTPASSWORD, as for a bot user the install made, whose password is known to
+  # nobody. The installer cannot tell such a user from this one (a local user that exists, the bot user of an unattended
+  # install that msiexec /x removed, no password given), so this is that case; a user the MSI makes would need a data
+  # directory without this one's.
+  $lineWithout = "CONTROL_URL=$($control.ControlUrl) MACHINENAME=$Name BOTUSER=$User CONTROL_CA=`"$ca`" PROXY=http://$proxyAddress PROXYUSER=rpa-ci-proxy PROXYPASSWORD=`"$proxyPassword`""
+  $title = 'the install line again without BOTPASSWORD stops, names BOTPASSWORD and changes nothing'
+  if (Start-Case '4b' $title '4') {
+    try {
+      Assert ((Get-RpaProducts).Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $data 'connection.json'))) 'nothing is installed, and the data directory is kept'
+      $kept = Get-KeptState $User
+      Invoke-CiRelease $Name
+      $madeToken = New-CiToken $control $Pool
+      $secrets += $madeToken
+      $code = Invoke-Msiexec "/i `"$Msi`" $lineWithout ENROLLMENT_TOKEN=$madeToken" $log4b
+      Assert ($code -eq 1603) "the install line without BOTPASSWORD fails with 1603 (it was $code)"
+      $said = [IO.File]::ReadAllText($log4b)
+      Assert ($said.Contains("RPA: $User was the bot user of an unattended install, and the uninstall removed the password stored for it: give the password of $User as BOTPASSWORD.") -and $said.Contains('RPA: Nothing was changed.')) 'its RPA: line names BOTPASSWORD as what is missing, and says nothing was changed'
+      Assert ((Get-RpaProducts).Count -eq 0 -and -not (Test-Path -LiteralPath $install) -and -not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) 'nothing is registered or installed'
+      $now = Get-KeptState $User
+      if ($now -ne $kept) { Write-Host "  before:`n$kept`n  after:`n$now" }
+      Assert ($now -eq $kept) 'the data directory, the user and the machine keys the uninstall kept are as they were'
+      Complete-Case '4b' $title $null
+    } catch { Complete-Case '4b' $title $_ }
+  }
+
+  # ---- 4c. The way out that line and windows-fleet.md give for a user the install made: a new password for it, its
+  # runner certificate removed, and the same line with that password as BOTPASSWORD and the token 4b did not use.
+  $title = 'a new password for that user, given as BOTPASSWORD, installs it again'
+  if (Start-Case '4c' $title '4b') {
+    try {
+      $bytes = [byte[]]::new(24); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+      $newPassword = 'Aa1-' + [Convert]::ToBase64String($bytes)
+      Write-Host "::add-mask::$newPassword"
+      $secrets += $newPassword
+      Set-LocalUser -Name $User -Password (ConvertTo-SecureString -String $newPassword -AsPlainText -Force)
+      Remove-Item -LiteralPath (Join-Path $data 'runner-certificate.pfx.bin') -ErrorAction SilentlyContinue
+      $code = Invoke-Msiexec "/i `"$Msi`" $lineWithout BOTPASSWORD=`"$newPassword`" ENROLLMENT_TOKEN=$madeToken" $log4c
+      Assert ($code -eq 0 -or $code -eq 3010) "the same line with BOTPASSWORD and the token the stop did not use installs (exit code $code)"
+      $machine = Wait-CiMachineOnline $control $Name
+      Assert ((Get-Content -Raw -LiteralPath (Join-Path $data 'connection.json') | ConvertFrom-Json).machineId -eq $machine.machineId) "connection.json names the machine RPA Control lists online as $Name"
+      $code = Invoke-Msiexec "/x $(@(Get-RpaProducts)[0].PSChildName)" $log4cRemove
+      Assert (($code -eq 0 -or $code -eq 3010) -and (Get-RpaProducts).Count -eq 0) "msiexec /x removes it again (exit code $code)"
+      Complete-Case '4c' $title $null
+    } catch { Complete-Case '4c' $title $_ }
+  }
+
   # ---- 5. No secret anywhere: in what the cases that ran left (a log a case did not write holds nothing).
   $title = 'no secret in a log, the registry or a command line'
   if (Start-Case '5' $title) {
     try {
-      foreach ($file in $log1, $log2, $logRepair, $logFailed, $log3, $log4) {
+      foreach ($file in $log1, $log2, $logRepair, $logFailed, $log3, $log4, $log4a, $log4aRemove, $log4b, $log4c, $log4cRemove) {
         Assert (-not (Test-Holds $file ($secrets + $madeUp + $hiddenRoute))) "$(Split-Path -Leaf $file) holds neither the token, the passwords nor the proxy's address and user name"
       }
       foreach ($file in (Join-Path $Out 'install.log'), (Join-Path $Out 'supervisor.log')) {
