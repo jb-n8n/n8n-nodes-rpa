@@ -2173,11 +2173,16 @@ function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureStr
     $errors = $process.StandardError.ReadToEndAsync()
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Token)
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+    # The line goes as UTF-8 bytes without a byte order mark, straight to the input stream: the writer of
+    # StandardInput uses the console's input encoding, which can put a byte order mark before the token.
     # A program that ended before it read its input (wrong arguments) closed it: what it said tells why.
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($plain + "`n")
     try {
-      $process.StandardInput.WriteLine($plain)
-      $process.StandardInput.Close()
-    } catch { }
+      $stdin = $process.StandardInput.BaseStream
+      $stdin.Write($bytes, 0, $bytes.Length)
+      $stdin.Flush()
+      $stdin.Close()
+    } catch { } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
     if (-not $process.WaitForExit(120000)) {
       try { $process.Kill() } catch { }
       throw ('{0} enroll did not finish within 120 s: RPA Control at {1} did not answer.' -f $Exe, $Url)
@@ -2192,7 +2197,8 @@ function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureStr
   } finally {
     $plain = $null
     if ($pointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
-    $process.Dispose()
+    # The writer of StandardInput may try to flush into the stream closed above.
+    try { $process.Dispose() } catch { }
   }
 }
 
