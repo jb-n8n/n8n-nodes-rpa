@@ -343,9 +343,10 @@ explained.
 stops (a restart, a worker scaled down) are lost, on either route, unless `required` covers that action, which then did
 not happen without its event accepted.
 
-**What sends no event.** Sign Steps' Check Only and List Machines, which only read; an n8n process whose policy is not
-valid (it runs nothing) or that has no policy (put the same policy on every process: a process without it carries no
-`policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
+**What sends no event.** Sign Steps' Check Only, List Machines and List Review Items, which only read; the work queue
+operations, since the work queue events (`queue.*`, see [Events](#events)) come from RPA Control alone; an n8n process
+whose policy is not valid (it runs nothing) or that has no policy (put the same policy on every process: a process
+without it carries no `policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
 workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or
 `playwright_runs` Data Table edited by hand (such as an older approved version set back to `active`). n8n keeps its own
 history of workflows and executions. What such a change leads to is recorded: an edited row whose signature no longer

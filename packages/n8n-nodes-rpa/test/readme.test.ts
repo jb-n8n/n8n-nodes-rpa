@@ -105,9 +105,9 @@ describe('the README', () => {
   });
 
   it('counts the operations the node has, as the operations reference does', () => {
-    expect(OPERATION_OPTIONS).toHaveLength(15);
-    expect(doc.readme).toContain('eight credentials, fifteen operations and the RPA Queue Trigger');
-    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+    expect(OPERATION_OPTIONS).toHaveLength(16);
+    expect(doc.readme).toContain('eight credentials, sixteen operations and the RPA Queue Trigger');
+    expect(doc.operations).toContain('The **RPA** node has sixteen operations.');
   });
   it('counts eight credentials', () => {
     expect(doc.readme).toContain('eight credentials');
@@ -634,7 +634,7 @@ describe('the work queues in the docs', () => {
       expect(doc.operations, o.name).toMatch(new RegExp(`^### ${o.name}$`, 'm'));
     }
     expect(doc.operations).toMatch(/^## RPA Queue Trigger$/m);
-    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+    expect(doc.operations).toContain('The **RPA** node has sixteen operations.');
   });
 
   it('says every item must reach Complete Queue Item, on the queue operations and on the trigger, as the node says it', () => {

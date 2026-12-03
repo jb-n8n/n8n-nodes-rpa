@@ -896,7 +896,7 @@ const QUICK: Record<string, IDataObject> = {
 describe('audit: the quick operations', () => {
   it('names every operation of the node: each one that drives a browser is here, and only those', () => {
     const ops = (node.description.properties.find((p) => p.name === 'operation')?.options ?? []).map((o) => (o as { value: string }).value);
-    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem'];
+    const others = ['runSteps', 'signSteps', 'importSteps', 'listMachines', 'addQueueItems', 'getNextQueueItem', 'completeQueueItem', 'extendQueueItem', 'deferQueueItem', 'listReviewItems'];
     expect(ops.filter((o) => !others.includes(o)).sort()).toEqual(Object.keys(QUICK).sort());
   });
 
@@ -995,10 +995,11 @@ describe('audit: the quick operations', () => {
     expect(engine.calls).toHaveLength(2);
   });
 
-  it('Check Only and List Machines send nothing: they read', async () => {
+  it('Check Only, List Machines and List Review Items send nothing: they read', async () => {
     vi.stubEnv('RPA_POLICY', policyWith('all'));
     await exec(signCtx({ checkOnly: true }));
     await exec(ctxOf({ operation: 'listMachines' }));
+    await exec(ctxOf({ operation: 'listReviewItems' }));
     expect(route.events).toEqual([]);
   });
 });

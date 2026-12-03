@@ -210,6 +210,16 @@ words. No message holds the client key.
 | `This client key belongs to` ... `not to` ... `(the RPA Control URL)` | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control, or the client key made for the URL's address. |
 | `is not a client key` | The Client Key is not one: before the `@` it must start with `rpa_ck_` and have 50 characters, and what follows the `@` is its address, not part of the count. | Copy the key again from where RPA Control showed it (once), and write it as `rpa_ck_…@rpa.example.com`. |
 
+### List Review Items
+
+List Review Items ([operations](operations.md#list-review-items)) fails with a configuration error, in List Machines'
+words ([above](#list-machines)), and two of its own. No message holds the client key.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `has no review list (not_found)` | The RPA Control is older than the node and has no review list. | Update RPA Control to the version of the node. |
+| `refused the client key for the review list (forbidden)` | The RPA Control credential holds an audit key, which only posts audit events. | Use a client key that names the queues (`control key create --queues …`). |
+
 ### The machine's route to RPA Control
 
 A Windows machine behind a proxy, or with RPA Control's CA pinned ([Proxies and the pinned CA](../install/windows-proxy.md)),

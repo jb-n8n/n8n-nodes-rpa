@@ -236,6 +236,19 @@ than the queue's retention (30 days). A queue's lock is 3,600 seconds (an item w
 version has no setting to change it, nor a queue's attempts (3) or retention. No log line, metric or audit event holds a payload, a result or an error text.
 `src/queues.mjs`.
 
+`control queue create <name>` makes a queue (POST `/v1/admin/queues`), and `control item resolve <id> --to
+new|done|failed` decides an item in `review` (POST `/v1/admin/items/<id>/resolve`): `new` runs it again, so a write
+that went out may be made twice; `done` and `failed` end it.
+
+### Review list
+
+`GET /v1/review` on the service listener, with a client key: the items in `review` of the queues that key names, the
+oldest first and at most 100, each with its queue, id, reference, attempt, reason (`submitted` or `lock_expired`) and
+since when, and how many are in review in all; never a payload, a result or an error text. An audit key is refused
+403 `forbidden`, as on the queue routes. It is how the RPA node's List Review Items reads RPA Control, and through it
+RPA: Operations mails each item once when it goes to review. `src/review-route.mjs`; the protocol document has the
+answer.
+
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
@@ -318,6 +331,8 @@ docker compose exec control /opt/rpa-control/entrypoint.sh control key create --
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
+docker compose exec control /opt/rpa-control/entrypoint.sh control queue create invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control item resolve <id> --to failed
 docker compose exec control /opt/rpa-control/entrypoint.sh control audit
 ```
 

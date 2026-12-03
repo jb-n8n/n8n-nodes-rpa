@@ -3,8 +3,9 @@
 // there it sets only the address, and fills an empty credential slot; everything else stays as the operator left it
 // (retentionDays, a Send alert replaced by another node). The credentials it puts in place are ones the project already
 // uses with the shipped workflows: the SMTP account on the mail nodes of RPA: Approve by email, and the project's only
-// RPA Control credential on List machines. It makes no credential, and reads no secret. One an older version shipped is
-// first brought up to this version (sync.mts), as every setup run does; one somebody changed is asked about first.
+// RPA Control credential on List machines and List review items (on List review items, the one List machines has). It
+// makes no credential, and reads no secret. One an older version shipped is first brought up to this version
+// (sync.mts), as every setup run does; one somebody changed is asked about first.
 import { readFileSync } from 'node:fs';
 import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
@@ -19,6 +20,7 @@ import { findShipped, syncShipped } from './sync.mjs';
 export const OPERATIONS_NAME = SHIPPED_WORKFLOWS.operations.name;
 export const ALERT_NODE = 'Send alert';
 const MACHINES_NODE = 'List machines';
+const REVIEW_NODE = 'List review items';
 const SMTP = 'smtp';
 const isMail = (n: any) => /\.emailSend$/.test(String(n?.type));
 
@@ -114,17 +116,28 @@ export async function setupAlerts(inputs: Inputs, check: () => Promise<void>): P
     notes.push(`${ALERT_NODE} is not a mail node, so the address was not set there: it sends where you set it.`);
   }
 
+  // List machines and List review items read RPA Control with one credential: an empty slot gets the project's only one,
+  // or on List review items the one List machines has.
   const machines = nodeIn({ nodes }, MACHINES_NODE);
-  if (machines && !refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL])) {
-    const controls = projectCredentials(credentials.items, RPA_CONTROL_CREDENTIAL, home);
-    if (controls.length === 1) {
-      machines.credentials = { ...machines.credentials, [RPA_CONTROL_CREDENTIAL]: { id: String(controls[0].id), name: String(controls[0].name) } };
-      changed = true;
-    } else {
-      notes.push(controls.length > 1
-        ? `List machines has no RPA Control credential, and your project has ${controls.length}, so the machine checks are off: pick one on List machines in n8n.`
-        : 'List machines has no RPA Control credential, so the machine checks are off: pick one on List machines in n8n, or run setup --control first.');
-    }
+  const review = nodeIn({ nodes }, REVIEW_NODE);
+  const controls = projectCredentials(credentials.items, RPA_CONTROL_CREDENTIAL, home);
+  const only = controls.length === 1 ? { id: String(controls[0].id), name: String(controls[0].name) } : undefined;
+  if (machines && !refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL]) && only) {
+    machines.credentials = { ...machines.credentials, [RPA_CONTROL_CREDENTIAL]: only };
+    changed = true;
+  }
+  const machinesControl = machines ? refOf(machines.credentials?.[RPA_CONTROL_CREDENTIAL]) : undefined;
+  if (review && !refOf(review.credentials?.[RPA_CONTROL_CREDENTIAL]) && (machinesControl ?? only)) {
+    review.credentials = { ...review.credentials, [RPA_CONTROL_CREDENTIAL]: machinesControl ?? only };
+    changed = true;
+  }
+  const missing = [machines, review].filter((n) => n && !refOf(n.credentials?.[RPA_CONTROL_CREDENTIAL])).map((n) => n.name as string);
+  if (missing.length > 0) {
+    const names = missing.join(' and ');
+    const off = missing.length === 2 ? 'the machine and review checks are' : missing[0] === MACHINES_NODE ? 'the machine checks are' : 'the review checks are';
+    notes.push(controls.length > 1
+      ? `${names} ${missing.length === 2 ? 'have' : 'has'} no RPA Control credential, and your project has ${controls.length}, so ${off} off: pick one on ${names} in n8n.`
+      : `${names} ${missing.length === 2 ? 'have' : 'has'} no RPA Control credential, so ${off} off: pick one on ${names} in n8n, or run setup --control first.`);
   }
 
   let w: any = old;

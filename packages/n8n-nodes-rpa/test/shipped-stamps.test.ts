@@ -150,7 +150,7 @@ describe('the hidden parameter that holds the stamp on an RPA node', () => {
   });
 
   it('the node never reads it', () => {
-    const sources = ['operations/runSteps.ts', 'operations/signSteps.ts', 'operations/importSteps.ts', 'operations/quick.ts', 'operations/listMachines.ts', 'execute.ts', 'Playwright.node.ts'];
+    const sources = ['operations/runSteps.ts', 'operations/signSteps.ts', 'operations/importSteps.ts', 'operations/quick.ts', 'operations/listMachines.ts', 'operations/listReviewItems.ts', 'execute.ts', 'Playwright.node.ts'];
     for (const f of sources) expect(readFileSync(new URL(`../nodes/Playwright/${f}`, import.meta.url), 'utf8'), f).not.toContain(SHIPPED_WORKFLOW_PARAMETER);
   });
 });
