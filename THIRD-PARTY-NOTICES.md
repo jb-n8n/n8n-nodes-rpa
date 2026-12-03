@@ -1,9 +1,10 @@
 # Third-party notices
 
 This project's own code is under the MIT licence in [LICENSE](LICENSE). The Windows package, which comes as two zips
-(the package `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`), the browser image
-(`rpa-browser`) and the npm package (`n8n-nodes-rpa`) also bring or depend on software by others, under the licences
-listed here. This file says where each part comes from and where its licence texts are. It is not legal advice.
+(the package `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`) and as the MSI
+`rpa-windows-x64.msi`, the browser image (`rpa-browser`) and the npm package (`n8n-nodes-rpa`) also bring or depend on
+software by others, under the licences listed here. This file says where each part comes from and where its licence
+texts are. It is not legal advice.
 
 Each of the two zips carries a copy of its own section of this file, and the licence and notice texts of what that
 section lists, one folder per component: the package has them at its top, in `THIRD-PARTY-NOTICES.md` and
@@ -50,6 +51,18 @@ Not in the package:
 
 Chromium's own source, including the FFmpeg it builds in (`third_party/ffmpeg`), is at
 `https://chromium.googlesource.com/chromium/src/+/refs/tags/153.0.8010.12`.
+
+## The MSI (`rpa-windows-x64.msi`)
+
+The MSI holds the Windows package, which it puts into `C:\Program Files\RPA package\msi` with its
+`THIRD-PARTY-NOTICES.md` and `licenses\` (the section above), and one piece by others of its own:
+
+| Component | Version | Licence | Where it is in the MSI | Its texts, and where they come from |
+|---|---|---|---|---|
+| WiX Toolset DTF (WixToolset.Dtf.CustomAction, WixToolset.Dtf.WindowsInstaller) | 5.0.2 | MS-RL | inside the MSI's custom action, `RpaMsiActions.CA.dll` (the custom action host `SfxCA.dll` and `WixToolset.Dtf.WindowsInstaller.dll`), which Windows Installer runs and does not install | `C:\Program Files\RPA package\msi-licenses\WixToolset.Dtf-5.0.2\LICENSE.TXT`, the LICENSE.TXT of `https://github.com/wixtoolset/wix` at v5.0.2, kept in `desktop/installer/msi/notices/`. The source of both parts is in that repository at that tag, in `src/dtf/`. |
+
+The MSI is built with the WiX Toolset 5.0.2 (`WixToolset.Sdk`, MS-RL), which puts none of its own code into it besides
+the parts above.
 
 ## The browser image
 

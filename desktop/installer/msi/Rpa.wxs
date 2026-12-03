@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rpa-windows-x64.msi: the Windows machine of RPA for n8n, for a silent install that a management tool pushes (Intune,
+  Configuration Manager, group policy). Build it with Build-Msi.ps1 beside this file; docs/install/windows-fleet.md is
+  the administrator's page.
+
+  What it does. It copies the package (what rpa-windows-x64.zip holds) to C:\Program Files\RPA package\msi, then, as the
+  last step before the install is committed, its custom action (actions\RpaMsiActions.cs, deferred, as SYSTEM) runs
+  Install-Rpa.ps1 -FromMsi from there and writes the properties below to the installer's input. That installer makes
+  the machine dial out to RPA Control and enrolls it; on a machine the MSI installed before, it upgrades and keeps the
+  enrollment. When it fails, the action fails, the installer undoes what it changed, Windows Installer removes the
+  package again, and msiexec ends with 1603; the same command can then run again. On removal (msiexec /x) the action
+  runs Uninstall-Rpa.ps1 before the package goes: the service, the tasks and the programs go; C:\ProgramData\RPA Runner
+  (with the enrollment), the bot user and the machine key stay, and the MSI log says so.
+
+  Properties, all public and secure (they reach the install when a management tool runs msiexec as SYSTEM):
+    CONTROL_URL       RPA Control's https address (a first install)
+    ENROLLMENT_TOKEN  the enrollment token (a first install); hidden
+    MACHINENAME       the name the machine enrolls under (default: the computer's name)
+    BOTUSER           the bot user (default rpa-runner; an upgrade keeps the user of the install)
+    BOTPASSWORD       the password of an existing BOTUSER; hidden
+    SIGNINMODE        unattended (default), autosignin or signedin
+    WITHBROWSER       0 (default) or 1
+  Hidden: in MsiHiddenProperties, so no MSI log shows their values, also not the command line it logs. They reach the
+  custom action only in its CustomActionData (the property RpaInstall, hidden too, set by an action whose target is
+  hidden), and the custom action writes them to the installer's input: no registry value, no file, no command line.
+
+  The version: Version is the numeric MSI version (Build-Msi.ps1: 0.3.0-beta.N is 0.2.900N, 0.3.0 is 0.3.0); the
+  product name carries the release version. The upgrade code never changes.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RPA Runner $(var.RpaVersion)" Manufacturer="n8n RPA contributors" Version="$(var.RpaMsiVersion)"
+           UpgradeCode="5A0A1DC9-5EC5-4D19-88D1-2286361522A2" Scope="perMachine" Language="1033">
+    <SummaryInformation Description="RPA Runner $(var.RpaVersion), the Windows machine of RPA for n8n, which dials out to RPA Control" />
+    <!-- A rebuild of the same version replaces the one installed; an older one is refused. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of RPA Runner is installed. Uninstall it first to install this one." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="CONTROL_URL" Secure="yes" />
+    <Property Id="MACHINENAME" Secure="yes" />
+    <Property Id="BOTUSER" Secure="yes" />
+    <Property Id="SIGNINMODE" Secure="yes" />
+    <Property Id="WITHBROWSER" Secure="yes" />
+    <Property Id="ENROLLMENT_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="BOTPASSWORD" Secure="yes" Hidden="yes" />
+    <!-- The deferred action's data, which holds the two above. -->
+    <Property Id="RpaInstall" Hidden="yes" />
+    <!-- Settings change through the MSI's properties and a new install, not through Programs and Features. -->
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- A lower-case letter makes the folder's Id a private property: no command line can move the package. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="RpaPackageRoot" Name="RPA package">
+        <Directory Id="RpaPackageDir" Name="msi" />
+        <!-- The licence of the WiX code in the custom action (THIRD-PARTY-NOTICES.md, The MSI). -->
+        <Directory Id="RpaMsiLicenses" Name="msi-licenses">
+          <Directory Id="RpaDtfLicense" Name="WixToolset.Dtf-5.0.2" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Package" Title="RPA Runner">
+      <Files Directory="RpaPackageDir" Include="$(var.RpaPackageDir)\**" />
+      <Component Directory="RpaDtfLicense">
+        <File Source="notices\WixToolset.Dtf-5.0.2\LICENSE.TXT" />
+      </Component>
+    </Feature>
+
+    <Binary Id="RpaMsiActions" SourceFile="$(var.RpaActionsDll)" />
+    <!-- The order is the one Read-RpaMsiInput (RpaInstall.Plan.ps1) reads; the custom action takes PACKAGE off. -->
+    <CustomAction Id="RpaInstallData" Property="RpaInstall" HideTarget="yes"
+                  Value="PACKAGE=[RpaPackageDir];CONTROL_URL=[CONTROL_URL];MACHINENAME=[MACHINENAME];BOTUSER=[BOTUSER];SIGNINMODE=[SIGNINMODE];WITHBROWSER=[WITHBROWSER];ENROLLMENT_TOKEN=[ENROLLMENT_TOKEN];BOTPASSWORD=[BOTPASSWORD]" />
+    <CustomAction Id="RpaInstall" BinaryRef="RpaMsiActions" DllEntry="RunInstaller" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="RpaUninstallData" Property="RpaUninstall" Value="PACKAGE=[RpaPackageDir]" />
+    <CustomAction Id="RpaUninstall" BinaryRef="RpaMsiActions" DllEntry="RunUninstaller" Execute="deferred" Impersonate="no" Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RpaInstallData" Before="RpaInstall" Condition="NOT REMOVE" />
+      <Custom Action="RpaInstall" Before="InstallFinalize" Condition="NOT REMOVE" />
+      <Custom Action="RpaUninstallData" Before="RpaUninstall" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="RpaUninstall" Before="RemoveFiles" Condition='REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
