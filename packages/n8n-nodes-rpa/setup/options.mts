@@ -210,6 +210,9 @@ export const CONTROL_USAGE = [
   '  control token --pool <pool> [--uses <n>] [--hours <n>]',
   '                         makes an enrollment token for a pool: 1 to 500 uses (default 1), valid 1 to 168 hours',
   '                         (default 24). It is shown this once.',
+  '  control token list     lists the enrollment tokens: id, pool, uses left, expiry, and whether each is active or ended.',
+  '                         It never shows a token.',
+  '  control token revoke <id>  ends a token at once (the id is in control token list): no machine can enroll with it.',
   '  control machines       lists the machines: name, pool, status, and whether each is connected.',
   '  control approve <name> lets a pending machine in.',
   '  control release <name> frees the name of a machine (it must enroll again) and drops its connection.',
@@ -252,7 +255,7 @@ export const COMMANDS = [
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
-  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens, machines, client keys (create, list, revoke).", help: CONTROL_USAGE },
+  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens (make, list, revoke), machines, client keys (create, list, revoke).", help: CONTROL_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

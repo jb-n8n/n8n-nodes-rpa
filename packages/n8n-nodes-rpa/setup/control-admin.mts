@@ -135,6 +135,29 @@ function refused(command: string, origin: string, r: { status: number; json: any
 
 /** What `control` does once its input is checked. */
 async function perform(command: string, origin: string, key: string, sub: string, args: string[], values: Record<string, any>): Promise<Outcome> {
+  if (sub === 'token' && args[0] === 'list') {
+    if (args.length !== 1) return usageError(command, 'The token commands are: control token --pool <p>, control token list, control token revoke <id>.', CONTROL_USAGE);
+    const r = await call(origin, key, 'GET', '/v1/admin/tokens');
+    if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.tokens)) return refused(command, origin, r);
+    // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
+    const tokens = (r.json.tokens as Json[]).map((t) => ({ id: t.id, pool: t.pool, usesLeft: t.usesLeft, createdAt: t.createdAt, expiresAt: t.expiresAt, ended: t.ended }));
+    const rows = tokens.map((t) => [t.id, t.pool, `${t.usesLeft} ${t.usesLeft === 1 ? 'use' : 'uses'} left`, `expires ${t.expiresAt}`, t.ended === true ? 'ended' : 'active'].map((v) => printable(String(v))));
+    const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
+    const text = rows.length === 0 ? 'No enrollment token has been made yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
+    return { env: { ok: true, command, data: { tokens } }, text };
+  }
+
+  if (sub === 'token' && args[0] === 'revoke') {
+    const id = args[1];
+    if (args.length !== 2 || !KEY_ID.test(id)) return usageError(command, 'Give the id of one enrollment token, as control token list shows it: npx n8n-nodes-rpa control token revoke <id>.', CONTROL_USAGE);
+    const r = await call(origin, key, 'POST', `/v1/admin/tokens/${id.toLowerCase()}/revoke`);
+    if ('unreachable' in r || r.status !== 200 || r.json?.ended !== true) return refused(command, origin, r);
+    return {
+      env: { ok: true, command, data: { id: r.json.id, pool: r.json.pool, ended: true } },
+      text: `Enrollment token ${printable(String(r.json.id))} for pool ${printable(String(r.json.pool))} is ended: no machine can enroll with it.`,
+    };
+  }
+
   if (sub === 'token') {
     if (!values.pool || !NAME.test(values.pool)) return usageError(command, '--pool needs a pool name: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
     const body: Json = { pool: values.pool };
@@ -230,7 +253,7 @@ async function perform(command: string, origin: string, key: string, sub: string
     return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: k.pools, queues: k.queues, expiresAt: k.expiresAt, clientKey } }, text };
   }
 
-  return usageError(command, 'Unknown control command: token, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
+  return usageError(command, 'Unknown control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
 }
 
 /** `control` with its arguments (after `control`). */
@@ -243,9 +266,9 @@ export async function controlCommand(argv: string[]): Promise<Outcome> {
   if ('env' in read) return read;
   const { values, positionals } = read;
   const [sub, ...args] = positionals;
-  const command = sub === 'key' ? `${COMMAND} key ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
+  const command = sub === 'key' || (sub === 'token' && (args[0] === 'list' || args[0] === 'revoke')) ? `${COMMAND} ${sub} ${args[0] ?? ''}`.trim() : sub ? `${COMMAND} ${sub}` : COMMAND;
   if (values.help) return usageAnswer(COMMAND, CONTROL_USAGE);
-  if (!sub) return usageError(COMMAND, 'Say which control command: token, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
+  if (!sub) return usageError(COMMAND, 'Say which control command: token, token list, token revoke, machines, approve, release, revoke, key create, key list or key revoke.', CONTROL_USAGE);
   const origin = adminOrigin(values['admin-url'] ?? DEFAULT_ADMIN_URL);
   if (!origin) return usageError(command, '--admin-url must be https://…, or http:// to this computer (localhost, 127.0.0.1), without a user name or password: the admin key is sent to it.', CONTROL_USAGE);
   const key = await adminKey(command, values);

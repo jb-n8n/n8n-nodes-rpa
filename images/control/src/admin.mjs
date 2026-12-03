@@ -1,7 +1,7 @@
 // The admin API, on the admin listener only (http.mjs keeps /v1/admin off the service listener):
-//   GET  /v1/admin/tokens                          the enrollment tokens that can still enroll (never a token or hash)
+//   GET  /v1/admin/tokens                          the enrollment tokens, newest first, with `ended` (never a token or hash)
 //   POST /v1/admin/tokens                          { pool, uses?, hours? } -> 201, the token shown this once
-//   DELETE /v1/admin/tokens/<id>                   ends a token at once
+//   POST /v1/admin/tokens/<id>/revoke              ends a token at once (once; a repeat answers the same)
 //   GET  /v1/admin/machines                        every machine, online and busy as this replica's registry knows them
 //   POST /v1/admin/machines/<name>/approve         pending -> active
 //   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
@@ -31,7 +31,7 @@ import { readBody, utf8 } from './enroll.mjs';
 import { recordEvent } from './events.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { issueSecret, isSecret, sameHash } from './secrets.mjs';
-import { createToken, listTokens, revokeToken, TokenRequestError } from './tokens.mjs';
+import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
 
 /** The largest admin request body. */
 export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
@@ -130,6 +130,9 @@ function authorization(req) {
  */
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now = Date.now }) {
   const keyConfig = config.adminKey;
+  if (keyConfig !== undefined && now() >= Date.parse(keyConfig.expiresAt)) {
+    log.warn('the admin key expired: every admin request is refused until RPA_CONTROL_ADMIN_KEY_EXPIRES is a future time and RPA Control is restarted', { expiredAt: keyConfig.expiresAt });
+  }
 
   function authorized(req) {
     if (keyConfig === undefined) return false;
@@ -172,10 +175,18 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, now
       return ctx.json(201, { ...made, token: made.token });
     })),
   );
-  admin.route('DELETE', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
-    const id = ctx.path.slice('/v1/admin/tokens/'.length);
-    if (!UUID.test(id) || !(await revokeToken(pool, id))) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
-    return ctx.json(200, { id, revoked: true });
+  const TOKEN_REVOKE = /^([^/]+)\/revoke$/;
+  admin.route('POST', { prefix: '/v1/admin/tokens/' }, guarded('tokens.revoke', async (req, res, ctx) => {
+    const m = TOKEN_REVOKE.exec(ctx.path.slice('/v1/admin/tokens/'.length));
+    if (!m || !UUID.test(m[1])) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    const result = await inTransaction(pool, async (client) => {
+      const token = await endToken(client, m[1]);
+      if (token === undefined) return { error: 'not_found', status: 404 };
+      if (token.changed) await recordEvent(client, 'token.revoke', { actor: 'admin-key', token: { id: token.id, pool: token.pool } });
+      return { token };
+    });
+    if (result.error) return ctx.error(result.status, result.error, ADMIN_MESSAGES[result.error]);
+    return ctx.json(200, { id: result.token.id, pool: result.token.pool, ended: true });
   }));
 
   // ---- machines
