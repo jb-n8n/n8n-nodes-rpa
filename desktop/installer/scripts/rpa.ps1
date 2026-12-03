@@ -62,9 +62,9 @@ if ($Command -eq 'policy' -and $Action -eq 'apply' -and $File -and $given.Count 
   exit $LASTEXITCODE
 }
 if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -eq 0 -and $ControlUrl) {
-  # The token: the first line piped in, else typed without being shown. A piped line is read as UTF-8 (a byte order
-  # mark of UTF-8 or UTF-16 says otherwise and is dropped), not in the console's code page, which would turn a byte
-  # order mark into other characters; a leading byte order mark and white space around it are removed, nothing else.
+  # The token: the first line piped in, else typed without being shown. A piped line is read as UTF-8, not in the
+  # console's code page, which would turn a byte order mark into other characters; a leading byte order mark and white
+  # space around it are removed, nothing else.
   # It goes to the program on its input only, as UTF-8 without a byte order mark.
   if ([Console]::IsInputRedirected) {
     $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false), $true)

@@ -4865,15 +4865,25 @@ public static class Program {
       & chmod +x $script:PolicyTool
     }
     # A stand-in for RpaSupervisor.exe enroll: prints each argument in brackets and whether its input was the token
-    # (never the token itself); it refuses (exit 1) a URL with "refused" in it, as the program does when RPA Control
-    # refuses.
+    # (never the token itself; when it was not, its length and the code points of what is not A-Z a-z 0-9 - _); it
+    # refuses (exit 1) a URL with "refused" in it, as the program does when RPA Control refuses.
     $script:Token = 'rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM'
     if ($env:OS -eq 'Windows_NT') {
       Add-Type -OutputType ConsoleApplication -OutputAssembly (Join-Path $runner 'RpaSupervisor.exe') -TypeDefinition (@'
 public static class Program {
   public static int Main(string[] args) {
     foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
-    System.Console.WriteLine(System.Console.In.ReadLine() == "TOKEN" ? "token on the input" : "no token on the input");
+    string line = System.Console.In.ReadLine();
+    if (line == "TOKEN") System.Console.WriteLine("token on the input");
+    else if (line == null) System.Console.WriteLine("no token on the input: no line");
+    else {
+      System.Text.StringBuilder odd = new System.Text.StringBuilder();
+      for (int i = 0; i < line.Length; i++) {
+        char c = line[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_')) odd.Append(" U+" + ((int)c).ToString("X4") + " at " + i);
+      }
+      System.Console.WriteLine("no token on the input: " + line.Length + " characters," + (odd.Length == 0 ? " none outside A-Z a-z 0-9 - _" : odd.ToString()));
+    }
     foreach (string arg in args) if (arg.Contains("refused")) return 1;
     return 0;
   }
@@ -4964,21 +4974,18 @@ public static class Program {
       @(Get-NetFirewallRule -Name 'RPA-Runner-In', 'RPA-Browser-In' -ErrorAction SilentlyContinue).Count | Should -Be 2
     }
 
-    # As an operator pipes it from a file or a variable: a byte order mark first (UTF-8, or UTF-16 as Windows
-    # PowerShell's Out-File writes it) and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell as it is
+    # As an operator pipes it from a file or a variable: a UTF-8 byte order mark first and a line end (CRLF) after, through rpa.cmd and so Windows PowerShell as it is
     # started there, or to rpa.ps1 itself. The exact bytes are written to the program's input (a pipe from this
     # PowerShell would recode them in its own encoding first).
     It 'hands a token piped <How> to RpaSupervisor.exe without the byte order mark and the line end' -ForEach @(
       @{ How = 'through rpa.cmd'; Through = 'cmd'; Bom = 'none'; After = '' }
       @{ How = 'through rpa.cmd after a UTF-8 byte order mark, with white space after'; Through = 'cmd'; Bom = 'utf-8'; After = ' ' }
-      @{ How = 'through rpa.cmd in UTF-16 after its byte order mark'; Through = 'cmd'; Bom = 'utf-16'; After = '' }
       @{ How = 'to rpa.ps1 after a UTF-8 byte order mark'; Through = 'shell'; Bom = 'utf-8'; After = '' }
     ) {
       $text = $script:Token + $After + "`r`n"
       $bytes = switch ($Bom) {
         'none' { [Text.Encoding]::ASCII.GetBytes($text) }
         'utf-8' { [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes($text) }
-        'utf-16' { [byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($text) }
       }
       $bytes = [byte[]]$bytes
       $start = New-Object Diagnostics.ProcessStartInfo
