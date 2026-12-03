@@ -12,9 +12,9 @@ import { configErrorItem } from '../output.js';
 import { executionPolicy } from '../policy-gate.js';
 import { acceptHmacUntilFor, approvalDaysFor } from '../policy.js';
 import { rejectedRecord, signedRecord, type StepsRecord } from '../rows.js';
-import { stepSigningConfig } from '../step-credentials.js';
+import { STEP_VERIFY_CREDENTIAL, stepSigningConfig } from '../step-credentials.js';
 import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, siteLoginData, splitList } from './common.js';
-import { trustedSet } from './runStepsParams.js';
+import { approvalKeysFor, trustedSet } from './runStepsParams.js';
 
 export const WRITE_STEPS_BROWSER = 'Write Steps applies to desktop steps only: clear it for browser steps.';
 export const NOT_REPAIRED_STEPS = 'The input item is not a Repaired steps item from Run Steps or Import Steps (it has no digest). Only Repaired steps items can be signed.';
@@ -753,8 +753,9 @@ export interface SigningCheck {
   /**
    * The approved version the item carries (an active row of the steps table: steps, signature, approvedBy), or null
    * when it carries no signature. `signatureFits` is what the run's own check (engine verifyApproval) says with this
-   * node's Step Signing key and, for browser steps, its Site Login: null when this node has no key to check with (no
-   * credential, or one of the other kind: an HMAC key cannot check a key-pair approval, nor a key pair an HMAC one).
+   * node's keys (its RPA Step Verification, else its RPA Step Signing) and, for browser steps, its Site Login: null when
+   * this node has no key to check with (no credential, or none of the right kind: an HMAC key cannot check a key-pair
+   * approval, nor a public key an HMAC one).
    */
   approvedVersion: { version: number | null; desktop: boolean; signatureFits: boolean | null } | null;
 }
@@ -771,8 +772,9 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 
 /**
  * Check Only: signs and records nothing. Names the RPA Site Login this node signs for and, when the item carries an
- * approved version, says whether its signature verifies with this node's Step Signing key and Site Login, with the
- * verification a run makes (engine verifyApproval): a browser signature binds the Site Login's id, a desktop signature
+ * approved version, says whether its signature verifies with this node's keys and Site Login, with the verification a
+ * run makes (engine verifyApproval). The keys are those of its RPA Step Verification when it has one (approvalKeysFor,
+ * as Run Steps reads them), else of its RPA Step Signing (checkKeys). A browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
  * them. The Site Login's data is never read. Never an error: a missing key gives null.
  */
@@ -782,9 +784,17 @@ async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IData
   if (typeof signature !== 'string' || signature.trim() === '') return { checkOnly: true, siteLogin, approvedVersion: null };
   const steps = parseOnce(json.steps);
   const desktop = engine.isDesktopDocument(steps);
-  let keys: Pick<TrustInput, 'key' | 'verify' | 'acceptHmacUntil'> | undefined;
+  let keys: Pick<TrustInput, 'key' | 'verify' | 'revokedBelow' | 'acceptHmacUntil'> | undefined;
   try {
-    keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
+    if (credentialId(ctx, STEP_VERIFY_CREDENTIAL) !== undefined) {
+      // With the verify credential, exactly the keys a run checks this row with (its public keys, Legacy HMAC Key and
+      // Revoked Versions); the private key is not read. An HMAC key that would come from RPA Step Signing is not one:
+      // the workflows that run steps do not hold it, so a row only it verifies does not fit.
+      const { keyFromSigning, key, ...run } = await approvalKeysFor(ctx, engine, i, signature, steps);
+      keys = keyFromSigning || key === undefined ? run : { ...run, key };
+    } else {
+      keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
+    }
   } catch {
     keys = undefined;
   }

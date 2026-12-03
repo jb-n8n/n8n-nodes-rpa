@@ -529,9 +529,11 @@ To sign the step lists again with the new key:
    `REPLACE` when it asks. In the compose stack that needs no API key:
    `docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --replace-signing-key`
    ([desktop bot guide](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)). With an API key, at a terminal:
-   `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It replaces the key in the **RPA Step Signing** credential and shows the new one once. By hand instead,
-   create the credential with a new key of 32 or more random characters, and select it on **Sign steps** in the import
-   form (and in **RPA: Approve by email**) and on every **Run steps** node.
+   `npx n8n-nodes-rpa@<version> setup --replace-signing-key`, with the version of the RPA node in your n8n. It puts a new key pair in the **RPA Step Signing** credential and never prints its private key. When
+   **RPA Step Verification** exists already, it prints the new public key to add there (it never changes that
+   credential's public keys). By hand instead, give **RPA Step Signing** Key Type **Ed25519** and a new private key,
+   add its public key to **RPA Step Verification**, and keep RPA Step Signing on **Sign steps** only (in the import
+   form and in **RPA: Approve by email**) and RPA Step Verification on every **Run steps** node.
 2. For each bot, open the **Import a bot** form, leave **Bot file** empty and type the bot's name. The next page
    shows the steps of its `active` row. Choose **Sign the approved steps again, unchanged**, leave the box empty and
    click **Review**: the row's steps go to the import as a **Step document**.

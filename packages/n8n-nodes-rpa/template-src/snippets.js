@@ -1089,3 +1089,12 @@ const WAITING_VERSIONS(rows) =
 // The highest version any of a bot's rows has, whatever its status, or 0. The coding agent access workflow.
 const HIGHEST_VERSION(rows) =
   Math.max(0, ...rows.map((x) => Number(x.version)).filter((v) => Number.isInteger(v)));
+
+// The approver's two choices about AI, signed into a key-pair approval (Sign Steps AI Repair and Pictures): each a tick
+// box whose one option says in plain words what it allows. AI Repair starts ticked and Pictures does not, as the
+// node's defaults. No comma in either: a form's defaultValue lists ticked options separated by commas. The import
+// form's Review and approve, and the two approval forms of RPA: Approve by email.
+const AI_REPAIR_OPTION =
+  'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
+const PICTURES_OPTION =
+  'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';

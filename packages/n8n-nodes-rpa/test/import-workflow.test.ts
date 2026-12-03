@@ -199,7 +199,7 @@ describe('buildWorkflow', () => {
     expect(content(w.nodes[0])).toContain('- Runs the approved steps `sap-report-1`, imported from the UiPath project `SAP Line Item Report`.');
     expect(content(w.nodes[1])).toMatch(/RPA Browser/);
     expect(content(w.nodes[1])).toMatch(/RPA Site Login/);
-    expect(content(w.nodes[1])).toMatch(/RPA Step Signing/);
+    expect(content(w.nodes[1])).toMatch(/RPA Step Verification/);
     expect(content(w.nodes[1])).toMatch(/AWS/);
     expect(content(w.nodes[1])).toMatch(/SMTP/);
 
@@ -502,9 +502,9 @@ describe('buildWorkflow', () => {
     expect(browser([SIGN, OPEN], { accounts: true }).credentials).toBeUndefined();
     expect(browser([SIGN, OPEN]).credentials).toEqual(SV);
     // The credentials an import was given keep their id and name beside it; nothing but an id and a name is written.
-    const given = { browser: { id: 'b-1', name: 'My browser' }, siteLogin: { id: 's-1', name: 'My login' }, signing: { id: 'k-1', name: 'My key' } };
+    const given = { browser: { id: 'b-1', name: 'My browser' }, siteLogin: { id: 's-1', name: 'My login' }, verify: { id: 'k-1', name: 'My keys' } };
     expect(browser([OPEN, PIN], { credentials: given }).credentials).toEqual({
-      playwrightBrowserApi: given.browser, playwrightSiteLoginApi: given.siteLogin, playwrightScriptSigningApi: given.signing, ...SV,
+      playwrightBrowserApi: given.browser, playwrightSiteLoginApi: given.siteLogin, rpaStepVerifyApi: given.verify, ...SV,
     });
     // Desktop steps: the same, beside the RPA Desktop Runner (by name, or the one given).
     const desk = (secretVariables: string[]) => ({
@@ -772,7 +772,7 @@ describe('buildWorkflow', () => {
     }
     // Nothing in the file asks for a credential or a workflow beyond what Set once names.
     const set = content(byName(w, 'Set once'));
-    expect(set).toContain('- **RPA Browser**, **RPA Site Login** and **RPA Step Signing**');
+    expect(set).toContain('- **RPA Browser**, **RPA Site Login** and **RPA Step Verification**');
     expect(set).not.toMatch(/Chat model|choose \*\*RPA: Approve by email/);
     expect(content(byName(w, 'About this import'))).toContain('- For self-repair when the site changes, see the browser guide, Part 2.');
   });
@@ -852,7 +852,7 @@ describe('buildWorkflow', () => {
     const build = (d: ReturnType<typeof desktop>) => buildWorkflow({ name: 'd', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'Desk', draft: 'd' }] }, [], { name: 'd', desktopDrafts: [d], source: 'recording' });
     const none = build(desktop([], []));
     expect(none.nodes.some((n) => n.name.startsWith('Fill in the variables'))).toBe(false);
-    expect(byName(none, 'd').notes).toBe('Runs the signed desktop steps d on the desktop runner. Pick RPA Desktop Runner and RPA Step Signing here.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
+    expect(byName(none, 'd').notes).toBe('Runs the signed desktop steps d on the desktop runner. Pick RPA Desktop Runner and RPA Step Verification here.\nTo let it repair itself when the app changes:\n1. Connect a chat model to its Model input (after step 2).\n2. Turn on AI Repair here and write the Goal in plain words. The outputs become Data, Repaired Steps and error.\n3. Connect its Repaired Steps output to an Execute Workflow node that calls RPA: Approve by email, and its error output to Log failed run again.');
     const about = content(byName(none, 'About this import'));
     // Two colours (the two notes): no legend. A desktop bot has no repair line.
     expect(about).not.toMatch(/Gold|Green:|repair/);
@@ -925,7 +925,7 @@ describe('buildWorkflow', () => {
   it('credentials passed on are attached in n8n\'s own form, so an id this n8n does not have still names the credential for n8n\'s fallback', () => {
     const passed = {
       browser: { id: 'b1', name: 'RPA Browser' }, siteLogin: { id: 's1', name: 'Portal login' },
-      signing: { id: 'k1', name: 'RPA Step Signing' }, desktopRunner: { id: 'r1', name: 'RPA Desktop Runner' },
+      verify: { id: 'k1', name: 'RPA Step Verification' }, desktopRunner: { id: 'r1', name: 'RPA Desktop Runner' },
     };
     const desktop = {
       name: 'm-2', writeCandidates: [], variables: [], secretVariables: [],
@@ -933,8 +933,10 @@ describe('buildWorkflow', () => {
     };
     const flow = flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }, { kind: 'desktop', sequence: 2, displayName: 'Desk' }, { kind: 'credential', asset: 'Portal', displayName: 'Get' }]);
     const w = buildWorkflow(flow, [draft('m-1')], { name: 'm', desktopDrafts: [desktop], credentials: passed });
-    expect(byName(w, 'm-1').credentials).toEqual({ playwrightBrowserApi: passed.browser, playwrightSiteLoginApi: passed.siteLogin, playwrightScriptSigningApi: passed.signing });
-    expect(byName(w, 'm-2').credentials).toEqual({ rpaDesktopRunnerApi: passed.desktopRunner, playwrightScriptSigningApi: passed.signing });
+    expect(byName(w, 'm-1').credentials).toEqual({ playwrightBrowserApi: passed.browser, playwrightSiteLoginApi: passed.siteLogin, rpaStepVerifyApi: passed.verify });
+    expect(byName(w, 'm-2').credentials).toEqual({ rpaDesktopRunnerApi: passed.desktopRunner, rpaStepVerifyApi: passed.verify });
+    // The workflow that runs the bot checks its approval and never holds the key that makes one.
+    for (const n of w.nodes) expect(Object.keys(n.credentials ?? {}), n.name).not.toContain('playwrightScriptSigningApi');
     // Each type is one the RPA node shows on Run Steps, so n8n puts it in that slot; INodeCredentialsDetails is { id, name }.
     const d = new Playwright().description;
     const runStepsTypes = (d.credentials ?? []).filter((c) => c.displayOptions?.show?.operation?.includes('runSteps') || c.displayOptions?.hide).map((c) => c.name);
@@ -946,22 +948,22 @@ describe('buildWorkflow', () => {
     const loaded = new Workflow({ nodes: structuredClone(w.nodes) as unknown as INode[], connections: w.connections as unknown as IConnections, nodeTypes, active: false });
     expect(loaded.getNode('m-1')?.credentials?.playwrightSiteLoginApi).toEqual({ id: 's1', name: 'Portal login' });
     // The notes and stickies say what was picked and what happens elsewhere.
-    expect(byName(w, 'm-1').notes).toContain('RPA Browser, RPA Site Login and RPA Step Signing are picked for you: check them.');
-    expect(byName(w, 'm-2').notes).toContain('RPA Desktop Runner and RPA Step Signing are picked for you: check them.');
+    expect(byName(w, 'm-1').notes).toContain('RPA Browser, RPA Site Login and RPA Step Verification are picked for you: check them.');
+    expect(byName(w, 'm-2').notes).toContain('RPA Desktop Runner and RPA Step Verification are picked for you: check them.');
     const set = content(byName(w, 'Set once'));
     // Every RPA credential picked: one line, and the UiPath credential lookup (a green note in the flow) to read.
     expect(set).toBe('### Set once\nNo secret is in this file. Pick these on the nodes:\n- UiPath credential lookups (green notes in the flow): desktop steps type the sign-in from their Run steps\' Variables (a password from **RPA Secret Variables**); browser steps use the RPA Site Login on their Run steps\n'
-      + '- Already set on the RPA nodes: **RPA Browser**, **RPA Site Login**, **RPA Step Signing** and **RPA Desktop Runner**');
+      + '- Already set on the RPA nodes: **RPA Browser**, **RPA Site Login**, **RPA Step Verification** and **RPA Desktop Runner**');
     // Another n8n, or a deleted credential: said in docs/reference/templates.md, not on the canvas.
     expect(set).not.toContain('another n8n');
     expect(content(byName(w, 'Credential: Portal'))).not.toContain('Pick one there');
     // Only well-formed references are passed on: anything else is left for the person to pick.
     const odd = buildWorkflow(flowOf([{ kind: 'browser', sequence: 1, displayName: 'Log in' }]), [draft('m-1')], {
-      name: 'm', credentials: { browser: { id: '', name: 'x' }, siteLogin: { id: 7 as unknown as string, name: 'y' }, signing: { id: 'k'.repeat(65), name: 'z' } },
+      name: 'm', credentials: { browser: { id: '', name: 'x' }, siteLogin: { id: 7 as unknown as string, name: 'y' }, verify: { id: 'k'.repeat(65), name: 'z' } },
     });
     expect(byName(odd, 'm-1').credentials).toBeUndefined();
-    expect(byName(odd, 'm-1').notes).toContain('Pick RPA Browser, RPA Site Login and RPA Step Signing here.');
-    expect(content(byName(odd, 'Set once'))).toContain('No secret is in this file. Pick these on the nodes:\n- **RPA Browser**, **RPA Site Login** and **RPA Step Signing**: **m-1**');
+    expect(byName(odd, 'm-1').notes).toContain('Pick RPA Browser, RPA Site Login and RPA Step Verification here.');
+    expect(content(byName(odd, 'Set once'))).toContain('No secret is in this file. Pick these on the nodes:\n- **RPA Browser**, **RPA Site Login** and **RPA Step Verification**: **m-1**');
   });
 
   it('every run writes the run log, and a failed run still ends as failed: Create run log table → … → Run steps → Log run, error → Log failed run → Stop and Error', () => {
@@ -1132,7 +1134,7 @@ describe('buildWorkflow', () => {
       name, writeCandidates: [], variables: secretVariables, secretVariables,
       script: { surface: 'desktop' as const, name, version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click Save', click: { uia: { path: [{ name: 'Save' }] } } }] },
     });
-    const PASSED = { browser: { id: 'b1', name: 'RPA Browser' }, siteLogin: { id: 's1', name: 'RPA Site Login account' }, signing: { id: 'k1', name: 'RPA Step Signing' }, desktopRunner: { id: 'r1', name: 'RPA Desktop Runner' } };
+    const PASSED = { browser: { id: 'b1', name: 'RPA Browser' }, siteLogin: { id: 's1', name: 'RPA Site Login account' }, verify: { id: 'k1', name: 'RPA Step Verification' }, desktopRunner: { id: 'r1', name: 'RPA Desktop Runner' } };
     const kinds: [string, WorkflowJson, number][] = [
       ['a recording', buildWorkflow({ name: 'ERP Demo line items', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'ERP', draft: 'erp' }] }, [], { name: 'erp', desktopDrafts: [desktopDraft('erp', ['password'])], source: 'recording', credentials: PASSED }), 6],
       ['a desktop step document', buildWorkflow({ name: 'erp', nodes: [{ kind: 'desktop', sequence: 1, displayName: 'erp', draft: 'erp' }] }, [], { name: 'erp', desktopDrafts: [desktopDraft('erp')], source: 'steps' }), 6],
@@ -1165,8 +1167,8 @@ describe('buildWorkflow', () => {
     }
     // Every RPA credential arrived picked: one line, and the secret variables line only where there are some.
     const set = (i: number) => content(byName(kinds[i][1], 'Set once'));
-    expect(set(3)).toBe('### Set once\nNothing to pick: **RPA Browser**, **RPA Site Login** and **RPA Step Signing** are set on the RPA node.');
-    expect(set(0)).toBe('### Set once\nNothing to pick: **RPA Desktop Runner** and **RPA Step Signing** are set on the RPA node.\n'
+    expect(set(3)).toBe('### Set once\nNothing to pick: **RPA Browser**, **RPA Site Login** and **RPA Step Verification** are set on the RPA node.');
+    expect(set(0)).toBe('### Set once\nNothing to pick: **RPA Desktop Runner** and **RPA Step Verification** are set on the RPA node.\n'
       + '- **RPA Secret Variables**: n8n selects the one named `RPA Secret Variables account` on the Run steps that name its variables when exactly one has that name; otherwise make one, or add these to the one you have for this app or site, and pick it there. Copy these into it. Type each value there, never in this workflow.\n'
       + '```\nCredential: RPA Secret Variables\nName: password\nMay Be Typed Into: ErpDemo.exe\n```');
   });

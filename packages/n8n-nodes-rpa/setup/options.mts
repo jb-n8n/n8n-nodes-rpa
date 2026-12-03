@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
+import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import type { Client } from './n8n-api.mjs';
 import type { Ownership } from './n8n-cli.mjs';
 import { redactor, Stop } from './io.mjs';
@@ -20,6 +21,8 @@ export const WORKFLOW_NAME = SHIPPED_WORKFLOWS.importForm.name;
 
 export const FORM = { name: 'RPA import form', type: 'httpBasicAuth', user: 'rpa' };
 export const SIGNING = { name: 'RPA Step Signing', type: CREDENTIALS.signing };
+/** The public keys Run steps check approvals with: made beside a key pair this command makes. It holds no private key. */
+export const VERIFY = { name: 'RPA Step Verification', type: STEP_VERIFY_CREDENTIAL };
 export const RUNNER = { name: 'RPA Desktop Runner', type: CREDENTIALS.desktopRunner };
 export const BROWSER = { name: 'RPA Browser', type: CREDENTIALS.browser };
 export const CONTROL = { name: 'RPA Control', type: RPA_CONTROL_CREDENTIAL };
@@ -44,7 +47,7 @@ export const SAMPLE_SITE = {
   },
 };
 // The names of what this command makes: --site-login names a credential it only picks, never one of these.
-const OWN_NAMES = [FORM.name, SIGNING.name, RUNNER.name, BROWSER.name, CONTROL.name];
+const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.name, CONTROL.name];
 /** The prompt line that says where the Connection Line comes from (--windows at a terminal). */
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
@@ -54,8 +57,9 @@ const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
-  'Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential,',
-  `and the workflow "${WORKFLOW_NAME}", published. Run it again at any time: it reuses what is there, fills only what is`,
+  'Sets up n8n for importing a bot: the import form, which opens with your n8n sign-in, the RPA Step Signing credential',
+  '(a key pair: Sign steps holds its private key) and the RPA Step Verification credential (its public key, which Run steps',
+  `check approvals with), and the workflow "${WORKFLOW_NAME}", published. Run it again at any time: it reuses what is there, fills only what is`,
   'empty on the form it finds (a credential slot, Allow Private Network) and never replaces what is set, and offers to',
   'bring a form it made, or RPA 0.1.0 made, up to date after an upgrade. An archived workflow is not counted.',
   '',
@@ -70,9 +74,10 @@ export const USAGE = [
   '  --api-key              use an n8n API key (asked for, or N8N_API_KEY), also where n8n\'s command line could be used.',
   "  --no-api-key           use n8n's command line only: stop, with the reason, where that is not possible.",
   '  --allow-http           allow http:// to another machine (the API key then crosses the network unencrypted).',
-  '  --show-signing-key     print the signing key when this run makes it (n8n never gives a stored key back).',
-  '  --replace-signing-key  make a new signing key and print it. Every bot signed with the old key must be approved again:',
-  '                         it asks you to type REPLACE, at a terminal only.',
+  '  --show-signing-key     also print the public key of the key pair this run makes. No private key is ever printed.',
+  '  --replace-signing-key  make a new key pair in place of the signing key. A bot signed with the old key runs only while',
+  '                         RPA Step Verification still holds that key\'s public key (an HMAC key: its Legacy HMAC Key);',
+  '                         else approve it again. It asks you to type REPLACE, at a terminal only.',
   '  --signing-key <name>   the RPA Step Signing credential to use when your project has several (bots signed with one key',
   '                         do not run with another). Without it, the only one your project has is used, whatever its name;',
   '                         with several it asks at a terminal, and stops elsewhere.',

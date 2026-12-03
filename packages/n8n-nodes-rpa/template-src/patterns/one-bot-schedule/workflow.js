@@ -99,7 +99,7 @@ const runSteps = node({
     credentials: {
       playwrightBrowserApi: newCredential('RPA Browser'),
       playwrightSiteLoginApi: newCredential('RPA Site Login'),
-      playwrightScriptSigningApi: newCredential('RPA Step Signing'),
+      rpaStepVerifyApi: newCredential('RPA Step Verification'),
     },
     onError: 'continueErrorOutput',
     notes: 'Runs the approved steps of the bot. Data: the rows or files. error: a failed run, with details.code and details.guidance.',
@@ -157,7 +157,7 @@ const stopAndError = node({
 
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
-- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Signing.
+- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with, and RPA Step Verification.
 - Connect what uses the rows or files to the Data output of **Run steps**.
 Never turn off Require Signed Steps: the bot runs only what a person approved.`, [], { name: 'Fill in', color: 4, width: 460, height: 240, position: [0, -320] });
 

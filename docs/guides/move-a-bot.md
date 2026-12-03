@@ -23,7 +23,8 @@ There it works through n8n's own command line and needs no API key. Where you ca
 your n8n) asks for an API key instead
 ([how](desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)).
 
-It creates the **RPA Step Signing** key and the workflow, and publishes it. The form opens with your n8n sign-in: it
+It creates a key pair (**RPA Step Signing** holds its private key, **RPA Step Verification** its public key) and the
+workflow, and publishes it. The form opens with your n8n sign-in: it
 has no password of its own. An email address goes on **Sign steps → Approver Allowlist**: the n8n owner's (with an API
 key, the key's owner's), or `--approver`. It prints the form's address. For approvers with no n8n account, `--form-login basic` gives the form a
 user name and password instead, printed once. For browser bots, add

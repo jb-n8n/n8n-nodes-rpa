@@ -7,6 +7,8 @@
 // when a bot is signed again), and a field for the numbers of other steps that save, send or submit. None is ticked,
 // except for a desktop AI repair whose approved version's signature fits (DESKTOP_REPAIR_BASE): a step it did not change
 // starts as that version marked it, a tick box as a tick, any other write as its number. Never from the item itself.
+// Last, the AI choices: AI Repair ticked and Pictures not, as the node's defaults (AI_REPAIR_OPTION and PICTURES_OPTION
+// are in snippets.js).
 
 ={{
   (
@@ -54,6 +56,20 @@
               : []
           )
         )
+      ],
+      // The AI choices signed with the approval, as the node's defaults: AI Repair ticked, Pictures not.
+      [
+        {
+          fieldLabel: 'AI Repair',
+          fieldType: 'checkbox',
+          fieldOptions: { values: [{ option: AI_REPAIR_OPTION }] },
+          defaultValue: AI_REPAIR_OPTION
+        },
+        {
+          fieldLabel: 'Pictures',
+          fieldType: 'checkbox',
+          fieldOptions: { values: [{ option: PICTURES_OPTION }] }
+        }
       ]
     )
   // "$" goes out as \u0024: n8n puts this text in with String.replace, where "$&" or "$$" would change it.

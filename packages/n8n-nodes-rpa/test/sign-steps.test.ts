@@ -1278,4 +1278,21 @@ describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step S
     expect(json).toMatchObject({ approvedVersion: { signatureFits: null } });
     expect(JSON.stringify(json)).not.toContain(String(row.signature));
   });
+  it('Check Only with RPA Step Verification checks as a run does: its public keys, its Legacy HMAC Key, no signing key needed', async () => {
+    const VERIFY = { keys: { values: [{ keyId: 'approvals-2026', publicKey: PUBLIC, use: 'instance' }] } };
+    const row: IDataObject = { id: 7, ...only(await sign(repairedItem(STEPS), { credentials: ED })).json };
+    const hmacRow: IDataObject = { id: 8, ...only(await sign(repairedItem(STEPS))).json };
+    const check = async (json: IDataObject, credentials: Record<string, ICredentialDataDecryptedObject>) =>
+      (await executeSignSteps(harness({
+        params: params({ checkOnly: true }), items: [{ json }], credentials, credentialIds: { rpaStepVerifyApi: 'verify-1' }, continueOnFail: true,
+      }), engine, () => NOW))[0][0].json;
+    // The verify credential alone, as on the agent entry's Check the active version.
+    expect(await check(row, { rpaStepVerifyApi: VERIFY })).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true } });
+    // Another public key: a run refuses the row, so it does not fit, whatever the signing key on the node.
+    const OTHER = { keys: { values: [{ keyId: 'approvals-2026', publicKey: other, use: 'instance' }] } };
+    expect(await check(row, { rpaStepVerifyApi: OTHER, ...ED })).toMatchObject({ approvedVersion: { signatureFits: false } });
+    // An HMAC row fits through the Legacy HMAC Key only, never through the signing credential beside it.
+    expect(await check(hmacRow, { rpaStepVerifyApi: { ...VERIFY, legacySecretKey: KEY } })).toMatchObject({ approvedVersion: { signatureFits: true } });
+    expect(await check(hmacRow, { rpaStepVerifyApi: VERIFY, ...SIGNING })).toMatchObject({ approvedVersion: { signatureFits: false } });
+  });
 });

@@ -116,7 +116,8 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
       expect(stepLine(message, 16)).toMatch(/\[unchanged, as the repair reports it; found in the proof, not run\]$/);
       expect(message).toContain('(none is ticked for you)');
       const fields = jsonFormFields(String(ask.jsonOutput), scope(item, fits));
-      expect(fields.some((f) => f.defaultValue !== undefined)).toBe(false);
+      // No write starts ticked (AI Repair starts ticked on every approval form, as the node defaults it).
+      expect(fields.some((f) => f.fieldLabel !== 'AI Repair' && f.defaultValue !== undefined)).toBe(false);
     }
     // An item that hides its change: step 9 differs from the verified version, whatever the proof claims.
     const hiding = repairItem({ replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [], addedSteps: [] });
@@ -130,7 +131,7 @@ describe('the approval-by-email workflow: a desktop AI repair', () => {
       expect(message).toContain(`⚠ Version 1 is no longer the one in use${inUse.length ? ' (version 3 is)' : ''}: the steps are not compared with it and no step starts ticked. Read every step.`);
       expect(message).toContain('could not be compared with an approved version 1');
       expect(message).toContain('(none is ticked for you)');
-      expect(jsonFormFields(String(ask.jsonOutput), scope(item, true, inUse, status)).some((f) => f.defaultValue !== undefined)).toBe(false);
+      expect(jsonFormFields(String(ask.jsonOutput), scope(item, true, inUse, status)).some((f) => f.fieldLabel !== 'AI Repair' && f.defaultValue !== undefined)).toBe(false);
     }
     const hiding = repairItem({ replayed: 15, stoppedAt: 16, stoppedBecause: 'declared write', changedSteps: [], addedSteps: [] });
     expect(render(String(ask.message), scope(hiding, true))).toContain('⚠ The steps the repair reports it changed or added are not the steps that differ from version 1: read the steps marked below.');

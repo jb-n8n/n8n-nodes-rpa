@@ -151,6 +151,7 @@ the two Data Tables when they are missing, first, before anything reads or write
   its signature does not fit, `Not filled in: the stored version had these, but its signature does not fit this form,
   so they are not taken from it: …`), so a group or request is not dropped without a word; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
   ([Steps](steps.md#allowed-requests)). The
+  page has **AI Repair** (ticked to start: a chat model may propose changed steps, which run only after a person approves them) and **Pictures** (unticked to start: an AI repair may send screenshots of the app windows to the chat model, secrets covered; browser steps never send any) for each bot, signed with its steps by a key-pair key. The
   **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
   signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
@@ -215,13 +216,14 @@ By hand:
 1. Import `packages/n8n-nodes-rpa/templates/import-and-approve-a-bot.json` and follow its green **Set once** note.
 2. **Import a bot** opens with your n8n sign-in: nothing to pick. For approvers with no n8n account, set its
    **Authentication** to **Basic Auth** and create a Basic Auth credential with a user name and password of your choice.
-3. On **Sign steps**, create an **RPA Step Signing** credential with a key of 32 or more random characters, for
-   example from `openssl rand -hex 32`. Keep a copy where you keep recovery secrets.
+3. On **Sign steps**, create an **RPA Step Signing** credential with Key Type **Ed25519** and a private key, for
+   example from `openssl genpkey -algorithm ed25519`, and an **RPA Step Verification** credential with its public key
+   (`openssl pkey -pubout`), Use **This Instance**. Sign steps is the only node that holds RPA Step Signing.
 4. In **Sign steps → Approver Allowlist**, replace `approver@example.com` with the n8n address of each person who may
    approve. With Basic Auth, type your own address once: it is recorded as the approver.
 5. Browser bots only: pick **RPA Browser** on **Import steps**, and the same **RPA Site Login** on **Import steps** and
    **Sign steps** when the bot signs in.
-6. On **Import steps**, pick the same **RPA Step Signing**, and your **RPA Desktop Runner** for desktop bots, in the
+6. On **Import steps**, pick that **RPA Step Verification**, and your **RPA Desktop Runner** for desktop bots, in the
    two slots marked "only passed on to the workflow file". The import never reads them. The workflow it hands over then
    has them picked. Left empty, you pick them on that workflow's **Run steps**.
 7. Click **Publish**. The form's address is the production URL on **Import a bot**.
@@ -274,7 +276,8 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
 - **Browser steps**: a review email with the safety flags first, in red, then the steps the import left out, the steps
   as the review page words them (a description that says something else in grey, in red when it names another action or
   site), the evidence, the change list and the before and after screenshots. Then an approval email with the same steps
-  (⚠ before such a description), **Approve** and **Reject**. The steps show when the item carries them (an import's step
+  (⚠ before such a description) and a **Review and decide** button, to a form with **Decision**, **AI Repair** and
+  **Pictures**, as on the import form's review page. The steps show when the item carries them (an import's step
   lists do): Sign Steps builds them again and refuses to sign when they differ. The emails show every value as text,
   with look-alikes for `<`, `>` and `&`, and an invisible space in each address so that mail programs do not link it.
   The safety flags are the full list: every host, form submission, download and pop-up handler the steps have. A
@@ -296,7 +299,7 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   run stops with `Not sent for approval: … Approve it on the import form, where the requests it needs can be ticked.`
   The import form and RPA: Coding agent access do not send such steps: they say to approve them on the import form.
 - **Desktop steps**: one email, `Approve desktop steps v<version> for <name>?`, with the numbered steps and a
-  **Review and decide** button, to a form with **Decision** and the candidate writes as tick boxes, none ticked to start.
+  **Review and decide** button, to a form with **Decision**, **AI Repair**, **Pictures** and the candidate writes as tick boxes, none ticked to start.
   A desktop AI repair (version N+1 of N, with its proof) is reviewed whole, as an import is, and the email adds: the
   proof's evidence line, as the run reported it; what changed from version N, only when **The approved version** finds
   its row, that row is the active one (**The active version**) and **Check the approved version** says its signature

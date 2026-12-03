@@ -5,8 +5,8 @@
 // The review page's fields, as JSON for the form: the comparison line at the top, the Site Login the steps are signed
 // for, and a warning when the approved version's signature does not fit; then for each step list its flags, what the
 // import left out, the numbered steps, the write steps to tick (desktop), the requests to allow and the optional groups
-// (browser) and the decision.
-// SIGN_STEPS_JSON and APPROVED_OF_LIST are in snippets.js.
+// (browser), the AI choices (AI Repair ticked, Pictures not, as the node's defaults) and the decision.
+// SIGN_STEPS_JSON, APPROVED_OF_LIST, AI_REPAIR_OPTION and PICTURES_OPTION are in snippets.js.
 
 ={{
   JSON.stringify(
@@ -444,6 +444,20 @@
                       }]
                       : []
                   ).concat([
+                    // The AI choices signed with the approval, ticked as the node's defaults (AI_REPAIR_OPTION).
+                    {
+                      fieldLabel: who + 'AI Repair',
+                      fieldName: 'aiRepair_' + k,
+                      fieldType: 'checkbox',
+                      fieldOptions: { values: [{ option: AI_REPAIR_OPTION }] },
+                      defaultValue: AI_REPAIR_OPTION
+                    },
+                    {
+                      fieldLabel: who + 'Pictures',
+                      fieldName: 'pictures_' + k,
+                      fieldType: 'checkbox',
+                      fieldOptions: { values: [{ option: PICTURES_OPTION }] }
+                    },
                     {
                       fieldLabel: who + 'Decision',
                       fieldName: 'decision_' + k,

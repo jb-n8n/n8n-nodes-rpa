@@ -200,7 +200,7 @@ describe('the browser bot guide', () => {
       '## 3. Import the sample bot and approve it', '## 4. Run it', '## 5. Run it on a schedule',
     ]);
     const setup = section(doc.browserBot, '## 2. Set up the import form with one command');
-    for (const text of ['--sample-site', '**RPA Site Login (sample site)**', 'Made "RPA Step Signing", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".']) expect(setup, text).toContain(text);
+    for (const text of ['--sample-site', '**RPA Site Login (sample site)**', 'Made "RPA Step Signing", "RPA Step Verification", "RPA Browser", "RPA Site Login (sample site)" and the form "RPA: Import and approve a bot".']) expect(setup, text).toContain(text);
     // The output block ends with the address, alone on its line.
     const block = /```text\n([\s\S]*?)```/.exec(setup)?.[1] ?? '';
     expect(block.trimEnd().split('\n').at(-1)).toBe('  Address:    http://localhost:5678/form/rpa-import');

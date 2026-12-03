@@ -43,7 +43,9 @@ function engine(): Engine {
   });
 }
 /** Import Steps' two slots that are only passed on: their data is never read, so it is not even valid here. */
-const PASS_ON = { playwrightScriptSigningApi: { secretKey: 'never-read' }, rpaDesktopRunnerApi: { connectionLine: 'never-read' } };
+const PASS_ON = { rpaStepVerifyApi: { legacySecretKey: 'never-read' }, rpaDesktopRunnerApi: { connectionLine: 'never-read' } };
+/** RPA Step Signing on Import Steps, as forms made before key pairs have it: never passed on, never read. */
+const OLD_SIGNING = { playwrightScriptSigningApi: { secretKey: 'never-read' } };
 async function importFile(data: Buffer | string, fileName: string, options: IDataObject = {}, passOn: IDataObject = {}) {
   const params = {
     operation: 'importSteps', source: 'auto', inputFrom: 'binary', binaryPropertyName: 'data', stepsName: 'bot', startUrl: '', aiRepair: false, goal: '', idPattern: 'N26-\\d{4}',
@@ -75,7 +77,8 @@ function workflowOf(item: INodeExecutionData): WorkflowJson {
   const setOnce = String(wf.nodes.find((n) => n.name === 'Set once')?.parameters.content);
   for (const n of wf.nodes.filter((x) => x.type === 'n8n-nodes-rpa.playwright')) {
     expect(n.parameters.aiRepair, n.name).toBe(false);
-    expect(setOnce, n.name).toContain(`**RPA Step Signing**`);
+    expect(setOnce, n.name).toContain(`**RPA Step Verification**`);
+    expect(setOnce, n.name).not.toContain(`RPA Step Signing`);
     // A node is named where something is still to pick on it; with every RPA credential picked, none is.
     if (!/Nothing to pick: |Already set on the RPA node/.test(setOnce)) expect(setOnce, n.name).toContain(n.name.length <= 100 ? `**${n.name}**` : '**');
   }
@@ -224,8 +227,8 @@ describe('every source ends in a workflow that runs', () => {
 
 describe('the workflow file arrives with the credentials the import was given, by id and name', () => {
   const ref = (type: string) => ({ id: `${type}-1`, name: `${type} credential` });
-  const BROWSER_RUN = { playwrightBrowserApi: ref('playwrightBrowserApi'), playwrightSiteLoginApi: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' }, playwrightScriptSigningApi: ref('playwrightScriptSigningApi') };
-  const DESKTOP_RUN = { rpaDesktopRunnerApi: ref('rpaDesktopRunnerApi'), playwrightScriptSigningApi: ref('playwrightScriptSigningApi') };
+  const BROWSER_RUN = { playwrightBrowserApi: ref('playwrightBrowserApi'), playwrightSiteLoginApi: { id: SITE_LOGIN_ID, name: 'playwrightSiteLoginApi credential' }, rpaStepVerifyApi: ref('rpaStepVerifyApi') };
+  const DESKTOP_RUN = { rpaDesktopRunnerApi: ref('rpaDesktopRunnerApi'), rpaStepVerifyApi: ref('rpaStepVerifyApi') };
   /** Every credential on a node is n8n's { id, name } and nothing else: no value of a credential is in the file. */
   function onlyRefs(wf: WorkflowJson): void {
     for (const n of wf.nodes) {
@@ -238,21 +241,22 @@ describe('the workflow file arrives with the credentials the import was given, b
     expect(String(wf.nodes.find((n) => n.name === 'Set once')?.parameters.content)).toMatch(/Nothing to pick: .* set on the RPA nodes?\.|Already set on the RPA nodes?: /);
   }
 
-  it('a Chrome recording: RPA Browser, RPA Site Login and RPA Step Signing on Run steps; the import reads neither passed-on slot', async () => {
+  it('a Chrome recording: RPA Browser, RPA Site Login and RPA Step Verification on Run steps, never RPA Step Signing; the import reads neither passed-on slot', async () => {
     const chrome = fixture('chrome-sap-export.json').toString('utf8').split('http://localhost:8080').join(SITE.url);
-    const { item, read } = await importFile(chrome, 'export.json', {}, PASS_ON);
+    const { item, read } = await importFile(chrome, 'export.json', {}, { ...PASS_ON, ...OLD_SIGNING });
     expect(item.json.error).toBeUndefined();
     expect(read).not.toContain('playwrightScriptSigningApi');
+    expect(read).not.toContain('rpaStepVerifyApi');
     expect(read).not.toContain('rpaDesktopRunnerApi');
     const wf = workflowOf(item);
     onlyRefs(wf);
     const [run] = runNodes(wf);
     expect(run.credentials).toEqual(BROWSER_RUN);
-    expect(run.notes).toContain('RPA Browser, RPA Site Login and RPA Step Signing are picked for you: check them.');
+    expect(run.notes).toContain('RPA Browser, RPA Site Login and RPA Step Verification are picked for you: check them.');
     expect(run.notes).not.toMatch(/Pick RPA/);
   });
 
-  it('a desktop recording: RPA Desktop Runner and RPA Step Signing, and no Site Login (desktop steps refuse one)', async () => {
+  it('a desktop recording: RPA Desktop Runner and RPA Step Verification, and no Site Login (desktop steps refuse one)', async () => {
     const rec = fixture('recording-erp/erp.rpa-recording.json').toString('utf8');
     const { item, read } = await importFile(rec, 'erp.rpa-recording.json', {}, PASS_ON);
     expect(item.json.error).toBeUndefined();
@@ -262,7 +266,7 @@ describe('the workflow file arrives with the credentials the import was given, b
     const [run] = runNodes(wf);
     // The ones it was given keep their id and name; the recording types a secret, so the secret variables come by name only.
     expect(run.credentials).toEqual({ ...DESKTOP_RUN, rpaSecretVariablesApi: { id: null, name: 'RPA Secret Variables account' } });
-    expect(run.notes).toContain('RPA Desktop Runner and RPA Step Signing are picked for you: check them.');
+    expect(run.notes).toContain('RPA Desktop Runner and RPA Step Verification are picked for you: check them.');
   });
 
   it('a UiPath project and a step document with both kinds: each Run steps gets the credentials of its kind', async () => {
@@ -281,14 +285,14 @@ describe('the workflow file arrives with the credentials the import was given, b
     expect(run.credentials).toEqual(DESKTOP_RUN);
   });
 
-  it('without the passed-on slots: the import\'s own Browser and Site Login are still picked, Step Signing is left to pick, the runner is named by name', async () => {
+  it('without the passed-on slots: the import\'s own Browser and Site Login are still picked, Step Verification is left to pick, the runner is named by name', async () => {
     const chrome = fixture('chrome-sap-export.json').toString('utf8').split('http://localhost:8080').join(SITE.url);
     const [run] = runNodes(workflowOf((await importFile(chrome, 'export.json')).item));
     expect(run.credentials).toEqual({ playwrightBrowserApi: BROWSER_RUN.playwrightBrowserApi, playwrightSiteLoginApi: BROWSER_RUN.playwrightSiteLoginApi });
-    expect(run.notes).toContain('RPA Browser and RPA Site Login are picked for you: check them. Pick RPA Step Signing here.');
+    expect(run.notes).toContain('RPA Browser and RPA Site Login are picked for you: check them. Pick RPA Step Verification here.');
     const desktop = JSON.stringify({ surface: 'desktop', app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click Search', click: { uia: { window: { exe: 'erpdemo.exe' }, path: [{ controlType: 'Button', automationId: 'btnSearch' }] } } }] });
     const [drun] = runNodes(workflowOf((await importFile(desktop, 'desktop.json')).item));
     expect(drun.credentials).toEqual({ rpaDesktopRunnerApi: { id: null, name: 'RPA Desktop Runner' } });
-    expect(drun.notes).toContain('Pick RPA Desktop Runner and RPA Step Signing here.');
+    expect(drun.notes).toContain('Pick RPA Desktop Runner and RPA Step Verification here.');
   });
 });

@@ -334,6 +334,17 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     }
   });
 
+  it('every pattern binds RPA Step Verification on Run steps and never RPA Step Signing: a workflow that runs a bot cannot approve one', () => {
+    for (const p of PATTERNS) {
+      // The code binds the credentials (the JSON leaves them to pick): only the verify credential, never the signing one.
+      expect(p.code, p.name).toContain("rpaStepVerifyApi: newCredential('RPA Step Verification')");
+      expect(p.code + p.json, p.name).not.toContain('playwrightScriptSigningApi');
+      expect(String(byName(flowOf(p.name), 'Fill in').parameters.content), p.name).toContain('RPA Step Verification');
+      expect(p.fill.map((f) => f.field), p.name).toContain('credentials.rpaStepVerifyApi');
+      expect(p.fill.map((f) => f.field), p.name).not.toContain('credentials.playwrightScriptSigningApi');
+    }
+  });
+
   it('every browser pattern lists the One-Time Code Workflow to fill: a site that sends a code cannot sign in without it', () => {
     for (const name of ['one-bot-schedule', 'many-logins-code-export', 'bot-with-repair']) {
       const fill = PATTERNS.find((p) => p.name === name)!.fill;

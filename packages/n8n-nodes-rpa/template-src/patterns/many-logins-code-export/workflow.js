@@ -124,7 +124,7 @@ const runSteps = node({
     credentials: {
       playwrightBrowserApi: newCredential('RPA Browser'),
       playwrightSiteLoginApi: newCredential('RPA Site Login'),
-      playwrightScriptSigningApi: newCredential('RPA Step Signing'),
+      rpaStepVerifyApi: newCredential('RPA Step Verification'),
     },
     onError: 'continueErrorOutput',
     notes: 'Runs the approved steps once per login, one after the other. Data: each login\'s files. error: a failed login, with details.code, details.account and details.guidance.',
@@ -237,7 +237,7 @@ const writeFailedExportRow = node({
 const fillIn = sticky(`### Fill in
 - **On a schedule**: the time the bot runs.
 - **Get accounts** (the person): the table with one row per login, then turn it on. It holds passwords.
-- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Signing.
+- **Run steps**: the RPA Browser, the RPA Site Login the bot was approved with (its Username, Password and TOTP Secret read the item), and RPA Step Verification.
 - **Run steps → Options → One-Time Code Workflow**: RPA: One-time sign-in code, picked from the list.
 - **Run steps → Options → Variables**: one per optional export, true or false from the login's row.
 - **Write the export**: where the files go: n8n's file folder, or a folder in it that is there.
