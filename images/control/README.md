@@ -141,7 +141,7 @@ same pool. A revoked key is never accepted again. Every enrollment is an audit e
 
 ### Admin API
 
-`/v1/admin/*` on the admin listener only: `tokens` (GET, POST `{pool, uses?, hours?}`, DELETE `tokens/<id>`),
+`/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`, POST
 `client-keys/<id>/revoke`) and
@@ -151,6 +151,14 @@ client key is shown once, in the answer that makes it. A client key is handed ou
 to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
 the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
 machine's next connection is refused.
+
+To end an enrollment token that leaked, `control token list` shows the tokens (id, pool, uses left, expiry, never the
+token itself) and `control token revoke <id>` (or POST `/v1/admin/tokens/<id>/revoke`) ends it at once: it is refused at
+enrollment like an unknown one, a second call answers the same, and the first writes an audit event `token.revoke`.
+
+If the admin key has expired, the command line says so before it sends anything, and the service logs one warning at
+start: set `RPA_CONTROL_ADMIN_KEY_EXPIRES` to a future time and restart RPA Control. A caller of the API always gets the
+same 401.
 
 To turn off a client key that leaked, revoke it by its id (`control key list` shows the ids, never a key): `control key
 revoke <id>`, or POST `/v1/admin/client-keys/<id>/revoke`. It sets `revoked_at` once (a second call answers the same and

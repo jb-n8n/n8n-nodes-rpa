@@ -51,18 +51,34 @@ export async function createToken(db, { createdBy, ...request }) {
   return Object.defineProperty(made, 'token', { value: secret, enumerable: false });
 }
 
-/** The tokens that can still enroll a machine, newest first, without their hashes. */
+/** The most tokens the list shows. */
+export const TOKEN_LIST_LIMIT = 200;
+
+/**
+ * The enrollment tokens, newest first (at most TOKEN_LIST_LIMIT), without their hashes. `ended`: no use is left (used
+ * up or ended by an admin) or the token has expired.
+ */
 export async function listTokens(db) {
   const { rows } = await db.query(
-    'SELECT id, pool, uses_left, created_at, expires_at, created_by FROM tokens WHERE uses_left > 0 AND expires_at > now() ORDER BY created_at DESC, id',
+    'SELECT id, pool, uses_left, created_at, expires_at, created_by, (uses_left = 0 OR expires_at <= now()) AS ended FROM tokens ORDER BY created_at DESC, id LIMIT $1',
+    [TOKEN_LIST_LIMIT],
   );
-  return rows.map((r) => ({ id: r.id, pool: r.pool, usesLeft: r.uses_left, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(), createdBy: r.created_by }));
+  return rows.map((r) => ({ id: r.id, pool: r.pool, usesLeft: r.uses_left, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(), ended: r.ended, createdBy: r.created_by }));
 }
 
-/** Ends a token at once (no use left). True when there was such a token. */
-export async function revokeToken(db, id) {
-  const { rowCount } = await db.query('UPDATE tokens SET uses_left = 0 WHERE id = $1 AND uses_left > 0', [id]);
-  return rowCount > 0;
+/**
+ * Ends a token at once (no use left), inside the caller's transaction. Resolves to undefined for an unknown id, else to
+ * { id, pool, changed }: changed is false when no use was left already (used up or ended before), so a repeat changes
+ * nothing.
+ * @param {{ query: Function }} client a client inside BEGIN
+ */
+export async function endToken(client, id) {
+  const found = await client.query('SELECT id, pool, uses_left FROM tokens WHERE id = $1 FOR UPDATE', [id]);
+  const row = found.rows[0];
+  if (row === undefined) return undefined;
+  if (row.uses_left === 0) return { id: row.id, pool: row.pool, changed: false };
+  await client.query('UPDATE tokens SET uses_left = 0 WHERE id = $1', [row.id]);
+  return { id: row.id, pool: row.pool, changed: true };
 }
 
 /**
