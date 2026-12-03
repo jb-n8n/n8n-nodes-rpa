@@ -14,7 +14,8 @@ const RPA = 'n8n-nodes-rpa.playwright';
 /** The shipped workflows a project may have beside the form and the agent entry, but RPA: Operations (first shipped after 0.2.0). */
 const FROM_020 = SYNCED.filter((k) => SHIPPED_WORKFLOWS[k].was !== null);
 const released = (key: ShippedWorkflow): Workflow => RELEASES[UNSTAMPED][SHIPPED_WORKFLOWS[key].id];
-const QUESTION = /Update "RPA: 3 Approve steps" \(id w-approve\) to version [^ ]+\? \(y\/N\) /;
+const OLD_APPROVAL = SHIPPED_WORKFLOWS.approveByEmail.was;
+const QUESTION = /Update ".+" \(id w-approve\) to version [^ ]+\? \(y\/N\) /;
 
 /** A copy 0.2.0 shipped, as n8n holds it once imported and set up: n8n's ids, moved, credentials on the nodes that take them. */
 function imported020(key: ShippedWorkflow, id: string, change?: (nodes: any[]) => void): Wf {
@@ -62,19 +63,19 @@ describe('setup after an upgrade: every shipped workflow brought up to date', ()
       nodes.push({ id: 'mine', name: 'Tell the team', type: 'n8n-nodes-base.noOp', typeVersion: 1, position: [0, 0], parameters: {} });
     });
     const fake = await n8n({ workflows: [edited()] });
-    const shown = `The workflow "RPA: 3 Approve steps" (id w-approve) was changed in n8n since RPA ${UNSTAMPED} or earlier shipped it:\n  Added in n8n:          "Tell the team"\n  Changed in n8n:        "Mark pending"\n`;
+    const shown = `The workflow "${OLD_APPROVAL}" (id w-approve) was changed in n8n since RPA ${UNSTAMPED} or earlier shipped it:\n  Added in n8n:          "Tell the team"\n  Changed in n8n:        "Mark pending"\n`;
 
     const quiet = await run(setup(fake.url), ENV);
     expect(quiet.code, quiet.out).toBe(0);
     expect(quiet.out).toContain(shown);
     expect(quiet.out).toContain('Not updated: without a terminal this command does not ask. To update it, run this command again at a terminal and answer y.');
-    expect(quiet.out).toContain(`Kept "RPA: 3 Approve steps" (id w-approve) as it is, at version ${UNSTAMPED} or earlier.`);
+    expect(quiet.out).toContain(`Kept "${OLD_APPROVAL}" (id w-approve) as it is, at version ${UNSTAMPED} or earlier.`);
     expect(byId(fake, 'w-approve').nodes).toEqual(edited().nodes);
 
     const no = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'n']]);
     expect(no.code, no.out).toBe(0);
     expect(no.out).toContain(shown);
-    expect(no.out).toContain(`Kept "RPA: 3 Approve steps" (id w-approve) as it is, at version ${UNSTAMPED} or earlier.`);
+    expect(no.out).toContain(`Kept "${OLD_APPROVAL}" (id w-approve) as it is, at version ${UNSTAMPED} or earlier.`);
     expect(byId(fake, 'w-approve').nodes).toEqual(edited().nodes);
 
     const yes = await runAtTerminal(setup(fake.url), ENV, [[QUESTION, 'y']]);

@@ -8,7 +8,7 @@ import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE } fr
 import { FAILURE_SENTENCE } from '../nodes/Playwright/import/workflow.js';
 import { agentOk, fakeEngine, scriptOk, taskFail } from './fake-engine.js';
 import { harness } from './harness.js';
-import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, loadInN8n, render, sticky, table, targets } from './template-harness.js';
+import { COLOUR, DATA_TABLE, FILES, NODE_TYPE, SETTINGS_NAME, STICKY, byName, evaluate, load, stamp, loadInN8n, render, sticky, table, targets } from './template-harness.js';
 
 const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
 
@@ -79,6 +79,7 @@ describe('example-scheduled-bot.json', () => {
   it('Run steps has exactly the intended parameters: signed steps from the active row, Name and Expected Version, AI Repair off while a pending row is unexpired', () => {
     expect(run).toMatchObject({ type: NODE_TYPE, typeVersion: 2, onError: 'continueErrorOutput' });
     expect(run.parameters).toEqual({
+      ...stamp('scheduledBot'),
       operation: 'runSteps',
       runsOn: 'browser',
       steps: "={{ $('Get active steps').item.json.steps ?? '' }}",

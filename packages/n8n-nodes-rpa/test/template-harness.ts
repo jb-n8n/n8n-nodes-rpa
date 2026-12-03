@@ -13,6 +13,8 @@ import type { Engine } from '../nodes/Playwright/engine.js';
 import { executeImportSteps } from '../nodes/Playwright/operations/importSteps.js';
 import { executeSignSteps } from '../nodes/Playwright/operations/signSteps.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
+import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
+import { SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { fakeEngine } from './fake-engine.js';
 import { nodeContext, SITE_LOGIN_ID, siteLoginData } from './feed-fixtures.js';
 import { harness } from './harness.js';
@@ -50,6 +52,8 @@ export const TYPED_CODES_TABLE = 'rpa_typed_codes';
 export const TYPED_CODES_COLUMNS = ['code', 'account'];
 export const load = (file: string): Template => JSON.parse(readFileSync(new URL(`../templates/${file}`, import.meta.url), 'utf8')) as Template;
 export const NODE_TYPE = 'n8n-nodes-rpa.playwright';
+/** The version stamp the build writes on each RPA node of a shipped workflow (test/shipped-stamps.test.ts). */
+export const stamp = (key: ShippedWorkflow) => ({ [SHIPPED_WORKFLOW_PARAMETER]: { id: SHIPPED_WORKFLOWS[key].id, version: PACKAGE_VERSION } });
 export const STICKY = 'n8n-nodes-base.stickyNote';
 export const DATA_TABLE = 'n8n-nodes-base.dataTable';
 /** n8n sticky colours (design-system tokens --sticky--color--background--variant-N): 4 green, 2 gold (n8n's nearest to orange), 7 grey. */

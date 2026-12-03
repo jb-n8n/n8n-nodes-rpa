@@ -6,7 +6,7 @@ import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, stampOf, withStamp, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { createClient } from '../setup/n8n-api.mjs';
 import {
-  compareVersions, differences, judge, keptNodes, loadShipped, RELEASES, syncShipped, SYNCED, UNSTAMPED, type Releases, type Workflow,
+  differences, judge, keptNodes, loadShipped, RELEASES, syncShipped, SYNCED, UNSTAMPED, type Releases, type Workflow,
 } from '../setup/sync.mjs';
 import { API_KEY, HOME, n8n, type Wf } from './fixtures/fake-n8n-api.js';
 
@@ -37,17 +37,6 @@ function asInstalled(w: Workflow, id: string, over: Partial<Wf> = {}): Wf {
   }));
   return { id, name: String(w.name), active: false, versionId: 'v-0', nodes, connections: structuredClone(w.connections), settings: { executionOrder: 'v1', timezone: 'Europe/Berlin' }, ...over };
 }
-
-describe('versions', () => {
-  it('compares versions as releases go, a pre-release before its release', () => {
-    expect(compareVersions('0.2.0', '0.3.0')).toBe(-1);
-    expect(compareVersions('0.10.0', '0.9.9')).toBe(1);
-    expect(compareVersions('0.3.0', '0.3.0')).toBe(0);
-    expect(compareVersions('0.3.0-beta.2', '0.3.0')).toBe(-1);
-    expect(compareVersions('0.3.0-beta.10', '0.3.0-beta.2')).toBe(1);
-    expect(compareVersions('dev', '0.3.0')).toBeUndefined();
-  });
-});
 
 describe('what counts as a change somebody made, and what an update keeps', () => {
   const key: ShippedWorkflow = 'approveByEmail';

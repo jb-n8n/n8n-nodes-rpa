@@ -38,12 +38,16 @@
 // What each released version shipped: setup/shipped-versions.json holds every template of each release from 0.2.0 on,
 // as its git tag (v<version>) has it, by stamp id. The setup command compares a workflow in n8n with what its version
 // shipped, to tell a shipped copy from one somebody changed (setup/sync.mts). This script adds a release once its tag is
-// in the checkout, and never changes one it holds. test/shipped-versions.test.ts checks every release is there.
+// in the checkout, and never changes one it holds. A workflow that did not change since the release before (but for its
+// stamp) is not written again. test/shipped-stamps.test.ts fails when a release in CHANGELOG.md below the package's
+// version is missing, and, where the tags are in the checkout (as in the publish workflow), when a release differs from
+// its tag.
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY } from '../nodes/Playwright/shipped-workflows.ts';
+import { compareVersions, SHIPPED_WORKFLOWS, stampOf, stampSticky, withStamp, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOW_STICKY } from '../nodes/Playwright/shipped-workflows.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const TEMPLATES = join(ROOT, 'templates');
@@ -357,47 +361,58 @@ export function stamped(version = packageVersion()) {
   });
 }
 
-/** A release's version from its tag (v1.2.3, no pre-release), as numbers to compare; undefined for another tag. */
-const releaseOf = (tag) => {
-  const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
-  return m ? m.slice(1).map(Number) : undefined;
-};
-const byVersion = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+/** The release versions from 0.2.0 on whose tag (v<version>, a pre-release too) this checkout has, oldest first; none outside git. */
+export function taggedReleases() {
+  try {
+    return git('tag', '--list', 'v*').split('\n').map((t) => t.slice(1)).filter((v) => (compareVersions(v, '0.2.0') ?? -1) >= 0).sort((a, b) => compareVersions(a, b));
+  } catch {
+    return [];
+  }
+}
+const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/** The templates the tag v<version> has, by stamp id (one without a stamp, as up to 0.2.0, by its name or its name up to 0.2.0). */
+export function releaseAt(version) {
+  // templates/ as a path from the repository's root, as git names a tag's files.
+  const folder = `${git('rev-parse', '--show-prefix').trim()}templates`;
+  const byName = (name) => Object.values(SHIPPED_WORKFLOWS).find((w) => w.name === name || w.was === name)?.id;
+  const release = {};
+  for (const path of git('ls-tree', '--full-tree', '--name-only', `v${version}`, `${folder}/`).split('\n').filter((f) => f.endsWith('.json'))) {
+    const workflow = JSON.parse(git('show', `v${version}:${path}`));
+    const id = stampOf(workflow)?.id ?? byName(workflow.name);
+    if (!id) throw new Error(`v${version}:${path}: not a shipped workflow this package knows (no stamp, and its name "${workflow.name}" is not in shipped-workflows.ts)`);
+    release[id] = workflow;
+  }
+  return Object.fromEntries(Object.entries(release).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** The file's text: one line per workflow, so that a new release is a few lines of the diff. */
+const recordText = (file) => `{\n${Object.entries(file).map(([v, ws]) => `${JSON.stringify(v)}: {\n${Object.entries(ws).map(([id, w]) => `  ${JSON.stringify(id)}: ${JSON.stringify(w)}`).join(',\n')}\n}`).join(',\n')}\n}\n`;
 
 /**
- * setup/shipped-versions.json with every release from 0.2.0 on whose tag this checkout has: each release's templates by
- * stamp id, as its tag has them (one without a stamp, as up to 0.2.0, by its name or its name up to 0.2.0). A release it
- * holds already stays as it is. Returns the text now and the text to write.
+ * setup/shipped-versions.json with every release from 0.2.0 on whose tag this checkout has (releaseAt). A release it
+ * holds already stays as it is. A workflow a release shipped as the release before it did, but for its stamp, is not
+ * written again: the file names the release that holds it (releasesOf reads it back). Returns the text now and the
+ * text to write. `at` reads a release's templates (a test gives its own).
  */
-export function shippedVersions() {
+export function shippedVersions(tags = taggedReleases(), at = releaseAt) {
   const now = readFileSync(SHIPPED_VERSIONS, 'utf8');
-  const held = JSON.parse(now);
-  const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 << 20 });
-  let tags = [];
-  let folder = '';
-  try {
-    tags = git('tag', '--list', 'v*').split('\n').filter((t) => releaseOf(t) && byVersion(releaseOf(t), [0, 2, 0]) >= 0);
-    // templates/ as a path from the repository's root, as git names a tag's files.
-    folder = `${git('rev-parse', '--show-prefix').trim()}templates`;
-  } catch {
-    // Not a git checkout: what the file holds stays.
-  }
-  const byName = (name) => Object.values(SHIPPED_WORKFLOWS).find((w) => w.name === name || w.was === name)?.id;
-  const out = { ...held };
-  for (const tag of tags) {
-    const version = tag.slice(1);
-    if (out[version]) continue;
+  const file = JSON.parse(now);
+  for (const version of tags) {
+    if (file[version]) continue;
+    const before = Object.keys(file).filter((v) => compareVersions(v, version) < 0).sort((a, b) => compareVersions(a, b));
     const release = {};
-    for (const path of git('ls-tree', '--full-tree', '--name-only', tag, `${folder}/`).split('\n').filter((f) => f.endsWith('.json'))) {
-      const workflow = JSON.parse(git('show', `${tag}:${path}`));
-      const id = stampOf(workflow)?.id ?? byName(workflow.name);
-      if (!id) throw new Error(`${tag}:${path}: not a shipped workflow this package knows (no stamp, and its name "${workflow.name}" is not in shipped-workflows.ts)`);
-      release[id] = workflow;
+    for (const [id, workflow] of Object.entries(at(version))) {
+      // The latest earlier release that shipped this workflow, and the release whose line holds it.
+      const last = before.filter((v) => file[v][id] !== undefined).at(-1);
+      const holder = last === undefined ? undefined : typeof file[last][id] === 'string' ? file[last][id] : last;
+      const same = holder !== undefined && isDeepStrictEqual(withStamp(file[holder][id], { id, version }), workflow);
+      release[id] = same ? holder : workflow;
     }
-    out[version] = Object.fromEntries(Object.entries(release).sort(([a], [b]) => (a < b ? -1 : 1)));
+    file[version] = release;
   }
-  const sorted = Object.fromEntries(Object.entries(out).sort(([a], [b]) => byVersion(a.split('.').map(Number), b.split('.').map(Number))));
-  return { before: now, after: `${JSON.stringify(sorted, null, 2)}\n` };
+  const sorted = Object.fromEntries(Object.entries(file).sort(([a], [b]) => compareVersions(a, b)));
+  return { before: now, after: recordText(sorted) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

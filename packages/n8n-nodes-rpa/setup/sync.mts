@@ -13,7 +13,7 @@
 // state are never compared, and an update keeps them.
 import { readFileSync } from 'node:fs';
 import { PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
-import { SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
+import { compareVersions, releasesOf, SHIPPED_WORKFLOW_PARAMETER, SHIPPED_WORKFLOWS, stampOf, type ShippedWorkflow } from '../nodes/Playwright/shipped-workflows.js';
 import { ask, detail, interactive, say } from './io.mjs';
 import { clean, type Client } from './n8n-api.mjs';
 import { ownerProject, record } from './ownership.mjs';
@@ -23,7 +23,8 @@ import releasesText from './shipped-versions.json?raw';
 export interface Workflow { id?: string; name?: string; active?: boolean; versionId?: string; nodes: Record<string, any>[]; connections: any; settings?: any; isArchived?: boolean }
 /** What each release shipped, from 0.2.0 on, by version and stamp id. */
 export type Releases = Record<string, Record<string, Workflow>>;
-export const RELEASES: Releases = JSON.parse(releasesText);
+export const RELEASES: Releases = releasesOf(JSON.parse(releasesText));
+export { compareVersions };
 /** The release a workflow without a stamp is compared with: 0.2.0, the last one that shipped none. */
 export const UNSTAMPED = '0.2.0';
 
@@ -32,24 +33,6 @@ const STICKY = 'n8n-nodes-base.stickyNote';
 const TEMPLATES = new URL('../templates/', import.meta.url);
 /** This version's template of a shipped workflow. */
 export const loadShipped = (key: ShippedWorkflow): Workflow => JSON.parse(readFileSync(new URL(SHIPPED_WORKFLOWS[key].file, TEMPLATES), 'utf8'));
-
-/** -1, 0 or 1 as version a is before, the same as or after b (1.2.3, with an optional -pre-release); undefined when one is not a version. */
-export function compareVersions(a: string, b: string): number | undefined {
-  const parse = (v: string) => /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v);
-  const [x, y] = [parse(a), parse(b)];
-  if (!x || !y) return undefined;
-  for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) < Number(y[i]) ? -1 : 1;
-  if (x[4] === y[4]) return 0;
-  // A pre-release comes before its release.
-  if (x[4] === undefined || y[4] === undefined) return x[4] === undefined ? 1 : -1;
-  const [p, q] = [x[4].split('.'), y[4].split('.')];
-  for (let i = 0; i < Math.max(p.length, q.length); i++) {
-    if (p[i] === undefined || q[i] === undefined) return p[i] === undefined ? -1 : 1;
-    const [m, n] = [/^\d+$/.test(p[i]) ? Number(p[i]) : p[i], /^\d+$/.test(q[i]) ? Number(q[i]) : q[i]];
-    if (m !== n) return typeof m === typeof n ? (m < n ? -1 : 1) : typeof m === 'number' ? -1 : 1;
-  }
-  return 0;
-}
 
 /** A workflow's connections as a set of "from, kind, output, to, kind, input" lines, so that their order does not count. */
 export function edges(connections: any): Set<string> {

@@ -94,3 +94,35 @@ export function withStamp<W extends { nodes: Record<string, any>[] }>(workflow: 
   };
   return { ...workflow, nodes: [...workflow.nodes, sticky] };
 }
+
+/** -1, 0 or 1 as version a is before, the same as or after b (1.2.3, with an optional -pre-release); undefined when one is not a version. */
+export function compareVersions(a: string, b: string): number | undefined {
+  const parse = (v: string) => /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(v);
+  const [x, y] = [parse(a), parse(b)];
+  if (!x || !y) return undefined;
+  for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) < Number(y[i]) ? -1 : 1;
+  if (x[4] === y[4]) return 0;
+  // A pre-release comes before its release.
+  if (x[4] === undefined || y[4] === undefined) return x[4] === undefined ? 1 : -1;
+  const [p, q] = [x[4].split('.'), y[4].split('.')];
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    if (p[i] === undefined || q[i] === undefined) return p[i] === undefined ? -1 : 1;
+    const [m, n] = [/^\d+$/.test(p[i]) ? Number(p[i]) : p[i], /^\d+$/.test(q[i]) ? Number(q[i]) : q[i]];
+    if (m !== n) return typeof m === typeof n ? (m < n ? -1 : 1) : typeof m === 'number' ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * What each release shipped (setup/shipped-versions.json), with every workflow written out. The file holds a workflow
+ * once: a release that shipped it as an earlier release did, but for its stamp, names that release instead
+ * ("approve-by-email": "0.3.0"), and gets that release's workflow with its own stamp here.
+ */
+export function releasesOf<W extends { nodes: Record<string, any>[] }>(file: Record<string, Record<string, W | string>>): Record<string, Record<string, W>> {
+  return Object.fromEntries(Object.entries(file).map(([version, workflows]) => [version, Object.fromEntries(Object.entries(workflows).map(([id, w]) => {
+    if (typeof w !== 'string') return [id, w];
+    const earlier = file[w]?.[id];
+    if (!earlier || typeof earlier === 'string') throw new Error(`shipped-versions.json: ${version} names ${w} for ${id}, which does not hold it`);
+    return [id, withStamp(earlier, { id, version })];
+  }))]));
+}

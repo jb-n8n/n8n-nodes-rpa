@@ -53,7 +53,7 @@ afterEach(() => {
 describe('operations.json: one workflow, three parts, one alert node', () => {
   it('is RPA: Operations, a shipped workflow', () => {
     expect(t.name).toBe('RPA: Operations');
-    expect(SHIPPED_WORKFLOWS.operations).toEqual({ name: 'RPA: Operations', was: null, file: 'operations.json' });
+    expect(SHIPPED_WORKFLOWS.operations).toEqual({ id: 'operations', name: 'RPA: Operations', was: null, file: 'operations.json' });
   });
 
   it('runs every day, every 5 minutes, and when a workflow that has it as its Error Workflow fails', () => {
