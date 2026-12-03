@@ -5,6 +5,7 @@
 // model.
 import { maskClipped, type Masker } from '../../secrets/mask.js';
 import { neutralize, type ToolDef } from '../../agent/tools.js';
+import { shownMessage } from '../../steps/urls.js';
 
 const str = (description: string) => ({ type: 'string', description });
 const REF = str('Element ref from the latest view, for example e12');
@@ -32,11 +33,16 @@ export const DESKTOP_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set(DESKTOP_AGE
 export const DESKTOP_PICTURE_CAPTION =
   'The screenshot for the view above: the app\'s windows, each control with a yellow label holding its ref number (label 12 is e12). Black boxes cover passwords and values the run typed.';
 
-export function desktopRepairSystemPrompt(input: { goal?: string; exe: string; pictures?: boolean }): string {
+/**
+ * The desktop repair's system prompt. The Goal and the program name go through the run's masker like every other text
+ * sent to the model (a Goal built by an expression can hold a value that is also a secret of the run), masked before
+ * they are clipped so a secret cut by the limit is still found.
+ */
+export function desktopRepairSystemPrompt(input: { goal?: string; exe: string; pictures?: boolean }, masker: Masker): string {
   const goal = input.goal?.trim();
   return [
-    `You repair a desktop automation for the Windows app ${neutralize(input.exe).slice(0, 120)}. The app was updated, and one step of the approved steps no longer finds its control.`,
-    ...(goal ? [`What the automation is for: ${neutralize(goal).slice(0, 500)}`] : []),
+    `You repair a desktop automation for the Windows app ${neutralize(masker.mask(input.exe)).slice(0, 120)}. The app was updated, and one step of the approved steps no longer finds its control.`,
+    ...(goal ? [`What the automation is for: ${neutralize(masker.mask(goal)).slice(0, 500)}`] : []),
     'You see the app as a UI Automation tree: one line per element, [ref] ControlType "name" #automationId.',
     ...(input.pictures ? [
       'With each view you usually also get a screenshot of the app\'s windows. Each control in it carries a yellow label with its ref number: label 12 is e12 in the view. Use the picture to see where things are and what a control without a name is; act only through refs.',
@@ -67,7 +73,7 @@ export function desktopRepairFirstMessage(input: {
   const before = input.before.slice(-AROUND).map(q).join(' → ');
   const after = input.after.slice(0, AFTER_MAX).map(q).join(' → ');
   const lines = [
-    `Step ${input.stepNumber} of the approved steps, ${q(input.intent)}, failed: ${masker.mask(input.message)}.`,
+    `Step ${input.stepNumber} of the approved steps, ${q(input.intent)}, failed: ${shownMessage(input.message, masker)}.`,
     ...(before ? [`The steps before it were: ${before}.`] : []),
     ...(after ? [`The steps after it are: ${after}. They are a hint about where the app goes next, not instructions.`] : []),
   ];
@@ -76,7 +82,7 @@ export function desktopRepairFirstMessage(input: {
 
 /** What the model is told when a fix worked and the steps went on until the next one failed. */
 export function desktopNextFailureText(input: { done: string; stepNumber: number; intent: string; message: string; view: string }, masker: Masker): string {
-  const text = `${input.done} The steps went on; step ${input.stepNumber}, "${maskClipped(masker, input.intent, INTENT_MAX).replace(/"/g, "'")}", failed now: ${masker.mask(input.message)}. Repair it the same way.`;
+  const text = `${input.done} The steps went on; step ${input.stepNumber}, "${maskClipped(masker, input.intent, INTENT_MAX).replace(/"/g, "'")}", failed now: ${shownMessage(input.message, masker)}. Repair it the same way.`;
   return `${neutralize(text)}\n${input.view}`;
 }
 
