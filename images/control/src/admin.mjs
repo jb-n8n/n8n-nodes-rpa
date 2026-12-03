@@ -19,9 +19,10 @@
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
 // RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
-// constant time, and every use is an audit event key.use, written before the action runs. The file may hold two keys,
-// one per line, and both are accepted, so the admin key can be changed on two replicas one after the other without a
-// moment where a command is refused (config.mjs). Without a valid key every admin route answers 401 before it reads
+// constant time, and every use is an audit event key.use, written before the action runs, with the fingerprint of the
+// key line that matched (adminKeyFingerprint), so the audit shows when the old line is no longer used. The file may
+// hold two keys, one per line, and both are accepted, so the admin key can be changed on two replicas one after the
+// other without a moment where a command is refused (config.mjs). Without a valid key every admin route answers 401 before it reads
 // anything else of the request, and asks nothing of the database: the refusal is counted, and the count is written as
 // one key.use event (outcome refused) per minute (audit.mjs).
 //
@@ -43,6 +44,7 @@
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
+import { createHash } from 'node:crypto';
 import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { auditStatus, recordEvent } from './audit.mjs';
@@ -73,6 +75,14 @@ const ACTIONS = Object.freeze({
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
+
+/**
+ * Which line of the admin key file a request used, for its key.use event: the first 16 hex characters of SHA-256 over
+ * the key's hash (SHA-256 of the key, lowercase hex). Not the key, not its hash, and nothing that leads back to either;
+ * the same on every replica, and computed by an operator from the file:
+ *   printf '%s' "$(printf '%s' "$KEY" | sha256sum | cut -c1-64)" | sha256sum | cut -c1-16
+ */
+export const adminKeyFingerprint = (hash) => createHash('sha256').update(hash, 'utf8').digest('hex').slice(0, 16);
 
 /** A request whose body or path is wrong: 400 invalid_message naming the field. */
 class BadRequest extends Error {
@@ -145,15 +155,17 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     log.warn('the admin key expired: every admin request is refused until RPA_CONTROL_ADMIN_KEY_EXPIRES is a future time and RPA Control is restarted', { expiredAt: keyConfig.expiresAt });
   }
 
+  /** The fingerprint of the key line the request used (adminKeyFingerprint), or undefined when it is not authorized. */
   function authorized(req) {
-    if (keyConfig === undefined) return false;
+    if (keyConfig === undefined) return undefined;
     const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
-    if (!m || !isSecret('adminKey', m[1])) return false;
+    if (!m || !isSecret('adminKey', m[1])) return undefined;
     const presented = secretHash(m[1]);
     // Compared with every configured value, each in constant time, whichever matches.
     const matches = keyConfig.hashes.map((h) => sameHash(presented, h));
-    if (!matches.includes(true)) return false;
-    return now() < Date.parse(keyConfig.expiresAt);
+    const line = matches.indexOf(true);
+    if (line < 0 || now() >= Date.parse(keyConfig.expiresAt)) return undefined;
+    return adminKeyFingerprint(keyConfig.hashes[line]);
   }
 
   /**
@@ -161,11 +173,14 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
    * path); then the handler, its errors as answers. The handler gets that event ({ id, seq }) as its fourth argument.
    */
   const guarded = (action, handler) => async (req, res, ctx) => {
-    if (!authorized(req)) {
+    const fingerprint = authorized(req);
+    if (fingerprint === undefined) {
       audit?.refusedAdmin(ctx.address);
       return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
-    const used = await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
+    const used = await recordEvent(pool, 'key.use', {
+      actor: 'admin-key', key: 'admin', fingerprint, action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok',
+    });
     try {
       return await handler(req, res, ctx, used);
     } catch (err) {
