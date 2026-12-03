@@ -1,0 +1,820 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Microsoft.Extensions.Time.Testing;
+using Rpa.Supervisor.Core.Control;
+
+namespace Rpa.Supervisor.Core.Tests;
+
+/// <summary>
+/// The route to RPA Control and its certificate rule (ProxySettings, ControlHttp, PinnedCa): the source order (the proxy
+/// given at enrollment, else the machine's WinHTTP proxy, else directly) and no fallback when a PAC file fails; the
+/// proxy's credentials in no log line, message or text of connection.json; a 407 from the proxy with its own message;
+/// and with a pinned CA only a chain that ends in it accepted, so a TLS-inspecting proxy's certificate is refused. The
+/// TLS and proxy tests run a real SocketsHttpHandler against a TLS server and a forward proxy on loopback.
+/// </summary>
+public sealed class ProxySettingsTests : IDisposable
+{
+    private const string User = @"CORP\rpa-proxy";
+    private const string Password = "pr0xy secret; with spaces";
+
+    private readonly string _logFile = Path.Combine(Path.GetTempPath(), $"rpa-proxy-{Guid.NewGuid():N}.log");
+    private readonly FileSupervisorLog _log;
+
+    public ProxySettingsTests() =>
+        _log = new FileSupervisorLog(_logFile, new FakeTimeProvider(DateTimeOffset.Parse("2026-12-02T09:00:00Z", CultureInfo.InvariantCulture)));
+
+    public void Dispose() => File.Delete(_logFile);
+
+    private string LogText() => File.Exists(_logFile) ? File.ReadAllText(_logFile) : "";
+
+    private static readonly Uri Control = new("https://rpa.example.com/");
+
+    // ---- source order
+
+    [Fact]
+    public void The_proxy_given_at_enrollment_comes_before_the_machine_s_WinHTTP_proxy()
+    {
+        var machine = new FakeMachine { WinHttp = new WinHttpProxy("winhttp.example.com:8080", null) };
+        var settings = new ProxySettings(InstallProxy.Parse("http://proxy.example.com:3128"), null, machine);
+
+        var route = settings.RouteFor(Control);
+
+        Assert.Equal(ProxySource.Install, route.Source);
+        Assert.Equal(new Uri("http://proxy.example.com:3128"), route.Proxy);
+        Assert.Equal(0, machine.WinHttpReads);
+        Assert.Equal("through the proxy proxy.example.com:3128 given at enrollment, with this machine's account if it asks", route.Describe());
+    }
+
+    [Fact]
+    public void A_PAC_file_given_at_enrollment_decides_for_the_URL()
+    {
+        var machine = new FakeMachine { WinHttp = new WinHttpProxy("winhttp.example.com:8080", null), Pac = "pac-proxy.example.com:8080;other.example.com:80" };
+        var settings = new ProxySettings(InstallProxy.Parse("http://wpad.example.com/proxy.pac"), null, machine);
+
+        var route = settings.RouteFor(Control);
+
+        Assert.Equal(ProxySource.Install, route.Source);
+        Assert.Equal(new Uri("http://pac-proxy.example.com:8080"), route.Proxy);
+        Assert.Equal(new Uri("http://wpad.example.com/proxy.pac"), machine.PacAsked);
+        Assert.Equal(Control, machine.UrlAsked);
+        Assert.Contains("that the PAC file http://wpad.example.com/proxy.pac given at enrollment names", route.Describe());
+
+        machine.Pac = null;
+        var direct = settings.RouteFor(Control);
+        Assert.Null(direct.Proxy);
+        Assert.Equal(ProxySource.Install, direct.Source);
+        Assert.Equal(0, machine.WinHttpReads);
+    }
+
+    [Fact]
+    public void A_PAC_file_that_fails_stops_the_connection_and_never_falls_back()
+    {
+        var machine = new FakeMachine { WinHttp = new WinHttpProxy("winhttp.example.com:8080", null), PacFails = true };
+        var settings = new ProxySettings(InstallProxy.Parse("http://wpad.example.com/proxy.pac"), null, machine);
+
+        var e = Assert.Throws<ControlRouteException>(() => settings.RouteFor(Control));
+
+        Assert.Equal(ControlRouteProblem.Settings, e.Problem);
+        Assert.Equal(0, machine.WinHttpReads);
+
+        machine.PacFails = false;
+        machine.Pac = "socks=socks.example.com:1080";
+        Assert.Throws<ControlRouteException>(() => settings.RouteFor(Control));
+    }
+
+    [Fact]
+    public void Without_a_proxy_from_the_enrollment_the_WinHTTP_proxy_then_directly()
+    {
+        var machine = new FakeMachine { WinHttp = new WinHttpProxy("http=web.example.com:80;https=secure.example.com:8443", "<local>;*.internal.example.com") };
+        var settings = new ProxySettings(null, null, machine);
+
+        var route = settings.RouteFor(Control);
+        Assert.Equal(ProxySource.WinHttp, route.Source);
+        Assert.Equal(new Uri("http://secure.example.com:8443"), route.Proxy);
+        Assert.Equal("through the machine's WinHTTP proxy secure.example.com:8443, with this machine's account if it asks", route.Describe());
+
+        var bypassed = settings.RouteFor(new Uri("https://rpa.internal.example.com:8443/"));
+        Assert.Equal(ProxySource.WinHttp, bypassed.Source);
+        Assert.Null(bypassed.Proxy);
+        Assert.Null(settings.RouteFor(new Uri("https://rpa/")).Proxy);
+
+        machine.WinHttp = null;
+        var direct = settings.RouteFor(Control);
+        Assert.Equal(ProxySource.Direct, direct.Source);
+        Assert.Null(direct.Proxy);
+        Assert.Equal("directly: no proxy was given at enrollment, and the machine's WinHTTP settings name none", direct.Describe());
+    }
+
+    [Fact]
+    public void WinHTTP_settings_that_cannot_be_read_stop_the_connection()
+    {
+        var settings = new ProxySettings(null, null, new FakeMachine { WinHttpFails = true });
+
+        Assert.Equal(ControlRouteProblem.Settings, Assert.Throws<ControlRouteException>(() => settings.RouteFor(Control)).Problem);
+    }
+
+    [Fact]
+    public void Credentials_go_only_with_a_proxy_given_at_enrollment()
+    {
+        Assert.Throws<ControlRouteException>(() => new ProxySettings(null, ProxyCredential.Of(User, Password), new FakeMachine()));
+    }
+
+    [Theory]
+    [InlineData("http://proxy.example.com:3128", "http://proxy.example.com:3128/", null)]
+    [InlineData("proxy.example.com:3128", "http://proxy.example.com:3128/", null)]
+    [InlineData(" http://10.0.0.5:8080/ ", "http://10.0.0.5:8080/", null)]
+    [InlineData("http://proxy.example.com", "http://proxy.example.com/", null)]
+    [InlineData("http://wpad.example.com/proxy.pac", null, "http://wpad.example.com/proxy.pac")]
+    [InlineData("https://config.example.com/pac?site=1", null, "https://config.example.com/pac?site=1")]
+    public void A_proxy_is_an_address_or_the_URL_of_a_PAC_file(string text, string? address, string? pac)
+    {
+        var proxy = InstallProxy.Parse(text);
+
+        Assert.Equal(address, proxy.Address?.AbsoluteUri);
+        Assert.Equal(pac, proxy.Pac?.AbsoluteUri);
+        Assert.Equal(proxy, InstallProxy.Parse(proxy.ToString()));
+    }
+
+    [Theory]
+    [InlineData("http://rpa-proxy:s3cr3tvalue@proxy.example.com:3128")]
+    [InlineData("rpa-proxy:s3cr3tvalue@proxy.example.com:3128")]
+    [InlineData("http://rpa-proxy:s3cr3tvalue@wpad.example.com/proxy.pac")]
+    public void A_proxy_with_a_user_name_or_password_in_it_is_refused_without_repeating_it(string text)
+    {
+        var e = Assert.Throws<ControlRouteException>(() => InstallProxy.Parse(text));
+
+        Assert.DoesNotContain("s3cr3tvalue", e.Message);
+        Assert.DoesNotContain("rpa-proxy", e.Message);
+        Assert.Contains("-ProxyCredentialFile", e.Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("https://proxy.example.com:3128")]
+    [InlineData("socks5://proxy.example.com:1080")]
+    [InlineData("file:///C:/proxy.pac")]
+    [InlineData("http://proxy.example.com:3128/#x")]
+    [InlineData("http://proxy.example.com:3128\nX-Injected: 1")]
+    [InlineData("http://proxy.example.com:99999")]
+    public void A_proxy_that_is_not_one_is_refused(string text)
+    {
+        Assert.Equal(ControlRouteProblem.Settings, Assert.Throws<ControlRouteException>(() => InstallProxy.Parse(text)).Problem);
+    }
+
+    [Theory]
+    [InlineData("proxy.example.com:8080", "https://rpa.example.com/", "http://proxy.example.com:8080/")]
+    [InlineData("http://proxy.example.com:8080", "wss://rpa.example.com/", "http://proxy.example.com:8080/")]
+    [InlineData("proxy.example.com", "https://rpa.example.com/", "http://proxy.example.com/")]
+    [InlineData("http=web.example.com:80;https=secure.example.com:443", "https://rpa.example.com/", "http://secure.example.com:443/")]
+    [InlineData("http=web.example.com:80", "https://rpa.example.com/", null)]
+    [InlineData("socks=socks.example.com:1080 general.example.com:3128", "https://rpa.example.com/", "http://general.example.com:3128/")]
+    [InlineData("https=https://secure.example.com:443", "https://rpa.example.com/", null)]
+    [InlineData("first.example.com:1;second.example.com:2", "https://rpa.example.com/", "http://first.example.com:1/")]
+    [InlineData("", "https://rpa.example.com/", null)]
+    public void A_proxy_list_gives_the_proxy_for_the_scheme(string list, string url, string? expected)
+    {
+        Assert.Equal(expected, ProxyLists.Pick(list, new Uri(url))?.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("<local>", "https://rpa/", true)]
+    [InlineData("<local>", "https://rpa.example.com/", false)]
+    [InlineData("*.example.com", "https://rpa.example.com/", true)]
+    [InlineData("*.example.com", "https://example.org/", false)]
+    [InlineData("RPA.Example.com", "https://rpa.example.com/", true)]
+    [InlineData("10.0.*", "https://10.0.3.4:8443/", true)]
+    [InlineData("rpa.example.com:8443", "https://rpa.example.com:8443/", true)]
+    [InlineData("rpa.example.com:8443", "https://rpa.example.com/", false)]
+    [InlineData("http://rpa.example.com", "https://rpa.example.com/", false)]
+    [InlineData("https://rpa.example.com", "wss://rpa.example.com/", true)]
+    [InlineData("other.example.com; *.corp", "https://rpa.corp/", true)]
+    [InlineData("", "https://rpa.example.com/", false)]
+    public void A_bypass_list_names_hosts_with_wildcards(string bypass, string url, bool bypassed)
+    {
+        Assert.Equal(bypassed, ProxyLists.Bypassed(bypass, new Uri(url)));
+    }
+
+    // ---- credentials
+
+    [Fact]
+    public void A_proxy_credential_is_never_shown()
+    {
+        var credential = ProxyCredential.Of(User, Password);
+
+        Assert.DoesNotContain(Password, credential.ToString());
+        Assert.DoesNotContain("rpa-proxy", credential.ToString());
+        var network = credential.ToNetworkCredential();
+        Assert.Equal("CORP", network.Domain);
+        Assert.Equal("rpa-proxy", network.UserName);
+        Assert.Equal(Password, network.Password);
+        Assert.Equal(User, ProxyCredential.FromBytes(credential.ToBytes()).User);
+
+        foreach (var (user, password) in new[] { ("", Password), (User, ""), ("a\nb", Password), (User, "line\nbreak") })
+        {
+            var e = Assert.Throws<ControlRouteException>(() => ProxyCredential.Of(user, password));
+            Assert.DoesNotContain(Password, e.Message);
+            Assert.DoesNotContain("line", e.Message);
+        }
+        var garbled = Assert.Throws<InvalidDataException>(() => ProxyCredential.FromBytes(Encoding.UTF8.GetBytes($"{{\"user\":\"{Password}\"}}")));
+        Assert.DoesNotContain(Password, garbled.Message);
+    }
+
+    [Fact]
+    public void Connection_json_keeps_the_proxy_the_CA_and_only_the_protected_credential()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        var pinned = PinnedCa.Parse(ca.Certificate.ExportCertificatePem());
+        var protectedCredential = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+        var settings = new ConnectionSettings(new Uri("https://rpa.example.com"), "i8AdfsWD1_s4V5Rk6lEhRg", "rpa-machine-0a1b2c3d",
+            pinned.Pem, "http://proxy.example.com:3128/", protectedCredential);
+
+        var text = ConnectionFile.Write(settings);
+        var read = ConnectionFile.Read(text);
+
+        Assert.Equal(settings, read);
+        Assert.DoesNotContain(Password, text);
+        Assert.Throws<InvalidDataException>(() => ConnectionFile.Read(text.Replace("http://proxy.example.com:3128/", "http://u:p@proxy.example.com:3128/", StringComparison.Ordinal)));
+        Assert.Throws<InvalidDataException>(() => ConnectionFile.Read(ConnectionFile.Write(settings with { Proxy = null })));
+        Assert.Throws<InvalidDataException>(() => ConnectionFile.Read(ConnectionFile.Write(settings with { ProxyCredential = "not base64!" })));
+        Assert.Throws<InvalidDataException>(() => ConnectionFile.Read(text.Replace("MII", "XXX", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void A_transport_from_connection_json_unprotects_the_credential_and_reads_the_pin()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        var credential = ProxyCredential.Of(User, Password);
+        var stored = Convert.ToBase64String(credential.ToBytes());
+        var settings = new ConnectionSettings(Control, "i8AdfsWD1_s4V5Rk6lEhRg", "rpa-machine-0a1b2c3d", ca.Certificate.ExportCertificatePem(), "proxy.example.com:3128", stored);
+
+        var transport = ControlTransport.From(settings, new FakeMachine(), text => Convert.FromBase64String(text));
+
+        Assert.Equal(User, transport.Proxy.Credential!.User);
+        Assert.Equal("through the proxy proxy.example.com:3128 given at enrollment, with the user name and password given then", transport.Proxy.RouteFor(Control).Describe());
+        Assert.Contains(Convert.ToHexString(ca.Certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(), transport.DescribeCertificate());
+        Assert.Equal("is checked against the Windows trust store", ControlTransport.From(settings with { Ca = null, Proxy = null, ProxyCredential = null }, new FakeMachine(), _ => []).DescribeCertificate());
+    }
+
+    // ---- the pinned CA
+
+    [Fact]
+    public void A_pinned_CA_is_a_root_given_as_PEM_or_DER_without_a_key()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        using var other = TestCa.Create("CN=Another CA");
+        var now = DateTimeOffset.UtcNow;
+
+        Assert.Single(PinnedCa.FromBytes(ca.Certificate.Export(X509ContentType.Cert), now).Certificates);
+        Assert.Equal(2, PinnedCa.FromBytes(Encoding.ASCII.GetBytes(ca.Certificate.ExportCertificatePem() + "\n" + other.Certificate.ExportCertificatePem()), now).Certificates.Count);
+
+        using var leaf = ca.Issue("127.0.0.1");
+        Assert.Throws<InvalidDataException>(() => PinnedCa.FromBytes(Encoding.ASCII.GetBytes(leaf.ExportCertificatePem()), now));
+        Assert.Throws<InvalidDataException>(() => PinnedCa.FromBytes(Encoding.ASCII.GetBytes(ca.Certificate.ExportCertificatePem() + ca.Key.ExportPkcs8PrivateKeyPem()), now));
+        Assert.Throws<InvalidDataException>(() => PinnedCa.FromBytes(Encoding.ASCII.GetBytes("not a certificate"), now));
+        Assert.Throws<InvalidDataException>(() => PinnedCa.FromBytes([], now));
+        Assert.Throws<InvalidDataException>(() => PinnedCa.FromBytes(ca.Certificate.Export(X509ContentType.Cert), now.AddDays(30)));
+        // In connection.json the time is not checked: an expired pin is refused by TLS, with the pinned CA's message.
+        Assert.Single(PinnedCa.Parse(ca.Certificate.ExportCertificatePem()).Certificates);
+    }
+
+    [Fact]
+    public void The_handler_never_turns_the_certificate_check_off_and_pins_the_CA_when_given()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        var proxy = new ProxySettings(null, null, new FakeMachine());
+
+        using var plain = (DelegatingHandler)ControlHttp.Handler(proxy, null);
+        var inner = Assert.IsType<SocketsHttpHandler>(plain.InnerHandler);
+        Assert.Null(inner.SslOptions.RemoteCertificateValidationCallback);
+        Assert.Null(inner.SslOptions.CertificateChainPolicy);
+        Assert.False(inner.AllowAutoRedirect);
+        Assert.Null(inner.Credentials);
+
+        using var pinned = (DelegatingHandler)ControlHttp.Handler(proxy, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
+        var pinnedInner = Assert.IsType<SocketsHttpHandler>(pinned.InnerHandler);
+        Assert.Null(pinnedInner.SslOptions.RemoteCertificateValidationCallback);
+        var policy = pinnedInner.SslOptions.CertificateChainPolicy!;
+        Assert.Equal(X509ChainTrustMode.CustomRootTrust, policy.TrustMode);
+        Assert.Equal(ca.Certificate.Thumbprint, Assert.Single(policy.CustomTrustStore).Thumbprint);
+    }
+
+    [Fact]
+    public async Task With_a_pinned_CA_its_chain_is_accepted_and_another_refused()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        using var other = TestCa.Create("CN=Another CA");
+        await using var server = TlsServer.Start(ca);
+        var direct = new ProxySettings(null, null, new FakeMachine());
+
+        Assert.Null(await ReachAsync(direct, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url));
+
+        using var handler = ControlHttp.Handler(direct, PinnedCa.Parse(other.Certificate.ExportCertificatePem()));
+        using var http = new HttpMessageInvoker(handler);
+        var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
+        Assert.Equal(ControlRouteProblem.PinnedCa, e.Problem);
+        Assert.Contains(Convert.ToHexString(other.Certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(), e.Message);
+        Assert.Contains("bypass list", e.Message);
+        Assert.Contains(e.Message.TrimEnd('.'), await ReachAsync(direct, PinnedCa.Parse(other.Certificate.ExportCertificatePem()), server.Url));
+    }
+
+    [Fact]
+    public async Task With_a_pinned_CA_an_inspecting_proxy_s_certificate_is_refused()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        using var inspector = TestCa.Create("CN=Inspecting proxy CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: null, inspectWith: inspector);
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), null, new FakeMachine());
+
+        var problem = await ReachAsync(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url);
+
+        Assert.NotNull(problem);
+        Assert.Contains("only a certificate that chains to the CA pinned at enrollment", problem);
+        Assert.Equal(1, proxy.Tunnels);
+        Assert.Equal(0, server.Requests);
+        // The inspector's own CA pinned: its certificate is accepted, so the refusal above is the pin's.
+        Assert.Null(await ReachAsync(settings, PinnedCa.Parse(inspector.Certificate.ExportCertificatePem()), server.Url));
+    }
+
+    // ---- through an authenticating proxy
+
+    [Fact]
+    public async Task A_proxy_that_asks_for_credentials_without_them_gives_its_own_message()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, Password));
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), null, new FakeMachine());
+
+        using var handler = ControlHttp.Handler(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()));
+        using var http = new HttpMessageInvoker(handler);
+        var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
+
+        Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
+        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} asks for a user name and password (HTTP 407), and did not take this machine's account. Enroll again with -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential).", e.Message);
+        Assert.Equal(0, server.Requests);
+    }
+
+    [Fact]
+    public async Task A_proxy_that_refuses_the_credentials_says_so_and_no_log_or_message_holds_them()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, "the right one"));
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), ProxyCredential.Of(User, Password), new FakeMachine());
+        using var key = new EcdsaMachineKey(ECDsa.Create(ECCurve.NamedCurves.nistP256), "software");
+        var route = new RouteLog(_log, "127.0.0.1");
+
+        using var handler = ControlHttp.Handler(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), route.Routed);
+        using var http = new HttpMessageInvoker(handler);
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() =>
+            Enrollment.EnrollAsync(http, server.Url, "rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM", "BOTPC-01", key, _log, CancellationToken.None).WaitAsync(Patience.Limit));
+
+        Assert.Contains("did not take the user name and password given at enrollment (HTTP 407)", e.Message);
+        Assert.True(proxy.Authorizations > 0, "the proxy was offered the credentials");
+        var log = LogText();
+        Assert.Contains("did not take the user name and password given at enrollment (HTTP 407)", log);
+        Assert.Contains($"goes through the proxy {new Uri(proxy.Address).Authority} given at enrollment, with the user name and password given then", log);
+        foreach (var secret in new[] { Password, "rpa-proxy", Convert.ToBase64String(Encoding.UTF8.GetBytes($"rpa-proxy:{Password}")) })
+        {
+            Assert.DoesNotContain(secret, log);
+            Assert.DoesNotContain(secret, e.Message);
+        }
+    }
+
+    [Fact]
+    public async Task Through_an_authenticating_proxy_with_the_pinned_CA_RPA_Control_answers_and_never_sees_the_credentials()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, Password));
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), ProxyCredential.Of(User, Password), new FakeMachine());
+
+        Assert.Null(await ReachAsync(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url));
+
+        Assert.Equal(1, proxy.Tunnels);
+        Assert.Equal(1, server.Requests);
+        Assert.DoesNotContain("authorization", server.Headers, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task The_machine_leg_and_a_data_channel_go_through_the_same_proxy_and_get_the_same_message()
+    {
+        using var ca = TestCa.Create("CN=RPA test CA");
+        await using var server = TlsServer.Start(ca);
+        await using var proxy = ForwardProxy.Start(credential: (User, Password));
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), null, new FakeMachine());
+        var pinned = PinnedCa.Parse(ca.Certificate.ExportCertificatePem());
+        var wss = new UriBuilder(server.Url) { Scheme = "wss", Port = server.Url.Port };
+
+        using var legHandler = ControlHttp.Handler(settings, pinned);
+        var leg = await Assert.ThrowsAnyAsync<Exception>(() =>
+            new ControlWebSocketFactory(legHandler).ConnectAsync(new Uri(wss.Uri, "/v1/machine"), new Dictionary<string, string>(), CancellationToken.None).WaitAsync(Patience.Limit));
+        using var channelHandler = ControlHttp.Handler(settings, pinned);
+        var channel = await Assert.ThrowsAnyAsync<Exception>(() =>
+            new ControlDataChannelDialer(channelHandler).ConnectAsync(new DataChannelRequest(new Uri(wss.Uri, "/v1/data/0a1b"), "0a1b", "RPA-Signature x y"), CancellationToken.None).WaitAsync(Patience.Limit));
+
+        foreach (var e in new[] { leg, channel })
+        {
+            Assert.Equal(ControlRouteProblem.ProxyAuthentication, ControlRouteException.In(e)?.Problem);
+            Assert.Contains("asks for a user name and password (HTTP 407)", ControlConnector.Describe(e));
+            Assert.Contains("asks for a user name and password (HTTP 407)", ControlConnector.Explain(e));
+        }
+        Assert.Equal(0, server.Requests);
+    }
+
+    [Fact]
+    public async Task A_proxy_that_cannot_be_reached_is_named()
+    {
+        var closed = new TcpListener(IPAddress.Loopback, 0);
+        closed.Start();
+        var port = ((IPEndPoint)closed.LocalEndpoint).Port;
+        closed.Stop();
+        var settings = new ProxySettings(InstallProxy.Parse($"http://127.0.0.1:{port}"), null, new FakeMachine());
+
+        var problem = await ReachAsync(settings, null, new Uri("https://127.0.0.1:1/"));
+
+        Assert.StartsWith($"the proxy 127.0.0.1:{port} could not be reached", problem);
+    }
+
+    [Fact]
+    public async Task A_proxy_that_refuses_the_tunnel_is_named_with_its_status()
+    {
+        await using var proxy = ForwardProxy.Start(credential: null, refuseWith: 403);
+        var settings = new ProxySettings(InstallProxy.Parse(proxy.Address), null, new FakeMachine());
+
+        var problem = await ReachAsync(settings, null, new Uri("https://127.0.0.1:1/"));
+
+        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} refused to open a connection to RPA Control (HTTP 403). Check that it lets this machine reach RPA Control's host and port", problem);
+    }
+
+    private static async Task<string?> ReachAsync(ProxySettings settings, PinnedCa? ca, Uri url)
+    {
+        using var handler = ControlHttp.Handler(settings, ca);
+        using var http = new HttpMessageInvoker(handler);
+        return await ControlReach.ProblemAsync(http, url, CancellationToken.None).WaitAsync(Patience.Limit);
+    }
+
+    // ---- fakes
+
+    private sealed class FakeMachine : IProxyMachine
+    {
+        public WinHttpProxy? WinHttp { get; set; }
+        public bool WinHttpFails { get; set; }
+        public string? Pac { get; set; }
+        public bool PacFails { get; set; }
+        public int WinHttpReads { get; private set; }
+        public Uri? PacAsked { get; private set; }
+        public Uri? UrlAsked { get; private set; }
+
+        public WinHttpProxy? ReadWinHttp()
+        {
+            WinHttpReads++;
+            if (WinHttpFails) throw new ControlRouteException(ControlRouteProblem.Settings, "The machine's WinHTTP proxy settings could not be read.");
+            return WinHttp;
+        }
+
+        public string? EvaluatePac(Uri pac, Uri url)
+        {
+            (PacAsked, UrlAsked) = (pac, url);
+            if (PacFails) throw new ControlRouteException(ControlRouteProblem.Settings, $"The PAC file {pac} could not be used.");
+            return Pac;
+        }
+    }
+}
+
+/// <summary>A root CA made for a test, and certificates it issues for a host.</summary>
+internal sealed class TestCa : IDisposable
+{
+    private TestCa(X509Certificate2 certificate, ECDsa key) => (Certificate, Key) = (certificate, key);
+
+    public X509Certificate2 Certificate { get; }
+    public ECDsa Key { get; }
+
+    public static TestCa Create(string name)
+    {
+        var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest(name, key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var withKey = request.CreateSelfSigned(now.AddDays(-1), now.AddDays(2));
+        return new TestCa(new X509Certificate2(withKey.Export(X509ContentType.Cert)), key);
+    }
+
+    /// <summary>A server certificate for host (an IP address) with its private key, as a TLS server takes it.</summary>
+    public X509Certificate2 Issue(string host)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Parse(host));
+        request.CertificateExtensions.Add(names.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        var usages = new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") };
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(usages, false));
+        var now = DateTimeOffset.UtcNow;
+        using var issuer = new X509Certificate2(Certificate.Export(X509ContentType.Cert)).CopyWithPrivateKey(Key);
+        using var issued = request.Create(issuer, now.AddDays(-1), now.AddDays(1), RandomNumberGenerator.GetBytes(16));
+        using var withKey = issued.CopyWithPrivateKey(key);
+        // Through a PFX: a TLS server on Windows needs a key it can find again.
+        return new X509Certificate2(withKey.Export(X509ContentType.Pfx));
+    }
+
+    public void Dispose()
+    {
+        Certificate.Dispose();
+        Key.Dispose();
+    }
+}
+
+/// <summary>A TLS server on 127.0.0.1 with a certificate of a test CA, answering 200 "ok" to each request and closing.</summary>
+internal sealed class TlsServer : IAsyncDisposable
+{
+    private readonly TcpListener _listener;
+    private readonly X509Certificate2 _certificate;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _serving;
+    private int _requests;
+
+    private TlsServer(TestCa ca)
+    {
+        _certificate = ca.Issue("127.0.0.1");
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        Url = new Uri($"https://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/");
+        _serving = ServeAsync();
+    }
+
+    public Uri Url { get; }
+    public int Requests => Volatile.Read(ref _requests);
+
+    /// <summary>The headers of the last request, as received inside TLS.</summary>
+    public string Headers { get; private set; } = "";
+
+    public static TlsServer Start(TestCa ca) => new(ca);
+
+    private async Task ServeAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+                return;
+            }
+            _ = ServeOneAsync(client);
+        }
+    }
+
+    private async Task ServeOneAsync(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                await using var tls = new SslStream(client.GetStream());
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate }, _stop.Token);
+                Headers = await Http.ReadHeadAsync(tls, _stop.Token);
+                Interlocked.Increment(ref _requests);
+                await tls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), _stop.Token);
+                await tls.FlushAsync(_stop.Token);
+            }
+            catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException or OperationCanceledException or ObjectDisposedException)
+            {
+                // The client refused the certificate, or went away.
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _stop.Cancel();
+        _listener.Stop();
+        await _serving.WaitAsync(Patience.Limit);
+        _certificate.Dispose();
+    }
+}
+
+/// <summary>A forward proxy on 127.0.0.1 that takes CONNECT only. With credential it answers 407 (Basic) until the
+/// request carries that user name and password; with refuseWith it answers that status; with inspectWith it does not
+/// tunnel but answers TLS itself with a certificate of that CA for 127.0.0.1, as a TLS-inspecting proxy does.</summary>
+internal sealed class ForwardProxy : IAsyncDisposable
+{
+    private readonly TcpListener _listener;
+    private readonly (string User, string Password)? _credential;
+    private readonly int? _refuseWith;
+    private readonly X509Certificate2? _inspect;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly Task _serving;
+    private int _tunnels;
+    private int _authorizations;
+
+    private ForwardProxy((string, string)? credential, int? refuseWith, TestCa? inspectWith)
+    {
+        _credential = credential;
+        _refuseWith = refuseWith;
+        _inspect = inspectWith?.Issue("127.0.0.1");
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        Address = $"http://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}";
+        _serving = ServeAsync();
+    }
+
+    public string Address { get; }
+    public int Tunnels => Volatile.Read(ref _tunnels);
+    public int Authorizations => Volatile.Read(ref _authorizations);
+
+    public static ForwardProxy Start((string User, string Password)? credential, int? refuseWith = null, TestCa? inspectWith = null) =>
+        new(credential, refuseWith, inspectWith);
+
+    private async Task ServeAsync()
+    {
+        while (!_stop.IsCancellationRequested)
+        {
+            TcpClient client;
+            try
+            {
+                client = await _listener.AcceptTcpClientAsync(_stop.Token);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+                return;
+            }
+            _ = ServeOneAsync(client);
+        }
+    }
+
+    private async Task ServeOneAsync(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                var stream = client.GetStream();
+                var head = await Http.ReadHeadAsync(stream, _stop.Token);
+                var lines = head.Split("\r\n");
+                var target = lines[0].Split(' ');
+                if (target[0] != "CONNECT")
+                {
+                    await Answer(stream, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                if (_refuseWith is { } status)
+                {
+                    await Answer(stream, $"HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                if (_credential is { } c)
+                {
+                    var given = lines.FirstOrDefault(l => l.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase));
+                    if (given is not null) Interlocked.Increment(ref _authorizations);
+                    var expected = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{c.User}:{c.Password}"));
+                    if (given?["Proxy-Authorization:".Length..].Trim() != expected)
+                    {
+                        await Answer(stream, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                }
+                Interlocked.Increment(ref _tunnels);
+                await Answer(stream, "HTTP/1.1 200 Connection established\r\n\r\n");
+                if (_inspect is not null)
+                {
+                    await using var tls = new SslStream(stream);
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _inspect }, _stop.Token);
+                    await Http.ReadHeadAsync(tls, _stop.Token);
+                    await tls.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), _stop.Token);
+                    return;
+                }
+                var hostPort = target[1].Split(':');
+                using var upstream = new TcpClient();
+                await upstream.ConnectAsync(hostPort[0], int.Parse(hostPort[1], CultureInfo.InvariantCulture), _stop.Token);
+                var up = upstream.GetStream();
+                await Task.WhenAny(stream.CopyToAsync(up, _stop.Token), up.CopyToAsync(stream, _stop.Token));
+            }
+            catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException or OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+            }
+        }
+    }
+
+    private async Task Answer(Stream stream, string text)
+    {
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(text), _stop.Token);
+        await stream.FlushAsync(_stop.Token);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _stop.Cancel();
+        _listener.Stop();
+        await _serving.WaitAsync(Patience.Limit);
+        _inspect?.Dispose();
+    }
+}
+
+internal static class Http
+{
+    /// <summary>A request's head up to the empty line, at most 16 KiB.</summary>
+    public static async Task<string> ReadHeadAsync(Stream stream, CancellationToken ct)
+    {
+        var head = new List<byte>();
+        var one = new byte[1];
+        while (head.Count < 4 || head[^4] != '\r' || head[^3] != '\n' || head[^2] != '\r' || head[^1] != '\n')
+        {
+            if (head.Count > 16 * 1024 || await stream.ReadAsync(one, ct) == 0) throw new IOException("the request's head ended early");
+            head.Add(one[0]);
+        }
+        return Encoding.ASCII.GetString(head.ToArray(), 0, head.Count - 4);
+    }
+}
+
+/// <summary>The WinHTTP and DPAPI calls (Rpa.Supervisor's WindowsProxy and MachineSecret, compiled into this project).</summary>
+[Trait("Category", "Windows")]
+[SupportedOSPlatform("windows")]
+public sealed class ProxySettingsWindowsTests
+{
+    [WindowsFact]
+    public void The_proxy_credential_is_kept_under_DPAPI_in_machine_scope_and_never_in_clear()
+    {
+        const string password = "pr0xy secret; with spaces";
+        var credential = ProxyCredential.Of(@"CORP\rpa-proxy", password);
+
+        var stored = MachineSecret.Protect(credential.ToBytes());
+
+        Assert.DoesNotContain(password, stored);
+        Assert.DoesNotContain(password, Encoding.UTF8.GetString(Convert.FromBase64String(stored)));
+        Assert.DoesNotContain("rpa-proxy", Encoding.UTF8.GetString(Convert.FromBase64String(stored)));
+        var back = ProxyCredential.FromBytes(MachineSecret.Unprotect(stored));
+        Assert.Equal(@"CORP\rpa-proxy", back.User);
+        Assert.Equal(password, back.ToNetworkCredential().Password);
+        var e = Assert.Throws<InvalidDataException>(() => MachineSecret.Unprotect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(64))));
+        Assert.Contains("enroll again", e.Message);
+    }
+
+    [WindowsFact]
+    public void The_machine_s_WinHTTP_settings_are_read()
+    {
+        // The hosted runner's settings, whatever they are: read without an error, and a list ProxyLists can use.
+        var winHttp = new WindowsProxy().ReadWinHttp();
+        if (winHttp is not null) Assert.False(string.IsNullOrWhiteSpace(winHttp.Proxy));
+    }
+
+    [WindowsFact]
+    public async Task A_PAC_file_is_fetched_and_run_by_WinHTTP()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stop = new CancellationTokenSource();
+        var serving = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                var stream = client.GetStream();
+                var head = await Http.ReadHeadAsync(stream, stop.Token);
+                var script = head.StartsWith("GET /direct.pac", StringComparison.Ordinal)
+                    ? "function FindProxyForURL(url, host) { return \"DIRECT\"; }"
+                    : "function FindProxyForURL(url, host) { if (host == \"rpa.example.com\") return \"PROXY 127.0.0.9:3128; DIRECT\"; return \"DIRECT\"; }";
+                var body = Encoding.ASCII.GetBytes(script);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"), stop.Token);
+                await stream.WriteAsync(body, stop.Token);
+            }
+        });
+        try
+        {
+            var windows = new WindowsProxy();
+            var list = await Task.Run(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/proxy.pac"), new Uri("wss://rpa.example.com/v1/machine"))).WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.Equal(new Uri("http://127.0.0.9:3128"), ProxyLists.Pick(list, new Uri("https://rpa.example.com/")));
+            Assert.Null(await Task.Run(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/direct.pac"), new Uri("https://rpa.example.com/"))).WaitAsync(TimeSpan.FromSeconds(60)));
+
+            listener.Stop();
+            var e = Assert.Throws<ControlRouteException>(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/gone.pac"), new Uri("https://rpa.example.com/")));
+            Assert.Contains($"The PAC file http://127.0.0.1:{port}/gone.pac given at enrollment could not be used", e.Message);
+        }
+        finally
+        {
+            stop.Cancel();
+            listener.Stop();
+            try
+            {
+                await serving.WaitAsync(Patience.Limit);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or SocketException)
+            {
+            }
+        }
+    }
+}

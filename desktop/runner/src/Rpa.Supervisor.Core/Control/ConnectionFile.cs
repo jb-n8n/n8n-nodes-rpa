@@ -5,13 +5,16 @@ using System.Text.RegularExpressions;
 namespace Rpa.Supervisor.Core.Control;
 
 /// <summary>What an enrolled machine dials: RPA Control's public URL (the audience of every signature comes from it),
-/// the machine id RPA Control gave, and the name of the machine key in the Windows key store. Ca and Proxy are kept for
-/// the TLS and proxy settings given at enrollment.</summary>
-public sealed record ConnectionSettings(Uri Url, string MachineId, string KeyName, string? Ca = null, string? Proxy = null);
+/// the machine id RPA Control gave, and the name of the machine key in the Windows key store. Ca is the CA certificate
+/// pinned at enrollment (PinnedCa, as PEM), Proxy the proxy given then (InstallProxy), ProxyCredential its user name and
+/// password protected with DPAPI in machine scope (base64), never in clear.</summary>
+public sealed record ConnectionSettings(Uri Url, string MachineId, string KeyName, string? Ca = null, string? Proxy = null, string? ProxyCredential = null);
 
 /// <summary>
 /// connection.json in %ProgramData%\RPA Runner\: the connection settings `rpa enroll` writes (SYSTEM and Administrators
-/// only) and the RPA Supervisor reads. It holds no secret: the machine key stays in the key store.
+/// only) and the RPA Supervisor reads. So the pinned CA and the proxy can be changed by SYSTEM and Administrators only.
+/// It holds no secret in clear: the machine key stays in the key store, and the proxy's credentials are protected with
+/// DPAPI (machine scope).
 /// </summary>
 public static class ConnectionFile
 {
@@ -30,6 +33,7 @@ public static class ConnectionFile
         };
         if (settings.Ca is not null) o["ca"] = settings.Ca;
         if (settings.Proxy is not null) o["proxy"] = settings.Proxy;
+        if (settings.ProxyCredential is not null) o["proxyCredential"] = settings.ProxyCredential;
         var text = o.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         Read(text);
         return text;
@@ -60,7 +64,39 @@ public static class ConnectionFile
         if (!ControlFormats.Matches("machineId", machineId)) throw Wrong("has a machineId that is not one");
         var keyName = Field(o, "keyName", required: true)!;
         if (!KeyName.IsMatch(keyName)) throw Wrong("has a keyName that is not one");
-        return new ConnectionSettings(new Uri(url), machineId, keyName, Field(o, "ca", required: false), Field(o, "proxy", required: false));
+        var ca = Field(o, "ca", required: false);
+        if (ca is not null)
+        {
+            try
+            {
+                PinnedCa.Parse(ca);
+            }
+            catch (InvalidDataException)
+            {
+                throw Wrong("has a ca that is not a root CA certificate");
+            }
+        }
+        var proxy = Field(o, "proxy", required: false);
+        if (proxy is not null)
+        {
+            try
+            {
+                InstallProxy.Parse(proxy);
+            }
+            catch (ControlRouteException)
+            {
+                throw Wrong("has a proxy that is not one");
+            }
+        }
+        var credential = Field(o, "proxyCredential", required: false);
+        if (credential is not null && (proxy is null || !IsBase64(credential))) throw Wrong("has a proxyCredential that is not one");
+        return new ConnectionSettings(new Uri(url), machineId, keyName, ca, proxy, credential);
+    }
+
+    private static bool IsBase64(string text)
+    {
+        var bytes = new byte[text.Length];
+        return Convert.TryFromBase64String(text, bytes, out var written) && written > 0;
     }
 
     private static string? Field(JsonObject o, string name, bool required)
