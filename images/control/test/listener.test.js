@@ -22,14 +22,14 @@ async function withControl(fn, { pool = fakePool(), config = testConfig(), limit
 
 test('admin routes are 404 on the service listener, and service routes 404 on the admin listener', async () => {
   await withControl(async ({ control, service, admin }) => {
-    control.admin.route('GET', '/v1/admin/machines', (req, res, ctx) => ctx.json(200, { machines: [] }));
-    control.service.route('POST', '/v1/enroll', (req, res, ctx) => ctx.json(200, { ok: true }));
+    control.admin.route('GET', '/v1/admin/sample', (req, res, ctx) => ctx.json(200, { ok: true }));
+    control.service.route('POST', '/v1/queues/q/items', (req, res, ctx) => ctx.json(200, { ok: true }));
 
-    assert.equal((await get(admin, '/v1/admin/machines')).status, 200);
+    assert.equal((await get(admin, '/v1/admin/sample')).status, 200);
     assert.equal((await get(admin, '/metrics')).status, 200);
-    assert.equal((await get(service, '/v1/enroll', { method: 'POST', body: '{}' })).status, 200);
+    assert.equal((await get(service, '/v1/queues/q/items', { method: 'POST', body: '{}' })).status, 200);
 
-    for (const path of ['/v1/admin/machines', '/metrics', '/v1/admin/', '/console']) {
+    for (const path of ['/v1/admin/sample', '/v1/admin/machines', '/metrics', '/v1/admin/', '/console']) {
       const r = await get(service, path);
       assert.equal(r.status, 404, `${path} on the service listener`);
       assert.deepEqual(JSON.parse(r.body), { error: 'not_found', message: 'There is nothing at this path on this listener.' });
@@ -97,13 +97,13 @@ test('upgrades: an unknown path is 404, a method other than GET is 405, both clo
 
 test('a handler that throws or rejects: 500 internal_error, no detail in the answer or the log', async () => {
   await withControl(async ({ control, service, text, waitFor }) => {
-    control.service.route('POST', '/v1/enroll', () => {
+    control.service.route('POST', '/v1/queues/q/items', () => {
       throw Object.assign(new Error('secret detail rpa_et_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), { detail: 'row values' });
     });
     control.service.route('POST', '/v1/audit', async () => {
       throw new Error('another secret detail');
     });
-    for (const path of ['/v1/enroll', '/v1/audit']) {
+    for (const path of ['/v1/queues/q/items', '/v1/audit']) {
       const r = await get(service, path, { method: 'POST', body: '{}' });
       assert.equal(r.status, 500);
       assert.deepEqual(JSON.parse(r.body), { error: 'internal_error', message: 'RPA Control could not answer this request.' });
@@ -150,7 +150,7 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
   const mode = { state: 'ok' };
   await withControl(
     async ({ control, service, admin }) => {
-      control.service.route('POST', '/v1/enroll', () => {
+      control.service.route('POST', '/v1/queues/q/items', () => {
         throw new Error('fails');
       });
       control.service.route('GET', '/v1/audit', (req, res) => {
@@ -170,7 +170,7 @@ test('every answer of both listeners carries Cache-Control: no-store, refusals a
         [service, 431, `GET /healthz HTTP/1.1\r\n${close}${fields}\r\n`],
         [service, 431, `GET /healthz HTTP/1.1\r\n${close}X-Big: ${'a'.repeat(17 * 1024)}\r\n\r\n`],
         [service, 400, `GET /healthz HTTP/1.1\r\n${close}Bad Header\r\n\r\n`],
-        [service, 500, `POST /v1/enroll HTTP/1.1\r\n${close}Content-Length: 0\r\n\r\n`],
+        [service, 500, `POST /v1/queues/q/items HTTP/1.1\r\n${close}Content-Length: 0\r\n\r\n`],
         [service, 404, upgradeRequest('/v1/elsewhere')],
         [service, 405, upgradeRequest('/v1/machine', '', 'POST')],
         [service, 431, upgradeRequest('/v1/machine', fields)],
@@ -215,7 +215,7 @@ test('limits: a head over 16 KiB or with more than 100 fields is 431 and closed'
 test('limits: a slow head, a slow body and an idle keep-alive connection are cut on time', { timeout: 15_000 }, async () => {
   await withControl(
     async ({ control, service }) => {
-      control.service.route('POST', '/v1/enroll', (req, res, ctx) => {
+      control.service.route('POST', '/v1/queues/q/items', (req, res, ctx) => {
         req.resume();
         req.on('end', () => ctx.json(200, { ok: true }));
       });
@@ -226,7 +226,7 @@ test('limits: a slow head, a slow body and an idle keep-alive connection are cut
       const slowHead = await raw(service, [[0, 'GET /healthz HTTP/1.1\r\n'], [100, 'Host: x\r\n'], [200, 'X-A: 1\r\n']], { waitMs: 5000 });
       assert.match(slowHead.data, /^HTTP\/1\.1 408 /);
       assert.ok(slowHead.ms <= SHORT.headersTimeout + slack, `slow head: cut after ${slowHead.ms} ms`);
-      const slowBody = await raw(service, [[0, 'POST /v1/enroll HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n'], [100, 'abc'], [300, 'def']], { waitMs: 5000 });
+      const slowBody = await raw(service, [[0, 'POST /v1/queues/q/items HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n'], [100, 'abc'], [300, 'def']], { waitMs: 5000 });
       assert.equal(slowBody.closedBy, 'server');
       assert.ok(!/HTTP\/1\.1 200/.test(slowBody.data), 'the request never completed');
       assert.ok(slowBody.ms <= SHORT.requestTimeout + slack, `slow body: cut after ${slowBody.ms} ms`);

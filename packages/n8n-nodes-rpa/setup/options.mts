@@ -202,6 +202,31 @@ export const WORKFLOW_COPY_ENTRY_USAGE = [
   '  --out <file>           write the code to this new file (never over one) instead of printing it.',
   '  --json                 print one JSON object: data.code, data.nodes and data.nodeNames (see npx n8n-nodes-rpa help).',
 ].join('\n');
+export const CONTROL_USAGE = [
+  'Usage: npx n8n-nodes-rpa control <command> [--admin-url <url>] (--admin-key-file <file> | --admin-key-stdin) [--json]',
+  '',
+  "An RPA Control admin's commands, through its admin API. A person runs them, with RPA Control's admin key.",
+  '',
+  '  control token --pool <pool> [--uses <n>] [--hours <n>]',
+  '                         makes an enrollment token for a pool: 1 to 500 uses (default 1), valid 1 to 168 hours',
+  '                         (default 24). It is shown this once.',
+  '  control machines       lists the machines: name, pool, status, and whether each is connected.',
+  '  control approve <name> lets a pending machine in.',
+  '  control release <name> frees the name of a machine (it must enroll again) and drops its connection.',
+  '  control revoke <name>  refuses a machine and its key from now on, and drops its connection.',
+  '  control key create --pools <p,…> [--queues <q,…>] [--name <name>] [--expires <time>]',
+  '                         makes a client key for n8n, reaching those pools and queues (name default n8n; --expires',
+  '                         an RFC 3339 time or a date). It is shown this once, as rpa_ck_…@<host>: the Client Key of',
+  '                         the RPA Control credential, or the key file of setup --control.',
+  '',
+  '  --admin-url <url>      the admin listener of RPA Control (default http://127.0.0.1:8081). https, or http only to',
+  '                         this computer.',
+  '  --admin-key-file <f>   a file holding the admin key (rpa_ak_…).',
+  '  --admin-key-stdin      read the admin key from standard input instead.',
+  '  --json                 print one JSON object (see npx n8n-nodes-rpa help).',
+  '',
+  'A key or token on the command line is refused: give it in a file or on standard input.',
+].join('\n');
 export const SITE_LOGIN_SHEET_USAGE = [
   'Usage: npx n8n-nodes-rpa site-login sheet [--from <try-result.json>] [--json]',
   '',
@@ -223,6 +248,7 @@ export const COMMANDS = [
   { name: 'workflow new', summary: 'writes a ready-to-fill workflow that runs an approved bot, as SDK code or JSON.', help: WORKFLOW_NEW_USAGE },
   { name: 'workflow copy-entry', summary: 'turns the agent entry into SDK code for a copy on another Site Login.', help: WORKFLOW_COPY_ENTRY_USAGE },
   { name: 'site-login sheet', summary: 'prints every RPA Site Login field with what to fill in, from a try result.', help: SITE_LOGIN_SHEET_USAGE },
+  { name: 'control', summary: "RPA Control's admin commands: enrollment tokens, machines, client keys.", help: CONTROL_USAGE },
   { name: 'help', summary: 'lists the commands, or prints the usage of one.', help: HELP_USAGE },
 ] as const;
 

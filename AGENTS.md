@@ -219,6 +219,7 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa guide` | prints this file; with `--skill` the skill, `--steps` the step reference, `--schema` the step schema |
 | `n8n-nodes-rpa help` | lists the commands, or prints the usage of one |
 | `n8n-nodes-rpa setup` | sets up n8n: the person runs it, never you |
+| `n8n-nodes-rpa control` | RPA Control's admin commands (enrollment tokens, machines, client keys): the person runs them with the admin key, never you |
 
 Only `setup` reaches n8n; the others work offline. With `--json`, every command but `setup` prints one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
