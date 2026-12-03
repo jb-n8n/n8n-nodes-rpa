@@ -11,7 +11,9 @@ import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
 import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
 import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
+import { OPERATION_OPTIONS } from '../nodes/Playwright/description/index.js';
 import { GUIDANCE } from '../nodes/Playwright/errors.js';
+import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT, QUEUE_OPERATION_OPTIONS, SUBMITTED_DEFAULT, SUBMITTED_RULE } from '../nodes/Playwright/description/queues.js';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
 import { LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/listMachines.js';
 import { MISSING_VARIABLE_HINT } from '../nodes/Playwright/operations/runStepsParams.js';
@@ -102,6 +104,11 @@ describe('the README', () => {
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
+  it('counts the operations the node has, as the operations reference does', () => {
+    expect(OPERATION_OPTIONS).toHaveLength(15);
+    expect(doc.readme).toContain('eight credentials, fifteen operations and the RPA Queue Trigger');
+    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+  });
   it('counts eight credentials', () => {
     expect(doc.readme).toContain('eight credentials');
     expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(8);
@@ -611,6 +618,52 @@ describe('the operations reference', () => {
       expect(s, text).toContain(text);
     }
     expect(doc.operations.replace(/\s+/g, ' ')).toContain('**RPA Redis** (optional, needed in queue mode with a Site Login)');
+  });
+});
+
+describe('the work queues in the docs', () => {
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+
+  it('the operations page names each queue operation with its action text, in menu order after List Machines, and the trigger', () => {
+    const names = ['List Machines', ...QUEUE_OPERATION_OPTIONS.map((o) => o.name)];
+    const at = names.map((n) => doc.operations.indexOf(`| **${n}** |`));
+    expect(at.every((i) => i > -1)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    for (const o of QUEUE_OPERATION_OPTIONS) {
+      expect(doc.operations, o.name).toContain(`| **${o.name}** | ${o.action} | RPA Control |`);
+      expect(doc.operations, o.name).toMatch(new RegExp(`^### ${o.name}$`, 'm'));
+    }
+    expect(doc.operations).toMatch(/^## RPA Queue Trigger$/m);
+    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+  });
+
+  it('says every item must reach Complete Queue Item, on the queue operations and on the trigger, as the node says it', () => {
+    expect(flat(section(doc.operations, '## Work queues'))).toContain(COMPLETE_EVERY_ITEM);
+    expect(flat(section(doc.operations, '## RPA Queue Trigger'))).toContain(COMPLETE_EVERY_ITEM);
+  });
+
+  it('states the rule and the default of A Write May Have Gone Out, the lock, the cap per key, the reference and the peek', () => {
+    const complete = flat(section(doc.operations, '### Complete Queue Item'));
+    expect(complete).toContain(SUBMITTED_RULE);
+    expect(complete).toContain(`\`${SUBMITTED_DEFAULT.replace(/^=/, '')}\``);
+    expect(complete).toContain('`details.nothingWritten: true`');
+    const all = flat(section(doc.operations, '## Work queues'));
+    expect(all).toContain('Never put a secret in a payload.');
+    expect(PAYLOAD_HINT).toMatch(/^Never put a secret/);
+    for (const text of ['**900** by default', '**Use a reference.**', '`outcome_unknown`', '`added: false`', '`control key create --queues']) expect(all, text).toContain(text);
+    const trigger = flat(section(doc.operations, '## RPA Queue Trigger'));
+    for (const text of ['**About 100 published triggers per client key.**', '**A test run claims nothing.**', '`peeked: true`', 'never follows a redirect', 'before any request, and again before each request']) {
+      expect(trigger, text).toContain(text);
+    }
+  });
+
+  it('the errors page explains lock_lost and the other queue codes, and the Run Steps field nothingWritten', () => {
+    const s = section(doc.errors, '## Work queues');
+    for (const code of ['lock_lost', 'outcome_unknown', 'forbidden', 'unauthorized', 'rate_limited', 'not_leader', 'invalid_message', 'not_found', 'not_rpa_control', 'unreachable']) {
+      expect(s, code).toContain(`\`${code}\``);
+    }
+    expect(flat(s)).toContain('Do not run the item\'s work again');
+    expect(flat(doc.errors)).toContain('`nothingWritten` (Run Steps: `true` only when the node knows nothing was written');
   });
 });
 

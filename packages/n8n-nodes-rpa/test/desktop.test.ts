@@ -420,6 +420,36 @@ describe('desktop steps through RPA Control', () => {
     expect(control.requests).toHaveLength(1);
   });
 
+  it('details.nothingWritten only when nothing was written: a refusal before the run or no machine, never a lost connection or a run that threw', async () => {
+    const { control, runners } = await service();
+    // The client key bound elsewhere: refused before anything is sent.
+    const [elsewhere] = await executeRunSteps(ctx(creds(control, { clientKey: `${control.clientKey}@rpa.example.com` }), throughControl()), fakeEngine(() => scriptOk()));
+    expect(details(elsewhere[0].json)).toMatchObject({ configError: true, nothingWritten: true });
+    // No machine free within the wait: nothing ran.
+    runners[0].holdLock();
+    const [busy] = await executeRunSteps(ctx(creds(control), throughControl({ waitForMachine: 0 })), fakeEngine(() => scriptOk()));
+    expect(details(busy[0].json)).toMatchObject({ code: 'busy', nothingWritten: true });
+    // The engine threw: the node cannot know, so the item does not say nothing was written.
+    const throws = { ...fakeEngine(() => scriptOk()), runDesktopTask: async () => Promise.reject(new Error('the runner went away')) };
+    const [threw] = await executeRunSteps(ctx(creds(control), throughControl()), throws);
+    expect(details(threw[0].json).configError).toBe(true);
+    expect('nothingWritten' in details(threw[0].json)).toBe(false);
+  });
+
+  it('a lost connection during the run never says nothing was written', async () => {
+    const { control, runners } = await service();
+    const requests = runners[0].requests;
+    const push = requests.push.bind(requests);
+    requests.push = (...items) => {
+      const n = push(...items);
+      if (items.some((q) => q.method === 'act')) runners[0].dropConnections();
+      return n;
+    };
+    const [data] = await executeRunSteps(ctx(creds(control), throughControl()), fakeEngine(() => scriptOk()));
+    expect(details(data[0].json)).toMatchObject({ outcomeUnknown: true });
+    expect('nothingWritten' in details(data[0].json)).toBe(false);
+  });
+
   it('a failure that stops the workflow names the machine, the channel, RPA Control\'s code and an unknown outcome in the error\'s context', async () => {
     const { control, runners } = await service();
     const requests = runners[0].requests;

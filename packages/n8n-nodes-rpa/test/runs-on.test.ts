@@ -3,6 +3,7 @@
 // the run's permission check skips it) and refuses to read it (n8n-core reads a credential only when the first entry of
 // its type is displayed). Every check here runs n8n's own functions on the node's real description.
 import { describe, expect, it } from 'vitest';
+import { RPA_CONTROL_OPERATIONS } from '../nodes/Playwright/description/index.js';
 import {
   NodeHelpers, type ICredentialDataDecryptedObject, type IDataObject, type INode, type INodeCredentialDescription, type INodeParameters, type INodeTypeDescription,
 } from 'n8n-workflow';
@@ -19,9 +20,9 @@ import { runParameters } from './n8n-harness.js';
 
 const playwright = new Playwright();
 const d = playwright.description;
-// List Machines is newer than Runs On: no node saved before it can hold that operation, and it shows only the RPA Control
+// List Machines and the work queue operations are newer than Runs On: no node saved before it can hold that operation, and it shows only the RPA Control
 // credential (asserted in list-machines.test.ts).
-const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
+const OPERATIONS = Object.keys(DISPATCH).filter((o) => !RPA_CONTROL_OPERATIONS.includes(o));
 const QUICK: QuickOp[] = ['screenshot', 'getPage', 'pdf', 'extract', 'fillForm', 'download'];
 const TYPES = Object.values(CREDENTIALS);
 const CHOICES: RunsOn[] = ['browserAndDesktop', 'browser', 'desktop'];

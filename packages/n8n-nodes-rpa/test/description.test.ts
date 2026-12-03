@@ -8,7 +8,7 @@ import {
 } from 'n8n-workflow';
 import { AGENT_OUT_OF_BUDGET, CODE_WORKFLOW_REJECTED_TWICE, GROUP_VAR_INVALID_WORDS, groupVarInvalid, TOTP_CODE_REFUSED, CODE_WORKFLOW_SAME_CODE, networkSentence, parseScript, VALUE_NOT_TAKEN, valueNotTaken, WENT_IN_CIRCLES } from 'n8n-rpa-engine';
 import { INPUTS_EXPRESSION, nodeInputs, nodeOutputs, OUTPUTS_EXPRESSION } from '../nodes/Playwright/description/io.js';
-import { OPERATIONS, properties, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
+import { OPERATIONS, properties, RPA_CONTROL_OPERATIONS, SUBTITLE, URL_HINT } from '../nodes/Playwright/description/index.js';
 import { ALL_OPERATIONS, ID_PATTERN_OPTION, QUICK_OPERATIONS } from '../nodes/Playwright/description/options.js';
 import { STEPS_PLACEHOLDER, UNSIGNED_NOTICE } from '../nodes/Playwright/description/runSteps.js';
 import { CODE_REFUSED_GUIDANCE, CODE_REFUSED_WORDS, CODE_WORKFLOW_GUIDANCE, GUIDANCE, guidanceFor, LOCKED_AFTER_CODE_GUIDANCE, LOCKED_AFTER_CODE_WORDS, SEVERAL_MAILS_GUIDANCE, LOCKED_BEFORE_UPGRADE_GUIDANCE, LOGIN_PAGE_GUIDANCE, NO_TOTP_SECRET_GUIDANCE, PASSWORD_CHANGED_GUIDANCE, REPAIR_HELD_GUIDANCE, REPAIR_HELD_WORDS, REPAIR_STOPPED_GUIDANCE, REPAIR_STOPPED_WORDS, SAYS_WHAT_TO_DO, SITE_ADDRESS_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance, GROUP_VAR_WORDS, configGuidanceFor, GROUP_VAR_GUIDANCE, CONFIG_GUIDANCE, TOTP_REFUSED_WORDS, TOTP_REFUSED_GUIDANCE } from '../nodes/Playwright/errors.js';
@@ -36,8 +36,8 @@ const CASES: [unknown, unknown, boolean][] = [
 ];
 /** The expert operations, after the quick ones: Run Steps, Sign Steps, then Import Steps. */
 const EXPERT = ['runSteps', 'signSteps', 'importSteps'];
-/** List Machines closes the menu: it reads RPA Control, opens no browser and has no Options. */
-const LAST = 'listMachines';
+/** List Machines and the work queue operations close the menu: they talk only to RPA Control, open no browser and have no Options. */
+const LAST = RPA_CONTROL_OPERATIONS;
 const SPEC_OPERATIONS = [
   { value: 'screenshot', action: 'Take a screenshot of a page' },
   { value: 'getPage', action: 'Get the text, HTML or title of a page' },
@@ -49,6 +49,11 @@ const SPEC_OPERATIONS = [
   { value: 'signSteps', action: 'Sign a repaired step list' },
   { value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot' },
   { value: 'listMachines', action: 'List the Windows machines of RPA Control' },
+  { value: 'addQueueItems', action: 'Add items to an RPA Control work queue' },
+  { value: 'getNextQueueItem', action: 'Claim the next items of a work queue' },
+  { value: 'completeQueueItem', action: 'Complete a claimed queue item' },
+  { value: 'extendQueueItem', action: 'Extend the lock of a claimed queue item' },
+  { value: 'deferQueueItem', action: 'Give a claimed queue item back until a later time' },
 ];
 const operationValues = (OPERATIONS.options as INodePropertyOptions[]).map((o) => String(o.value));
 const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
@@ -96,7 +101,7 @@ describe('operations', () => {
     expect(d.properties[0]).toBe(OPERATIONS);
     expect(OPERATIONS).toMatchObject({ displayName: 'Operation', name: 'operation', type: 'options', noDataExpression: true });
     expect(operationValues).toEqual(SPEC_OPERATIONS.map((s) => s.value).filter((v) => operationValues.includes(v)));
-    expect(operationValues.slice(-4)).toEqual([...EXPERT, LAST]);
+    expect(operationValues.slice(-(EXPERT.length + LAST.length))).toEqual([...EXPERT, ...LAST]);
     for (const o of OPERATIONS.options as INodePropertyOptions[]) {
       expect(o.action).toBe(SPEC_OPERATIONS.find((s) => s.value === o.value)?.action);
       if (EXPERT.includes(String(o.value))) expect(o.description).toMatch(/^Advanced: /);
@@ -444,7 +449,8 @@ describe('credentials', () => {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
-    expect(shown('listMachines')).toEqual(['rpaControlApi']); // it reads RPA Control and runs no browser
+    // They talk only to RPA Control and run no browser.
+    for (const op of LAST) expect(shown(op), op).toEqual(['rpaControlApi']);
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
@@ -592,18 +598,21 @@ describe('wording and guidance', () => {
 describe('quick operations', () => {
   const ops = OPERATIONS.options as INodePropertyOptions[];
   const values = ops.map((o) => String(o.value));
-  const quick = values.filter((v) => !EXPERT.includes(v) && v !== LAST);
+  const quick = values.filter((v) => !EXPERT.includes(v) && !LAST.includes(v));
   const SPEC: [string, string][] = [
     ['screenshot', 'Take a screenshot of a page'], ['getPage', 'Get the text, HTML or title of a page'], ['pdf', 'Save a page as PDF'],
     ['extract', 'Extract a table or list from a page'], ['fillForm', 'Fill in and submit a form'], ['download', 'Download a file from a page'],
     ['runSteps', 'Run a list of browser or desktop steps'], ['signSteps', 'Sign a repaired step list'],
     ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
+    ['addQueueItems', 'Add items to an RPA Control work queue'], ['getNextQueueItem', 'Claim the next items of a work queue'],
+    ['completeQueueItem', 'Complete a claimed queue item'], ['extendQueueItem', 'Extend the lock of a claimed queue item'],
+    ['deferQueueItem', 'Give a claimed queue item back until a later time'],
   ];
 
   it('lists the operations in menu order with their actions; Screenshot is first and the default', () => {
     expect(ops.map((o) => [o.value, o.action])).toEqual(SPEC.filter(([v]) => values.includes(v)));
     expect(values[0]).toBe('screenshot');
-    expect(values.slice(-4)).toEqual([...EXPERT, LAST]);
+    expect(values.slice(-(EXPERT.length + LAST.length))).toEqual([...EXPERT, ...LAST]);
     expect(OPERATIONS.default).toBe('screenshot');
   });
   it('QUICK_OPERATIONS, COMPILERS and DISPATCH cover exactly the operations in the list', () => {
@@ -645,8 +654,8 @@ describe('quick operations', () => {
   it('the Options collection is shown for every operation, and each entry names only operations that exist', () => {
     const collection = properties.find((p) => p.name === 'options');
     // List Machines only talks to RPA Control: no browser, so none of the Options.
-    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values.filter((v) => v !== LAST)));
-    expect(collection?.displayOptions?.show?.operation).not.toContain(LAST);
+    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values.filter((v) => !LAST.includes(v))));
+    for (const op of LAST) expect(collection?.displayOptions?.show?.operation).not.toContain(op);
     for (const entry of collection?.options as INodeProperties[]) {
       for (const op of entry.displayOptions?.show?.['/operation'] ?? []) expect(values, `${entry.name} → ${String(op)}`).toContain(op);
     }

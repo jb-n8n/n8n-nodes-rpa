@@ -1,0 +1,14 @@
+{
+  "node": "n8n-nodes-rpa.rpaQueueTrigger",
+  "nodeVersion": "1.0",
+  "codexVersion": "1.0",
+  "categories": [
+    "Development"
+  ],
+  "alias": [
+    "queue",
+    "work queue",
+    "RPA",
+    "transaction"
+  ]
+}

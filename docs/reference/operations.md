@@ -1,8 +1,9 @@
 # Operations reference
 
-The **RPA** node has ten operations. The six quick ones take a URL and one or two fields, open a public page and need
-no login. Three advanced ones run, sign and import step lists, and **List Machines** reads the Windows machines of RPA
-Control.
+The **RPA** node has fifteen operations. The six quick ones take a URL and one or two fields, open a public page and
+need no login. Three advanced ones run, sign and import step lists, **List Machines** reads the Windows machines of RPA
+Control, and five work with RPA Control's [work queues](#work-queues), beside a trigger node of their own, the
+[RPA Queue Trigger](#rpa-queue-trigger).
 
 | Operation | What it does | Credentials |
 |---|---|---|
@@ -16,6 +17,11 @@ Control.
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use. With **Check Only**, RPA Step Verification when it has one: it then checks with the keys a run checks with |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Verification and RPA Desktop Runner are never read: they are only passed on to the workflow file |
 | **List Machines** | List the Windows machines of RPA Control | RPA Control |
+| **Add Queue Items** | Add items to an RPA Control work queue | RPA Control |
+| **Get Next Queue Item** | Claim the next items of a work queue | RPA Control |
+| **Complete Queue Item** | Complete a claimed queue item | RPA Control |
+| **Extend Queue Item Lock** | Extend the lock of a claimed queue item | RPA Control |
+| **Defer Queue Item** | Give a claimed queue item back until a later time | RPA Control |
 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
 items, nodes or executions. Failures and their codes are in [Errors](errors.md).
@@ -431,3 +437,139 @@ When an [instance policy](instance-policy.md#the-keys) has `services.control`, t
 
 The errors are the credential test's: a refused client key, an address that is not RPA Control, an RPA Control older
 than the node ([Errors](errors.md#list-machines)).
+
+## Work queues
+
+RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
+a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
+execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The five
+operations and the trigger use the **RPA Control** credential only, and no browser: **Options** do not apply. Its
+client key must name each queue it uses (`control key create --queues invoices,payroll`); a queue the key does not name
+and a queue that does not exist both fail `forbidden`. When an [instance policy](instance-policy.md#the-keys) has
+`services.control`, that list must hold the URL, as for List Machines.
+
+**Every item must reach Complete Queue Item.** Every item a workflow claims must reach Complete Queue Item, on success
+and on failure: set On Error to Continue (using error output) on the nodes after the claim, and send that output to
+Complete Queue Item as a System Failure. An item that is never completed goes to review when its lock runs out, and a
+person must decide it.
+
+**Never put a secret in a payload.** RPA Control stores a payload as given, hands it to every claimer and shows it to
+its admins. Put the name of an n8n credential in it instead. No log line of the node holds a payload, a result or an
+error text: only the queue, the item's id and RPA Control's code.
+
+A failed request names the queue or the item and RPA Control's code, never a value of the answer
+([Errors](errors.md#work-queues)).
+
+### Add Queue Items
+
+Adds one queue item per input item. The node sends them in adds of up to 100 items (and 16 MiB) per queue, each one
+transaction in RPA Control.
+
+| Field | What it does |
+|---|---|
+| **Queue** | The queue's name: 1 to 63 letters, digits, dots, underscores or hyphens. |
+| **Payload** | A JSON object of at most 256 KiB: what the bot needs, for example the invoice number and the amount. Never a secret. |
+| **Reference** | The item's own key, unique in the queue, such as an invoice number. Strongly advised (below). |
+| **Options** | **Priority**, 0 (the default) to 100: a higher one is claimed sooner. **Defer Until**: not claimed before then, at most 30 days ahead. |
+
+Each item comes out as `{ queue, id, reference, added }`. An item whose reference the queue holds already is not added
+again: it comes out with `added: false` and the `id` of the item that holds it, and is not an error.
+
+**Use a reference.** An add whose answer was lost (a timeout, a dropped connection) is not sent again by the node: its
+items fail `outcome_unknown`, since they may have been added or not. Run them again with a reference on each item, and
+the ones that were added are skipped. Without a reference, adding them again may add them twice. The node sends an
+add again only after RPA Control answered that its replicas are changing over (`not_leader`), when nothing was added.
+
+### Get Next Queue Item
+
+Claims up to **Max Items** (1 to 50) items of a queue at once, without waiting, for a workflow that claims on its own
+schedule; the [RPA Queue Trigger](#rpa-queue-trigger) is the usual way. Each claimed item comes out as its own item.
+An empty queue gives no item, and the nodes after it do not run. **Lock Time (Seconds)** (30 to 3,600, **900** by
+default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 900 seconds unless
+set otherwise, and the item says what was granted in `lockSeconds`. The claim's `watcher` is the workflow's id and the
+node's id. A claim whose answer was lost is not sent again: the items it took go to review when their lock runs out.
+
+| Field | What it is |
+|---|---|
+| `id` | The item's id in RPA Control. |
+| `queue` | The queue it came from. |
+| `reference` | Its reference, or `null`. |
+| `attempt` | Which attempt this is: 1 on its first claim. |
+| `lockToken` | What Complete, Extend and Defer send back. Never shown in a log. |
+| `lockedUntil`, `lockSeconds` | When its lock runs out (UTC), and the lock RPA Control granted. |
+| `payload` | The payload, as added. |
+
+### Complete Queue Item
+
+Records a claimed item as done or failed. **Item ID** and **Lock Token** come from the RPA Queue Trigger's item by
+default (`{{ $('RPA Queue Trigger').item.json.id }}` and `.lockToken`); with Get Next Queue Item, map them from its
+item. An item without a lock token, such as one from a test run of the trigger, is refused before anything is sent.
+
+| Field | What it does |
+|---|---|
+| **Outcome** | **Done**; **Business Failure**: a business rule refused the item, final, never tried again; or **System Failure**: something broke. |
+| **Result** | Optional: a JSON object of at most 256 KiB, kept with the item. Never a secret. |
+| **Error Text** | With a failure: why, kept with the item, cut at 8,192 characters. By default the `error` of the item that comes in, such as Run Steps' error output. |
+| **A Write May Have Gone Out** | With System Failure. On, the item goes to review and is never tried again by itself. |
+
+System failures are tried again only when the bot says nothing was written; everything else goes to review. **A Write
+May Have Gone Out** is on by default (`{{ $json.details?.nothingWritten !== true }}`): it is off only when the item that
+comes in is a Run Steps error item that says nothing was written (`details.nothingWritten: true`,
+[Errors](errors.md)). Run Steps says so only when it knows: a refusal before the run, or a run that failed before any
+write left. A system failure with nothing written goes back to the queue while the queue's attempts (3 by default) are
+not used up.
+
+The item comes out as RPA Control answers it: `id`, `status`, `attempt`, and `failureKind` once it failed. A status or
+failure kind this version does not know is passed on as it is. A complete whose answer was lost is sent again, up to 3
+times in all: RPA Control applies it once. When none was answered, the item fails `outcome_unknown`: do not run its
+work again.
+
+### Extend Queue Item Lock
+
+Keeps a claimed item locked for **Lock Time (Seconds)** from now (30 to 3,600, at most the queue's lock setting), for a
+bot that runs longer than its lock. It comes out with `id`, `status`, `attempt`, `lockedUntil` and `lockSeconds`. An
+extend whose answer was lost is sent again, up to 3 times in all. An item whose lock ran out cannot be extended: it
+fails `lock_lost`.
+
+### Defer Queue Item
+
+Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds to 30 days ahead), for example when a
+system it needs is closed. Its attempt is given back: its next claim has the same `attempt` number. It comes out with
+`id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
+`outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
+
+## RPA Queue Trigger
+
+A trigger node, **RPA Queue Trigger**, that starts the workflow once for each item of a queue. It waits for items by
+asking RPA Control for the next ones, each request waiting up to 25 seconds, and starts one execution per item, with
+the item's fields as Get Next Queue Item gives them. It runs on n8n's main process (in queue mode with several mains,
+on the leader only), and needs the **RPA Control** credential.
+
+Every item a workflow claims must reach Complete Queue Item, on success and on failure: set On Error to Continue (using
+error output) on the nodes after the claim, and send that output to Complete Queue Item as a System Failure. An item
+that is never completed goes to review when its lock runs out, and a person must decide it.
+
+| Field | What it does |
+|---|---|
+| **Queue** | The queue's name. The client key must name it. |
+| **Items at Once** | How many items of this queue this workflow works at the same time, 1 to 100 (1 by default), often the number of machines its bot may use. An item counts until Complete Queue Item records it, or its lock runs out. RPA Control keeps the count, for this workflow's trigger on any main. |
+| **Lock Time (Seconds)** | As for Get Next Queue Item: 30 to 3,600, **900** by default, long enough for the bot to wait for a machine and run. |
+
+**A test run claims nothing.** In the editor, a test shows the next item of the queue (`peeked: true`, without
+`lockToken`): it does not lock it or count an attempt, and Complete Queue Item refuses it. Publish the workflow to claim
+items.
+
+**When it stops.** The trigger asks again by itself, after a growing wait, when RPA Control does not answer, answers
+with a server error, is busy, or its replicas are changing over. It stops, and n8n shows its message and tries to
+start it again later, on any other answer: for example when RPA Control refuses the client key (`unauthorized`) or the
+queue (`forbidden`), or does not answer as RPA Control. It stops too when the instance policy does not allow the
+credential's address: the policy is checked when the trigger starts, before any
+request, and again before each request. A refusal by the policy is recorded as `policy.refuse`
+([Audit events](audit-events.md)).
+
+**About 100 published triggers per client key.** A published trigger keeps one request waiting, and RPA Control holds
+at most 100 waiting requests per client key. Give more triggers another client key; the next one over is refused
+`rate_limited` and asks again.
+
+**The client key goes only to its address.** The trigger sends the client key only to the RPA Control URL the key is
+bound to, through the same code as the operations, and never follows a redirect.

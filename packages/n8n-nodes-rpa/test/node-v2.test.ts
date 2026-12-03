@@ -3,6 +3,7 @@
 // and runs exactly what it did. Every check runs n8n's own functions (n8n-workflow) on the node's real description and,
 // for version 1, on the description as it was before version 2 (fixtures/node-v1-description.json, from f5aae44).
 import { readFileSync, readdirSync } from 'node:fs';
+import { RPA_CONTROL_OPERATIONS } from '../nodes/Playwright/description/index.js';
 import { describe, expect, it } from 'vitest';
 import {
   NodeHelpers, type IDataObject, type INode, type INodeParameters, type INodeProperties, type INodeTypeDescription,
@@ -23,9 +24,9 @@ const d = new Playwright().description;
 const base = JSON.parse(readFileSync(new URL('fixtures/node-v1-description.json', import.meta.url), 'utf8')) as Pick<INodeTypeDescription, 'version' | 'credentials' | 'properties'>;
 /** The node as a version 1 workflow was made with it (feat/simplify f5aae44, the commit before version 2). */
 const BEFORE: INodeTypeDescription = { ...d, version: 1, credentials: base.credentials, properties: base.properties };
-// List Machines is newer than version 1: nothing stored under it needs to keep working (it opens no browser and has its own
+// List Machines and the work queue operations are newer than version 1: nothing stored under it needs to keep working (it opens no browser and has its own
 // slot test in description.test.ts and list-machines.test.ts).
-const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
+const OPERATIONS = Object.keys(DISPATCH).filter((o) => !RPA_CONTROL_OPERATIONS.includes(o));
 const TYPES = Object.values(CREDENTIALS);
 /** The slots of credential types added after version 2, which both versions show: shown in addition to those of before. */
 const SLOTS_ADDED_SINCE = ['RPA Control', 'RPA Step Verification', 'RPA Step Verification (only passed on to the workflow file)'];

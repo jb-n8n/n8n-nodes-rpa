@@ -70,6 +70,19 @@ export interface FailureDetails extends IDataObject {
   channel?: string;
   controlError?: string;
   outcomeUnknown?: true;
+  /**
+   * Present (true) only when the node knows that nothing was written: the item was refused before its run, or the run
+   * reported that no write left (no submit, no write step) and its outcome is known. Absent whenever a write may have
+   * gone out or the node cannot tell, so a workflow that completes a queue item treats its absence as "a write may have
+   * gone out" (Complete Queue Item's default).
+   */
+  nothingWritten?: true;
+}
+
+/** Says on an error item (and its error) that nothing was written: see FailureDetails.nothingWritten. */
+export function markNothingWritten(item: { json: IDataObject }, error: NodeOperationError): void {
+  (item.json.details as IDataObject).nothingWritten = true;
+  Object.assign(error.context, { nothingWritten: true });
 }
 
 /**
@@ -88,6 +101,7 @@ export function stepsRunError(node: INode, d: FailureDetails, itemIndex: number)
     ...(d.channel !== undefined ? { channel: d.channel } : {}),
     ...(d.controlError !== undefined ? { controlError: d.controlError } : {}),
     ...(d.outcomeUnknown ? { outcomeUnknown: true } : {}),
+    ...(d.nothingWritten ? { nothingWritten: true } : {}),
     ...(d.evidence !== undefined ? { evidence: d.evidence } : {}),
   });
   return error;

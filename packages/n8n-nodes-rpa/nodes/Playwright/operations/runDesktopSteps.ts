@@ -5,7 +5,7 @@ import type { NodeContext } from '../context.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
 import { auditRepairHeldByPolicy, verifiedKeyFingerprint, type RunTrail } from '../audit/event.js';
 import type { Engine } from '../engine.js';
-import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
+import { configNodeError, markNothingWritten, stepsRunError, type FailureDetails } from '../errors.js';
 import { evidenceInput, noteEvidence } from '../evidence.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
 import type { GuardStoreDeps } from '../guard-store.js';
@@ -44,6 +44,9 @@ async function controlInput(ctx: NodeContext, i: number, connection: Extract<Des
     run: { workflowId: ctx.getWorkflow?.().id ?? '', executionId: ctx.getExecutionId() },
   };
 }
+
+/** The run reported that no write step ran, and its outcome is known (the connection did not end during the run). */
+const noWrite = (r: DesktopTaskResult): boolean => r.submitted !== true && r.outcomeUnknown !== true;
 
 /** Through RPA Control: the machine and channel of the run, RPA Control's error code, and whether the outcome is unknown. */
 function controlFacts(r: DesktopTaskResult): IDataObject {
@@ -93,12 +96,17 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const paired: IPairedItemData[] = [{ item: i }];
   const raw = p.steps.kind === 'steps' ? p.steps.raw : undefined;
   const id = stepsIdentity(engine, p.steps, p.name);
-  /** A configuration error; `facts`: through RPA Control, its refusal's code (and the machine), on the item and the error. */
-  const configError = (message: string, facts: IDataObject = {}): ItemOutcome => {
+  /**
+   * A configuration error; `facts`: through RPA Control, its refusal's code (and the machine), on the item and the error.
+   * `wrote`: 'no' (the default) for a refusal before the run; the engine's refusal says it by its own result (noWrite);
+   * 'unknown' when the node cannot know (the run threw), which counts as a write that may have gone out.
+   */
+  const configError = (message: string, facts: IDataObject = {}, wrote: 'no' | 'unknown' = 'no'): ItemOutcome => {
     const item = configErrorItem(message, id.name, paired);
     Object.assign(item.json.details as IDataObject, facts);
     const error = configNodeError(node, message, i);
     Object.assign(error.context, facts);
+    if (wrote === 'no') markNothingWritten(item, error);
     return { kind: 'error', item, error };
   };
 
@@ -175,7 +183,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
       ...evidenceInput(ctx, policyState),
     });
   } catch (error) {
-    return configError(errorMessage(error));
+    return configError(errorMessage(error), {}, 'unknown');
   }
   // The repair the policy held back: one policy.refuse, and the item keeps the run's own failure.
   if (heldByPolicy && !r.ok && r.message.includes(heldByPolicy)) await auditRepairHeldByPolicy(ctx, { name: id.name, version: id.version });
@@ -191,13 +199,13 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     });
   }
   if (!r.ok) {
-    if (r.configError) return configError(r.message, controlFacts(r));
+    if (r.configError) return configError(r.message, controlFacts(r), noWrite(r) ? 'no' : 'unknown');
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;
     noteEvidence(ctx, r);
     const item = await failureItem(ctx, { ...r, message }, id, paired);
-    Object.assign(item.json.details as IDataObject, controlFacts(r));
+    Object.assign(item.json.details as IDataObject, controlFacts(r), noWrite(r) ? { nothingWritten: true } : {});
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   }
   if (r.lane === 'agent') {
@@ -232,7 +240,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   } catch (error) {
     const message = OUTPUT_NOT_BUILT(errorMessage(error));
     const item = await failureItem(ctx, { code: 'incomplete', message }, id, paired);
-    Object.assign(item.json.details as IDataObject, { lane: r.lane, submitted: r.submitted });
+    Object.assign(item.json.details as IDataObject, { lane: r.lane, submitted: r.submitted }, noWrite(r) ? { nothingWritten: true } : {});
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
   }
 }
