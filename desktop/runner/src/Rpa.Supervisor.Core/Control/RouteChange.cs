@@ -8,8 +8,11 @@ public sealed record RouteChangeResult(bool Changed, IReadOnlyList<string> Lines
 /// rpa set-route: how an enrolled machine reaches RPA Control (its proxy, the proxy's user name and password, and the CA
 /// pinned for RPA Control's certificate) changes without an enrollment. These settings are the machine's own, in
 /// connection.json: RPA Control knows nothing of them, and the machine's identity (its URL, machine id and key) does not
-/// change, so no token, signature or key is used. The route given replaces the one kept whole: a part not given is not
-/// kept. The new route is checked first (GET /healthz through it, ControlReach, as the installer checks before its
+/// change, so no token, signature or key is used. The proxy is the one given now (none when none is given: a route that
+/// then cannot reach RPA Control fails the check). A pinned CA is never left out: on a machine that pins one, the CA to
+/// pin must be given again (the same keeps the pin, another replaces it), and set-route never stops pinning (PinRefusal),
+/// so a pin is not lost to a forgotten parameter where the trusted roots would let the check pass. The new route is
+/// checked first (GET /healthz through it, ControlReach, as the installer checks before its
 /// first step); when RPA Control does not answer by it, nothing is written. Then connection.json is written once, with
 /// only the route fields changed and the proxy's credentials protected as enrollment protects them.
 /// </summary>
@@ -23,12 +26,21 @@ public static class RouteChange
         return current with { Ca = route.Ca?.Pem, Proxy = route.Proxy.Install?.Stored, ProxyCredential = credential };
     }
 
-    /// <summary>Checks route with reach (null when RPA Control answered by it, else why not), and only when it answered
+    /// <summary>The refusal when the machine pins a CA and caGiven is false, else null: set-route does not stop pinning.
+    /// Asked before anything else is read or checked.</summary>
+    public static string? PinRefusal(ConnectionSettings current, bool caGiven) =>
+        current.Ca is null || caGiven ? null
+            : $"This machine pins RPA Control's CA (SHA-256 {PinnedCa.Parse(current.Ca).Fingerprints}): give -ControlCa with the CA to pin (the same file keeps the pin, another file replaces it). " +
+              "rpa set-route does not stop pinning; to stop it, release the machine's name on RPA Control's side (control release <name>) and enroll it again without -ControlCa. Nothing was changed.";
+
+    /// <summary>Refuses a route without a CA on a machine that pins one (PinRefusal) before anything; then checks route
+    /// with reach (null when RPA Control answered by it, else why not), and only when it answered
     /// writes the settings Replace makes with write (the whole text of connection.json, once). Exceptions of write go to
     /// the caller.</summary>
     public static async Task<RouteChangeResult> ApplyAsync(ConnectionSettings current, ControlTransport route,
         Func<ControlTransport, CancellationToken, Task<string?>> reach, Func<byte[], string> protect, Action<string> write, CancellationToken ct)
     {
+        if (PinRefusal(current, route.Ca is not null) is { } pinned) return new RouteChangeResult(false, [pinned]);
         var audience = ControlSignatures.AudienceOf(current.Url);
         if (await reach(route, ct) is { } problem)
             return new RouteChangeResult(false, [

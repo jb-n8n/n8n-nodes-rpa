@@ -70,7 +70,9 @@ internal static class Program
     /// with --ca, accepting only a certificate that chains to that CA; writes connection.json (SYSTEM and Administrators
     /// only) with the proxy, its credentials protected with DPAPI in machine scope, and the CA; and sets install.json's
     /// connection to outbound. RPA Control's URL must be https or wss (Enrollment.ServiceUrl), and its answer must come
-    /// within Enrollment.AnswerLimit. Exit 0 when enrolled, 1 when it did not go through, 2 for wrong arguments.
+    /// within Enrollment.AnswerLimit. When RPA Control accepted but connection.json could not be written, it says that
+    /// the name is now held in RPA Control and must be released before enrolling again. Exit 0 when enrolled, 1 when it
+    /// did not go through or connection.json was not written, 2 for wrong arguments.
     /// </summary>
     private static int Enroll(string[] args)
     {
@@ -110,6 +112,7 @@ internal static class Program
         try
         {
             EnrollAnswer answer;
+            EnrollAnswer? accepted = null;
             var route = new RouteLog(new ConsoleAndLog(log), ControlSignatures.AudienceOf(service));
             using var key = MachineKey.Create(keyName);
             // Once the key is made: the installer removes the key this line names when its first install fails.
@@ -119,6 +122,7 @@ internal static class Program
                 using (var handler = transport.Handler(route.Routed))
                 using (var http = new HttpMessageInvoker(handler))
                     answer = Enrollment.EnrollAsync(http, service, token, name, key, log, CancellationToken.None).GetAwaiter().GetResult();
+                accepted = answer;
 
                 var credential = transport.Proxy.Credential is { } c ? MachineSecret.Protect(c.ToBytes()) : null;
                 ProtectedFile.Write(ConnectionFilePath, ConnectionFile.Write(new ConnectionSettings(service, answer.MachineId, keyName,
@@ -127,8 +131,17 @@ internal static class Program
             catch (Exception e) when (e is EnrollmentException or MachineKeyException or InvalidDataException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
             {
                 // No connection.json names the key: it is removed again, when the key store lets this account.
-                Remove(key);
-                throw;
+                if (accepted is null)
+                {
+                    Remove(key, "no enrollment uses it");
+                    throw;
+                }
+                // RPA Control took the enrollment, so its name is held there; without connection.json this machine
+                // cannot use it, and enrolling again under that name is refused until the name is released.
+                Console.Error.WriteLine($"RPA Control accepted this machine as {accepted.Name} (machine id {accepted.MachineId}), but connection.json could not be written: {e.Message}");
+                Console.Error.WriteLine($"The name {accepted.Name} is now held in RPA Control: release it on RPA Control's side (control release {accepted.Name}) before you enroll this machine again.");
+                Remove(key, "without connection.json this machine cannot use it");
+                return 1;
             }
             File.WriteAllText(SupervisorService.InstallFilePath, InstallFile.WithOutbound(File.ReadAllText(SupervisorService.InstallFilePath)));
             Console.WriteLine($"This machine is enrolled with RPA Control as {answer.Name} in pool {answer.Pool} (machine id {answer.MachineId}).");
@@ -144,17 +157,18 @@ internal static class Program
         }
     }
 
-    // Removes a key no enrollment took, and says whether it is gone; a key the store keeps stays, unused.
-    private static void Remove(CreatedMachineKey key)
+    // Removes a key no connection.json names, and says whether it is gone and why (unused: why no one uses it); a key
+    // the store keeps stays, unused.
+    private static void Remove(CreatedMachineKey key, string unused)
     {
         try
         {
             key.Remove();
-            Console.WriteLine($"Removed the machine key {key.Name} from the Windows key store again: no enrollment uses it.");
+            Console.WriteLine($"Removed the machine key {key.Name} from the Windows key store again: {unused}.");
         }
         catch (MachineKeyException e)
         {
-            Console.WriteLine($"{e.Message} It stays there, unused: no enrollment uses it.");
+            Console.WriteLine($"{e.Message} It stays there, unused: {unused}.");
         }
     }
 
@@ -163,8 +177,9 @@ internal static class Program
     /// enroll's input after its token (RouteInput: the proxy, then its user name and password): replaces the route of
     /// this enrolled machine to RPA Control (RouteChange) whole, without an enrollment: RPA Control at the enrolled URL
     /// must answer /healthz by the new route first; then connection.json is written once with the same URL, machine id
-    /// and key, and the new proxy, credentials (DPAPI, machine scope) and CA. A part not given is not kept: without
-    /// --proxy there is no proxy of its own, without --ca no pinned CA. Says what changed. Exit 0 when connection.json was
+    /// and key, and the new proxy, credentials (DPAPI, machine scope) and CA. The proxy is the one given (none without
+    /// --proxy); a machine that pins a CA must be given --ca (RouteChange.PinRefusal, exit 2 before anything is read or
+    /// checked), so set-route never stops pinning. Says what changed. Exit 0 when connection.json was
     /// written (rpa set-route then restarts the RPA Supervisor), 1 when nothing was changed (not enrolled, or RPA Control
     /// did not answer by the new route, or the file could not be written), 2 for wrong arguments or settings.
     /// </summary>
@@ -185,6 +200,12 @@ internal static class Program
         {
             Console.Error.WriteLine($"{e.Message} Nothing was changed.");
             return 1;
+        }
+        // A pinned CA is never left out: refused before the input (the proxy's credentials) is read or anything checked.
+        if (RouteChange.PinRefusal(current, given.Ca is not null) is { } pinned)
+        {
+            Console.Error.WriteLine(pinned);
+            return 2;
         }
         ControlTransport transport;
         try

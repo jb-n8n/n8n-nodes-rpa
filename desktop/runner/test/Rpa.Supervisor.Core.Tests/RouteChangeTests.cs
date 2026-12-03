@@ -7,8 +7,9 @@ namespace Rpa.Supervisor.Core.Tests;
 /// <summary>
 /// rpa set-route (RouteChange): the route of an enrolled machine replaced without an enrollment. Nothing is written
 /// unless RPA Control answered by the new route; when it did, connection.json is written once, with the same URL,
-/// machine id and key and only the route changed, the proxy's credentials protected and never in clear; and a part of
-/// the route not given is not kept.
+/// machine id and key and only the route changed, the proxy's credentials protected and never in clear; the proxy is
+/// the one given now; and a pinned CA is never left out: a machine that pins one must be given the CA to pin, else
+/// nothing is read, checked or written.
 /// </summary>
 public sealed class RouteChangeTests : IDisposable
 {
@@ -87,38 +88,58 @@ public sealed class RouteChangeTests : IDisposable
         var before = Enrolled();
 
         var result = await ApplyAsync(before, Route("http://proxy.example.com:3128", ProxyCredential.Of(@"CORP\old", "wrong-password"), _oldCa),
-            "the proxy proxy.example.com:3128 did not take the user name and password given at enrollment (HTTP 407).");
+            "the proxy proxy.example.com:3128 did not take the user name and password set for this machine (HTTP 407).");
 
         Assert.False(result.Changed);
         Assert.Single(_checked);
         Assert.Empty(_written);
         Assert.Equal([
-            "RPA Control at rpa.example.com:443 could not be reached by the route given: the proxy proxy.example.com:3128 did not take the user name and password given at enrollment (HTTP 407).",
+            "RPA Control at rpa.example.com:443 could not be reached by the route given: the proxy proxy.example.com:3128 did not take the user name and password set for this machine (HTTP 407).",
             "Nothing was changed: this machine keeps the route it had, and the RPA Supervisor was not restarted.",
         ], result.Lines);
         Assert.DoesNotContain(result.Lines, l => l.Contains("wrong-password", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task The_route_given_replaces_the_one_kept_whole_so_a_part_not_given_is_removed()
+    public async Task The_proxy_is_the_one_given_now_so_a_proxy_not_given_is_removed_and_the_same_CA_keeps_the_pin()
     {
         var before = Enrolled();
 
-        var result = await ApplyAsync(before, Route(null, null, null), problem: null);
+        var result = await ApplyAsync(before, Route(null, null, _oldCa), problem: null);
 
         Assert.True(result.Changed);
         var after = ConnectionFile.Read(Assert.Single(_written));
         Assert.Equal((before.Url, before.MachineId, before.KeyName), (after.Url, after.MachineId, after.KeyName));
         Assert.Null(after.Proxy);
         Assert.Null(after.ProxyCredential);
-        Assert.Null(after.Ca);
+        Assert.Equal(PinnedCa.Parse(_oldCa.Certificate.ExportCertificatePem()).Pem, after.Ca);
         var oldPrints = PinnedCa.Parse(_oldCa.Certificate.ExportCertificatePem()).Fingerprints;
         Assert.Equal([
             "Proxy: none given any more (it was http://proxy.example.com:3128/): the machine's WinHTTP proxy settings decide, else the connection goes directly.",
             "The proxy's user name and password: none any more; the ones kept before are removed.",
-            $"RPA Control's certificate: checked against the Windows trust store; the CA pinned before (SHA-256 {oldPrints}) is not pinned any more.",
+            $"RPA Control's certificate: must chain to the pinned CA (SHA-256 {oldPrints}), as before.",
             $"This is the same machine: its name, its machine id {MachineId} and its key in RPA Control stay as they are, and no enrollment token was used.",
         ], result.Lines);
+    }
+
+    [Fact]
+    public async Task A_machine_that_pins_a_CA_is_refused_a_route_without_one_before_anything_is_checked_or_written()
+    {
+        var before = Enrolled();
+
+        var result = await ApplyAsync(before, Route("http://proxy2.example.com:8080", ProxyCredential.Of(@"CORP\bot", _password), null), problem: null);
+
+        Assert.False(result.Changed);
+        Assert.Empty(_checked);
+        Assert.Empty(_written);
+        var oldPrints = PinnedCa.Parse(_oldCa.Certificate.ExportCertificatePem()).Fingerprints;
+        var refusal = $"This machine pins RPA Control's CA (SHA-256 {oldPrints}): give -ControlCa with the CA to pin (the same file keeps the pin, another file replaces it). " +
+            "rpa set-route does not stop pinning; to stop it, release the machine's name on RPA Control's side (control release <name>) and enroll it again without -ControlCa. Nothing was changed.";
+        Assert.Equal([refusal], result.Lines);
+        // The same rule the program asks before it reads the proxy's credentials.
+        Assert.Equal(refusal, RouteChange.PinRefusal(before, caGiven: false));
+        Assert.Null(RouteChange.PinRefusal(before, caGiven: true));
+        Assert.Null(RouteChange.PinRefusal(before with { Ca = null }, caGiven: false));
     }
 
     [Fact]
@@ -148,7 +169,7 @@ public sealed class RouteChangeTests : IDisposable
     {
         var before = Enrolled();
 
-        var e = await Assert.ThrowsAsync<IOException>(() => RouteChange.ApplyAsync(before, Route(null, null, null), (_, _) => Task.FromResult<string?>(null),
+        var e = await Assert.ThrowsAsync<IOException>(() => RouteChange.ApplyAsync(before, Route(null, null, _oldCa), (_, _) => Task.FromResult<string?>(null),
             Protect, _ => throw new IOException("the disk is full"), CancellationToken.None));
 
         Assert.Equal("the disk is full", e.Message);

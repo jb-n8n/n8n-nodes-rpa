@@ -81,7 +81,7 @@ internal sealed class WindowsProxy : IProxyMachine
             _ => new Win32Exception(error).Message.TrimEnd('.'),
         };
         return new ControlRouteException(ControlRouteProblem.Settings,
-            $"The PAC file {InstallProxy.Display(pac)} given at enrollment could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or give the proxy's address in -Proxy (on a machine that is enrolled, with rpa set-route).");
+            $"The PAC file {InstallProxy.Display(pac)} set for this machine could not be used for {target.Authority} (WinHTTP error {error}, {name}). Check that this machine can fetch it, or give the proxy's address in -Proxy (on a machine that is enrolled, with rpa set-route).");
     }
 
     private static void Free(ProxyInfo info)

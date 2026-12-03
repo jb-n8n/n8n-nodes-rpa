@@ -5764,9 +5764,15 @@ public static class Program {
     foreach (string arg in args) if (arg.Contains("refused")) return 1;
     return 0;
   }
-  // set-route: no token; the route's lines, then, for a CA file with "refused" in its path, the program's words for
-  // RPA Control not answering by the new route.
+  // set-route: no token; as the program, first refused without --ca when connection.json pins a CA, before the input
+  // is read; then the route's lines, then, for a CA file with "refused" in its path, the program's words for RPA
+  // Control not answering by the new route.
   static int SetRoute(string[] args) {
+    string connection = System.IO.Path.Combine(System.Environment.GetEnvironmentVariable("ProgramData"), "RPA Runner", "connection.json");
+    if (System.Array.IndexOf(args, "--ca") < 0 && System.IO.File.Exists(connection) && System.IO.File.ReadAllText(connection).Contains("\"ca\"")) {
+      System.Console.Error.WriteLine("This machine pins RPA Control's CA (made up): give -ControlCa. Nothing was changed.");
+      return 2;
+    }
     if (System.Array.IndexOf(args, "--proxy") >= 0) System.Console.WriteLine(System.Console.In.ReadLine() == "http://proxy.example.com:3128" ? "proxy on the input" : "no proxy on the input");
     if (System.Array.IndexOf(args, "--proxy-credential") >= 0) {
       System.Console.WriteLine(System.Console.In.ReadLine() == "PROXYUSER" ? "proxy user on the input" : "no proxy user on the input");
@@ -5807,10 +5813,11 @@ public static class Program {
     $script:RpaConnectionFile = Join-Path (Join-Path $script:RpaProgramData 'RPA Runner') 'connection.json'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:RpaConnectionFile) | Out-Null
     # Runs rpa.ps1 with -Arguments and -InputText piped in, with that folder as %ProgramData%; -Enrolled puts a
-    # connection.json there first.
-    function Invoke-RpaWithProgramData([string[]]$Arguments, [string]$InputText, [switch]$Enrolled) {
+    # connection.json there first, -Pinned one that pins a CA.
+    function Invoke-RpaWithProgramData([string[]]$Arguments, [string]$InputText, [switch]$Enrolled, [switch]$Pinned) {
       Remove-Item -LiteralPath $script:RpaConnectionFile -ErrorAction SilentlyContinue
       if ($Enrolled) { [IO.File]::WriteAllText($script:RpaConnectionFile, '{"url":"https://rpa.example.com","machineId":"i8AdfsWD1_s4V5Rk6lEhRg","keyName":"rpa-machine-0a1b2c3d"}') }
+      if ($Pinned) { [IO.File]::WriteAllText($script:RpaConnectionFile, '{"url":"https://rpa.example.com","machineId":"i8AdfsWD1_s4V5Rk6lEhRg","keyName":"rpa-machine-0a1b2c3d","ca":"-----BEGIN CERTIFICATE-----\nmade up\n-----END CERTIFICATE-----\n"}') }
       $saved = $env:ProgramData
       $env:ProgramData = $script:RpaProgramData
       try { @($InputText | & $script:Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script:RpaScript @Arguments) }
@@ -6406,6 +6413,16 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       $output = Invoke-RpaWithProgramData (@('set-route') + $Arguments) '' -Enrolled
       $LASTEXITCODE | Should -Be 1
       $output | Should -BeExactly @($Expected)
+    }
+
+    It 'rpa set-route on a machine that pins a CA, without -ControlCa, leaves the refusal to the program before any credential is read or asked for (<Why>), and restarts nothing' -ForEach @(
+      @{ Why = '-ProxyCredential'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredential'); Expected = @('[set-route]', '[--proxy]') }
+      @{ Why = 'a credential file that is not there'; Arguments = @('-Proxy', 'http://proxy.example.com:3128', '-ProxyCredentialFile', 'C:\nowhere-rpa-test\missing.txt'); Expected = @('[set-route]', '[--proxy]') }
+      @{ Why = 'no proxy'; Arguments = @(); Expected = @('[set-route]') }
+    ) {
+      $output = Invoke-RpaWithProgramData (@('set-route') + $Arguments) '' -Pinned
+      $LASTEXITCODE | Should -Be 2
+      $output | Should -BeExactly @($Expected + "This machine pins RPA Control's CA (made up): give -ControlCa. Nothing was changed.")
     }
 
     It 'rpa set-route hands -ControlCa (as a full path) as an argument and -Proxy and its credentials on the input only, then restarts the RPA Supervisor, saying so when it cannot' {

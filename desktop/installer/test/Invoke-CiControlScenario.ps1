@@ -25,7 +25,8 @@
 #      status and the supervisor's log name the route and the pin, the proxy carried the supervisor's tunnels (the
 #      machine leg and, in step 6, the data channel), and no output, log or connection.json holds the proxy's password.
 #      5b. On that enrolled machine: rpa enroll with a valid token is refused (name_taken, the advice names rpa
-#      set-route, the key it made is removed or said to stay, nothing changed); rpa set-route with a wrong proxy
+#      set-route, the key it made is removed or said to stay, nothing changed); rpa set-route without -ControlCa is
+#      refused (the machine pins a CA, nothing changed); rpa set-route with a wrong proxy
 #      password is refused by its check (nothing written, the supervisor not restarted, still online); then the
 #      proxy's password changes, rpa set-route gives the new one, and the same machine (name and machine id) is online
 #      again through the proxy, without a token.
@@ -249,6 +250,8 @@ $line | & dotnet $Scenario --describe-input
   Write-SecretFile "$Work\proxy-credential-wrong" "rpa-ci-proxy`r`n$(New-Secret)`r`n"
   Write-SecretFile "$Work\proxy-credential-new" "rpa-ci-proxy`r`n$newPassword`r`n"
   $supervisorProcess = (Get-CimInstance Win32_Service -Filter "Name = 'RPA Supervisor'").ProcessId
+  # The machine pins the test CA: rpa set-route without -ControlCa is refused before anything is read or checked.
+  $said = @(& $rpaCmd set-route -Proxy $proxyUrl -ProxyCredentialFile "$Work\proxy-credential-new" 2>&1 | ForEach-Object { "$_" }); Assert ($LASTEXITCODE -eq 2 -and @($said | Where-Object { $_ -like "This machine pins RPA Control's CA (SHA-256 *): give -ControlCa with the CA to pin*Nothing was changed." }).Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $data 'connection.json')) -eq $connectionText) "rpa set-route without -ControlCa on the pinned machine is refused and changes nothing (exit code $LASTEXITCODE)"
   $global:LASTEXITCODE = 0
   $said = @(& $rpaCmd set-route -Proxy $proxyUrl -ProxyCredentialFile "$Work\proxy-credential-wrong" -ControlCa "$Work\ca.cer" 2>&1 | ForEach-Object { "$_" })
   $code = $LASTEXITCODE

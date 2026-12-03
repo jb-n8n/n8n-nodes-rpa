@@ -126,9 +126,11 @@ Each row's text is in [Errors](../reference/errors.md#the-machines-route-to-rpa-
 On an enrolled machine, `rpa set-route` changes the proxy, its user name and password, and the pinned CA, in an
 administrator PowerShell or from a deployment tool. It takes `-Proxy`, `-ProxyCredentialFile` or `-ProxyCredential`,
 and `-ControlCa` as `rpa enroll` does, with the same refusals, and no token: these settings are the machine's own, and
-RPA Control knows nothing of them. The route given replaces the one kept, whole: give every part to keep. Without
-`-Proxy` the machine goes by its WinHTTP settings or directly, and without `-ControlCa` it uses the trusted roots
-again; the command says each change. It first asks RPA Control's `/healthz` by the new route. When that fails,
+RPA Control knows nothing of them. The proxy is what you give now: without `-Proxy` the machine goes by its WinHTTP
+settings or directly. A pinned CA must be given again or replaced, never left out: on a machine that pins one, give
+`-ControlCa` with the CA to pin (the same file keeps the pin, another file replaces it); without it, `rpa set-route`
+refuses before it reads anything, and nothing changes. It never stops pinning: for that, release the name
+(`control release <name>`) and enroll the machine again without `-ControlCa`. The command says each change. It first asks RPA Control's `/healthz` by the new route. When that fails,
 nothing is written, and the machine keeps its route and its connection. Otherwise it writes `connection.json` and
 restarts the RPA Supervisor, which connects by the new route. The machine keeps its key, its name and its machine id.
 

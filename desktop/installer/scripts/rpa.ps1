@@ -26,8 +26,11 @@
 #                                                              (another key): to change the route use rpa set-route.
 #   rpa set-route [-Proxy <address or PAC URL>                 runner\RpaSupervisor.exe set-route: changes how this
 #              [-ProxyCredentialFile <file> | -ProxyCredential]] enrolled machine reaches RPA Control, without an
-#              [-ControlCa <file>]                             enrollment or token: the route given replaces the one
-#                                                              kept whole (a part not given is removed). RPA Control
+#              [-ControlCa <file>]                             enrollment or token: the proxy is the one given now
+#                                                              (none without -Proxy); a machine that pins a CA must
+#                                                              be given -ControlCa again (the same file keeps the
+#                                                              pin, another replaces it), as set-route never stops
+#                                                              pinning. RPA Control
 #                                                              must answer by the new route first, else nothing is
 #                                                              changed; then connection.json gets the new route and
 #                                                              the RPA Supervisor is restarted. The same parameters
@@ -712,21 +715,35 @@ if ($Command -eq 'set-route' -and -not $Action -and -not $File -and $given.Count
     Write-Output 'This machine is not enrolled with RPA Control: rpa set-route changes how an enrolled machine reaches it. Enroll it with rpa enroll -ControlUrl <url>, which takes the same -Proxy, -ProxyCredentialFile, -ProxyCredential and -ControlCa. Nothing was changed.'
     exit 1
   }
-  # The new route, checked before a credential is asked for: the same refusals as rpa enroll's.
-  $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa
-  if ($routeGiven.Refusal) {
-    Write-Output $routeGiven.Refusal
-    exit 1
+  # A machine that pins a CA must be given the CA to pin: rpa set-route never stops pinning. That rule is the
+  # program's, which reads connection.json and refuses before it reads its input or checks anything; so on such a
+  # machine without -ControlCa nothing is checked or read here either (no credential file, no credential asked for), and
+  # the program, given nothing on its input, says why.
+  $pinned = $false
+  try { $pinned = [bool](([IO.File]::ReadAllText($connectionFile) | ConvertFrom-Json).ca) } catch { }
+  if ($pinned -and -not $ControlCa) {
+    $routeGiven = @{ ProxyText = $(if ($Proxy) { 'given' } else { '' }); CaFile = $null }
+    $credential = $null
+    $lines = @()
+  } else {
+    # The new route, checked before a credential is asked for: the same refusals as rpa enroll's.
+    $routeGiven = Get-RpaRouteGiven $Proxy $ProxyCredentialFile ([bool]$ProxyCredential) $ControlCa
+    if ($routeGiven.Refusal) {
+      Write-Output $routeGiven.Refusal
+      exit 1
+    }
+    $credential = $routeGiven.Credential
+    if ($ProxyCredential) {
+      $credential = Get-Credential -Message ('The user name and password for the proxy {0}' -f ($routeGiven.ProxyText -replace '[?#].*$', ''))
+      if (-not $credential) { Write-Output "No credentials for the proxy were given. Nothing was changed."; exit 1 }
+    }
+    # The proxy, and its user name and password, go to the program on its input only, as for rpa enroll. It checks
+    # that RPA Control answers at the enrolled address by the new route before it writes anything.
+    $lines = Get-RpaRouteLines $routeGiven.ProxyText $credential
   }
-  $credential = $routeGiven.Credential
-  if ($ProxyCredential) {
-    $credential = Get-Credential -Message ('The user name and password for the proxy {0}' -f ($routeGiven.ProxyText -replace '[?#].*$', ''))
-    if (-not $credential) { Write-Output "No credentials for the proxy were given. Nothing was changed."; exit 1 }
-  }
-  # The proxy, and its user name and password, go to the program on its input only, as for rpa enroll. It checks that
-  # RPA Control answers at the enrolled address by the new route before it writes anything.
-  $lines = Get-RpaRouteLines $routeGiven.ProxyText $credential
   try {
+    # With -Proxy on a pinned machine without -ControlCa, --proxy and an empty input: the program refuses the pin
+    # first, and could never take a route without its proxy.
     $arguments = 'set-route' + (Get-RpaRouteArguments $routeGiven.ProxyText $credential $routeGiven.CaFile)
     $result = Invoke-RpaSupervisorProgram (Join-Path (Join-Path $installDir 'runner') 'RpaSupervisor.exe') $arguments $lines 120 'RPA Control did not answer by the new route.'
   } catch {

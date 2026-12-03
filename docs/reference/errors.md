@@ -205,8 +205,10 @@ changed nothing, by running it again with the setting. `rpa enroll` on an enroll
 | `could not be reached (` after the proxy's name | The proxy's address or port is wrong, or the machine cannot reach it. | Check `-Proxy`, or the WinHTTP proxy (`netsh winhttp show proxy`). |
 | `refused to open a connection to RPA Control` | The proxy does not let the machine reach RPA Control's host and port. | Have the proxy allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used:` | The installer refused a setting before anything changed, such as a CA file that is not a root CA. | Act on the reason that follows. |
+| `This machine pins RPA Control's CA` | `rpa set-route` without `-ControlCa` on a machine that pins a CA. Nothing was read or changed. | Give `-ControlCa` with the CA to pin: the same file keeps the pin, another file replaces it. To stop pinning, run `control release <name>` and enroll the machine again without `-ControlCa`. |
 | `could not be reached by the route given` | `rpa set-route`: RPA Control did not answer by the new route (the reason follows). Nothing was written, and the machine keeps its route and its connection. | Act on the reason, and run `rpa set-route` again. |
 | `refused the enrollment as <name>: HTTP 409 name_taken`, and `This machine is enrolled with RPA Control already` | `rpa enroll` on an enrolled machine: a new key for the name it holds. Nothing changed, and the key that enrollment made is removed again. | To change the proxy or the CA, use `rpa set-route`. To enroll the machine anew, run `control release <name>` first: it gets a new machine id. |
+| `RPA Control accepted this machine as <name>`, `but connection.json could not be written` | `rpa enroll`: RPA Control took the enrollment, and the machine could not keep it. The name is now held in RPA Control. | Run `control release <name>`, then `rpa enroll` again once the reason given is fixed. |
 
 ## A repair that stops
 
