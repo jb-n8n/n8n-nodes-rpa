@@ -227,13 +227,21 @@ reason. A close the client sent itself is never an input.
   enrollment's proof covers no time or nonce). So the same request, sent again, is the same request. An enrollment
   sends the same body each time, made once with the key made for it; a data channel the same `Authorization`. The
   shared cases are in `not-leader-again.json`.
+- **A worker's connect answered `not_leader`.** A worker's connect (the open of a run's channel) refused with `503`
+  `not_leader`, or closed with `not_leader` before `ready`, is sent again on a new connection after the same 250 ms
+  plus a random part of up to half of that, without waiting for `Retry-After`, as long as the next try starts within
+  the run's time and the wait for a free machine (from the first try). From the fifth `not_leader` in a row it waits by
+  the leader backoff below instead, so a balancer that keeps sending it to the replica that does not lead gets a try
+  every few seconds, not four a second. Any other refusal or close, and a connection that breaks or gets no answer,
+  ends the row and backs off as before; a `not_leader` does not raise the back off's attempt count. The replica that
+  does not lead has reserved nothing for the worker, so the same connect, sent again, is the same request.
 - Back off: wait a random time between 0 and min(60 s, 1 s × 2^attempt), whole milliseconds rounded down, attempt
   counting from 0. The attempt count starts again only after a machine leg stayed authenticated (after `welcome`) for
   **60 seconds**, so a service that closes right after `welcome` backs the machine off.
 - **The leader backoff**, the one wait for "the leader is somewhere else": a random time between 0 and min(5 s,
   0.5 s × 2^attempt), whole milliseconds rounded down, attempt counting from 0, and at least the `Retry-After` when
-  there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), and so does
-  a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
+  there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), so does a
+  worker's connect from the fifth `not_leader` in a row (above), and so does a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
   table knows): that try counts in the leader backoff's own attempts and does not raise the back off's attempt count.
   The leader backoff holds only while less than **60 seconds** have passed since the first `not_leader` of an unbroken
   row; a `welcome`, any other refusal or close, and a connection that breaks or gets no answer end the row, and the
@@ -692,7 +700,7 @@ answers every other request of the service listener (the machine leg, the worker
 work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
-channel open or an enrollment again sooner, by the rule for one-shot requests there. A replica that loses the lease
+channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
 while it handles a request answers `not_leader` too, possibly after it read the request, and has then spent and kept
 nothing. On the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
 answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
@@ -972,7 +980,7 @@ not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and
 | The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
 | An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
 | Before `run.begin` names a lease, the window ends this long after `open`; the runner's longest lease, and the longest RPA Control keeps a dropped channel's record | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
-| The leader backoff (full jitter) of a worker's resume and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
+| The leader backoff (full jitter) of a worker's resume, of a worker's connect from its fifth `not_leader` in a row and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
 
 ### Shared cases
 
@@ -994,7 +1002,7 @@ this section's tables with `constants.json`.
 | A machine gives up an upgrade that got no answer (a 101, or a refusal with its whole body) after, from the dial | 60 s | `connectTimeoutMs` |
 | After a close frame, an end waits for the peer to end the TCP connection at most | 1 s | `closeHandshakeTimeoutMs` |
 | Time to open a data channel after `open` | 10 s | `openTimeoutMs` |
-| A machine sends a one-shot request (a data channel open, an enrollment) again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
+| A machine sends a one-shot request (a data channel open, an enrollment), and a worker its connect, again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
 | Data channels a machine tries in any minute | 10 | `maxChannelAttemptsPerMinute` |
 | Channel ids a machine remembers having acted on, at least | 1,024 | `rememberedChannelIds` |
 | Unauthenticated connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |

@@ -61,7 +61,7 @@ version.
 Screenshot, Get Page, Save as PDF, Extract Data, Fill and Submit Form and Download File take a URL and one or two
 fields. **Run Steps** runs a signed list of browser or desktop steps, and can repair them with an AI chat model when a
 site or an app changes. **Import Steps** turns a recording, code or a UiPath project into steps for approval, and
-tries steps for a coding agent. **Sign Steps** signs them once a person approved them. Reference:
+tries steps for a coding agent. **Sign Steps** signs them once a person approved them. **List Machines** lists the Windows machines of RPA Control. Reference:
 [Operations](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/operations.md),
 [Steps](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/steps.md),
 [Errors](https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/errors.md).
@@ -77,9 +77,11 @@ the node depends on them. The setup command installs and updates the ones it nee
 | Workflow | Role | What it does |
 |---|---|---|
 | RPA: Import and approve a bot | **Required.** Installed by setup | A form: upload a bot, review and approve it, download the workflow that runs it |
+| RPA: Approved steps | **Required.** Installed by setup | Returns a bot's approved steps to the workflows that run it |
 | RPA: Approve by email | **Required for approval by email** (self-repair and coding agents use it) | Emails the evidence, waits for a person, signs the steps |
 | RPA: Coding agent access | Installed by setup; used only by coding agents | What a coding agent calls through the n8n MCP: try steps, send them for approval, see what is approved |
 | RPA: One-time sign-in code | Only for sites that send a one-time code | Gives a sign-in its code: from an email, an authenticator app on Windows, or typed by a person |
+| RPA: Operations | Optional, `setup --alerts <email>` | Alerts by mail and the daily clean-up of the two Data Tables |
 | RPA example: Scheduled bot with self-repair | Example | Runs approved steps on a schedule, and repairs them with AI when the site changes |
 | RPA example: Connection check, RPA example: Hello world | Examples | A first screenshot of your site, or of the sample site |
 

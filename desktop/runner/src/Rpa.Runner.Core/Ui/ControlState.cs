@@ -437,6 +437,91 @@ public sealed class PasswordCount(string typed)
     private bool Matches(int n) => n == _typed.Length || n == _elements;
 }
 
+/// <summary>One part of a field made of parts (a <c>Spinner</c> inside a web page's date input), as its range value
+/// shows it: its number and its bounds; null where it gives none.</summary>
+public sealed record FieldPart(double? Value, double? Minimum, double? Maximum);
+
+/// <summary>Whether a field's value agrees with what its parts show (<see cref="FieldParts.Compare"/>).</summary>
+public enum PartsAgreement
+{
+    /// <summary>The field has no parts.</summary>
+    NoParts,
+
+    /// <summary>The value is the one its parts show.</summary>
+    Agree,
+
+    /// <summary>The value is not the one its parts show (a web page's date input keeps the value set through UI
+    /// Automation, and does not follow digits typed into its parts).</summary>
+    Disagree,
+
+    /// <summary>The parts are not known to make up the value (anything but a date: day, month and year).</summary>
+    Unknown,
+}
+
+/// <summary>
+/// A field made of parts, a web page's <c>&lt;input type="date"&gt;</c>: its value (<c>2026-03-15</c>, or empty) is
+/// checked against its parts, which follow the page. The parts are told apart by their bounds, not by their order or
+/// names (both depend on the language): a month runs from 1 to 12, a day from 1 to 31, a year from 1 to at least 9999.
+/// A part outside its bounds (0) is empty, and so is the field's value.
+/// </summary>
+public static class FieldParts
+{
+    /// <summary>The step's failure when the value and the parts still disagree: the value is not returned.</summary>
+    public const string Disagree = "the field's value and its parts disagree, so the value was not returned";
+
+    /// <summary>The date the parts show (<c>yyyy-MM-dd</c>), an empty text when a part is empty, null when the parts are
+    /// not a date's three parts or do not make a date.</summary>
+    public static string? DateOf(IReadOnlyList<FieldPart> parts)
+    {
+        if (parts.Count != 3) return null;
+        FieldPart? month = null, day = null, year = null;
+        foreach (var p in parts)
+        {
+            if (p.Minimum != 1 || p.Maximum is not { } max) return null;
+            if (max == 12 && month is null) month = p;
+            else if (max == 31 && day is null) day = p;
+            else if (max >= 9999 && year is null) year = p;
+            else return null;
+        }
+        if (month is null || day is null || year is null) return null;
+        if (Number(month) is not { } m || Number(day) is not { } d || Number(year) is not { } y) return "";
+        if (y > 9999 || d > DateTime.DaysInMonth(y, m)) return null;
+        return new DateTime(y, m, d).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A part's whole number within its bounds; null when it is empty (out of its bounds) or not a whole number.</summary>
+    private static int? Number(FieldPart p) =>
+        p.Value is { } v && v == Math.Floor(v) && v >= p.Minimum && v <= p.Maximum ? (int)v : null;
+
+    /// <summary>Whether <paramref name="value"/> is what <paramref name="parts"/> show.</summary>
+    public static PartsAgreement Compare(string? value, IReadOnlyList<FieldPart> parts)
+    {
+        if (parts.Count == 0) return PartsAgreement.NoParts;
+        if (DateOf(parts) is not { } shown) return PartsAgreement.Unknown;
+        return value is not null && string.Equals(value.Trim(), shown, StringComparison.Ordinal) ? PartsAgreement.Agree : PartsAgreement.Disagree;
+    }
+
+    /// <summary>Whether a field's value may be returned: its parts agree with it, it has none, or their mapping is
+    /// unknown and none of them was typed into lately (<paramref name="typed"/>): typed parts make a value that does not
+    /// follow them likely, and an unknown mapping cannot tell.</summary>
+    public static bool MayReturn(PartsAgreement agreement, bool typed) =>
+        agreement is PartsAgreement.Agree or PartsAgreement.NoParts || (agreement == PartsAgreement.Unknown && !typed);
+
+    /// <summary>A <c>read</c> of a field's value: waits up to <see cref="FillCheck.ShowLimit"/> for its parts to agree
+    /// with it (<see cref="MayReturn"/>), and otherwise fails with <see cref="Disagree"/>, without the value.</summary>
+    public static string? ReadAgreed(Func<string?> value, Func<IReadOnlyList<FieldPart>> parts, bool typed, IUiWait wait)
+    {
+        string? v = null;
+        if (!wait.Until(() =>
+            {
+                v = value();
+                return MayReturn(Compare(v, parts()), typed);
+            }, FillCheck.ShowLimit))
+            throw new RetryableActionException(Disagree);
+        return v;
+    }
+}
+
 /// <summary>What the driver could read of an element for a <c>read</c> step.</summary>
 /// <param name="ControlType">UI Automation's control type (CheckBox, ComboBox, Edit, ...).</param>
 /// <param name="Name">Its name (for a label, a cell or a button, its text).</param>

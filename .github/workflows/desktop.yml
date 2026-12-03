@@ -40,6 +40,9 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      # Prose does not start it, except the README, which the runner's tests read (the policy tool's sample output).
+      - "!desktop/**/*.md"
+      - "desktop/README.md"
       - "images/browser/gate/**"
       - "images/browser/host/**"
       - "images/browser/server/**"
@@ -93,6 +96,9 @@ on:
     branches: [main]
     paths:
       - "desktop/**"
+      # Prose does not start it, except the README, which the runner's tests read (the policy tool's sample output).
+      - "!desktop/**/*.md"
+      - "desktop/README.md"
       - "images/browser/gate/**"
       - "images/browser/host/**"
       - "images/browser/server/**"
@@ -757,6 +763,17 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      # From here on PowerShell logs as a company's group policy can have it log, for Windows PowerShell and PowerShell 7:
+      # module logging for every module (event 4103), script block logging (4104) and transcription, and Windows records
+      # each new process with its command line (4688). The steps below plant demo values of the secrets the installer
+      # handles, and the step "No planted value in PowerShell's logs" looks for them (desktop/installer/test/
+      # CiPowerShellLogging.ps1).
+      - name: Turn on PowerShell's module logging, script block logging and transcription
+        timeout-minutes: 5
+        run: |
+          . desktop/installer/test/CiPowerShellLogging.ps1
+          Enable-CiPowerShellLogging 'C:\rpa-ci\logging'
+
       # The account of this job is an administrator, so it cannot be the bot user: the installer creates a standard
       # local user, with a random password that is made here and never printed. The package is unpacked where only
       # administrators can change it. 127.0.0.1 stands for the n8n host. Without -WithBrowser and without the browser
@@ -785,6 +802,8 @@ jobs:
           $passwordText = 'Aa1-' + [Convert]::ToBase64String($bytes)
           foreach ($char in $passwordText.ToCharArray()) { $password.AppendChar($char) }
           $password.MakeReadOnly()
+          . desktop\installer\test\CiPowerShellLogging.ps1
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's password (-UserPassword)" $passwordText
 
           $global:LASTEXITCODE = 0
           # What it writes with Write-Host (the information stream), to read its closing lines.
@@ -1402,7 +1421,7 @@ jobs:
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
             -Package 'C:\rpa-ci\package\rpa-windows-x64' `
             -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
-            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control"
+            -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control" -Logging 'C:\rpa-ci\logging'
           exit $LASTEXITCODE
 
       # The test CA leaves the machine's trusted roots whatever happened above (the script removes it too, unless it was
@@ -1427,20 +1446,26 @@ jobs:
           $files = @("$install\install.json", (Join-Path $env:ProgramData 'RPA Runner\connection.json'))
           $before = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ','
           $wrong = 'made-up-' + [guid]::NewGuid().ToString('N')
+          . desktop\installer\test\CiPowerShellLogging.ps1
+          Add-CiPlantedValue 'C:\rpa-ci\logging' 'a password Windows does not accept (rpa set-password)' $wrong
           $global:LASTEXITCODE = 0
-          $saidWrong = @($wrong | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
-          $code = $LASTEXITCODE
+          # On its input, as a job gives it (CiPowerShellLogging.ps1: not through PowerShell's pipe, which logging records).
+          $run = Invoke-CiWithInput "$install\rpa.cmd" 'set-password' $wrong
+          $saidWrong = @($run.Lines)
+          $code = $run.Code
           $saidWrong | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 1 -and $saidWrong.Count -eq 1 -and $saidWrong[0] -like 'Windows did not accept the password given for rpa-ci-outbound: *It was tried once and is not stored*') "a password Windows does not accept is not stored (exit code $code)"
 
           # Windows' complexity rule refuses a password that holds a part of the user's name or full name (RPA Runner).
           $new = 'Bot-' + [guid]::NewGuid().ToString('N') + '-9Q'
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's new password (rpa set-password)" $new
           $secure = New-Object Security.SecureString
           foreach ($char in $new.ToCharArray()) { $secure.AppendChar($char) }
           Set-LocalUser -Name rpa-ci-outbound -Password $secure
           $global:LASTEXITCODE = 0
-          $saidNew = @($new | & "$install\rpa.cmd" set-password | ForEach-Object { "$_" })
-          $code = $LASTEXITCODE
+          $run = Invoke-CiWithInput "$install\rpa.cmd" 'set-password' $new
+          $saidNew = @($run.Lines)
+          $code = $run.Code
           $saidNew | ForEach-Object { Write-Host "  | $_" }
           Assert ($code -eq 0 -and $saidNew[0] -eq 'Windows accepted the new password of rpa-ci-outbound (checked once).' -and $saidNew -contains 'It is stored for the RPA Supervisor, which signs rpa-ci-outbound in with it from its next sign-in on; a run in progress goes on.') "a new password is checked once and stored for the RPA Supervisor (exit code $code)"
           Assert ((@($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ',') -eq $before) 'install.json and connection.json are unchanged'
@@ -1448,6 +1473,25 @@ jobs:
           Assert ($log.Contains('rpa set-password: Windows did not accept the password given for rpa-ci-outbound (tried once, code 1326); nothing was stored.') -and $log.Contains('rpa set-password: Windows accepted a new password of rpa-ci-outbound (checked once); stored for the RPA Supervisor.')) 'install.log says what each did'
           $all = $log + "`n" + ($saidWrong -join "`n") + "`n" + ($saidNew -join "`n")
           Assert (-not ($all.Contains($wrong) -or $all.Contains($new))) 'neither password is in install.log or in what the command said'
+
+          # The form docs/install/windows-domain.md (section 4) gives a job, as printed there, with type as the program of
+          # the vault: the logging check at the end of the job finds this password in no log, transcript or command line.
+          $piped = 'Bot-' + [guid]::NewGuid().ToString('N') + '-7R'
+          Add-CiPlantedValue 'C:\rpa-ci\logging' "the bot user's password through cmd /c's pipe (windows-domain.md)" $piped
+          $secure = New-Object Security.SecureString
+          foreach ($char in $piped.ToCharArray()) { $secure.AppendChar($char) }
+          Set-LocalUser -Name rpa-ci-outbound -Password $secure
+          $accepted = [regex]::Escape('rpa set-password: Windows accepted a new password of rpa-ci-outbound (checked once); stored for the RPA Supervisor.')
+          $acceptedBefore = [regex]::Matches([IO.File]::ReadAllText("$install\install.log"), $accepted).Count
+          $vault = 'C:\rpa-ci\vault-password.txt'
+          [IO.File]::WriteAllText($vault, $piped + "`r`n")
+          $global:LASTEXITCODE = 0
+          cmd /c 'type C:\rpa-ci\vault-password.txt | "C:\Program Files\RPA Runner\rpa.cmd" set-password'
+          $code = $LASTEXITCODE
+          Remove-Item -LiteralPath $vault
+          $log = [IO.File]::ReadAllText("$install\install.log")
+          Assert ($code -eq 0 -and [regex]::Matches($log, $accepted).Count -eq $acceptedBefore + 1) "the password given through cmd /c's pipe, as windows-domain.md shows, is checked and stored (exit code $code)"
+          Assert (-not $log.Contains($piped)) 'the password given through cmd /c is not in install.log'
           # The refusal's exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
 
@@ -1485,6 +1529,17 @@ jobs:
           Assert (-not (Test-Path -LiteralPath "$install\install.json") -and @(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue).Count -eq 0) 'and it changed nothing: no install.json, no task'
           # The refusal's exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
+
+      # The values the steps since "Turn on PowerShell's module logging, script block logging and transcription" planted
+      # (the bot user's passwords, the enrollment tokens, the proxy's user name and password) are in none of PowerShell's
+      # event logs, its transcripts and the command lines of the processes started since, and a probe shows that each
+      # kind of logging was on.
+      - name: No planted value in PowerShell's logs, its transcripts or a command line
+        timeout-minutes: 10
+        run: |
+          . desktop/installer/test/CiPowerShellLogging.ps1
+          $problems = Test-CiPowerShellLogs 'C:\rpa-ci\logging' -MinimumValues 8
+          if ($problems.Count -gt 0) { exit 1 }
 
       - name: Collect the installed programs' logs
         if: always()

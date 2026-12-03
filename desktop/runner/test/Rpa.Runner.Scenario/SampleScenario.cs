@@ -67,6 +67,8 @@ internal sealed partial class Scenario
         [("webview2", Probe_Uncheck)] = ([Works], ""),
         [("webview2", Probe_DateWhole)] = ([Works], ""),
         [("webview2", Probe_DateParts)] = ([Works], ""),
+        // Returns the date the page saved, or fails saying the value and its parts disagree; never the earlier date.
+        [("webview2", Probe_DateReadAfterParts)] = ([Works], "#247"),
         [("webview2", Probe_Scroll)] = ([Works], ""),
         [("webview2", Probe_Screenshot)] = ([Works], ""),
     };
@@ -74,12 +76,11 @@ internal sealed partial class Scenario
     // Rows recorded in the findings table without a verdict: what the runner returned is written down, and the scenario
     // does not pass or fail on it. Each names the issue that says why.
     private const string Recorded = "recorded";
-    private static readonly Dictionary<(string Kind, string Probe), string> RecordedOnly = new()
-    {
-        // The whole date field's value as UI Automation gives it can stay the earlier date after its parts were typed.
-        [("webview2", Row_DateReadAfterParts)] = "#247",
-    };
-    private const string Row_DateReadAfterParts = "date input: read the whole field after typing its parts";
+    private static readonly Dictionary<(string Kind, string Probe), string> RecordedOnly = new(); // None at present.
+    private const string Probe_DateReadAfterParts = "date input: read the whole field after typing its parts";
+
+    /// <summary>The runner's failure of a read whose value its parts contradict (FieldParts.Disagree).</summary>
+    private const string PartsDisagree = "the field's value and its parts disagree, so the value was not returned";
     private const string PartsDate = "2027-04-20";
 
     private const string Probe_RowsInTree = "grid: every matching row is in the tree";
@@ -241,14 +242,17 @@ internal sealed partial class Scenario
                 Expect(j["vip"]?.GetValue<bool>() == true, "vip is true");
                 Expect(saved == savedDate, $"renewal is {savedDate} (got {j["renewal"]?.ToJsonString()})");
             });
+            // The read right after the parts: the date the page saved, or the runner's sentence; never another date.
             if (partsRead is not null)
-                Record(s, Row_DateReadAfterParts, saved is null
-                    ? $"read returned {partsRead}; the page's date is not known (the file was not read)"
-                    : partsRead == $"\"{saved}\""
-                        ? $"read returned {partsRead}, the date the page saved"
-                        : partsRead.StartsWith('"')
-                            ? $"read returned {partsRead} with no error, while the page saved \"{saved}\""
-                            : $"read returned {partsRead}, while the page saved \"{saved}\"");
+                Judge(s, Probe_DateReadAfterParts,
+                    saved is not null && (partsRead == $"\"{saved}\"" || partsRead.Contains(PartsDisagree, StringComparison.Ordinal)),
+                    saved is null
+                        ? $"read returned {partsRead}; the page's date is not known (the file was not read)"
+                        : partsRead == $"\"{saved}\""
+                            ? $"read returned {partsRead}, the date the page saved"
+                            : partsRead.Contains(PartsDisagree, StringComparison.Ordinal)
+                                ? $"read failed: {PartsDisagree}"
+                                : $"read returned {partsRead}, while the page saved \"{saved}\"");
 
             await ScrollProbe(s);
 
@@ -393,8 +397,8 @@ internal sealed partial class Scenario
                 await Act(TW(s.MainTitle, new { automationId = s.DateId }, new { controlType = "Spinner", name = $"{part} Renewal date" }), "type", new { value = text }, timeoutMs: ActTimeoutMs);
             return "each part's fill was confirmed on its part";
         });
-        // The read of the whole field right after the parts: recorded, not judged (#247).
-        try { return $"\"{await Read(date)}\""; }
+        // The read of the whole field right after the parts, judged once the page's saved date is known (#247).
+        try { return $"\"{await ReadWithin(date, PageShowsMs)}\""; }
         catch (RunnerError e) { return $"an error ({e.Message.ReplaceLineEndings(" ")})"; }
     }
 
@@ -490,11 +494,12 @@ internal sealed partial class Scenario
         Console.WriteLine($"FINDING {s.Tech} | {name} | {result} | {note}");
     }
 
-    /// <summary>Writes a row of the findings table without a verdict (see RecordedOnly).</summary>
-    private void Record(Sample s, string name, string note)
+    /// <summary>Records a probe's verdict decided after it ran (from what the app saved later).</summary>
+    private void Judge(Sample s, string name, bool works, string note)
     {
-        _findings.Add((s.Kind, new Verdict(name, Recorded, note)));
-        Console.WriteLine($"FINDING {s.Tech} | {name} | {Recorded} | {note}");
+        var result = works ? Works : Not;
+        _findings.Add((s.Kind, new Verdict(name, result, note)));
+        Console.WriteLine($"FINDING {s.Tech} | {name} | {result} | {note}");
     }
 
     private void CheckVerdicts(string kind)

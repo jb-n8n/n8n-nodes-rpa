@@ -93,7 +93,7 @@ the ERP Demo. The keys:
   there; still, turn it on only for runners whose step sets need it.
 
 Each launched app runs in its own Windows job object: the run's windows are those of processes in it, and the run's end
-(or its expired lease, or the runner exiting) ends the whole process tree. The data, log and export directories get an
+(or its expired lease, or the runner exiting) ends the whole process tree. The log and export directories it creates get an
 explicit ACL: the runner's user, SYSTEM and Administrators only.
 
 A run acts only on windows of processes it launched whose executable is allowed. If another application's window holds
@@ -183,12 +183,12 @@ The service reads `install.json` in the install directory (`%ProgramFiles%\RPA R
 
 | Field | Meaning |
 |---|---|
-| `mode` | `"unattended"` makes the service run; with anything else it writes one line to its log and does nothing. |
-| `user` | The bot user: a local Windows user, as `name`, `.\name` or `<this machine>\name`. |
+| `mode` | `"unattended"` makes the service run; with anything else it writes one line to its log and does nothing, except dial out to RPA Control when `connection` is `"outbound"`. |
+| `user` | The bot user: a local Windows user, as `name`, `.\name` or `<this machine>\name`, or a domain user, as `DOMAIN\name`. |
 | `runnerPort`, `runnerInnerPort` | The service listens on `runnerPort` and passes each connection to `127.0.0.1:runnerInnerPort`, where the runner listens in the bot user's session. |
 | `browserPort`, `browserInnerPort` | The same for the RPA browser; without `browserPort` only the runner is passed on. |
 | `idleSeconds` | How long the session stays signed in without a connection (default 15, 0 to 86400). |
-| `listenAddresses` | The addresses the service listens on (default `["0.0.0.0"]`; the installer writes `["0.0.0.0"]`, where the runner and the browser host listen in the signed-in mode). |
+| `listenAddresses` | The addresses the service listens on (default `["0.0.0.0"]`; the installer writes `["0.0.0.0"]`, where the runner and the browser host listen in the signed-in mode, or `["127.0.0.1"]` with `-ControlUrl`). |
 
 A field that is missing or wrong stops the service at start, and so does a port it cannot listen on; the reason is in
 its log, in one line. The bot user's password is read from the local security authority (the LSA secret
@@ -231,7 +231,8 @@ it, and they look different:
   refused (`--policy needs an administrator console`), because whoever started the tool chose its arguments while the
   administrator prompt showed only the program's name. Before it asks, the tool also looks at the size of that
   window's buffer (see "What the tool prints"). Before the window closes the tool prints `Press Enter to close.` and
-  waits, so its output can be read.
+  waits, so its output can be read, except after a change applied without a problem when started with
+  `--close-on-success`, as the recorder starts it.
 
 The test behind this: the tool honours `--yes` and `--policy` only when it shares its console with at least one other
 program and every program attached to that console is elevated. It asks Windows about each one, and a program it
@@ -562,11 +563,11 @@ tags too.
    the release notes. The node's release of the same version number uses the same section. If any check fails,
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
-2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it,
-   then builds the MSI from that package and reads its tables (`desktop/installer/test/Test-CiMsi.ps1`): its version
+2. It runs the `desktop` workflow, which builds the package and tests it, builds the MSI from that package and reads
+   its tables (`desktop/installer/test/Test-CiMsi.ps1`), then installs the package on `windows-latest` and drives it. The MSI's version
    must be the package's version as an MSI version (section 1 of `docs/install/windows-fleet.md`), its name
    `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and its files those of the package's zip, by path
-   and size. Then it installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
+   and size. A job of its own then installs, upgrades and removes the MSI. When any of its jobs fails, nothing is released.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares

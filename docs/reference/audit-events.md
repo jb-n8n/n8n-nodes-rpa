@@ -14,6 +14,9 @@ works and what it promises, and how to check that a delivery came from RPA Contr
 The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
 approvals, rejections, re-signings, imports, runs, the quick operations and what the instance policy refused; so do the
 `keys` commands for each key they make or change in the policy. See [Events of the RPA node](#events-of-the-rpa-node).
+Both may share one receiver address and one key file: they sign alike and read the key the same way, and `source` tells
+their events apart once the signature is checked. With two keys, give each its own address, since the receiver checks
+the signature before it parses the body.
 
 ## Event format
 
@@ -124,7 +127,7 @@ sends the outbox to that address:
   ([Checking the signature](#checking-the-signature)); `Authorization` carries the value of
   `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` when it is set (for example `Splunk <token>` for a Splunk HTTP Event
   Collector, which then needs its raw endpoint). No redirect is followed.
-- **Accepted** means any `2xx` answer within 30 s. The answer's body is not read.
+- **Accepted** means any `2xx` answer, its body included, within 30 s. The body is read and dropped.
 - **Retries.** Anything else (another status, no answer, a TLS error) is a failed attempt. The same events are sent
   again after a wait that starts at 1 s and doubles with each failure up to 5 minutes (each wait is between half and all
   of that). The events behind them wait too, so the receiver gets each instance's events in the order of `seq`.

@@ -226,7 +226,9 @@ an older node, ask the person to upgrade it.
 | `n8n-nodes-rpa keys` | the approval keys: makes a key pair (`rotate`), and trusts, retires or revokes a key in the instance policy file; the person runs it, never you |
 | `n8n-nodes-rpa check layout` | says whether the people who edit bots can approve them in this n8n, and whether each bot can get its approved steps; the person runs it (`--fix` changes Run Steps nodes and who may call RPA: Approved steps), never you |
 
-Only `setup`, `machines migrate` and `check layout` reach n8n; the others work offline. With `--json`, every command but `setup` prints one JSON object:
+Only `setup`, `machines migrate` and `check layout` reach n8n; `control` reaches RPA Control, `keys` sends an audit
+event when the policy names a receiver, and the others work offline. With `--json`, every command but `setup` prints
+one JSON object:
 `{"ok": true, "command": "<name>", "data": {...}}`, or `{"ok": false, "command": "<name>", "error": {"code",
 "message", "fix", "decidedBy": "agent" | "person"}}`. Ask the person for a fix that `decidedBy` says is theirs. Exit
 codes, for every command except `setup` (which keeps its own exit codes, as in 0.1.0): 0 ok, 1 usage, 2 problems in
@@ -449,10 +451,13 @@ active version (its `steps` and the rest), only when its signature fits. Start a
 
 Takes `{ "action": "doctor" }`. Returns as `data` a list of `{ item, ok, fix, decidedBy }`: the n8n MCP connection, the
 item `RPA node version`, which also has `version`, the package version of the RPA node that runs the steps (empty unless
-it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the browser service, the
+it is a plain version such as `0.3.0`; it is the version for `npx n8n-nodes-rpa@<version>`), the item `RPA: Approved
+steps`, which also has `id`, the id a bot you build calls for its approved steps (the n8n MCP may not list that workflow:
+take the id from here), the browser service, the
 Site Login, the One-Time Code Workflow, approval by email, the approver, and the mail to the approvers for every signed
 version. The version, the browser, the Site Login and the One-Time Code Workflow it reads from **Try steps** (the
-credentials by name, never their values); the rest are what the setup command found when it last ran. Give the person
+credentials by name, never their values), the id from the entry's own reads; the rest are what the setup command found
+when it last ran. Give the person
 the `fix` of each item that is not `ok`, in the order of [What the person sets up](#what-the-person-sets-up).
 
 ### Another site: a copy of the entry

@@ -103,6 +103,32 @@ test('start: with a database at the schema of this build, both listeners serve /
   }
 });
 
+test('start: the lease connection, once broken, connects again within a renewal\'s second, so the renewal after it fits before the fence', { timeout: 20_000 }, async () => {
+  // The lease is free: the service leads. Its connection is then cut, and the database takes new connections without
+  // answering them until the first renewal has failed. With the pool's 5 s to connect, that renewal (3 s after the
+  // last) would fail only 8 s after the last one, past the fence at 7 s; with a renewal's 1 s it fails 4 s after it,
+  // and the try 1 s later reaches the database again.
+  const stub = await startPgStub({ leader: 'free' });
+  const { log, entries } = memoryLog();
+  let control;
+  try {
+    control = await start(testConfig({}, stub.url()), { log, listen: LOOPBACK });
+    assert.ok(entries().some((e) => e.msg === 'leading'), 'it leads');
+    stub.mode = 'silent';
+    stub.kill();
+    const cut = Date.now();
+    while (!entries().some((e) => e.msg === 'could not reach the leader row') && Date.now() - cut < 9_000) await sleep(20);
+    const failedAfter = Date.now() - cut;
+    stub.mode = 'ok';
+    // Past the fence of the last renewal before the cut.
+    await sleep(Math.max(0, cut + 7_500 - Date.now()));
+    assert.deepEqual(entries().filter((e) => e.msg === 'stopped leading').map((e) => e.reason), [], `the leader did not fence (the first renewal failed ${failedAfter} ms after the cut)`);
+  } finally {
+    await control?.close(100);
+    await stub.close();
+  }
+});
+
 test('listen: a listener that cannot bind names its setting, and the other one is closed', async () => {
   const blocker = createServer();
   await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
