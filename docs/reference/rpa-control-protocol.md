@@ -166,7 +166,7 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `policy_invalid` | 403 | | service | P | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
 | `token_invalid` | 403 | | service | P | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
 | `proof_invalid` | 400 | | service | P | S | Enrollment: a proof does not verify. |
-| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released. |
+| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released, or the key is enrolled under another name. |
 | `no_free_machine` | 409 | 4503 | service | P | S | No machine was free within the wait (409 when RPA Control knows at once, for example `waitMs=0`). |
 | `lock_lost` | 409 | | service | P | S | Work queues: the lock token is not the item's, the item is unknown, or its lock ran out. |
 | `machine_revoked` | 410 | 4410 | service | L | S | The machine was revoked. |
@@ -362,8 +362,8 @@ upgrade of a data channel.
    `auth_timeout`).
 3. RPA Control looks up the machine id and checks the signature against the machine's registered public key. If either
    fails, it closes with `unauthorized`. Only when the signature verifies does it look at the machine's status: a
-   `pending` machine closes with `machine_pending`, a `revoked` one with `machine_revoked`, a `released` one with
-   `machine_released`. So nobody without the machine's key learns anything about it.
+   `pending` machine closes with `machine_pending`, a `revoked` one (or one whose key was revoked under another name)
+   with `machine_revoked`, a `released` one with `machine_released`. So nobody without the machine's key learns anything about it.
 4. If the machine id has another connection, RPA Control pings that one. Without an answer within **5 seconds** it
    closes the old connection and keeps the new one; otherwise it closes the new one with `machine_duplicate` and
    records the event `machine.duplicate`.
@@ -613,8 +613,11 @@ its token is valid. The rules:
   use.
 - A move to a new key (`currentKeyProof`) keeps the machine id, never makes a status `active`, and answers `pending`
   when admins approve new machines.
-- A revoked key is never accepted again. The name of a revoked machine answers `name_taken` until an admin releases
-  it; a released name goes to the first valid enrollment with a token of the same pool.
+- A key belongs to one name: a request for another name with a key that a `pending` or `active` machine holds, or a
+  move to such a key, is refused with `name_taken`. A released name holds no key.
+- A revoked key is never accepted again, under any name: not by enrollment (`machine_revoked`), and not on the machine
+  leg. The name of a revoked machine answers `name_taken` until an admin releases it; a released name goes to the
+  first valid enrollment with a token of the same pool.
 - Every enrollment of an existing name is recorded in the audit log.
 
 The answer is `200`:
@@ -822,16 +825,39 @@ RPA Control records an audit event when an item fails and when it goes to `revie
 
 ## Audit intake
 
-The body of `POST /v1/audit` is specified with audit delivery. What is fixed: one event is at most 65,536 bytes;
-a sender numbers its events with `instance` (a random UUID it makes each time its process starts) and `seq` (counting
-from 0 within that instance); RPA Control takes the event's source from the authenticated client key, never from the
-body, and stores each source, instance and seq once.
+`POST /v1/audit` on the service listener, with `Authorization: Bearer rpa_ck_…`: an audit key, a client key made for
+this alone (`control key create --audit`). The key is looked up before anything else of the request is read: a
+missing, malformed, unknown, expired or revoked key is `401` `unauthorized`, and a key for pools or queues is `403`
+`forbidden`. An audit key is `403` `forbidden` on every other request of this protocol (the worker leg, the machine
+list, the work queues).
+
+The body is JSON lines, `Content-Type: application/x-ndjson`: one event per line, each line ending with a line feed, at
+most 100 events and 1 MiB in all (more: `413` `too_large`). An event is a JSON object of at most 65,536 bytes (more:
+`413`) with these fields, and any others, which RPA Control keeps as sent:
+
+| Field | Value |
+|---|---|
+| `v` | `1`. |
+| `id` | A UUID in lowercase. |
+| `time` | A time. |
+| `instance` | A UUID in lowercase: the sender makes a new one each time its process starts. |
+| `seq` | A whole number from 0, counting the sender's events within `instance`. |
+| `event` | The event's name: two to four parts of lowercase letters, digits and `-`, joined by `.`, such as `bot.run`. |
+
+Anything else, an object nested deeper than 32 levels, or a text with a NUL character, is `400` `invalid_message` for
+the whole request, naming the line. RPA Control takes the event's source from the key, never from the body: it stores
+each event with `source` set to `rpa-node` and the key's `id` and `name` added as `clientKey`, and it stores each
+`instance` and `seq` once per key (a repeat is counted, not stored). It answers `200` with `{"stored": <n>,
+"repeated": <n>}` once every event of the request is in its database, in the order of the lines, and stores nothing of
+a request it refuses. While too many of the key's events wait for delivery (see the audit events page), it answers
+`429` `rate_limited` with `Retry-After`. A sender sends a request again on `429`, `503` and any failure without an
+answer; a request refused with `400` or `413` would be refused again, so it is split or dropped.
 
 ## Availability
 
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
-work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
+work queue API, the audit intake) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
 connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
 worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
 channel open or an enrollment again sooner, by the rule for one-shot requests there, as a worker does its connect. A replica that loses the lease
@@ -1173,7 +1199,7 @@ this section's tables with `constants.json`.
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
 | Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
 | Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
-| Audit event | 65,536 bytes | `auditLimits` |
+| Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
 ## Versions
 

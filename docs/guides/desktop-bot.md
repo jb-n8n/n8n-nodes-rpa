@@ -41,9 +41,9 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 ```
 
 An administrator PowerShell starts in `C:\Windows\system32`: the first line downloads into your Downloads folder
-instead. `<version>` is the version of the latest Windows release on the
-[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`). `-AllowFrom`
-takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
+instead. `<version>` is the version of the latest Windows release not marked Pre-release on the
+[Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (its tag is `desktop-v<version>`), or a beta's such
+as `0.3.0-beta.1` to try it. `-AllowFrom` takes an IP address, or a range such as `10.0.0.0/24`, not a host name.
 
 The installer lists what it will change and asks you to type `YES`. On Windows Server it sets up the **unattended**
 mode: a Windows service signs the bot user in when n8n connects and signs it out afterwards, so nobody needs to stay
@@ -261,6 +261,35 @@ changes data, whatever its label, including ones you never clicked while recordi
 ([Windows guide](../install/windows.md#8-allow-your-own-app)); **Allow this app…** adds only the buttons you
 recorded, and a partial list is not enough. While the policy lists none, the repair stops at the first changed command
 and the approval email and the **Repaired Steps** item say so (`stopReason` `no_write_control`).
+
+## One Session for All Items
+
+Each input item of **Run steps** is one run: the machine signs the bot user in, the app starts, the steps run, and the
+app closes. For many items, such as one invoice per row of a spreadsheet, turn on **One Session for All Items** on the
+**Run steps** node (it shows unless **Runs On** is **A browser**). Then every input item runs in one session on one
+machine: one sign-in, one start of the app, then the steps once per item with that item's **Options → Variables**,
+and one output item per input item, in order.
+
+- The steps run once per item from where the previous item left the app, so write them to end where they start:
+  for example, open a record from the main window, change it, save it and close it again.
+- Only **Options → Variables** may differ between items. The steps and their approval, **Desktop Connection**, the
+  machine or pool, the credentials, **Max Seconds**, **Timeout** and the secret variables must be the same for every
+  item, or nothing runs and the node says which item differs. An item's data never sends the session to another
+  machine or another app.
+- The session stops at the first failed item: after a failure nobody knows what the app shows (a dialog, a
+  half-filled form, a save that went through), so no later item runs blind. That item fails as one run would, with
+  `submitted` when a write went out. The items before it keep their results, and every item after it fails with
+  `not_started` (`submitted` is false: none of its steps ran), so you can run those again.
+- One time limit covers the whole session: **Options → Max Seconds** (plus the wait for a free machine through RPA
+  Control), at most 10 minutes in all. An item starts only while the time left is at least what the slowest item so
+  far took; the rest fail with `not_started`. For more items than fit, split them over several executions, or put
+  them in queue items that each execution takes a share of.
+- Not with **AI Repair** (a repair starts the app afresh in a run of its own) and not with steps that return a file
+  (`expectFile`): the items share one export folder, so an item could get an earlier item's file. Both are refused
+  before anything connects.
+- Through RPA Control the session is one connection, one machine and one channel. A dropped connection that resumes
+  goes on unseen and sends no step twice. One that cannot resume ends the session: the item under way says its
+  outcome is unknown and names the machine, and the items after it are `not_started`.
 
 ## Through RPA Control
 

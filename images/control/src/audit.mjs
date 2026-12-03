@@ -25,19 +25,25 @@
 // Delivery (createAudit, when an audit address is configured) belongs to the replica that leads (leader.mjs): a round
 // runs only while it leads, its writes are the leader's (checked against its epoch), and a request in flight is
 // aborted when it stops leading, so it has ended before another replica can lead and deliver (the fence comes 3 s
-// before a takeover). It takes the oldest undelivered events by seq (at most AUDIT_DELIVERY.batchEvents, and
-// batchBytes of JSON), POSTs them as JSON lines to the address with X-RPA-Signature: sha256=<hex HMAC-SHA256 of the body
-// with the configured key>, and marks them delivered on any 2xx answer. Anything else (another status, no answer in
-// requestTimeoutMs, a TLS error) counts as a failed attempt: the batch is tried again after a backoff that doubles from
-// minBackoffMs to maxBackoffMs, and the events behind it wait, so the events of each instance reach the receiver in
-// the order of their numbers. A 413 answer halves the batch (events and bytes) and sends it again at once, down to one
-// event; the smaller size is kept for the process. One event refused alone with 413 waits out the backoff and counts
-// its own days of retries, not the events' behind it. When delivery has failed for retryDays in a row (no request
-// succeeded since), the events that waited all that time are marked abandoned_at, counted
-// (rpa_control_audit_outbox_abandoned) and kept: the database refuses to delete an event that was not delivered.
-// Events behind them are tried next. Delivery is at least
+// before a takeover). Events are delivered in lanes, one per outbox source: rpa-control (this service's own events)
+// and rpa-node:<key id> for each audit key that posted events (audit-intake.mjs). A lane is the order, the backoff, the
+// batch size and the days of retries of its own events, so an event the receiver refuses holds only the events of its
+// own source: an audit key's event can never hold back RPA Control's own events, or another key's. Each round, for
+// each lane with events waiting (rpa-control first, then the others by their oldest event), it takes that lane's
+// oldest undelivered events by seq (at most AUDIT_DELIVERY.batchEvents, and batchBytes of JSON), POSTs them as JSON
+// lines to the address with X-RPA-Signature: sha256=<hex HMAC-SHA256 of the body with the configured key>, and marks
+// them delivered on any 2xx answer. Anything else counts as a failed attempt of that lane: the batch is tried again
+// after a backoff that doubles from minBackoffMs to maxBackoffMs, and the lane's events behind it wait, so the events
+// of each instance reach the receiver in the order of their numbers. An outage (no answer in requestTimeoutMs, a TLS
+// or network error, 408, 429 or 5xx) ends the round after that lane, so an outage costs one failed request per round;
+// it is recorded on the lane that tried, and the other lanes try in their turn. A 413 answer halves the lane's batch
+// (events and bytes) and sends it again at once, down to one event; the smaller size is kept while the lane has events
+// waiting. One event refused alone with 413 waits out the backoff and counts its own days of retries, not the events'
+// behind it. When a lane's delivery has failed for retryDays in a row (no request of it succeeded since), the events
+// that waited all that time are marked abandoned_at, counted (rpa_control_audit_outbox_abandoned) and kept: the database
+// refuses to delete an event that was not delivered. Events behind them are tried next. Delivery is at least
 // once: an answer lost after the receiver stored a batch sends it again, and the receiver drops a repeat by the event's
-// `id` (or by source, instance and seq). A delivered event is deleted retentionDays after its delivery, by the
+// `id` (or by source, instance and seq, with clientKey.id for an event that has one). A delivered event is deleted retentionDays after its delivery, by the
 // database's clock. With no audit address nothing is delivered, abandoned or deleted: the outbox keeps every event.
 // The marks are written as now(): the outbox's guard (migration 0005) takes them only once, at the time of their
 // transaction, and deletes only a delivered row at least a day old.
@@ -276,12 +282,21 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
   let ticking;
   let closed = false;
   let lastRetention = -Infinity;
-  /** A delivery failed and none succeeded since (start: true, in case another process left events marked). */
-  let failing = true;
-  /** The largest batch to send: halved on each 413 answer, kept for the life of the process (never grown back). */
-  let limit = { events: AUDIT_DELIVERY.batchEvents, bytes: AUDIT_DELIVERY.batchBytes };
-  /** The limit before a run of 413 answers began to halve it, put back if the run ends on one event alone. */
-  let beforeHalving = null;
+  /**
+   * The delivery lanes, by outbox source, while they have events waiting: failing (a delivery of the lane failed and
+   * none succeeded since; true at first, in case another process left events marked), limit (the largest batch:
+   * halved on each 413 answer, never grown back) and beforeHalving (the limit before a run of 413 answers began to
+   * halve it, put back if the run ends on one event alone).
+   */
+  const lanes = new Map();
+  const laneOf = (source) => {
+    let lane = lanes.get(source);
+    if (lane === undefined) {
+      lane = { failing: true, limit: { events: AUDIT_DELIVERY.batchEvents, bytes: AUDIT_DELIVERY.batchBytes }, beforeHalving: null };
+      lanes.set(source, lane);
+    }
+    return lane;
+  };
 
   const write = (event, fields, time) => recordEvent(pool, event, fields, { instance, time });
 
@@ -379,7 +394,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
     if (endpoint === undefined) return result;
     if (!leads()) {
       // When it leads again, another replica may have delivered or failed meanwhile.
-      failing = true;
+      lanes.clear();
       return result;
     }
     const at = new Date(now());
@@ -405,23 +420,59 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
         [retentionDays],
       );
     }
+    // The lanes with events waiting: rpa-control first, then by their oldest event. One index probe per source
+    // (migration 0010's index on source and seq), however many events wait.
+    const { rows: waiting } = await db.query(
+      `WITH RECURSIVE s AS (
+         (SELECT source FROM audit_outbox WHERE delivered_at IS NULL AND abandoned_at IS NULL ORDER BY source LIMIT 1)
+         UNION ALL
+         SELECT (SELECT o.source FROM audit_outbox o
+                  WHERE o.delivered_at IS NULL AND o.abandoned_at IS NULL AND o.source > s.source ORDER BY o.source LIMIT 1)
+           FROM s WHERE s.source IS NOT NULL
+       )
+       SELECT source FROM s WHERE source IS NOT NULL
+        ORDER BY source <> $1, (SELECT min(o.seq) FROM audit_outbox o WHERE o.source = s.source AND o.delivered_at IS NULL AND o.abandoned_at IS NULL)`,
+      [AUDIT_SOURCE],
+    );
+    for (const source of [...lanes.keys()]) if (!waiting.some((w) => w.source === source)) lanes.delete(source);
+    let waitMs = Infinity;
+    for (const { source } of waiting) {
+      const r = await deliverLane(source, at);
+      result.delivered += r.delivered;
+      result.failed += r.failed;
+      waitMs = Math.min(waitMs, r.waitMs);
+      // Stopped leading, or the receiver is away: the other lanes wait for the next round.
+      if (r.stop) break;
+    }
+    if (waitMs !== Infinity) result.waitMs = waitMs;
+    return result;
+  }
+
+  /** What counts as the receiver being away, rather than refusing this lane's batch. */
+  const outage = (err) => typeof err?.status !== 'number' || err.status >= 500 || err.status === 408 || err.status === 429;
+
+  /**
+   * One batch of one lane: { delivered, failed, waitMs, stop } (stop: the round ends here, for an outage or a lost lead).
+   * @param {string} source
+   * @param {Date} at
+   */
+  async function deliverLane(source, at) {
+    const lane = laneOf(source);
+    const done = { delivered: 0, failed: 0, waitMs: AUDIT_DELIVERY.pollMs, stop: false };
     const { rows } = await db.query(
       `SELECT seq, event, attempts, next_attempt_at FROM audit_outbox
-        WHERE delivered_at IS NULL AND abandoned_at IS NULL ORDER BY seq LIMIT $1`,
-      [AUDIT_DELIVERY.batchEvents],
+        WHERE source = $2 AND delivered_at IS NULL AND abandoned_at IS NULL ORDER BY seq LIMIT $1`,
+      [AUDIT_DELIVERY.batchEvents, source],
     );
-    if (rows.length === 0) return result;
+    if (rows.length === 0) return done;
     const due = new Date(rows[0].next_attempt_at).getTime();
-    if (due > at.getTime()) {
-      result.waitMs = Math.min(due - at.getTime(), AUDIT_DELIVERY.pollMs * 15);
-      return result;
-    }
+    if (due > at.getTime()) return { ...done, waitMs: Math.min(due - at.getTime(), AUDIT_DELIVERY.pollMs * 15) };
     const lines = [];
     const seqs = [];
     let bytes = 0;
     for (const row of rows) {
       const line = Buffer.from(`${JSON.stringify(row.event)}\n`, 'utf8');
-      if (lines.length > 0 && (lines.length >= limit.events || bytes + line.length > limit.bytes)) break;
+      if (lines.length > 0 && (lines.length >= lane.limit.events || bytes + line.length > lane.limit.bytes)) break;
       lines.push(line);
       seqs.push(row.seq);
       bytes += line.length;
@@ -433,22 +484,22 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       await post(endpoint, body, { signal: sending.signal });
     } catch (err) {
       // Stopped leading while it was sent: nothing is noted; the replica that leads next sends these events (again).
-      if (!leads()) return result;
+      if (!leads()) return { ...done, stop: true };
       if (err?.status === 413 && seqs.length > 1) {
-        // Too large for the receiver: an answer, not an outage. Halve the batch and send again at once.
-        beforeHalving ??= limit;
-        limit = { events: Math.max(1, Math.floor(seqs.length / 2)), bytes: Math.max(1, Math.floor(bytes / 2)) };
+        // Too large for the receiver: an answer, not an outage. Halve the lane's batch and send it again at once.
+        lane.beforeHalving ??= lane.limit;
+        lane.limit = { events: Math.max(1, Math.floor(seqs.length / 2)), bytes: Math.max(1, Math.floor(bytes / 2)) };
         await db.query('UPDATE audit_outbox SET attempts = attempts + 1, last_error = $2 WHERE seq = ANY($1::bigint[])', [seqs, 'HTTP 413']);
         await noteStatus({ lastError: 'HTTP 413', lastErrorAt: at.toISOString(), lastAttemptAt: at.toISOString() });
         counters.failures++;
-        log.warn('the audit receiver refused a batch as too large; it is sent again at once in smaller ones', { events: seqs.length, bytes, nextEvents: limit.events, nextBytes: limit.bytes });
-        return { ...result, failed: seqs.length, waitMs: 0 };
+        log.warn('the audit receiver refused a batch as too large; it is sent again at once in smaller ones', { source, events: seqs.length, bytes, nextEvents: lane.limit.events, nextBytes: lane.limit.bytes });
+        return { ...done, failed: seqs.length, waitMs: 0 };
       }
       // One event alone too large: the halving was for it, not for the batches, so their size comes back. It waits out
       // the backoff and counts its own days (the receiver answers, so the events behind it are not failing).
       const oversized = err?.status === 413;
-      if (oversized && beforeHalving) limit = beforeHalving;
-      beforeHalving = null;
+      if (oversized && lane.beforeHalving) lane.limit = lane.beforeHalving;
+      lane.beforeHalving = null;
       const attempts = rows[0].attempts + 1;
       const backoff = Math.min(AUDIT_DELIVERY.maxBackoffMs, AUDIT_DELIVERY.minBackoffMs * 2 ** Math.min(attempts - 1, 20));
       const waitMs = Math.round(backoff / 2 + (random() * backoff) / 2);
@@ -460,17 +511,18 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       if (oversized) {
         await db.query('UPDATE audit_outbox SET failing_since = $1 WHERE seq = ANY($2::bigint[]) AND failing_since IS NULL', [at, seqs]);
       } else {
-        // Every event waiting now is held back by this failure: its days of retries count from the first one in a row.
+        // Every event of this lane waiting now is held back by this failure: its days of retries count from the first
+        // one in a row. Other lanes count their own.
         await db.query(
-          'UPDATE audit_outbox SET failing_since = $1 WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NULL',
-          [at],
+          'UPDATE audit_outbox SET failing_since = $1 WHERE source = $2 AND delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NULL',
+          [at, source],
         );
-        failing = true;
+        lane.failing = true;
       }
       await noteStatus({ lastError: error, lastErrorAt: at.toISOString(), lastAttemptAt: at.toISOString() });
       counters.failures++;
-      log.warn('audit delivery failed; it is tried again', { error, events: seqs.length, waitMs });
-      return { ...result, failed: seqs.length, waitMs };
+      log.warn('audit delivery failed; it is tried again', { source, error, events: seqs.length, waitMs });
+      return { ...done, failed: seqs.length, waitMs, stop: !oversized && outage(err) };
     } finally {
       inFlightPost = undefined;
     }
@@ -478,15 +530,18 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       'UPDATE audit_outbox SET attempts = attempts + 1, delivered_at = now(), failing_since = NULL WHERE seq = ANY($1::bigint[])',
       [seqs],
     );
-    beforeHalving = null;
-    // Delivery works again: the events still waiting start a new count of days (another replica may have failed too).
-    if (failing) {
-      await db.query('UPDATE audit_outbox SET failing_since = NULL WHERE delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NOT NULL');
-      failing = false;
+    lane.beforeHalving = null;
+    // The lane delivers again: its events still waiting start a new count of days (another replica may have failed too).
+    if (lane.failing) {
+      await db.query(
+        'UPDATE audit_outbox SET failing_since = NULL WHERE source = $1 AND delivered_at IS NULL AND abandoned_at IS NULL AND failing_since IS NOT NULL',
+        [source],
+      );
+      lane.failing = false;
     }
     await noteStatus({ lastDeliveredAt: at.toISOString(), lastAttemptAt: at.toISOString() });
     counters.delivered += seqs.length;
-    return { ...result, delivered: seqs.length, waitMs: 0 };
+    return { ...done, delivered: seqs.length, waitMs: 0 };
   }
 
   function loop() {

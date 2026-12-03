@@ -81,19 +81,23 @@ test('tokens: the expiry window is 168 hours across a daylight-saving change, in
 
 test('machines: unique name, status values, key and version sizes, token reference', { skip: dbSkip }, async () => {
   await fresh(async (q) => {
-    const ins = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'key', $2)";
+    const ins = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'key-' || $1, $2)";
     for (const s of ['pending', 'active', 'revoked', 'released']) await q(ins, [`m-${s}`, s]);
     await refuses(q, ins, ['m-bad', 'enabled'], 'machines_status_valid');
-    await refuses(q, ins, ['m-active', 'active'], 'machines_name_unique');
+    await refuses(q, ins.replace("'key-' || $1", "'key-other'"), ['m-active', 'active'], 'machines_name_unique');
     await refuses(q, ins, ['', 'active'], 'machines_name_valid');
     await refuses(q, "INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ('x', 'p', 'k', 'active', gen_random_uuid())", [], 'machines_enrolled_by_token_fkey');
     const t = await q(`${TOKEN} RETURNING id`, [HEX, 'finance', 1, 'admin']);
     await q("INSERT INTO machines (name, pool, public_key, status, enrolled_by_token) VALUES ('viaT', 'finance', 'k', 'active', $1)", [t.rows[0].id]);
     await q('DELETE FROM tokens WHERE id = $1', [t.rows[0].id]);
     assert.equal((await q("SELECT enrolled_by_token FROM machines WHERE name = 'viaT'")).rows[0].enrolled_by_token, null);
-    // Two machines may hold one key (a cloned image shows as machine.duplicate), so the key is not unique.
-    await q(ins.replace("'key'", "'same'"), ['dup-1', 'active']);
-    await q(ins.replace("'key'", "'same'"), ['dup-2', 'active']);
+    // One key belongs to one pending or active name; revoked and released rows may share it.
+    const same = ins.replace("'key-' || $1", "'same'");
+    await q(same, ['dup-1', 'active']);
+    await refuses(q, same, ['dup-2', 'active'], 'machines_public_key_live_key');
+    await refuses(q, same, ['dup-2', 'pending'], 'machines_public_key_live_key');
+    for (const s of ['revoked', 'released']) await q(same, [`dup-${s}`, s]);
+    await refuses(q, "UPDATE machines SET status = 'active' WHERE name = 'dup-released'", [], 'machines_public_key_live_key');
   });
 });
 
@@ -163,7 +167,7 @@ const CHANNEL_ROW = "INSERT INTO channels (id, machine_id, client_key_id, lease_
 
 /** A machine and a client key for channel rows: [machineId, keyId]. */
 async function channelOwners(q, n = 1) {
-  const m = await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k', 'active') RETURNING id::text", [`m-${n}`]);
+  const m = await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k-' || $1, 'active') RETURNING id::text", [`m-${n}`]);
   const k = await q("INSERT INTO client_keys (hash, name, created_by) VALUES ($1, 'k', 'admin') RETURNING id::text", [String(n).repeat(64)]);
   return [m.rows[0].id, k.rows[0].id];
 }

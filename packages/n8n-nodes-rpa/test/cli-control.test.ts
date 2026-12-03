@@ -2,7 +2,7 @@
 // against a stand-in admin API on 127.0.0.1. The admin key comes from a file or standard input, never the command
 // line; a token or client key is printed once; nothing is sent before the input is checked.
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -104,6 +104,26 @@ describe('npx n8n-nodes-rpa control', () => {
     expect(r.out).toContain(bound);
   });
 
+  it('key create --audit: an audit key with no pools or queues, printed once for the instance policy; listed as such', async () => {
+    const bound = `${CLIENT_KEY}@rpa.example.com`;
+    answer = (q) => (q.method === 'GET'
+      ? { status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: null, revokedAt: null }] } }
+      : { status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+    const r = await control('key', 'create', '--audit', ...auth());
+    expect(r.code).toBe(EXIT.ok);
+    expect(seen[0].body).toEqual({ name: 'n8n-audit', pools: [], queues: [], audit: true });
+    expect(count(r.out, bound)).toBe(1);
+    expect(r.out).toContain('audit.clientKeyFile');
+    for (const extra of [['--pools', 'finance'], ['--queues', 'q']]) {
+      expect((await control('key', 'create', '--audit', ...extra, ...auth())).code).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(1);
+    const listed = await control('key', 'list', ...auth());
+    expect(listed.out).toMatch(/^k-2  n8n-audit  audit events only\s+active$/m);
+    const j = await control('key', 'list', '--json', ...auth());
+    expect(JSON.parse(j.out).data.clientKeys[0]).toMatchObject({ id: 'k-2', audit: true });
+  });
+
   it('a bare client key from RPA Control is not printed: the credential refuses one without its address', async () => {
     answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: ['finance'], queues: [], expiresAt: null, clientKey: CLIENT_KEY } });
     const r = await control('key', 'create', '--pools', 'finance', ...auth());
@@ -124,6 +144,28 @@ describe('npx n8n-nodes-rpa control', () => {
     ]);
     expect((await control('revoke', '../tokens', ...auth())).code).toBe(EXIT.usage);
     expect(seen).toHaveLength(4);
+  });
+
+  it('names follow RPA Control\'s rule, the protocol\'s name format: what the service accepts is sent, what it refuses is not', async () => {
+    const { pattern, accept, refuse } = (JSON.parse(readFileSync(new URL('../../../images/control/protocol/fixtures/constants.json', import.meta.url), 'utf8')) as {
+      formats: { name: { pattern: string; accept: string[]; refuse: string[] } };
+    }).formats.name;
+    // Only what is sent counts here: the stand-in refuses every request.
+    answer = () => ({ status: 404, body: { error: 'not_found', message: 'No such machine.' } });
+    // The samples, and the two that the image's command line let through before (64 characters, a leading dash).
+    for (const name of [...accept, ...refuse, 'a'.repeat(64), '-x']) {
+      const ok = new RegExp(pattern).test(name);
+      // A comma-separated list takes its names with the spaces around them trimmed, on both command lines.
+      const listed = new RegExp(pattern).test(name.trim());
+      const cases: [string[], boolean][] = [[['approve', name], ok], [['token', '--pool', name], ok], [['key', 'create', '--pools', name], listed]];
+      for (const [argv, expected] of cases) {
+        seen = [];
+        const r = await control(...argv, ...auth());
+        expect(seen, `${argv.slice(0, 2).join(' ')} ${JSON.stringify(name)}`).toHaveLength(expected ? 1 : 0);
+        if (!expected) expect(r.code).toBe(EXIT.usage);
+        if (!expected && argv[0] === 'approve' && !name.startsWith('-')) expect(r.err + r.out).toContain('1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit');
+      }
+    }
   });
 
   it('audit: shows where events go (the host only), the backlog, the abandoned ones and the last delivery error', async () => {

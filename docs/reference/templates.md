@@ -162,8 +162,13 @@ nothing.
   so they are not taken from it: …`), so a group or request is not dropped without a word; the last page says what was signed (`Optional groups: …`, `Allowed requests: …`)
   ([Steps](steps.md#allowed-requests)). The
   page has **AI Repair** (ticked to start: a chat model may propose changed steps, which run only after a person approves them) and **Pictures** (unticked to start: an AI repair may send screenshots of the app windows to the chat model, secrets covered; browser steps never send any) for each bot, signed with its steps by a key-pair key. The
-  **Decision** is **Approve and sign** or **Reject**. A page left unanswered for 10 minutes
-  signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
+  **Decision** is **Approve and sign** or **Reject**. Last on the page, a link opens each step list in the step
+  editor (**Step editor**, a webhook of this workflow that answers with a static page: [Security](security.md)). On a
+  new import of one step list, the page also has **Edited steps (JSON)** and a third decision, **Check the edited
+  steps instead**: **Edited steps?** sends the box through **The steps as a file** and **The upload** to **Import
+  steps** again, which checks and tries them and shows this page again; nothing is signed. Several step lists, or a
+  change of an approved bot, are changed again on the import form instead, and the page says how. A page left
+  unanswered for 10 minutes signs nothing. Once it is answered, **Versions now** reads the steps table again and **Still the next version?**
   checks that no row of a name on the page has that version or a higher one: another review page of the same bot,
   open at the same time, may have been answered first, or a repair of the data feed sent for approval by email. Then
   nothing is signed or rejected, and **Approved meanwhile** (titled Another version came first) says that another
@@ -349,39 +354,61 @@ expired or failed version may be proposed again. Then it writes a `pending` row 
   its mail in the `mailpit_data` volume, across a restart or an upgrade (`docker compose down -v` deletes it). If an
   approval email is lost, wait for `expiresAt`, or delete the `pending` row.
 
-### Re-sign 0.2 approvals
+### Re-sign approvals
 
-Bots approved with an HMAC key (RPA 0.2) run only while RPA Step Verification holds that key as its **Legacy HMAC
-Key**, and until the instance policy's `acceptHmacUntil`. The form **Re-sign 0.2 approvals** (n8n sign-in) signs them
-again with a key pair:
+Two kinds of approval in the steps table do not run as they are, and the form **Re-sign approvals** (n8n sign-in)
+signs both again with the key pair of RPA Step Signing:
+
+- Bots approved with an HMAC key (RPA 0.2). They run only while RPA Step Verification holds that key as its **Legacy
+  HMAC Key**, and until the instance policy's `acceptHmacUntil`.
+- Bots approved on another n8n instance with the same key pair as the RPA Step Signing of **Re-sign**. A key-pair
+  approval names the instance it was made on, and a run on another instance refuses it. That happens after n8n is
+  rebuilt on a new database without `N8N_INSTANCE_ID` ([Backup and restore](backup-and-restore.md#rebuilt-on-a-new-database)),
+  or when the rows are brought over from another n8n with the same key pair. The same key pair is a requirement: an
+  approval made with any other key, even one this instance trusts, is never re-signed, because re-signing changes only
+  the instance an approval is bound to, never the key that made it. Approve such steps again.
 
 1. An address that carries values for the form's fields is refused first (**Plain address?**), as on the import
    form. Then **Steps table** creates `playwright_steps` when it is missing, **Active approvals** reads its every
-   `active` row, and **Check 0.2
-   approvals** (Sign Steps with **Check Only**) checks each as a run does.
-2. The next page lists the rows with an HMAC signature that verify (name, version, approver, and approval time when
-   the row has one) and asks once: **Re-sign these approvals** or **Change nothing**. Rows signed for another RPA Site
-   Login, or with another key, are not listed: re-sign them on the copy of this workflow that has that Site Login.
-3. **Re-sign** (Sign Steps with **Re-Sign a 0.2 Approval**) checks each row again and signs it with the key pair: the
-   same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`, with AI Repair allowed and Pictures
-   not, whatever the node's AI Repair and Pictures say (a 0.2 approval bound neither; only a fresh approval grants
-   pictures). **Save re-signed** writes only the new `signature` into that row while it is still `active`: its steps,
-   approver and approval time stay byte for byte as they were.
-4. The last page names what was re-signed and who confirmed it, and each row that was not, with the reason. If saving
-   fails, **Not saved** gives n8n's reason, and those rows keep their 0.2 approval.
+   `active` row, and **Check approvals** (Sign Steps with **Check Only**) checks each as a run does.
+2. The next page lists, in two groups, the rows with an HMAC signature that verify, and the key-pair rows made on
+   another instance with the key pair of the RPA Step Signing on **Check approvals**, that verify with its public key
+   in RPA Step Verification for their steps, name and version, are not expired and not in **Revoked Versions** (name,
+   version, approver, and approval time when the row has one). It asks once: **Re-sign these approvals** or **Change
+   nothing**. Rows signed for another RPA Site Login on this instance, or with another key, are not listed: re-sign a 0.2 one on the copy of this workflow that has that Site Login. A
+   bot with more than one `active` row is not listed, and the page names it: keep one active row of it, then open the
+   page again.
+3. **Re-sign** (Sign Steps with **Re-Sign an Approval**) checks each row again and signs it with the key pair:
+   - a 0.2 row: the same steps, name, version and approver, marked `migratedFrom: "pw-steps/2"`, with AI Repair
+     allowed and Pictures not, whatever the node's AI Repair and Pictures say (a 0.2 approval bound neither; only a
+     fresh approval grants pictures);
+   - a row made on another instance, only when its approval was made with the key pair of **Re-sign**'s RPA Step
+     Signing and its steps pass the RPA Site Login of **Re-sign** (the sites it may open): the same steps, name, version, approver and AI choices, bound to this instance and that Site Login, with
+     an expiry no later than the one it had (nor than today plus the policy's `maxApprovalDays`), and `rebound`, which
+     names the key, approver, time, Site Login and instance of the approval it came from. A row whose steps that Site
+     Login does not allow is refused, with the reason, on the last page.
 
-Who confirmed a re-signing is shown on the last page and is not stored in the row. The signed statement carries
-`migratedFrom: "pw-steps/2"`, the original approver and the time of the re-signing; the row keeps the original
-approval time.
+   **Save re-signed** writes only the new `signature` into that row while it is still `active`: its steps, approver
+   and approval time stay byte for byte as they were.
+4. The last page names what was re-signed and who confirmed it, and each row that was not, with the reason. If saving
+   fails, **Not saved** gives n8n's reason, and those rows keep their approval as it was.
+
+Who confirmed a re-signing is shown on the last page and is not stored in the row. The signed statement of a 0.2 row
+carries `migratedFrom: "pw-steps/2"`, the original approver and the time of the re-signing; the row keeps the original
+approval time. Each re-signing is an audit event: `bot.sign` for a 0.2 row, `bot.rebind` for one made on another
+instance ([Audit events](audit-events.md)).
 
 **Re-signing carries the trust of the 0.2 key over: whoever held that HMAC key could have made any of the listed
 approvals, with any approver's name.** Read the list. Approve again from the steps whatever you do not recognise
 instead of re-signing it: choose **Change nothing**, add it to **Revoked Versions** in RPA Step Verification (it stops
-running and is no longer listed), have its steps approved again, and open the page again.
+running and is no longer listed), have its steps approved again, and open the page again. The same holds for a row
+made on another instance: re-signing trusts the private key that signed it, wherever that key was used.
 
-On **Check 0.2 approvals** and **Re-sign**, pick RPA Step Signing (Key Type Ed25519), RPA Step Verification (with the
-0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and type who may confirm in **Re-sign →
-Approver Allowlist**.
+On **Check approvals** and **Re-sign**, pick the same RPA Step Signing (Key Type Ed25519), RPA Step Verification (its
+public key, and for 0.2 approvals the 0.2 key in its Legacy HMAC Key) and the RPA Site Login of **Sign steps**, and
+type who may confirm in **Re-sign → Approver Allowlist**. **Check approvals** signs nothing and uses only the public key
+fingerprint of its RPA Step Signing, to list a row made on another instance only when that key pair made it; without RPA Step
+Signing there it lists none.
 
 **While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that.** Remove it once every 0.2 approval is re-signed. Until then, an earlier `acceptHmacUntil` in the instance
 policy, or **Revoked Versions**, limits what it can approve.
@@ -525,7 +552,7 @@ runs (not between runs by hand in the editor).
   name. **Retention done** gives the counts (`runRowsDeleted`, `stepRowsDeleted`) and keeps the last 30 passes in the
   static data (`retention`). A `superseded` or `rejected` row is also the table's record of who approved or rejected
   that version (`approvedBy`, `approvedAt`). Once the pass deletes it, that record is only in your audit receiver, as
-  the events `bot.approve` and `bot.reject` (and `bot.sign` for a re-signed 0.2 approval), whose `actor` names the
+  the events `bot.approve` and `bot.reject` (and `bot.sign` for a re-signed 0.2 approval, `bot.rebind` for one re-signed from another instance), whose `actor` names the
   approver, and only when the instance policy has `audit` ([Audit events](audit-events.md)). An instance without
   `audit` that must keep that record longer raises `retentionDays`.
 - **Every 5 minutes**, the check. Each state is mailed once when it begins and once when it ends, in one mail per check
@@ -541,7 +568,9 @@ runs (not between runs by hand in the editor).
 - **When a bot workflow fails**: an Error Trigger. Set **RPA: Operations** as the **Error Workflow** of each bot
   workflow (its **⋯ → Settings**). The mail names the workflow, the execution and its address, the node it stopped at,
   and the RPA node's error code (such as `script_untrusted`); never the error message, which can hold a page's text or
-  a typed value. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
+  a typed value. When a desktop run stopped the workflow, the mail adds that no
+  [failure evidence](errors.md#failure-evidence-of-a-desktop-run) was kept and how to keep it; it never attaches
+  or quotes evidence. At most one mail an hour per workflow: the next one says how many failures were not mailed. A
   failed pass or check of **RPA: Operations** itself is mailed the same way: when a workflow holds an Error Trigger and
   has no **Error Workflow** set, n8n runs it as its own error workflow after a failed production run (n8n 2.45.3 and
   2.49.9 do). It does not for a run by hand, and not again when that error run fails, such as when the mail

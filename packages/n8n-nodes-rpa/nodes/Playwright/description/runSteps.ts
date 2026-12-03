@@ -159,6 +159,8 @@ function signedFields(): INodeProperties[] {
 /** Wait for a Free Machine when it is not set, and the most it may be, in seconds. */
 export const WAIT_FOR_MACHINE_DEFAULT_S = 300;
 export const WAIT_FOR_MACHINE_MAX_S = 3600;
+/** One Session for All Items: the parameter's name (operations/runDesktopSteps.ts runDesktopSession). */
+export const ONE_SESSION = 'oneSessionForAllItems';
 
 /**
  * Desktop Connection and what Through RPA Control needs (operations/runStepsParams.ts readDesktopConnection). Direct is
@@ -225,6 +227,16 @@ export const desktopConnectionProperties: INodeProperties[] = [
     description:
       'How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.',
     displayOptions: desktopConnection({ desktopConnection: ['control'] }),
+  },
+  {
+    displayName: 'One Session for All Items',
+    name: ONE_SESSION,
+    type: 'boolean',
+    noDataExpression: true,
+    default: false,
+    description:
+      "Whether every input item runs in one session on one machine: one sign-in, one start of the app, then the steps once per item with that item's Variables. Only Options → Variables may differ between items. The session stops at the first failed item, and the items after it fail with not_started. Must be set directly, not with an expression.",
+    displayOptions: desktopConnection(),
   },
 ];
 

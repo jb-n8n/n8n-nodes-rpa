@@ -44,6 +44,7 @@ import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
 import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
 import { consoleRoutes } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
+import { auditIntakeRoute } from './audit-intake.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
@@ -246,6 +247,7 @@ export function createControl({
   });
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
+  service.route('POST', CONTROL_PATHS.audit, auditIntakeRoute({ writes, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   const adminApi = adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
   // Work queues (queues.mjs): the routes, the long poll and the sweeper on the replica that leads, the review routes.
   // queueOptions: the sweeper's interval (start() runs it; without one only sweep() does) and, in tests, the clock.

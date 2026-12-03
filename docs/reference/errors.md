@@ -13,7 +13,9 @@ an accounts list, and these three fields added:
 - `error`: `"<code>: <message>"`
 - `message`: the message without the code
 - `details`: everything else: `code`, `message`, `name`, `version`, `lane`, `hash`, `stepIntent`, `durationMs`,
-  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a submit was sent), `log` (the steps that
+  `llmTokens` (chat model tokens the run used), `llmCalls` (chat model calls it made), `submitted` (`true` once a submit was sent), `nothingWritten` (Run Steps:
+  `true` only when the node knows nothing was written, a refusal before the run or a run that failed before any write
+  left; absent when it does not know, as after a run that may have written), `log` (the steps that
   finished), `traceRef` (the binary field that holds the scrubbed trace) and `guidance`: what to do, the same text as
   the error's description in n8n, which n8n does not show for an item on the error output. It is empty when the
   message itself says what to do (a secret not allowed where it would be typed, an app the runner may not start). With an RPA Site Login,
@@ -26,6 +28,31 @@ shows the code, the message and the guidance in its **Stop and Error** message (
 failure, then how many more failed and their codes; the run log names each account) and writes them to its run log row. On a run log table made by
 an earlier version whose columns n8n does not report, it writes only the first version's columns.
 The error output is output 1 on every operation, and output 2 on Run Steps with AI Repair on and on Import Steps.
+
+### Failure evidence of a desktop run
+
+When a desktop step fails, the failed item shows what the app looked like at that moment, for the person who fixes
+the bot. The node asks the runner for it right after the failing step, before AI repair changes anything:
+
+- binary `screenshot` (`<name>-failure.png`): a picture of the app's own windows, with secrets and typed values
+  covered by black boxes. It is the same masked picture AI repair uses, and it is at most 1,280 pixels on its longer
+  side. Each number drawn on it is the number of a control in the list below (12 is `[e12]`).
+- binary `controls` (`<name>-controls.txt`): the window's controls as text, as AI repair reads them: at most 400
+  controls and 12,000 characters, cut with a line that says so. Values typed in this run show as `[secret]`, and a
+  password field as `value=(hidden)`.
+- `details.evidence`: `picture` (both), or `text` (the control list only; `details.noPicture` says why, for example
+  that the runner could not cover every value it must, that less than 15 s of **Max Seconds** was left, or that the
+  steps are not signed and use RPA Secret Variables, whose values never go to the runner). A picture larger than 4 MB
+  is left out, never cut.
+
+The evidence is there only when n8n keeps the failed item, that is with **Settings → On Error** set to **Continue
+(using error output)** or **Continue**. When the node stops the workflow instead, n8n keeps no item of it, as for the
+failure picture of browser steps: then nothing is taken, `evidence` is `not_kept` in the error's context, and the
+**RPA: Operations** mail says so. The first 10 failed items of one node run carry evidence; later ones say `limit`.
+There is none for a run that failed before its first step (no machine, the app did not start), lost its runner, was
+cancelled or ran out of time, and none when AI repair fixed the steps. The instance policy can turn it off
+(`desktop.evidence`). What the picture and the list do not hide, and who can read them:
+[Security: Desktop runs](security.md#desktop-runs).
 
 A configuration error (a missing credential, a bad option, a setting that must be typed given as an expression) is
 not a run failure. On the error output it has `details` `{ configError: true, code: null, ..., guidance }`, the
@@ -64,6 +91,7 @@ with them; Import Steps' error item has `details.guidance` and `details.decidedB
 | `busy` | Another run with this Site Login or this desktop runner is going on, or through RPA Control no machine was free within the wait ([Through RPA Control](#through-rpa-control)). This run was skipped. | Nothing, or run less often. |
 | `password_change_failed` | A sign-in set a new password and the site did not confirm it. The login breaker stays closed. | Keep the pending password, and check the site's password rules ([Sign-in](steps.md#sign-in)). |
 | `runner_unavailable` | n8n could not use the desktop runner: not reachable, token or certificate refused, Windows session locked, or the app not installed where the policy says. Through RPA Control also a revoked machine, an RPA Control that cannot be reached, or a run whose outcome is unknown ([Through RPA Control](#through-rpa-control)). | Check the RPA Desktop Runner credential, then run `rpa.cmd status` on the Windows machine ([the rpa command](../install/windows.md#5-the-rpa-command), [Windows guide](../install/windows.md#11-when-something-fails)). |
+| `not_started` | One Session for All Items stopped before this item, so none of its steps ran (`submitted` is always false): an earlier item failed, the connection to the machine ended, the time left of the run would not fit another item, or the execution was cancelled. The message says which. | Deal with the item that stopped the session, then run these items again in another execution, or put the work in queue items ([One Session for All Items](../guides/desktop-bot.md#one-session-for-all-items)). |
 
 **The login breaker.** With a Site Login, one failed login stops every further login with it and the same username, so
 a wrong password does not lock the account. Other accounts of the same Site Login keep running. A changed username, password or TOTP Secret gets one try. In other cases, change **Options →
@@ -186,21 +214,54 @@ words. No message holds the client key.
 
 A Windows machine behind a proxy, or with RPA Control's CA pinned ([Proxies and the pinned CA](../install/windows-proxy.md)),
 says why it cannot reach RPA Control in `supervisor.log`, in the installer's check before its first step (nothing is
-changed), and in `rpa enroll`. Runs through that machine then fail with `runner_unavailable`. No message holds the
-proxy's password or a PAC file's query.
+changed), and in `rpa enroll` and `rpa set-route`. Runs through that machine then fail with `runner_unavailable`. No
+message holds the proxy's password or a PAC file's query. "Give" below means: on an enrolled machine, with
+`rpa set-route`, which needs no token and keeps the machine's name and id
+([Changing the route](../install/windows-proxy.md#6-changing-the-route)); during an install or `rpa enroll`, which
+changed nothing, by running it again with the setting. `rpa enroll` on an enrolled machine is refused with
+`name_taken`: it is a new enrollment, with a new key.
 
 | The message has | What it means | What to do |
 |---|---|---|
-| `asks for a user name and password (HTTP 407), and did not take this machine's account` | The proxy needs a user name and password, and none was given at enrollment. | Enroll again with `-ProxyCredentialFile` or `-ProxyCredential`. |
-| `did not take the user name and password given at enrollment (HTTP 407)` | The proxy refused them. | Enroll again with the right ones. |
-| `asks for sign-in (HTTP 407), and no credential was sent to it` | A PAC file fetched over `http://` names the proxy: it gets no credential, since anyone on the way could change the file. | Enroll again with `-Proxy` and the proxy's address, or the PAC file's `https://` URL. |
-| `A user name and password go in Basic, in clear, only to a proxy given by its address` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. | Enroll again with `-Proxy http://host:port` and the proxy's user name and password. |
-| `do not go with a PAC file fetched over http` | The installer or `rpa enroll` refused credentials for such a proxy. Nothing was changed. | Give the proxy's address, or the PAC file's `https://` URL. |
-| `only a certificate that chains to the CA pinned at enrollment` | RPA Control's certificate does not chain to the pinned CA: a proxy inspects TLS, or the certificate comes from another CA now. | Put RPA Control's host on the proxy's bypass list, or enroll again with `-ControlCa` and the new CA. |
-| `The PAC file <url> given at enrollment could not be used` or `names no proxy this machine can use` | WinHTTP could not fetch or run the PAC file (its error is named), or its answer has no usable proxy. The machine does not go another way. | Check that the machine can fetch the file, or enroll again with the proxy's address. |
+| `asks for a user name and password (HTTP 407), and did not take this machine's account` | The proxy needs a user name and password, and none is set for this machine. | Give them with `-ProxyCredentialFile` or `-ProxyCredential`, and `-Proxy`. |
+| `did not take the user name and password set for this machine (HTTP 407)` | The proxy refused them. | Give the right ones. |
+| `asks for sign-in (HTTP 407), and no credential was sent to it` | A PAC file fetched over `http://` names the proxy: it gets no credential, since anyone on the way could change the file. | Give `-Proxy` the proxy's address, or the PAC file's `https://` URL. |
+| `A user name and password go in Basic, in clear, only to a proxy given by its address` | The proxy asks for Basic, and comes from the WinHTTP settings or a PAC file. | Give `-Proxy http://host:port` and the proxy's user name and password. |
+| `do not go with a PAC file fetched over http` | The installer, `rpa enroll` or `rpa set-route` refused credentials for such a proxy. Nothing was changed. | Give the proxy's address, or the PAC file's `https://` URL. |
+| `only a certificate that chains to the CA pinned for this machine` | RPA Control's certificate does not chain to the pinned CA: a proxy inspects TLS, or the certificate comes from another CA now. | Put RPA Control's host on the proxy's bypass list, or give `-ControlCa` and the new CA. |
+| `The PAC file <url> set for this machine could not be used` or `names no proxy this machine can use` | WinHTTP could not fetch or run the PAC file (its error is named), or its answer has no usable proxy. The machine does not go another way. | Check that the machine can fetch the file, or give `-Proxy` the proxy's address. |
 | `could not be reached (` after the proxy's name | The proxy's address or port is wrong, or the machine cannot reach it. | Check `-Proxy`, or the WinHTTP proxy (`netsh winhttp show proxy`). |
 | `refused to open a connection to RPA Control` | The proxy does not let the machine reach RPA Control's host and port. | Have the proxy allow them. |
 | `-Proxy, its credentials or -ControlCa cannot be used:` | The installer refused a setting before anything changed, such as a CA file that is not a root CA. | Act on the reason that follows. |
+| `This machine pins RPA Control's CA` | `rpa set-route` without `-ControlCa` on a machine that pins a CA. Nothing was read or changed. | Give `-ControlCa` with the CA to pin: the same file keeps the pin, another file replaces it. To stop pinning, run `control release <name>` and enroll the machine again without `-ControlCa`. |
+| `could not be reached by the route given` | `rpa set-route`: RPA Control did not answer by the new route (the reason follows). Nothing was written, and the machine keeps its route and its connection. | Act on the reason, and run `rpa set-route` again. |
+| `refused the enrollment as <name>: HTTP 409 name_taken`, and `This machine is enrolled with RPA Control already` | `rpa enroll` on an enrolled machine: a new key for the name it holds. Nothing changed, and the key that enrollment made is removed again. | To change the proxy or the CA, use `rpa set-route`. To enroll the machine anew, run `control release <name>` first: it gets a new machine id. |
+| `RPA Control accepted this machine as <name>`, `but connection.json could not be written` | `rpa enroll`: RPA Control took the enrollment, and the machine could not keep it. The name is now held in RPA Control. | Run `control release <name>`, then `rpa enroll` again once the reason given is fixed. |
+
+## Work queues
+
+The work queue operations and the RPA Queue Trigger ([operations](operations.md#work-queues)) fail with a code first:
+`<code>: <message>`. On the error output, `details` has `code`, `message`, `guidance`, and `queue` or `itemId`. No
+message holds a payload, a result, an error text, the lock token, the client key or any text of RPA Control's answer.
+A missing credential, an empty or bad field (Item ID, Lock Token, a payload that is not a JSON object), and an address
+the instance policy does not allow are configuration errors, found before anything is sent. An item from a test run of
+the trigger has no lock token: Complete, Extend and Defer refuse it.
+
+| Code | What it means | What to do |
+|---|---|---|
+| `lock_lost` | RPA Control no longer holds the item for this workflow: the lock token is not the item's, the item was completed with another outcome, claimed again or decided by a person, or its lock ran out before an extend or a defer. | Do not run the item's work again: RPA Control may have handed it to a person (review) or to another claimer. Check it in RPA Control. If it happens often, choose a longer **Lock Time**, or extend the lock while the bot runs (**Extend Queue Item Lock**). |
+| `outcome_unknown` | RPA Control did not answer: an add or a defer (sent once), or a complete or an extend after 3 tries. It may or may not have applied it. | Do not run the item's work again from this execution: check the item in RPA Control. An item whose outcome was not recorded goes to review when its lock runs out. Add items with a **Reference**, so adding them again skips the ones that were added. |
+| `forbidden` | The client key does not name the queue, or the queue does not exist. | Ask an RPA Control administrator to add the queue to the key's queues (`control key create --queues`). |
+| `unauthorized` | RPA Control did not accept the client key: revoked, expired, or made by another RPA Control. | Make a new key with `control key create` and paste it into the credential. |
+| `rate_limited` | The client key holds as many waiting claims as RPA Control allows: one key serves about 100 published queue triggers. | The trigger asks again by itself. Give some workflows another client key. |
+| `not_leader`, `internal_error` | RPA Control was not available. The operations ask again for about 15 seconds after `not_leader`; the trigger asks again by itself. | Try again. If it stays, RPA Control's log says why. |
+| `invalid_message`, `too_large` | RPA Control did not take the request: the node and RPA Control may be versions that do not match. | Update both to the same version. |
+| `not_found` | The RPA Control is older than the node and has no work queues. | Update RPA Control to the version of the node. |
+| `not_rpa_control` | Something else answers at the address, or it answered with a redirect, which is never followed. | Check the RPA Control URL: RPA Control's own address. |
+| `unreachable` | Nothing answered (Get Next Queue Item, which is not sent again: the items a lost claim took go to review when their lock runs out). | Check that RPA Control runs and the RPA Control URL. |
+
+The trigger stops with the same messages; n8n shows them on the workflow and tries to start it again later
+([RPA Queue Trigger](operations.md#rpa-queue-trigger)).
 
 ## A repair that stops
 

@@ -12,8 +12,11 @@
 #
 # One or two tasks (desired_count). With two, one leads (a lease row in the database) and the other answers the service
 # listener with 503 not_leader until it takes over; the machines and n8n retry and reach the leader. Both answer
-# /healthz, so both stay healthy targets. Each task's migrate container runs before it serves; with two, the second
-# finds every migration applied (the runner serialises them with a row lock and applies each once).
+# /healthz, so both stay healthy targets.
+#
+# The migration is a one-off task of its own (migrate.tf), with the owner role's secret and an execution role that
+# reads only that. The service's task never names the owner role: it runs as the runtime role, and RPA Control refuses
+# to start on a schema older than its build (code behind), so a task never serves before the migration has run.
 
 locals {
   container_name = "rpa-control"
@@ -40,8 +43,9 @@ locals {
     put tls_key.pem "$${RPA_ECS_TLS_KEY:-}"
     put admin_key "$${RPA_ECS_ADMIN_KEY:-}"
     put audit_hmac_key "$${RPA_ECS_AUDIT_HMAC_KEY:-}"
+    put audit_authorization "$${RPA_ECS_AUDIT_AUTHORIZATION:-}"
     put audit_ca.pem "$${RPA_ECS_AUDIT_CA:-}"
-    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_CA
+    unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_AUTHORIZATION RPA_ECS_AUDIT_CA
     exec /opt/rpa-control/entrypoint.sh "$@"
   EOT
 
@@ -80,22 +84,6 @@ locals {
     max-buffer-size       = "4m"
   }
 
-  migrate_container = merge(local.common, {
-    name      = "migrate"
-    essential = false
-    command   = ["migrate"]
-    environment = concat(
-      [
-        { name = "RPA_CONTROL_PUBLIC_HOSTS", value = join(",", var.public_hosts) },
-        { name = "RPA_CONTROL_ALLOW_NEWER_SCHEMA", value = var.allow_newer_schema ? "1" : "0" },
-      ],
-      local.database_environment.owner,
-    )
-    secrets          = local.database_secrets.owner
-    mountPoints      = [{ sourceVolume = "migrate-tmp", containerPath = "/tmp", readOnly = false }]
-    logConfiguration = { logDriver = "awslogs", options = local.log_options }
-  })
-
   control_container = merge(local.common, {
     name      = local.container_name
     essential = true
@@ -127,10 +115,14 @@ locals {
         { name = "RPA_CONTROL_ADMIN_KEY_FILE", value = "${local.secrets_dir}/admin_key" },
         { name = "RPA_CONTROL_ADMIN_KEY_EXPIRES", value = var.admin_key_expires },
       ],
-      # Audit delivery: the address, the HMAC key a file from its secret, the collector's CA (not a secret) a file too.
+      # Audit delivery: the address, the HMAC key and the collector's Authorization value files from their secrets, the
+      # collector's CA (not a secret) a file too.
       var.audit_url == null ? [] : [
         { name = "RPA_CONTROL_AUDIT_URL", value = var.audit_url },
         { name = "RPA_CONTROL_AUDIT_HMAC_KEY_FILE", value = "${local.secrets_dir}/audit_hmac_key" },
+      ],
+      var.audit_authorization_secret_arn == null ? [] : [
+        { name = "RPA_CONTROL_AUDIT_AUTHORIZATION_FILE", value = "${local.secrets_dir}/audit_authorization" },
       ],
       var.audit_ca_pem == null ? [] : [
         { name = "RPA_CONTROL_AUDIT_CA_FILE", value = "${local.secrets_dir}/audit_ca.pem" },
@@ -145,18 +137,16 @@ locals {
       ] : [],
       var.admin_key_secret_arn == null ? [] : [{ name = "RPA_ECS_ADMIN_KEY", valueFrom = var.admin_key_secret_arn }],
       var.audit_url == null ? [] : [{ name = "RPA_ECS_AUDIT_HMAC_KEY", valueFrom = var.audit_hmac_key_secret_arn }],
+      var.audit_authorization_secret_arn == null ? [] : [{ name = "RPA_ECS_AUDIT_AUTHORIZATION", valueFrom = var.audit_authorization_secret_arn }],
     )
-    dependsOn   = local.migrate ? [{ containerName = "migrate", condition = "SUCCESS" }] : []
     mountPoints = [{ sourceVolume = "tmp", containerPath = "/tmp", readOnly = false }]
     # RPA Control stops within 20 s of SIGTERM (images/control/README.md, Signals).
     stopTimeout      = 30
     logConfiguration = { logDriver = "awslogs", options = local.log_options }
   })
 
-  containers = concat(local.migrate ? [local.migrate_container] : [], [local.control_container])
-
-  # Every secret the task reads, for the execution role.
-  secret_arns = distinct(flatten([for c in local.containers : [for s in c.secrets : s.valueFrom]]))
+  # Every secret the service's task reads, for its execution role: the owner role's is never one of them.
+  secret_arns = distinct([for s in local.control_container.secrets : s.valueFrom])
 }
 
 resource "aws_cloudwatch_log_group" "this" {
@@ -173,17 +163,13 @@ resource "aws_ecs_task_definition" "this" {
   memory                   = tostring(var.memory)
   execution_role_arn       = aws_iam_role.execution.arn
   # No task role: RPA Control calls no AWS API, so the task has no AWS credentials at all.
-  container_definitions = jsonencode(local.containers)
+  container_definitions = jsonencode([local.control_container])
   tags                  = var.tags
 
-  # Each container's /tmp: a bind mount on the task's ephemeral storage. The image declares VOLUME ["/tmp"] (root-owned
-  # 1777), so the image's user can write it. One per container: the migration's owner-role secret is never on the
-  # service's volume.
+  # /tmp: a bind mount on the task's ephemeral storage. The image declares VOLUME ["/tmp"] (root-owned 1777), so the
+  # image's user can write it.
   volume {
     name = "tmp"
-  }
-  volume {
-    name = "migrate-tmp"
   }
 
   runtime_platform {
@@ -226,5 +212,6 @@ resource "aws_ecs_service" "this" {
     container_port   = 8080
   }
 
-  depends_on = [aws_lb_listener.this]
+  # With the migration run on apply (migrate.tf), the service takes a new task definition only after it succeeded.
+  depends_on = [aws_lb_listener.this, terraform_data.migrate]
 }

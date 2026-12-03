@@ -378,16 +378,13 @@ test('a revoked key is never accepted again: not for another name, not after its
   });
 });
 
-test('a repeat with a revoked key is refused: one key under two names, one of them revoked', { skip: dbSkip }, async () => {
+test('a repeat with a revoked key is refused: one key under two names (as an earlier build allowed), one of them revoked', { skip: dbSkip }, async () => {
   await withControl(async ({ pool, base }) => {
     const token = await newToken(pool, { uses: 10 });
     const key = machineKey();
-    assert.equal((await post(base, enrollBody({ token, name: 'pc-a', key }))).status, 200);
-    const b = await post(base, enrollBody({ token, name: 'pc-b', key }));
-    assert.equal(b.status, 200);
-    // A plain repeat with a key that is not revoked is a repeat.
-    assert.deepEqual((await post(base, enrollBody({ token, name: 'pc-b', key }))).json, b.json);
-    await pool.query("UPDATE machines SET status = 'revoked' WHERE name = 'pc-a'");
+    assert.equal((await post(base, enrollBody({ token, name: 'pc-b', key }))).status, 200);
+    // pc-a holds the same key, revoked: enrollment no longer makes such a pair, an earlier build's database may hold one.
+    await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ('pc-a', 'finance', $1, 'revoked')", [key.publicKey]);
     const before = await machineRow(pool, 'pc-b');
     const left = await usesLeft(pool, token);
     const r = await post(base, enrollBody({ token, name: 'pc-b', key }));
@@ -395,6 +392,80 @@ test('a repeat with a revoked key is refused: one key under two names, one of th
     assert.equal(r.json.error, 'machine_revoked');
     assert.deepEqual(await machineRow(pool, 'pc-b'), before, "nothing changed in pc-b's row");
     assert.equal(await usesLeft(pool, token), left, 'a refusal uses nothing');
+  });
+});
+
+test('one key is enrolled under one name: another name with that key, or a move to it, is name_taken and changes nothing', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const token = await newToken(pool, { uses: 10 });
+    const key = machineKey();
+    assert.equal((await post(base, enrollBody({ token, name: 'pc-a', key }))).status, 200);
+    const left = await usesLeft(pool, token);
+    for (const status of ['active', 'pending']) {
+      await pool.query("UPDATE machines SET status = $1 WHERE name = 'pc-a'", [status]);
+      const second = await post(base, enrollBody({ token, name: 'pc-b', key }));
+      assert.equal(second.status, 409, `a second name while the first is ${status}`);
+      assert.equal(second.json.error, 'name_taken');
+      assert.match(second.json.message, /key is enrolled under another name/);
+    }
+    assert.equal(await machineRow(pool, 'pc-b'), undefined, 'no second row');
+    // Nor as the new key an enrolled name moves to.
+    const own = machineKey();
+    assert.equal((await post(base, enrollBody({ token, name: 'pc-c', key: own }))).status, 200);
+    const left2 = await usesLeft(pool, token);
+    const move = await post(base, enrollBody({ token, name: 'pc-c', key, currentKey: own }));
+    assert.equal(move.status, 409);
+    assert.equal(move.json.error, 'name_taken');
+    assert.equal((await machineRow(pool, 'pc-c')).public_key, own.publicKey, "pc-c keeps its key");
+    assert.equal(await usesLeft(pool, token), left2, 'a refusal uses nothing');
+    assert.equal(left2, left - 1, 'only pc-c used a use');
+    // A released name no longer holds its key: the machine may enroll it under another name.
+    await pool.query("UPDATE machines SET status = 'released' WHERE name = 'pc-a'");
+    assert.equal((await post(base, enrollBody({ token, name: 'pc-b', key }))).status, 200);
+  });
+});
+
+test('a machine whose key was revoked under another name is refused on the machine leg with machine_revoked', { skip: dbSkip }, async () => {
+  const port = await new Promise((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address();
+      probe.close(() => resolve(free));
+    });
+  });
+  await withDatabase(async (pool) => {
+    await migrate(pool, { log: () => {} });
+    const control = createControl({ config: testConfig({ RPA_CONTROL_PUBLIC_HOSTS: `127.0.0.1:${port}` }), pool, log: memoryLog().log });
+    await control.listen({ service: { host: '127.0.0.1', port }, admin: LOOPBACK.admin });
+    const base = control.address('service');
+    const rows = 'INSERT INTO machines (id, name, pool, public_key, status) VALUES ($1, $2, $3, $4, $5)';
+    try {
+      // What an earlier build let through: one key under two names, then one of them revoked (as the admin API does it:
+      // the row marked, the key listed). And a key whose only trace is a revoked row (revoked before revoked_keys).
+      const listed = new FakeMachine({ machineId: newMachineUuid() });
+      await pool.query(rows, [newMachineUuid(), 'PC-A', 'finance', listed.publicKey, 'revoked']);
+      await pool.query('INSERT INTO revoked_keys (public_key) VALUES ($1)', [listed.publicKey]);
+      await pool.query(rows, [listed.machineId, 'PC-B', 'finance', listed.publicKey, 'active']);
+      const unlisted = new FakeMachine({ machineId: newMachineUuid() });
+      await pool.query(rows, [newMachineUuid(), 'PC-C', 'finance', unlisted.publicKey, 'revoked']);
+      await pool.query(rows, [unlisted.machineId, 'PC-D', 'finance', unlisted.publicKey, 'active']);
+      for (const machine of [listed, unlisted]) {
+        try {
+          await assert.rejects(machine.connect(base), (e) => e.reason === 'machine_revoked' && e.authSent === true, machine.machineId);
+        } finally {
+          machine.close();
+        }
+      }
+      // A machine with a key of its own is welcomed as before.
+      const clean = new FakeMachine({ machineId: newMachineUuid() });
+      await pool.query(rows, [clean.machineId, 'PC-E', 'finance', clean.publicKey, 'active']);
+      try {
+        assert.equal((await clean.connect(base)).name, 'PC-E');
+      } finally {
+        clean.close();
+      }
+    } finally {
+      await control.close(0);
+    }
   });
 });
 
@@ -464,7 +535,7 @@ test('a client key is looked up by its hash: id and scopes, nothing when unknown
     };
     const good = await add('NULL', "now() + interval '1 hour'");
     assert.deepEqual(await lookupClientKey(pool, good.secret), {
-      id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'], valueId: good.valueId, expiresAt: good.expiresAt.toISOString(),
+      id: good.id, name: 'n8n', pools: ['Finance'], queues: ['invoices'], audit: false, valueId: good.valueId, expiresAt: good.expiresAt.toISOString(),
     });
     const revoked = await add('now()');
     const expired = await add('NULL', "now() - interval '1 second'");

@@ -336,7 +336,9 @@ variable "control" {
     replicas: 1 (the default), or 2 of which one leads and the other takes over when it stops or is lost (needs
     network_policy_enabled: the admin hop between them runs behind it). More than 2 is refused: one replica serves at a
     time, so a third adds no capacity.
-    image: the rpa-control image: tag and/or digest; repository defaults to ghcr.io/jb-n8n/rpa-control.
+    image: the rpa-control image: repository defaults to ghcr.io/jb-n8n/rpa-control; without a tag or digest the tag is
+    image.tag, the browser's (one release, one version), so a change of image.tag also upgrades RPA Control and runs
+    its migration. Set tag or digest to pin RPA Control on its own.
     public_hosts: the host names the machines dial; the first is the one address, https://<first>.
     tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
     ingress or load balancer in front; ingress renders an Ingress). trusted_proxies: with proxy, the proxy's own
@@ -346,21 +348,29 @@ variable "control" {
     Job (required while migrate is true). database_ca: a ConfigMap with the database server's CA certificate.
     admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
     service_from: who may reach the service listener besides n8n's pods (tls_mode pod: the machines' or the load
-    balancer's ranges; proxy: only the proxy). admin_from: named namespaces and pods (no cidr) that may reach the admin
+    balancer's ranges; proxy: only the proxy). Empty with tls_mode pod and service_type LoadBalancer: the
+    load_balancer_source_ranges (the Service keeps each machine's address), unless the load balancer proxies TCP. admin_from: named namespaces and pods (no cidr) that may reach the admin
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
-    fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. ca: a ConfigMap with the CA
-    certificate of a collector whose certificate a private CA issued. to: where the collector is (egress on the
-    address's port; required while network_policy_enabled). Null (the default): events stay in RPA Control's database.
+    fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. authorization: the Secret holding
+    the Authorization header value of a collector that wants a token (Bearer <token>; it may be another key of
+    hmac_key's Secret). ca: a ConfigMap with the CA certificate of a collector whose certificate a private CA issued.
+    to: where the collector is (egress on the address's port; required while network_policy_enabled). Null (the
+    default): events stay in RPA Control's database.
+    console: the admin console with single sign-on (docs/install/rpa-control-console.md), the chart's control.console
+    values as they are, checked by the chart: issuer, client_id, client_secret (the Secret holding the client secret),
+    url, roles_claim and role_map (empty: RPA Control's defaults), ca (a ConfigMap with a private provider CA) and
+    identity_provider_to (where the provider is, egress on 443). It needs network_policy_enabled and admin_from (your
+    ingress controller's pods). Null (the default): the console is off.
   EOT
   type = object({
     replicas = optional(number, 1)
-    image = object({
+    image = optional(object({
       repository = optional(string, "ghcr.io/jb-n8n/rpa-control")
       tag        = optional(string, "")
       digest     = optional(string, "")
-    })
+    }), {})
     public_hosts    = list(string)
     tls_mode        = optional(string, "pod")
     tls_secret_name = optional(string, "")
@@ -422,11 +432,35 @@ variable "control" {
         secret_name = string
         key         = optional(string, "hmac-key")
       })
+      authorization = optional(object({
+        secret_name = string
+        key         = optional(string, "authorization")
+      }))
       ca = optional(object({
         config_map_name = string
         key             = optional(string, "ca.crt")
       }))
       to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    console = optional(object({
+      issuer    = string
+      client_id = string
+      client_secret = object({
+        secret_name = string
+        key         = optional(string, "client-secret")
+      })
+      url         = string
+      roles_claim = optional(string, "")
+      role_map    = optional(string, "")
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      identity_provider_to = optional(list(object({
         pod_selector       = optional(map(string))
         namespace_selector = optional(map(string))
         cidr               = optional(string)
@@ -445,10 +479,10 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0) &&
+      length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0 || length(var.image.tag) > 0) &&
       (var.control.image.digest == "" || can(regex("^sha256:[a-f0-9]{64}$", var.control.image.digest)))
     )
-    error_message = "control.image needs a repository and a tag or a digest (sha256:<64 hex characters>)."
+    error_message = "control.image needs a repository, and a tag or a digest (sha256:<64 hex characters>) unless image has a tag, which it then takes."
   }
   validation {
     condition = var.control == null ? true : (
@@ -491,16 +525,18 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : alltrue([
-      for p in concat(var.control.service_from, var.control.database_to) :
+      for p in concat(var.control.service_from, var.control.database_to, try(var.control.console.identity_provider_to, [])) :
       (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))
     ])
-    error_message = "Each control.service_from and control.database_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
+    error_message = "Each control.service_from, control.database_to and control.console.identity_provider_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
   }
   validation {
     condition = var.control == null ? true : (
-      !var.network_policy_enabled || (length(var.control.service_from) > 0 && length(var.control.database_to) > 0)
+      !var.network_policy_enabled || (length(var.control.database_to) > 0 && (length(var.control.service_from) > 0 || (
+        var.control.tls_mode == "pod" && var.control.service_type == "LoadBalancer" && length(var.control.load_balancer_source_ranges) > 0
+      )))
     )
-    error_message = "control needs service_from (who reaches the service listener) and database_to (where the database is) while network_policy_enabled."
+    error_message = "control needs service_from (who reaches the service listener; with tls_mode pod and service_type LoadBalancer, load_balancer_source_ranges serves for it) and database_to (where the database is) while network_policy_enabled."
   }
   validation {
     condition = var.control == null ? true : (
@@ -512,11 +548,11 @@ variable "control" {
     condition = var.control == null ? true : (
       var.control.audit == null ? true : (
         can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.control.audit.url)) &&
-        var.control.audit.hmac_key.secret_name != "" &&
+        var.control.audit.hmac_key.secret_name != "" && try(var.control.audit.authorization.secret_name, "-") != "" &&
         alltrue([for p in var.control.audit.to : (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))]) &&
         (!var.network_policy_enabled || length(var.control.audit.to) > 0)
       )
     )
-    error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
+    error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), authorization.secret_name when authorization is given, and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
   }
 }

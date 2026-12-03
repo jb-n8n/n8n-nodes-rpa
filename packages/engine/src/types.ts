@@ -445,7 +445,9 @@ export type ErrorCode =
   /** signIn.changePassword submitted a new password and the site still showed its change page. */
   | 'password_change_failed'
   /** Desktop runs: the desktop runner could not be reached, refused the token or certificate, or its desktop is locked or signed out. */
-  | 'runner_unavailable';
+  | 'runner_unavailable'
+  /** One Session for All Items: the session stopped before this item, so none of its steps ran. */
+  | 'not_started';
 
 export interface BrowserEndpoint {
   mode: 'local' | 'playwright' | 'cdp';

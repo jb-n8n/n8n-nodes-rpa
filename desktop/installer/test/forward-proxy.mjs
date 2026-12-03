@@ -7,7 +7,8 @@
 //
 //   node desktop/installer/test/forward-proxy.mjs --listen <host:port> --allow <host:port> --users <file> --log <file>
 //
-// --users is a file with the user name on its first line and the password on its second. Appends to --log (opened
+// --users is a file with the user name on its first line and the password on its second, read again for each CONNECT,
+// so that a test can change the proxy's password as a company does while the proxy runs. Appends to --log (opened
 // for each line, so that the test can read it at any time) one "listening" line, then one line per CONNECT: its target
 // and what it was answered ("tunnel", "407 no credentials", "407 wrong credentials", "403 not allowed"). No line ever
 // holds a header's value. A bad argument exits 2 with the reason; an
@@ -47,18 +48,22 @@ for (const flag of ['listen', 'allow', 'users', 'log']) if (!values[flag]) usage
 const say = (line) => appendFileSync(values.log, `${line}\n`);
 const listen = address('--listen', values.listen);
 const allow = address('--allow', values.allow);
-let expected;
-try {
-  const [user, password] = readFileSync(values.users, 'utf8').replace(/^﻿/, '').split(/\r?\n/);
-  if (!user || !password) usage('--users must hold the user name on its first line and the password on its second');
-  expected = Buffer.from(`Basic ${Buffer.from(`${user}:${password}`, 'utf8').toString('base64')}`, 'utf8');
-} catch (err) {
-  usage(`--users: the file could not be read (${err.code ?? 'error'})`);
+/** The Proxy-Authorization header --users makes now, or undefined when the file cannot be read or holds no user. */
+function expectedNow() {
+  try {
+    const [user, password] = readFileSync(values.users, 'utf8').replace(/^﻿/, '').split(/\r?\n/);
+    if (!user || !password) return undefined;
+    return Buffer.from(`Basic ${Buffer.from(`${user}:${password}`, 'utf8').toString('base64')}`, 'utf8');
+  } catch {
+    return undefined;
+  }
 }
+if (expectedNow() === undefined) usage('--users must be a file with the user name on its first line and the password on its second');
 
-/** Whether the Proxy-Authorization header is the one --users makes, compared in constant time. */
+/** Whether the Proxy-Authorization header is the one --users makes now, compared in constant time. */
 function signedIn(given) {
-  if (given === undefined) return false;
+  const expected = expectedNow();
+  if (given === undefined || expected === undefined) return false;
   const bytes = Buffer.from(given.trim(), 'utf8');
   return bytes.length === expected.length && timingSafeEqual(bytes, expected);
 }

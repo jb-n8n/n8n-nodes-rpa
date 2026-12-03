@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import type { AiPolicy, BrowserEndpoint, TrustedKeys } from 'n8n-rpa-engine';
 import { ConfigError } from './config.js';
+import { loadControlProtocol, type ControlProtocol } from './control.js';
 import { loadEngine, type Engine } from './engine.js';
 
 /**
@@ -55,18 +56,28 @@ export const MIN_AUDIT_KEY_CHARS = 32;
 export const MAX_AUDIT_KEY_BYTES = 4096;
 
 /**
- * Where the node sends its audit events (audit/event.ts, audit/direct.ts): the receiver's https:// address, the file
- * that holds the key of their X-RPA-Signature, and what refuses unless its event was accepted. The key itself is not
- * here: readInstancePolicy reads the file on every node run and keeps the key where no JSON or message shows it
- * (auditKeyOf).
+ * Where the node sends its audit events (audit/event.ts, audit/direct.ts), by one of two routes, and what refuses unless
+ * its event was accepted:
+ * - to a receiver (hmacKeyFile): its https:// address, and the file that holds the key of their X-RPA-Signature;
+ * - through RPA Control (clientKeyFile): its https:// address alone, and the file that holds an audit key
+ *   (rpa_ck_…@host[:port], made with control key create --audit), which goes to that address only. RPA Control stores the
+ *   events and delivers them with its own. With services.control set, the address must be one of those it lists.
+ * The key itself is not here: readInstancePolicy reads the file on every node run and keeps the key where no JSON or
+ * message shows it (auditKeyOf).
  */
 export interface AuditPolicy {
-  /** The receiver's address: https:// with a host, maybe a port and a path; no user name, password, query or fragment. */
+  /** The address: https:// with a host, maybe a port and (to a receiver) a path; no user name, password, query or fragment. */
   url: string;
   /** host[:port] of the address: the only part of it a message shows. */
   host: string;
-  /** The absolute path of the file that holds the HMAC key. */
-  hmacKeyFile: string;
+  /** receiver: straight to the receiver, signed; control: posted to RPA Control (/v1/audit) with an audit key. */
+  via: 'receiver' | 'control';
+  /** The absolute path of the file that holds the HMAC key (via receiver). */
+  hmacKeyFile?: string;
+  /** The absolute path of the file that holds the audit key (via control). */
+  clientKeyFile?: string;
+  /** Via control: the certificate fingerprints services.control lists for that address; one must be in its chain. */
+  pins?: readonly string[];
   /** What refuses unless its event was accepted within 5 s. Absent: nothing; an event that is not delivered is counted. */
   required?: AuditRequired;
 }
@@ -93,6 +104,11 @@ export interface InstancePolicy {
   services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
   /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
   desktopDirect: boolean;
+  /**
+   * desktop.evidence: "off" keeps failure evidence (the masked picture and the control list) off every failed desktop
+   * item. Absent when the key is left out, which is "on".
+   */
+  desktopEvidence?: 'on' | 'off';
   /** The last day (YYYY-MM-DD, UTC) HMAC (pw-steps/2) approvals run, at most the engine's ACCEPT_HMAC_UNTIL. Absent: that day. */
   acceptHmacUntil?: string;
   /** How many days an approval Sign Steps makes lasts, 1 to the engine's MAX_APPROVAL_DAYS. Absent: MAX_APPROVAL_DAYS. */
@@ -145,6 +161,8 @@ export interface ReadPolicyOptions {
   env?: Readonly<Record<string, string | undefined>>;
   /** Default: the engine the node loads. */
   engine?: PolicyEngine;
+  /** RPA Control's protocol module, for an audit key (audit.clientKeyFile). Default: the one the node loads. */
+  control?: () => Promise<Pick<ControlProtocol, 'audienceOf' | 'parseSecret'>>;
 }
 
 const where = (source: PolicySource): string => (source.kind === 'file' ? `in ${source.path} (${POLICY_FILE_ENV})` : `in ${POLICY_ENV}`);
@@ -156,9 +174,12 @@ const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes)
 /** The last bytes parsed and their result, so a node run with an unchanged policy does no parsing or key arithmetic. */
 let memo: { hash: string; result: Parsed } | undefined;
 
-/** The audit HMAC key of each valid state that has one: outside the state, so no JSON, item or message of it shows the key. */
+/** The audit key of each valid state that has one: outside the state, so no JSON, item or message of it shows the key. */
 const AUDIT_KEYS = new WeakMap<PolicyState, string>();
-/** The HMAC key read from audit.hmacKeyFile for this state, or undefined (no policy, or no audit in it). */
+/**
+ * The key read for this state, or undefined (no policy, or no audit in it): the HMAC key of audit.hmacKeyFile, or the
+ * audit key of audit.clientKeyFile without the address after its @.
+ */
 export const auditKeyOf = (state: PolicyState): string | undefined => AUDIT_KEYS.get(state);
 
 /**
@@ -190,7 +211,7 @@ export async function readInstancePolicy(opts: ReadPolicyOptions = {}): Promise<
     const state: PolicyState = { state: 'valid', policy: result.policy, hash, source };
     if (result.policy.audit) {
       // Read again on every node run, like the policy: a key that was replaced counts from the next run.
-      const key = await readAuditKey(result.policy.audit.hmacKeyFile);
+      const key = await readAuditSecret(result.policy.audit, opts.control);
       if (typeof key !== 'string') return invalidState(source, key.problem, hash);
       AUDIT_KEYS.set(state, key);
     }
@@ -222,6 +243,58 @@ export async function readAuditKey(path: string): Promise<string | { problem: st
   if (/[\u0000-\u001f\u007f]/.test(text)) return { problem: `${field} must hold one line of UTF-8 text` };
   if (text.length < MIN_AUDIT_KEY_CHARS) return { problem: `${field} must hold at least ${MIN_AUDIT_KEY_CHARS} characters, such as the output of openssl rand -hex 32` };
   return text;
+}
+
+/** What may follow the @ of an audit key: a host name and an optional port (the audience rule reads the rest). */
+const BOUND_ADDRESS = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
+
+/**
+ * The audit key in audit.clientKeyFile, without its address: one line, rpa_ck_…@host[:port] as control key create
+ * --audit prints it, whose address is audit.url's (by the protocol's audience rule, as the RPA Control credential checks
+ * its Client Key), so the key goes to the address it was made for only. The problem names the key and never holds the
+ * text.
+ */
+export async function readAuditClientKey(path: string, url: string, control: () => Promise<Pick<ControlProtocol, 'audienceOf' | 'parseSecret'>> = loadControlProtocol): Promise<string | { problem: string }> {
+  const field = 'audit.clientKeyFile';
+  const read = await readPolicyFile(path, MAX_AUDIT_KEY_BYTES);
+  if (typeof read === 'string') return { problem: `${field}: ${read}` };
+  let text: string;
+  try {
+    text = UTF8.decode(read).trim();
+  } catch {
+    return { problem: `${field} must hold one line of UTF-8 text` };
+  }
+  if (text === '') return { problem: `${field} names an empty file` };
+  if (/[\u0000-\u001f\u007f]/.test(text)) return { problem: `${field} must hold one line of UTF-8 text` };
+  let protocol: Pick<ControlProtocol, 'audienceOf' | 'parseSecret'>;
+  try {
+    protocol = await control();
+  } catch {
+    return { problem: `${field} could not be checked: the RPA node's copy of the RPA Control protocol could not be loaded` };
+  }
+  const at = text.indexOf('@');
+  const key = at < 0 ? text : text.slice(0, at);
+  const valid = <T>(fn: () => T): T | undefined => {
+    try {
+      return fn();
+    } catch {
+      return undefined;
+    }
+  };
+  if (valid(() => protocol.parseSecret('clientKey', key)) === undefined) return { problem: `${field} does not hold a client key: it holds the audit key that control key create --audit printed, rpa_ck_… with the address after its @` };
+  if (at < 0) return { problem: `${field} must hold the audit key with the address of the RPA Control it belongs to after it, as control key create --audit printed it: rpa_ck_…@host` };
+  const address = text.slice(at + 1);
+  const bound = BOUND_ADDRESS.test(address) ? valid(() => protocol.audienceOf(`https://${address}`)) : undefined;
+  if (bound === undefined) return { problem: `${field}: the address after the @ is not a host name with an optional port` };
+  const audience = valid(() => protocol.audienceOf(url));
+  if (audience === undefined) return { problem: 'audit.url is not an address RPA Control can have: a host name, with https:// and an optional port' };
+  if (bound !== audience) return { problem: `${field} holds a key for ${bound}, not for ${audience} (audit.url): the key goes only to the RPA Control it was made for` };
+  return key;
+}
+
+/** The key of the policy's audit route: the HMAC key (via receiver) or the audit key (via control), or the problem. */
+export function readAuditSecret(audit: AuditPolicy, control?: () => Promise<Pick<ControlProtocol, 'audienceOf' | 'parseSecret'>>): Promise<string | { problem: string }> {
+  return audit.via === 'control' ? readAuditClientKey(audit.clientKeyFile as string, audit.url, control) : readAuditKey(audit.hmacKeyFile as string);
 }
 
 /** The file's bytes, or why they cannot be used. O_NONBLOCK: opening a FIFO does not wait for a writer. */
@@ -418,11 +491,12 @@ const refuse = (problem: string): never => {
 };
 
 const TOP_KEYS = ['version', 'signing', 'services', 'desktop', 'acceptHmacUntil', 'maxApprovalDays', 'audit', 'ai'] as const;
-const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'required'] as const;
+const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'clientKeyFile', 'required'] as const;
 const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
-const DESKTOP_KEYS = ['direct'] as const;
+const DESKTOP_KEYS = ['direct', 'evidence'] as const;
+const EVIDENCE_VALUES = ['on', 'off'] as const;
 
 function objectAt(v: Json | undefined, path: string, known: readonly string[]): JsonObject {
   if (!isJsonObject(v)) return refuse(path ? `${path} must be an object ({ ... })` : 'it must be one JSON object ({ ... })');
@@ -524,14 +598,14 @@ function services(v: Json, path: string): AllowedService[] {
 }
 
 /**
- * The audit key: an https:// receiver (no user name, password, query or fragment: a query may hold a token, and the
- * receiver checks each delivery by its signature), the absolute path of the HMAC key file, and what is required. A
- * reason never repeats the address.
+ * The audit key: an https:// address (no user name, password, query or fragment: a query may hold a token), the absolute
+ * path of one key file (hmacKeyFile: the receiver's address, which checks each delivery by its signature; clientKeyFile:
+ * RPA Control's address alone), and what is required. A reason never repeats the address.
  */
 function auditFrom(v: Json): AuditPolicy {
   const a = objectAt(v, 'audit', AUDIT_POLICY_KEYS);
   const url = a.get('url');
-  if (url === undefined) refuse('audit has no "url": give the https:// address of the receiver');
+  if (url === undefined) refuse('audit has no "url": give the https:// address of the receiver, or of RPA Control with audit.clientKeyFile');
   const text = textAt(url as Json, 'audit.url');
   const problem = text.length > MAX_SERVICE_URL ? `it is longer than ${MAX_SERVICE_URL} characters`
     : /^\s|\s$/.test(text) ? 'it must not start or end with white space'
@@ -543,15 +617,25 @@ function auditFrom(v: Json): AuditPolicy {
   if (!/^https:\/\/[^/?#\\]/i.test(text) || !u.hostname || u.hostname.endsWith('.')) refuse('audit.url must name a host');
   if (u.username || u.password || /^https:\/\/[^/?#]*@/i.test(text)) refuse('audit.url must not hold a user name or password');
   if (text.includes('?') || text.includes('#')) refuse('audit.url must not hold a query (?) or a fragment (#): the receiver checks each delivery by its X-RPA-Signature');
-  const file = a.get('hmacKeyFile');
-  if (file === undefined) refuse('audit has no "hmacKeyFile": give the absolute path of the file that holds the HMAC key');
-  const path = textAt(file as Json, 'audit.hmacKeyFile');
-  if (!isAbsolute(path)) refuse('audit.hmacKeyFile must be an absolute path');
+  const hmacFile = a.get('hmacKeyFile');
+  const clientFile = a.get('clientKeyFile');
+  if (hmacFile !== undefined && clientFile !== undefined) refuse('audit has both "hmacKeyFile" and "clientKeyFile": give hmacKeyFile to send events to the receiver, or clientKeyFile to send them through RPA Control, not both');
+  if (hmacFile === undefined && clientFile === undefined) refuse('audit has no "hmacKeyFile": give the absolute path of the file that holds the HMAC key, or "clientKeyFile" with an audit key to send events through RPA Control');
+  const via = clientFile !== undefined ? 'control' : 'receiver';
+  const keyField = via === 'control' ? 'audit.clientKeyFile' : 'audit.hmacKeyFile';
+  const path = textAt((clientFile ?? hmacFile) as Json, keyField);
+  if (!isAbsolute(path)) refuse(`${keyField} must be an absolute path`);
+  if (via === 'control' && (u.pathname !== '/' || /^https:\/\/[^/]*\/./i.test(text))) {
+    refuse('audit.url must be the address of RPA Control alone (https://host or https://host:port, no path) with audit.clientKeyFile: the node posts the events to its /v1/audit');
+  }
   const required = a.get('required');
   if (required !== undefined && !(typeof required === 'string' && (AUDIT_REQUIRED as readonly string[]).includes(required))) {
     refuse(`audit.required must be one of ${AUDIT_REQUIRED.map((r) => `"${r}"`).join(', ')}, or left out`);
   }
-  return Object.freeze({ url: u.href, host: u.host, hmacKeyFile: path, ...(required !== undefined ? { required: required as AuditRequired } : {}) });
+  return Object.freeze({
+    url: u.href, host: u.host, via, ...(via === 'control' ? { clientKeyFile: path } : { hmacKeyFile: path }),
+    ...(required !== undefined ? { required: required as AuditRequired } : {}),
+  });
 }
 
 function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
@@ -594,6 +678,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   }
 
   let desktopDirect = true;
+  let desktopEvidence: 'on' | 'off' | undefined;
   const desktop = top.get('desktop');
   if (desktop !== undefined) {
     const d = objectAt(desktop, 'desktop', DESKTOP_KEYS);
@@ -601,6 +686,11 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     if (direct !== undefined) {
       if (typeof direct !== 'boolean') refuse('desktop.direct must be true or false');
       desktopDirect = direct as boolean;
+    }
+    const evidence = d.get('evidence');
+    if (evidence !== undefined) {
+      if (!(typeof evidence === 'string' && (EVIDENCE_VALUES as readonly string[]).includes(evidence))) refuse('desktop.evidence must be "on" or "off", or left out (which is "on")');
+      desktopEvidence = evidence as 'on' | 'off';
     }
   }
   // Both only tighten: HMAC approvals end no later than the node's own last day, approvals last no longer than its limit.
@@ -613,7 +703,14 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     refuse(`maxApprovalDays must be a whole number of days from 1 to ${engine.MAX_APPROVAL_DAYS.toLocaleString('en-US')}`);
   }
   const auditKey = top.get('audit');
-  const audit = auditKey === undefined ? undefined : auditFrom(auditKey);
+  let audit = auditKey === undefined ? undefined : auditFrom(auditKey);
+  if (audit?.via === 'control' && allowed.control) {
+    // The audit key goes to RPA Control as the RPA Control credential's client key does: to an address the policy allows.
+    const host = new URL(audit.url).host;
+    const entry = allowed.control.find((e) => e.origin === `https://${host}` || e.origin === `wss://${host}`);
+    if (!entry) refuse('audit.url is not one of the services.control addresses: with audit.clientKeyFile the events go to that RPA Control, and services.control lists the ones this n8n instance may reach');
+    audit = Object.freeze({ ...audit, pins: Object.freeze([...entry!.fingerprints]) });
+  }
   const ai = top.get('ai');
   if (ai !== undefined && !(typeof ai === 'string' && (engine.AI_POLICY_VALUES as readonly string[]).includes(ai))) {
     refuse(`ai must be one of ${engine.AI_POLICY_VALUES.map((v) => `"${v}"`).join(', ')}, or left out (which is "on")`);
@@ -631,6 +728,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
     ...(audit ? { audit } : {}),
     ...(ai !== undefined ? { ai: ai as AiPolicy } : {}),
+    ...(desktopEvidence !== undefined ? { desktopEvidence } : {}),
   });
 }
 
@@ -708,6 +806,12 @@ export function approvalDaysFor(state: PolicyState): number | undefined {
 export function aiPolicyFor(state: PolicyState): AiPolicy | undefined {
   const s = usable(state);
   return s.state === 'valid' ? s.policy.ai : undefined;
+}
+
+/** Whether failed desktop items may carry failure evidence: false only when the policy sets desktop.evidence to "off". */
+export function desktopEvidenceOn(state: PolicyState): boolean {
+  const s = usable(state);
+  return !(s.state === 'valid' && s.policy.desktopEvidence === 'off');
 }
 
 /**

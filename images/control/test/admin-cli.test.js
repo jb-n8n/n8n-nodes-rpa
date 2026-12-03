@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { secretHash } from '../protocol/messages.mjs';
+import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { issueSecret } from '../src/secrets.mjs';
 import { adminOrigin, runAdminCli } from '../src/admin-cli.mjs';
 import { TEST_PASSWORD } from './service-helpers.js';
@@ -26,6 +26,7 @@ const ENV = {
 /** Runs the command line with a stand-in fetch that answers `answer(request)`; returns the code, output and requests. */
 async function cli(argv, { env = ENV, answer = () => ({ status: 500, body: {} }) } = {}) {
   const sent = [];
+  const read = [];
   let out = '';
   let err = '';
   const fetchImpl = async (url, init) => {
@@ -35,8 +36,12 @@ async function cli(argv, { env = ENV, answer = () => ({ status: 500, body: {} })
     if (a instanceof Error) throw a;
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
   };
-  const code = await runAdminCli(argv, { env, readFile: (p) => FILES[p], out: (s) => (out += `${s}\n`), err: (s) => (err += `${s}\n`), fetchImpl });
-  return { code, out, err, sent };
+  const readFile = (p) => {
+    read.push(p);
+    return FILES[p];
+  };
+  const code = await runAdminCli(argv, { env, readFile, out: (s) => (out += `${s}\n`), err: (s) => (err += `${s}\n`), fetchImpl });
+  return { code, out, err, sent, read };
 }
 const count = (text, part) => text.split(part).length - 1;
 
@@ -62,6 +67,24 @@ test('key create: prints the bound client key once, for the RPA Control credenti
   assert.equal(count(r.out, bound), 1);
 });
 
+test('key create --audit: an audit key, with no pools or queues, printed once for the instance policy; listed as such', async () => {
+  const bound = `${CLIENT_KEY}@rpa.example.com`;
+  const answer = () => ({ status: 201, body: { id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, clientKey: bound } });
+  const r = await cli(['key', 'create', '--audit'], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent[0].body, { name: 'n8n-audit', pools: [], queues: [], audit: true });
+  assert.equal(count(r.out, bound), 1);
+  assert.match(r.out, /audit\.clientKeyFile/);
+  assert.deepEqual((await cli(['key', 'create', '--audit', '--name', 'siem', '--expires', '2027-06-30'], { answer })).sent[0].body, { name: 'siem', pools: [], queues: [], audit: true, expiresAt: '2027-06-30T00:00:00.000Z' });
+  for (const argv of [['key', 'create', '--audit', '--pools', 'finance'], ['key', 'create', '--audit', '--queues', 'q']]) {
+    const refused = await cli(argv, { answer });
+    assert.equal(refused.code, 1, argv.join(' '));
+    assert.deepEqual(refused.sent, []);
+  }
+  const listed = await cli(['key', 'list'], { answer: () => ({ status: 200, body: { clientKeys: [{ id: 'k-2', name: 'n8n-audit', pools: [], queues: [], audit: true, expiresAt: null, revokedAt: null }] } }) });
+  assert.match(listed.out, /^k-2  n8n-audit  audit events only  active$/m);
+});
+
 test('machines, approve, release, revoke: the admin API paths, by name', async () => {
   const answer = (q) => (q.method === 'GET'
     ? { status: 200, body: { machines: [{ machineId: 'm', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: null }] } }
@@ -76,6 +99,29 @@ test('machines, approve, release, revoke: the admin API paths, by name', async (
     paths.push(r.sent[0].url);
   }
   assert.deepEqual(paths, ['approve', 'release', 'revoke'].map((a) => `http://127.0.0.1:8081/v1/admin/machines/PC-01/${a}`));
+});
+
+test('names follow the service\'s rule, the protocol\'s name format: what the service accepts is sent, what it refuses is not', async () => {
+  const { pattern, accept, refuse } = JSON.parse(readFileSync(new URL('../protocol/fixtures/constants.json', import.meta.url), 'utf8')).formats.name;
+  // Only what is sent counts here: the stand-in refuses every request.
+  const answer = () => ({ status: 404, body: { error: 'not_found', message: 'No such machine.' } });
+  // The samples, and the two that the earlier rule of this command line let through (64 characters, a leading dash).
+  for (const name of [...accept, ...refuse, 'a'.repeat(64), '-x']) {
+    const ok = new RegExp(pattern).test(name);
+    assert.equal(matchesFormat('name', name), ok, `the service's check agrees with the pattern: ${JSON.stringify(name)}`);
+    // A comma-separated list takes its names with the spaces around them trimmed, on both command lines.
+    const listed = new RegExp(pattern).test(name.trim());
+    for (const [argv, expected] of [[['approve', name], ok], [['token', '--pool', name], ok], [['key', 'create', '--pools', name], listed]]) {
+      const r = await cli(argv, { answer });
+      assert.equal(r.sent.length, expected ? 1 : 0, `${argv.slice(0, 2).join(' ')} ${JSON.stringify(name)}`);
+      if (!expected && argv[0] !== 'key') {
+        assert.equal(r.code, 1);
+        // A name the parser takes as a word is refused by the rule, said as the service says it (an empty --pool is
+        // a missing one).
+        if (name !== '' && !name.startsWith('-')) assert.match(r.err, /is 1 to 63 of A-Z a-z 0-9 \. _ -, starting with a letter or digit/);
+      }
+    }
+  }
 });
 
 test('a key or token on the command line, or a malformed command, is refused before anything is sent and never echoed', async () => {
@@ -184,6 +230,26 @@ test('an admin key that has expired is said plainly, with the time, before anyth
   assert.deepEqual(r.sent, []);
   assert.match(r.err, /the admin key expired on 2020-01-01T00:00:00.000Z: set RPA_CONTROL_ADMIN_KEY_EXPIRES to a future time and restart RPA Control/);
   assert.ok(!(r.out + r.err).includes(ADMIN_KEY));
+});
+
+test('the command line reads only what it uses, so a setting the service alone needs cannot stop it (docker compose exec)', async () => {
+  // docker compose exec starts the command line beside the service with the container's environment, not through the
+  // compose file's start script, which is where the audit key's file is named. The service checks every setting when
+  // it starts; the command line needs the admin listener and the admin key, and reads no other secret file.
+  const env = {
+    ...ENV,
+    RPA_CONTROL_AUDIT_URL: 'https://siem.example.com/rpa-audit',
+    RPA_CONTROL_AUDIT_HMAC_KEY_FILE: '',
+    RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: '',
+    RPA_CONTROL_AUDIT_CA_FILE: '',
+  };
+  const answer = () => ({ status: 200, body: { endpoint: 'siem.example.com', backlog: 0, abandoned: 0, lastDeliveredAt: null, lastError: null } });
+  const r = await cli(['audit'], { env, answer });
+  assert.equal(r.err, '');
+  assert.equal(r.code, 0);
+  assert.equal(r.sent[0].url, 'http://127.0.0.1:8081/v1/admin/audit');
+  assert.match(r.out, /^Audit events are delivered to siem\.example\.com\.$/m);
+  assert.deepEqual([...new Set(r.read)], ['/run/secrets/admin-key'], 'the admin key is the only file the command line reads');
 });
 
 const OLD_VALUE = '55555555-5555-4555-8555-555555555555';

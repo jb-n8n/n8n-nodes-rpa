@@ -43,6 +43,16 @@ describe('the published package', () => {
     expect(creds).toContain('dist/credentials/PlaywrightRedisApi.credentials.js');
     for (const c of creds) expect(existsSync(new URL(`../${c.replace(/^dist\//, '').replace(/\.js$/, '.ts')}`, import.meta.url)), c).toBe(true);
   });
+  it('lists both nodes it builds, the RPA node and the RPA Queue Trigger, each with its icon and codex in dist', () => {
+    const nodes = (pkg.n8n as { nodes: string[] }).nodes;
+    expect(nodes).toEqual(['dist/nodes/Playwright/Playwright.node.js', 'dist/nodes/RpaQueueTrigger/RpaQueueTrigger.node.js']);
+    for (const n of nodes) {
+      expect(existsSync(new URL(`../${n.replace(/^dist\//, '').replace(/\.js$/, '.ts')}`, import.meta.url)), n).toBe(true);
+      expect(existsSync(new URL(`../${n}`, import.meta.url)), n).toBe(true);
+    }
+    expect(existsSync(new URL('../dist/nodes/RpaQueueTrigger/rpa.svg', import.meta.url))).toBe(true);
+    expect(read('../dist/nodes/RpaQueueTrigger/RpaQueueTrigger.node.json')).toMatchObject({ node: 'n8n-nodes-rpa.rpaQueueTrigger' });
+  });
   it('ships the bundled engine, the step schema and RPA Control\'s protocol module in dist (pnpm test builds first)', () => {
     expect(existsSync(new URL('../dist/engine/index.js', import.meta.url))).toBe(true);
     expect(existsSync(new URL('../dist/engine/package.json', import.meta.url))).toBe(true);

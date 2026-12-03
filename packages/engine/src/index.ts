@@ -74,11 +74,12 @@ export type { TriedFile } from './lane/draft.js';
 // Desktop step sets: the desktop lane, the runner client and the protocol's typed errors.
 export {
   checkDesktopTrust, DEFAULT_CONTROL_LEASE_MS, DEFAULT_LEASE_MS, DESKTOP_REPAIR_AFTER_WRITE, DESKTOP_REPAIR_FILE_CHECK, DESKTOP_REPAIR_NEEDS_SIGNED, DESKTOP_REPAIR_NOT_RESPONDING,
-  DESKTOP_REPAIR_WITHHELD, runDesktopTask, type DesktopControlFacts, type DesktopRepairInput, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult,
+  DESKTOP_REPAIR_WITHHELD, runDesktopTask, runDesktopSession, oneSessionRefusal, ONE_SESSION_NO_FILES, type DesktopSessionInput, type DesktopControlFacts, type DesktopRepairInput, type DesktopRepairSuccess, type DesktopTaskInput, type DesktopTaskResult,
 } from './desktop/task.js';
 // Desktop runs through RPA Control: what the node fills (ControlEndpoint) and the error a refusal gives.
 export { ControlConnectError, type ControlEndpoint } from './desktop/control-client.js';
 export type { RepairStopReason } from './desktop/repair/session.js';
+export type { EvidenceKind, EvidenceMode, FailureEvidence } from './desktop/evidence.js';
 export type { DesktopProofEvidence } from './desktop/repair/prove.js';
 export type { DesktopRepairProposal } from './desktop/repair/proposal.js';
 export {

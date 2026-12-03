@@ -22,3 +22,5 @@ export declare function stamped(version?: string): { template: string; file: str
 export declare function shippedVersions(tags?: string[], at?: (version: string) => Record<string, any>): { before: string; after: string };
 export declare function taggedReleases(): string[];
 export declare function releaseAt(version: string): Record<string, { name: string; nodes: Record<string, any>[]; connections: unknown }>;
+export declare const EDITOR_PAGE: { template: string; node: string; parameter: string };
+export declare function withEditorPage(before: string, page?: string): Promise<{ before: string; after: string }>;

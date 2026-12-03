@@ -186,7 +186,8 @@ stores only its SHA-256. In one transaction an enrollment spends one use of the 
 one of `RPA_CONTROL_PUBLIC_HOSTS`), and adds the machine (`active`, or `pending` with
 `RPA_CONTROL_APPROVE_NEW_MACHINES=1`); a refusal uses nothing. A name that is taken is refused (`name_taken`, also in
 another letter case) unless the request carries its current key, or an admin released it and the token is for the
-same pool. A revoked key is never accepted again. Every enrollment is an audit event `machine.enroll` with
+same pool. A key enrolled under one `pending` or `active` name is refused for any other (`name_taken`). A revoked key
+is never accepted again, by enrollment or by the machine leg. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
 
 ### Audit delivery
@@ -201,12 +202,20 @@ Events wait in the audit outbox (a table of RPA Control's database). Set `RPA_CO
 request, signed with `X-RPA-Signature`, retried with backoff (1 s up to 5 minutes) for 7 days of failure, then marked
 abandoned and kept. A `413` answer halves the batch (events and bytes) and sends it again at once, down to one event;
 the smaller size is kept until a restart. One event refused alone with `413` is retried and given up on its own after
-its 7 days, and the events behind it then go on. At least once, in order per process start (`instance`), with a stable `id` to drop repeats.
+its 7 days, and the events behind it then go on. Each source is a lane of its own (RPA Control's events, and each
+audit key's), with its own order, backoff, batch size and 7 days, so one sender's refused event cannot hold back another
+sender's events. At least once, in order per source and process start (`instance`), with a stable `id` to drop repeats.
 Delivered events are deleted after `RPA_CONTROL_AUDIT_RETENTION_DAYS`; an event that was not delivered never is. Without
 an address the outbox keeps every event and delivers none.
 
 `control audit` (or `GET /v1/admin/audit`) shows where events go (the host only), the backlog and its oldest event, the
 abandoned events, and the last delivery and its last error.
+
+The RPA node's events can go the same way ([Through RPA Control](../../docs/reference/audit-events.md#through-rpa-control)):
+`POST /v1/audit` on the service listener takes them with an audit key (`control key create --audit`) and stores them in
+the outbox, once per key, `instance` and `seq`, with `source` `rpa-node` and the key's `clientKey` added; they are then
+delivered, abandoned and deleted as RPA Control's own events are. While 100,000 events of one audit key wait for
+delivery, its next request is refused with `429`. `src/audit-intake.mjs`; the protocol document has the request.
 
 ### Machine list
 
@@ -232,7 +241,7 @@ queue's attempts (3) or retention. No log line, metric or audit event holds a pa
 `/v1/admin/*` on the admin listener only: `tokens` (GET: every token with `ended`, never a token or hash; POST `{pool, uses?, hours?}`; POST `tokens/<id>/revoke`),
 `machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
 `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET: each key with its values and each value's open
-connections; POST `{name, pools, queues, expiresAt?}`; POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
+connections; POST `{name, pools, queues, audit?, expiresAt?}` (`audit: true` with no pools or queues: an audit key); POST `client-keys/<id>/rotate` `{expiresAt?}`, POST
 `client-keys/<id>/values/<value id>/revoke`, POST `client-keys/<id>/revoke`),
 `queues` (GET, POST `{name}`; GET `queues/<queue>/items?status=<status>[&after=<id>]`: a queue's items of one status,
 100 at a time by id, with `next` when there are more, each with its reference, attempts, failure kind, error text and
@@ -299,12 +308,13 @@ changed without a moment where one replica refuses what the other accepts:
 and the second only when the first is refused as unauthorized.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
-service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
-Compose stack, where the admin listener is on the container's loopback only:
+service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file, and
+no other (the service checks the rest when it starts). In the Compose stack, where the admin listener is on the container's loopback only:
 
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
 docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools finance --queues invoices
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --audit
 docker compose exec control /opt/rpa-control/entrypoint.sh control machines
 docker compose exec control /opt/rpa-control/entrypoint.sh control key rotate <id>
 docker compose exec control /opt/rpa-control/entrypoint.sh control key revoke <id>
@@ -441,6 +451,12 @@ Rules for writing a migration:
   (an exact foreign key). A database that already holds two names differing only in case makes that migration stop
   with `MigrationError` code `name_clash`, naming them (at most two names per group and 20 groups; control
   characters shown as `?`) and changing nothing; rename or delete one of each pair and start again.
+- One public key belongs to one `pending` or `active` machine (`0009_machine_key_one_name.sql`, a unique index on
+  `machines.public_key` among those rows; a revoked or released row may share a key). A database where one key is
+  held by two or more such names makes that migration stop with `MigrationError` code `key_clash`, naming them in the
+  same way and changing and deleting nothing; with the previous release, revoke or release all but one name of each
+  group (revoke when the key may have been copied: it then stays refused for every name), and start again. It waits
+  for writes to `machines` like the case rule above.
 - That migration waits for writes to `machines` and `queues` (heartbeats included) and makes new ones wait while it
   runs. Each attempt waits at most 5 s for its locks, it is tried 5 times with a pause of 0.2 s times the attempt
   number between tries (about 27 s at most), then fails with code `lock` and changes nothing. Run it when machine and
@@ -470,7 +486,8 @@ to switch roles:
   the schema is behind (`MigrationError` code `behind`). It is one read of `schema_migrations`: no lock, no write, no
   DDL, and it works through a pooler.
 
-Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`, `name_clash`.
+Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`, `name_clash`,
+`key_clash`.
 
 ## Tests
 

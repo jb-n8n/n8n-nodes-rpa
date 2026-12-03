@@ -19,7 +19,9 @@ const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
 const ADMIN_KEY = /^rpa_ak_[A-Za-z0-9_-]{43}$/;
 const BOUND_CLIENT_KEY = /^rpa_ck_[A-Za-z0-9_-]{43}@[a-z0-9.-]+(?::[0-9]{1,5})?$/;
 const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** RPA Control's name rule (the protocol's name format, `formats.name` in its constants.json): machines, pools, queues, keys. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+const NAME_RULE = '1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
 const MAX_KEY_FILE_BYTES = 8192;
@@ -34,6 +36,7 @@ const FLAGS = {
   name: { type: 'string' },
   pools: { type: 'string' },
   queues: { type: 'string' },
+  audit: { type: 'boolean' },
   expires: { type: 'string' },
   value: { type: 'string' },
 } as const;
@@ -175,7 +178,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   }
 
   if (sub === 'token') {
-    if (!values.pool || !NAME.test(values.pool)) return usageError(command, '--pool needs a pool name: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
+    if (!values.pool || !NAME.test(values.pool)) return usageError(command, `--pool needs a pool name: ${NAME_RULE}.`, CONTROL_USAGE);
     const body: Json = { pool: values.pool };
     if (values.uses !== undefined) {
       body.uses = whole(values.uses, 1, 500);
@@ -232,7 +235,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
 
   if (sub === 'approve' || sub === 'release' || sub === 'revoke') {
     const name = args[0];
-    if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name: npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
+    if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name (${NAME_RULE}): npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
     const r = await call(origin, keys, 'POST', `/v1/admin/machines/${name}/${sub}`);
     if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
     const after = sub === 'approve' ? '' : sub === 'revoke'
@@ -248,10 +251,10 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       // Only the fields shown here: whatever else an answer holds is neither printed nor passed on.
       const valueOf = (v: Json) => ({ id: v.id, createdAt: v.createdAt, expiresAt: v.expiresAt ?? null, expired: v.expired === true, connections: Number(v.connections ?? 0) });
       const clientKeys = (r.json.clientKeys as Json[]).map((k) => ({
-        id: k.id, name: k.name, pools: k.pools, queues: k.queues, createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
+        id: k.id, name: k.name, pools: k.pools, queues: k.queues, ...(k.audit === true ? { audit: true } : {}), createdAt: k.createdAt, expiresAt: k.expiresAt, revokedAt: k.revokedAt,
         ...(Array.isArray(k.values) ? { values: (k.values as Json[]).map(valueOf) } : {}),
       }));
-      const rows = clientKeys.map((k) => [k.id, k.name, `pools ${(k.pools ?? []).join(',') || '-'}`, `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
+      const rows = clientKeys.map((k) => [k.id, k.name, k.audit ? 'audit events only' : `pools ${(k.pools ?? []).join(',') || '-'}`, k.audit ? '' : `queues ${(k.queues ?? []).join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].map((v) => printable(String(v))));
       const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
       // A key with two values (a rotation under way): the old and the new value, each with its open connections.
       const valueLine = (v: ReturnType<typeof valueOf>, which: string) => {
@@ -319,14 +322,16 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         text: `Client key ${printable(String(k.name))} (${printable(String(k.id))}) is revoked since ${printable(k.revokedAt)}. Workers that use it are refused from now on, and its connections on the replica that answered were ended.`,
       };
     }
-    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create --pools <p,…>, control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>] (or --audit), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
     const pools = nameList(values.pools);
     const queues = nameList(values.queues);
-    if (!pools || !queues) return usageError(command, '--pools and --queues take names separated by commas.', CONTROL_USAGE);
-    if (pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue.', CONTROL_USAGE);
-    const name = values.name ?? 'n8n';
-    if (!NAME.test(name)) return usageError(command, '--name needs 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
-    const body: Json = { name, pools, queues };
+    const audit = values.audit === true;
+    if (!pools || !queues) return usageError(command, `--pools and --queues take names separated by commas, each ${NAME_RULE}.`, CONTROL_USAGE);
+    if (audit && pools.length + queues.length > 0) return usageError(command, 'control key create --audit takes no --pools or --queues: an audit key only posts audit events.', CONTROL_USAGE);
+    if (!audit && pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key).', CONTROL_USAGE);
+    const name = values.name ?? (audit ? 'n8n-audit' : 'n8n');
+    if (!NAME.test(name)) return usageError(command, `--name needs ${NAME_RULE}.`, CONTROL_USAGE);
+    const body: Json = { name, pools, queues, ...(audit ? { audit: true } : {}) };
     if (values.expires !== undefined) {
       body.expiresAt = expiry(values.expires);
       if (!body.expiresAt) return usageError(command, '--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30).', CONTROL_USAGE);
@@ -338,6 +343,15 @@ async function perform(command: string, origin: string, keys: string[], sub: str
       return failed(command, 'KEY_NOT_BOUND', 'RPA Control did not hand out the client key with its address (rpa_ck_…@host), so it is not shown: the RPA Control credential takes only that form.', 'Upgrade RPA Control to the version of this command, then make the key again (the one made now is unused: an admin can revoke it).');
     }
     const k = r.json;
+    if (audit) {
+      const text = [
+        `Audit key "${printable(String(k.name))}"${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}: it posts the RPA node's audit events to RPA Control and nothing else.`,
+        "It is shown this once (RPA Control keeps only its hash). Save it, as it is, in the file the instance policy's audit.clientKeyFile names, readable by n8n only:",
+        '',
+        clientKey,
+      ].join('\n');
+      return { env: { ok: true, command, data: { id: k.id, name: k.name, pools: [], queues: [], audit: true, expiresAt: k.expiresAt, clientKey } }, text };
+    }
     const text = [
       `Client key "${printable(String(k.name))}" for pools ${pools.join(', ') || 'none'} and queues ${queues.join(', ') || 'none'}${k.expiresAt ? `, valid until ${printable(String(k.expiresAt))}` : ''}.`,
       'It is shown this once (RPA Control keeps only its hash). Paste it as the Client Key of the RPA Control credential in n8n, or save it as the key file of npx n8n-nodes-rpa setup --control:',

@@ -38,6 +38,7 @@ import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError,
   RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
 } from './protocol.js';
+import { failureEvidence, type EvidenceMode } from './evidence.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
 import { unrepairable, type FailedPart } from './repair/patch.js';
@@ -81,6 +82,8 @@ export interface DesktopTaskInput {
   leaseMs?: number;
   /** AI repair: present only when repair is on and a chat model is connected. */
   repair?: DesktopRepairInput;
+  /** Failure evidence of a failed step (evidence.ts): take it, or only say why there is none. Absent: none at all. */
+  evidence?: EvidenceMode;
 }
 
 /** AI repair of a desktop run (signed steps only). */
@@ -380,9 +383,14 @@ function declared(script: DesktopScript): { bot?: string; version?: number } {
  * the budget of its resumable channels.
  */
 export async function runDesktopTask(input: DesktopTaskInput, internal: DesktopTaskInternal = {}): Promise<DesktopTaskResult> {
+  return runWithFacts(input, internal);
+}
+
+/** runDesktopTask, or one item of a session (`shared`): the run's result with RPA Control's facts, masked. */
+async function runWithFacts(input: DesktopTaskInput, internal: DesktopTaskInternal, shared?: SharedRun): Promise<DesktopTaskResult> {
   const via: DesktopControlFacts = {};
   const held: RunSecrets = {};
-  const result = await runDesktop(input, via, held, internal);
+  const result = await runDesktop(input, via, held, internal, shared);
   // What RPA Control sent goes through the run's masker like every message: a machine's name may equal a secret.
   const m = createMasker(held.secrets ?? [input.runner?.token, input.control?.clientKey, input.trust.key]);
   const facts: DesktopControlFacts = {
@@ -397,10 +405,106 @@ export async function runDesktopTask(input: DesktopTaskInput, internal: DesktopT
 /** What tests give runDesktopTask besides the input: never a setting. */
 export interface DesktopTaskInternal { controlClock?: Partial<ControlClock>; controlBudget?: ResumeBudget }
 
+/**
+ * One Session for All Items: the input of runDesktopTask without AI repair, and each item's variables instead of `vars`.
+ * Everything else (the steps, their approval, the connection, the budget) is the same for every item.
+ */
+export interface DesktopSessionInput extends Omit<DesktopTaskInput, 'vars' | 'repair'> {
+  /** Each item's variables (its Options → Variables and the secret variables), in input order. */
+  items: Record<string, string>[];
+}
+
+/** What the items of a session share once the first one connected. runDesktopSession ends it after the last item. */
+interface SharedRun {
+  budget: number;
+  deadline: number;
+  client?: RunnerClient;
+  transport?: ControlTransport;
+  runId?: string;
+  lease?: Lease;
+  surface?: DesktopSurface;
+  channelEnd?: () => 'open' | 'ended' | 'unknown';
+  via: DesktopControlFacts;
+}
+
+/** Refused before anything connects: the items of a session share one export folder, so a file could be an earlier item's. */
+export const ONE_SESSION_NO_FILES =
+  "One Session for All Items does not run steps that return a file (expectFile): the items share one export folder on the machine, so an item could get an earlier item's file. Turn One Session for All Items off for these steps.";
+/** What every item that a session did not reach says after its own `not_started` code. */
+export const NOT_STARTED_REST = "None of this item's steps ran. Run the rest in another execution or use queue items.";
+export const notStartedAfterFailure = (item: number): string => `Item ${item} failed, and One Session for All Items stops at a failed item. ${NOT_STARTED_REST}`;
+export const notStartedNoTime = (budgetMs: number, slowestMs: number): string =>
+  `The time left of the run's ${Math.round(budgetMs / 1000)} s would not fit another item: the slowest item so far took ${Math.ceil(slowestMs / 1000)} s. ${NOT_STARTED_REST}`;
+export const notStartedConnectionEnded = (item: number): string => `The connection to the machine ended after item ${item}. ${NOT_STARTED_REST}`;
+export const NOT_STARTED_CANCELLED = `The execution was cancelled. ${NOT_STARTED_REST}`;
+
+/** Why these steps cannot run in One Session for All Items (ONE_SESSION_NO_FILES), or undefined. */
+export function oneSessionRefusal(raw: unknown): string | undefined {
+  let script: DesktopScript;
+  try {
+    script = parseDesktopScript(raw);
+  } catch {
+    return undefined; // the run refuses steps that do not parse, with the parser's own words
+  }
+  return script.steps.some((s) => 'expectFile' in s) ? ONE_SESSION_NO_FILES : undefined;
+}
+
+/**
+ * One Session for All Items: the items in input order on one connection, under one run.begin and its lease, with one
+ * app.launch, so the machine signs its bot user in once and the app stays open between items. Each item runs the same
+ * steps (checked as runDesktopTask checks them) with its own variables and gets its own result. Messages, log notes and
+ * read outputs of an item are masked for every value typed so far in the session, not only its own: the app may still
+ * show an earlier item's value. The session stops at the first failed item. An item starts only while the time left of
+ * the one budget is at least what the slowest item so far took. Every item after a stop is `not_started`: none of its
+ * steps was sent. A connection that ends is never made again: through RPA Control, the item under way says its outcome
+ * is unknown (outcomeUnknown), and the items after it are not started. Never throws.
+ */
+export async function runDesktopSession(input: DesktopSessionInput, internal: DesktopTaskInternal = {}): Promise<DesktopTaskResult[]> {
+  const { items, ...rest } = input;
+  const t0 = Date.now();
+  const none = createMasker([]);
+  const failure = (code: ErrorCode, message: string, extra: Partial<TaskFailure> = {}): DesktopTaskResult => ({ ...laneFailure(t0, none, code, message, extra), lane: 'script' });
+  const refused = oneSessionRefusal(input.script);
+  if (refused) return items.map(() => failure('policy_violation', refused, { configError: true }));
+  const budget = clampBudget(input.budgetMs);
+  const shared: SharedRun = { budget, deadline: t0 + budget, via: {} };
+  const results: DesktopTaskResult[] = [];
+  let stop: string | undefined;
+  let slowest = 0;
+  try {
+    for (const [k, vars] of items.entries()) {
+      if (stop === undefined && k > 0) {
+        if (input.signal?.aborted) stop = NOT_STARTED_CANCELLED;
+        else if (!shared.client || shared.client.closed || shared.runId === undefined) stop = notStartedConnectionEnded(k);
+        else if (shared.deadline - Date.now() < slowest) stop = notStartedNoTime(budget, slowest);
+      }
+      if (stop !== undefined) {
+        results.push(failure('not_started', stop));
+        continue;
+      }
+      const began = Date.now();
+      const r = await runWithFacts({ ...rest, vars }, internal, shared);
+      slowest = Math.max(slowest, Date.now() - began);
+      results.push(r);
+      if (!r.ok) stop = notStartedAfterFailure(k + 1);
+    }
+  } finally {
+    shared.lease?.stop();
+    const client = shared.client;
+    if (client) {
+      if (shared.runId && !client.closed) await client.call('run.end', { runId: shared.runId }, END_WAIT_MS).catch(() => undefined);
+      await client.close();
+    }
+  }
+  return results;
+}
+
 /** The run's secrets, once runDesktop knows them all (the secret variables included). */
 interface RunSecrets { secrets?: (string | undefined)[] }
 
-async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, held: RunSecrets, internal: DesktopTaskInternal): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
+async function runDesktop(
+  input: DesktopTaskInput, via: DesktopControlFacts, held: RunSecrets, internal: DesktopTaskInternal, shared?: SharedRun,
+): Promise<LaneSuccess | DesktopRepairSuccess | TaskFailure> {
   const t0 = Date.now();
   const vars = input.vars ?? {};
   // The step context's masker: the token, the client key, the signing key and the secret variables, which only a signed
@@ -453,10 +557,11 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
   }
   if (input.signal?.aborted) return fail('incomplete', CANCELLED, ids);
 
-  const budget = clampBudget(input.budgetMs);
-  const deadline = t0 + budget;
-  let transport: ControlTransport | undefined;
-  if (input.control) {
+  // A session's items share its budget: one deadline for all of them.
+  const budget = shared?.budget ?? clampBudget(input.budgetMs);
+  const deadline = shared?.deadline ?? t0 + budget;
+  let transport: ControlTransport | undefined = shared?.transport;
+  if (input.control && !shared?.client) {
     try {
       transport = new ControlTransport(input.control, { hash, ...declared(script) }, internal.controlClock, internal.controlBudget);
     } catch (err) {
@@ -507,12 +612,19 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
     }
   };
   let client: RunnerClient;
-  try {
-    client = await connect();
-  } catch (err) {
-    return connectFailure(err);
+  if (shared?.client) {
+    // A later item of a session: the connection, the machine and what its end means are the first item's.
+    client = shared.client;
+    Object.assign(via, shared.via);
+    if (shared.channelEnd) channelEnd = shared.channelEnd;
+  } else {
+    try {
+      client = await connect();
+    } catch (err) {
+      return connectFailure(err);
+    }
+    connected(client);
   }
-  connected(client);
 
   let timedOut = false;
   let cancelled = false;
@@ -537,57 +649,66 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
   let state: RunState | undefined;
   try {
     const leaseMs = Math.min(Math.max(input.leaseMs ?? (transport ? DEFAULT_CONTROL_LEASE_MS : DEFAULT_LEASE_MS), 5_000), 600_000);
-    const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
-    const id = randomUUID();
-    for (;;) {
-      const hello = await greet(client);
-      // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
-      // Another protocol, or a Windows package older than the previous minor version (the credential test asks the same).
-      const refused = helloRefusal(hello);
-      if (refused) return fail('runner_unavailable', refused, ids);
-      const session = hello.runner?.session;
-      if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
-      try {
-        // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
-        // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection, and the lease
-        // is a resumable channel's window once the machine has run.begin.
-        beginSent = true;
-        transport?.runLease(leaseMs);
-        await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
-        break;
-      } catch (err) {
-        if (!(err instanceof RunnerBusyError)) throw err;
-        if (!transport) return fail('busy', RUNNER_BUSY, ids);
-        // No step was sent: close with runner_busy and ask RPA Control again (it skips that machine until its next
-        // heartbeat).
-        await transport.busy(client);
-        delete via.machine;
-        delete via.channel;
+    const id = shared?.runId ?? randomUUID();
+    if (shared?.runId !== undefined) {
+      // A later item of a session: the run, its lease and the app the first item started.
+      runId = id;
+      lease = shared.lease;
+      surface = shared.surface;
+    } else {
+      const busyUntil = Date.now() + Math.min(Math.max(input.busyWaitMs ?? defaultBusyWaitMs(leaseMs), 0), deadline - Date.now());
+      for (;;) {
+        const hello = await greet(client);
+        // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
+        // Another protocol, or a Windows package older than the previous minor version (the credential test asks the same).
+        const refused = helloRefusal(hello);
+        if (refused) return fail('runner_unavailable', refused, ids);
+        const session = hello.runner?.session;
+        if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
         try {
-          client = await connect();
-        } catch (e) {
-          return connectFailure(e);
+          // If this call times out after the runner began the run, runId stays unset and no run.end is sent: the runner's
+          // lease (leaseMs) frees it. Through RPA Control a busy runner is not waited for on this connection, and the lease
+          // is a resumable channel's window once the machine has run.begin.
+          beginSent = true;
+          transport?.runLease(leaseMs);
+          await beginRun(client, id, leaseMs, transport ? 0 : busyUntil);
+          break;
+        } catch (err) {
+          if (!(err instanceof RunnerBusyError)) throw err;
+          if (!transport) return fail('busy', RUNNER_BUSY, ids);
+          // No step was sent: close with runner_busy and ask RPA Control again (it skips that machine until its next
+          // heartbeat).
+          await transport.busy(client);
+          delete via.machine;
+          delete via.channel;
+          try {
+            client = await connect();
+          } catch (e) {
+            return connectFailure(e);
+          }
+          connected(client);
         }
-        connected(client);
+      }
+      runId = id;
+      lease = client.startLease(runId, leaseMs);
+      // The step-signing key and RPA Control's client key never go to the runner, not even as values to cover in a picture.
+      surface = createDesktopSurface(client, runId, script.app, { neverToRunner: [input.trust.key, input.control?.clientKey].filter((k): k is string => !!k) });
+      try {
+        await launchApp(surface, script.app);
+      } catch (err) {
+        if (err instanceof AppLaunchError) return fail(err.code, err.message, ids);
+        throw err;
       }
     }
-    runId = id;
-    lease = client.startLease(runId, leaseMs);
-    // The step-signing key never goes to the runner, not even as a value to cover in a screenshot.
-    surface = createDesktopSurface(client, runId, script.app, { neverToRunner: input.trust.key ? [input.trust.key] : [] });
-    try {
-      await launchApp(surface, script.app);
-    } catch (err) {
-      if (err instanceof AppLaunchError) return fail(err.code, err.message, ids);
-      throw err;
-    }
-
+    if (!surface) throw new Error('a session item without its surface');
     const ctx: StepContext = {
       page: NO_PAGE, surface, script: script as unknown as Script, policy: NO_NETWORK, vars,
       masker: stepMasker, defaultTimeoutMs: input.defaultStepTimeoutMs ?? 8000, violations: [], signed: gate.signed,
     };
     const desktop = surface;
     desktop.trackStep(() => ctx.stepIndex);
+    // A session's surface is the first item's: its record of step errors starts again with each item.
+    if (shared) desktop.errors.clear();
     state = newRunState();
     // The step runner dispatches on the surface kind: desktop steps reach only the desktop handlers.
     const res = await runSteps(ctx, script.steps as unknown as Step[], state);
@@ -606,6 +727,10 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       // code); the engine's own wording follows without a limit or capture prefix, so the intent is not said twice.
       const said = cause instanceof RunnerError ? withoutRunnerCode(failure.message) : stripShownPrefix(failure.message);
       const shown = desktopStepFailure(res.failure.index + 1, res.failure.intent.replace(/\s+/g, ' ').trim(), said);
+      // Before AI repair touches the app; every failure from here on carries it, a repaired run does not.
+      // Unsigned steps never send a secret variable's value to the runner, so their picture could not cover it: text only.
+      const withheld = !gate.signed && (input.secretVars ?? []).length > 0;
+      if (!lost) Object.assign(base, await failureEvidence(desktop, m, { ...(input.evidence ? { mode: input.evidence } : {}), msLeft: deadline - Date.now(), withheld }));
       if (!input.repair || code !== 'drift_detected' || lost) return fail(code, `${shown}${lost}`, base);
 
       // AI repair: refused for the reasons below (the drift carries the reason), else the session, then the proof.
@@ -726,8 +851,13 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
   } finally {
     clearTimeout(timer);
     input.signal?.removeEventListener('abort', onAbort);
-    lease?.stop();
-    if (runId && !client.closed) await client.call('run.end', { runId }, END_WAIT_MS).catch(() => undefined);
-    await client.close();
+    if (shared) {
+      // The session keeps the connection, the run and the app for its next item; runDesktopSession ends them.
+      Object.assign(shared, { client, transport, runId, lease, surface, channelEnd, via: { ...via } });
+    } else {
+      lease?.stop();
+      if (runId && !client.closed) await client.call('run.end', { runId }, END_WAIT_MS).catch(() => undefined);
+      await client.close();
+    }
   }
 }
