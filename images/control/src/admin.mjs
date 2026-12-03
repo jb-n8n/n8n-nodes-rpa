@@ -421,4 +421,6 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
       }
     })),
   );
+  // Other parts add their admin routes behind the same key (queues.mjs: the review routes).
+  return { guarded, withBody };
 }
