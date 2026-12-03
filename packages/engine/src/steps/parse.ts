@@ -6,7 +6,9 @@ import {
 import { SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillVariables } from '../secrets/secret-fills.js';
 import { browserKeyProblem } from './browser-keys.js';
-import { COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_TABLE_ROWS, MAX_UIA_TEXT, READ_NAME, reservedSpans, stepChordProblem, WINDOW_KEYS } from './desktop-vocabulary.js';
+import {
+  COND_TEXT_KEYS, DESKTOP_WRITE_VERBS, isText, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, MAX_UIA_TEXT, READ_NAME, reservedSpans, ROW_KEYS, stepChordProblem, WINDOW_KEYS,
+} from './desktop-vocabulary.js';
 
 export class ScriptShapeError extends Error {
   constructor(public readonly issues: string[]) {
@@ -691,14 +693,57 @@ function checkWindowSel(v: unknown, path: string, issues: string[]) {
   }
 }
 
-function checkUiaTarget(v: unknown, path: string, issues: string[]) {
+/**
+ * Where a desktop locator sits, for its row conditions: the target of a verb that may name a grid row ('act'; 'read'
+ * must end at the row's cell), or the place a row condition is refused (named in the sentence).
+ */
+type RowUse = 'act' | 'read' | { refusedIn: string };
+const ROW_ONLY_IN = 'a row condition is only allowed in the target of click, doubleClick, fill, check and read';
+
+/** A row condition's column or cell: a header text (matched as written, never rendered) or a column index from 0. */
+function checkColumn(v: unknown, at: string, issues: string[]) {
+  if (typeof v === 'number') {
+    if (!isInt(v, 0, MAX_TABLE_COLUMNS - 1)) issues.push(`${at} must be a header text or a column index between 0 and ${MAX_TABLE_COLUMNS - 1}`);
+  } else if (!isText(v)) {
+    issues.push(`${at} must be a header text (a non-empty single-line string of at most ${MAX_UIA_TEXT} characters) or a column index`);
+  } else if (VAR_TEMPLATE.test(v)) {
+    issues.push(varNotRendered(at));
+  }
+}
+
+/** `{ row: { column, equals, cell? } }` at path[i]: alone in its condition, after the grid's, one per path. */
+function checkRowCond(c: Record<string, unknown>, at: string, i: number, last: boolean, rows: 'act' | 'read', issues: string[]) {
+  const others = Object.keys(c).filter((k) => k !== 'row');
+  if (others.length) issues.push(`${at} holds row alone: a row condition takes no ${others.join(', ')}`);
+  if (i === 0) issues.push(`${at}.row must follow the condition that finds the grid`);
+  const r = c.row;
+  if (!isObj(r)) { issues.push(`${at}.row must be an object with column and equals`); return; }
+  checkKeys(r, ROW_KEYS, `${at}.row`, issues);
+  if (r.column === undefined) issues.push(`${at}.row.column is required: a header text or a column index`);
+  else checkColumn(r.column, `${at}.row.column`, issues);
+  if (r.cell !== undefined) checkColumn(r.cell, `${at}.row.cell`, issues);
+  // Exact and ordinal: an empty value would match the empty text a hidden cell is read as.
+  if (!isText(r.equals)) issues.push(`${at}.row.equals must be a non-empty single-line string of at most ${MAX_UIA_TEXT} characters`);
+  if (rows === 'read' && (r.cell === undefined || !last)) issues.push(`${at}.row: a read of a row reads one of its cells: give cell, and no condition after the row`);
+}
+
+function checkUiaTarget(v: unknown, path: string, issues: string[], rows: RowUse) {
   if (!isObj(v)) { issues.push(`${path} must be an object`); return; }
   checkKeys(v, ['window', 'path'], path, issues);
   if (v.window !== undefined) checkWindowSel(v.window, `${path}.window`, issues);
   if (!Array.isArray(v.path) || v.path.length === 0 || v.path.length > 20) { issues.push(`${path}.path must be an array of 1 to 20 conditions`); return; }
-  v.path.forEach((c, i) => {
+  let rowSeen = false;
+  const conds = v.path as unknown[];
+  conds.forEach((c, i) => {
     const at = `${path}.path[${i}]`;
     if (!isObj(c)) { issues.push(`${at} must be an object`); return; }
+    if (Object.hasOwn(c, 'row')) {
+      if (typeof rows === 'object') issues.push(`${at}.row: ${ROW_ONLY_IN}, not in ${rows.refusedIn}`);
+      else if (rowSeen) issues.push(`${path}.path has more than one row condition`);
+      else checkRowCond(c, at, i, i === conds.length - 1, rows, issues);
+      rowSeen = true;
+      return;
+    }
     checkKeys(c, [...COND_TEXT_KEYS, 'index'], at, issues);
     if (!COND_TEXT_KEYS.some((k) => Object.hasOwn(c, k))) issues.push(`${at} needs at least one of ${COND_TEXT_KEYS.join(', ')}`);
     for (const k of COND_TEXT_KEYS) if (c[k] !== undefined && !isText(c[k])) issues.push(`${at}.${k} must be a non-empty single-line string of at most ${MAX_UIA_TEXT} characters`);
@@ -708,19 +753,24 @@ function checkUiaTarget(v: unknown, path: string, issues: string[]) {
   });
 }
 
-function checkDesktopLocator(v: unknown, path: string, issues: string[], allowFallbacks = true) {
+/** Whether a UI Automation target's path holds a row condition. */
+const hasRowCond = (uia: unknown): boolean => isObj(uia) && Array.isArray(uia.path) && uia.path.some((c) => isObj(c) && Object.hasOwn(c, 'row'));
+
+function checkDesktopLocator(v: unknown, path: string, issues: string[], rows: RowUse, allowFallbacks = true) {
   if (!isObj(v)) { issues.push(`${path} must be a locator object`); return; }
   const browserKind = BROWSER_LOCATOR_KEYS.find((k) => Object.hasOwn(v, k));
   if (browserKind) { issues.push(browserLocatorOnDesktop(path, browserKind)); return; }
   checkKeys(v, ['uia', 'fallbacks'], path, issues);
   if (!Object.hasOwn(v, 'uia')) { issues.push(`${path} must have uia`); return; }
-  checkUiaTarget(v.uia, `${path}.uia`, issues);
+  checkUiaTarget(v.uia, `${path}.uia`, issues, rows);
   if (v.fallbacks === undefined) return;
   if (!allowFallbacks) { issues.push(`${path} has nested fallbacks`); return; }
+  // A fallback could find another grid, or another row: a row target is the one row its condition names, or nothing.
+  if (hasRowCond(v.uia)) { issues.push(`${path}.fallbacks: a target with a row condition has no fallbacks`); return; }
   if (!Array.isArray(v.fallbacks) || v.fallbacks.length > 5) { issues.push(`${path}.fallbacks must be an array of at most 5 locators`); return; }
   v.fallbacks.forEach((f, i) => {
     if (isObj(f) && Object.hasOwn(f, 'fallbacks')) issues.push(`${path}.fallbacks[${i}] has nested fallbacks`);
-    else checkDesktopLocator(f, `${path}.fallbacks[${i}]`, issues, false);
+    else checkDesktopLocator(f, `${path}.fallbacks[${i}]`, issues, { refusedIn: 'a fallback' }, false);
   });
 }
 
@@ -750,7 +800,7 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
     if (!isObj(s.when)) issues.push(`${path}.when must be an object`);
     else {
       checkKeys(s.when, ['visible'], `${path}.when`, issues);
-      checkDesktopLocator(s.when.visible, `${path}.when.visible`, issues);
+      checkDesktopLocator(s.when.visible, `${path}.when.visible`, issues, { refusedIn: 'when' });
     }
   }
   if (s.expect !== undefined) {
@@ -758,7 +808,7 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
     else {
       for (const k of ['url', 'heading']) if (Object.hasOwn(s.expect, k)) issues.push(`${path}.expect.${k} is a browser check, not allowed in a desktop step set`);
       checkKeys(s.expect, ['url', 'heading', 'visible'], `${path}.expect`, issues);
-      if (s.expect.visible !== undefined) checkDesktopLocator(s.expect.visible, `${path}.expect.visible`, issues);
+      if (s.expect.visible !== undefined) checkDesktopLocator(s.expect.visible, `${path}.expect.visible`, issues, { refusedIn: 'expect' });
     }
   }
   const v = s[verb];
@@ -766,30 +816,30 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
   switch (verb) {
     case 'click':
     case 'doubleClick':
-      checkDesktopLocator(v, p, issues);
+      checkDesktopLocator(v, p, issues, 'act');
       break;
     case 'fill':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['field', 'value'], p, issues);
-      checkDesktopLocator(v.field, `${p}.field`, issues);
+      checkDesktopLocator(v.field, `${p}.field`, issues, 'act');
       if (typeof v.value !== 'string') issues.push(`${p}.value must be a string`);
       break;
     case 'select':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['field', 'option'], p, issues);
-      checkDesktopLocator(v.field, `${p}.field`, issues);
+      checkDesktopLocator(v.field, `${p}.field`, issues, { refusedIn: 'select' });
       if (!isStr(v.option)) issues.push(`${p}.option must be a non-empty string`);
       break;
     case 'check':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['field', 'checked'], p, issues);
-      checkDesktopLocator(v.field, `${p}.field`, issues);
+      checkDesktopLocator(v.field, `${p}.field`, issues, 'act');
       if (v.checked !== undefined && typeof v.checked !== 'boolean') issues.push(`${p}.checked must be a boolean`);
       break;
     case 'waitFor':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['target', 'state'], p, issues);
-      checkDesktopLocator(v.target, `${p}.target`, issues);
+      checkDesktopLocator(v.target, `${p}.target`, issues, { refusedIn: 'waitFor' });
       if (v.state !== undefined && !['visible', 'hidden'].includes(v.state as string)) issues.push(`${p}.state must be "visible" or "hidden"`);
       break;
     case 'read': {
@@ -800,14 +850,14 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
       const clipboard = Object.hasOwn(v, 'clipboard');
       if (clipboard && v.clipboard !== true) issues.push(`${p}.clipboard must be true (or leave it out and give a target)`);
       else if (clipboard === Object.hasOwn(v, 'target')) issues.push(`${p} needs either a target or clipboard: true, not both`);
-      else if (!clipboard) checkDesktopLocator(v.target, `${p}.target`, issues);
+      else if (!clipboard) checkDesktopLocator(v.target, `${p}.target`, issues, 'read');
       if (typeof v.as !== 'string' || !READ_NAME.test(v.as)) issues.push(`${p}.as must be a name of letters, digits and underscores (at most 64)`);
       break;
     }
     case 'readTable':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }
       checkKeys(v, ['target', 'as', 'maxRows'], p, issues);
-      checkDesktopLocator(v.target, `${p}.target`, issues);
+      checkDesktopLocator(v.target, `${p}.target`, issues, { refusedIn: 'readTable' });
       if (typeof v.as !== 'string' || !READ_NAME.test(v.as)) issues.push(`${p}.as must be a name of letters, digits and underscores (at most 64)`);
       if (v.maxRows !== undefined && !isInt(v.maxRows, 1, MAX_TABLE_ROWS)) issues.push(`${p}.maxRows must be an integer between 1 and ${MAX_TABLE_ROWS}`);
       break;
@@ -818,7 +868,7 @@ function checkDesktopStep(s: unknown, path: string, issues: string[]) {
         const problem = stepChordProblem(v.key);
         if (problem) issues.push(`${p}.key ${problem}`);
       }
-      if (v.target !== undefined) checkDesktopLocator(v.target, `${p}.target`, issues);
+      if (v.target !== undefined) checkDesktopLocator(v.target, `${p}.target`, issues, { refusedIn: 'key' });
       break;
     case 'expectFile':
       if (!isObj(v)) { issues.push(`${p} must be an object`); break; }

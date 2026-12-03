@@ -519,7 +519,9 @@ clipboard. The data is fixed, so tests can assert exact rows. v2 is the same app
 (**Export line items...**), and a confirmation dialog comes before the Save dialog. Choose the default at build time
 (`-p:ErpDemoUi=v2`) or at run time (`ErpDemo.exe --ui v2`). `ErpDemo.exe --vendors` opens the vendor list instead,
 without a sign-in: a Win32 list view in details view (automation id `lstVendors`) of 300 fixed vendors, for
-`table.read`.
+`table.read`. `--pin-column` adds a PIN column of made-up values to the line items grid (with `--vendors`, to the
+vendor list), a credential-like column for the row target tests; without it nothing changes. The WPF and WebView2
+samples take the same flag.
 
 ## Building and testing
 
@@ -640,7 +642,11 @@ any request for the run finishes, and never expires while one is in progress.
 
 Error codes: -32001 `runner_busy`, -32002 `desktop_unavailable`, -32003 `policy_refused`, -32004 `not_found`,
 -32005 `not_unique`, -32006 `expected_file_missing`, -32007 `timeout`, -32008 `no_run`, -32009 `limit` (`table.read`
-only); `error.data.name` carries the name. Messages never contain typed values.
+and a row target's lookup), -32010 `row` (a row target found no row, or several); `error.data.name` carries the name.
+Messages never contain typed values.
+
+A target's condition with a key the runner does not know is `invalid params` (`target.path[i] has the unknown key
+"…"`); a 0.2 runner ignored one.
 
 `resolve` and `act` look for their target every 200 ms until one candidate matches exactly one visible element or
 `timeoutMs` runs out. A primary target that matched more than one element on every look for 3 seconds is answered
@@ -722,3 +728,20 @@ is a password field or has a credential-like name or automation id, and every ce
 header element is credential-like, comes back as an empty text (never its length), and the answer adds
 `hiddenColumns`, the columns (from 0) in which that happened; the header text itself is returned. The log records
 `table.read candidate=<n> rows=<n> columns=<n> hiddenColumns=<n>`, never a cell. A runner older than the method answers -32601. The protocol stays version 1.
+
+A row target is an `act` target whose path holds one condition `{ "row": { "column", "equals", "cell"? } }`, alone in
+its path element and after at least one condition: `column` and `cell` are a header text (the one header with exactly
+that text) or a column index from 0 to 199, and `equals` is a non-empty text. Only `click`, `doubleClick`, `type`,
+`check`, `uncheck` and `read` (with `cell`, the row condition last) take one, in step mode only; anywhere else (in
+`resolve`, `isVisible`, `table.read`, a fallback, or a target with fallbacks) it is `invalid params`. The conditions
+before it resolve the grid as `table.read` does; the runner then reads every row as `table.read` reads them (the same
+limits, at most 5000 rows, and the same retry when the list changes) and compares the cell in `column` with `equals`,
+exactly and ordinally. A column whose header is credential-like is `policy_refused` before any row is read, and so is a
+hidden cell anywhere in that column, matched or not; a hidden cell is never compared. No row is -32010 `row: no row of
+the list holds the value given in column "…"`; several are -32010 with their count, and no act. The one row is brought
+on screen (its ScrollItem pattern, else a scroll from the top), read again, and must show the text it was found with,
+else the list changed. The act then goes to the row's element, to its cell in `cell`, or to the one element the
+conditions after the row match inside it; a `read` of a hidden cell is `policy_refused`. The scroll position is put
+back after a failure; a row acted on stays on screen. The log records `row.find candidate=<n> rows=<n>`, never the
+value. A 0.2 runner ignores the row condition, so the node refuses a step set with one before `run.begin` on a runner
+older than 0.3.0.

@@ -22,6 +22,13 @@ export const MAX_TABLE_TEXT_BYTES = 8 * 1024 * 1024;
 /** The keys of a window selector, and the text keys of a target's condition. */
 export const WINDOW_KEYS = ['exe', 'title', 'titlePattern', 'automationId', 'className'];
 export const COND_TEXT_KEYS = ['controlType', 'automationId', 'name', 'className'];
+/**
+ * The verbs whose target may name a grid row by a column's value (a `row` condition). Not in fallbacks, when, expect,
+ * waitFor, select, key or readTable: those are refused by the parser with a sentence.
+ */
+export const ROW_TARGET_VERBS: ReadonlySet<string> = new Set(['click', 'doubleClick', 'fill', 'check', 'read']);
+/** The keys of a row condition. */
+export const ROW_KEYS = ['column', 'equals', 'cell'];
 /** The longest text of a window or a condition. */
 export const MAX_UIA_TEXT = 500;
 /** A non-empty single-line string of at most `max` characters. */

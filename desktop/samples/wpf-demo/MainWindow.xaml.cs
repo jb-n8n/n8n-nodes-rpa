@@ -13,6 +13,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        if (Program.PinColumn)
+            gridCustomers.Columns.Add(new DataGridTextColumn { Header = "PIN", Binding = new System.Windows.Data.Binding(nameof(Customer.Pin)), Width = 70 });
         gridCustomers.ItemsSource = _all;
     }
 

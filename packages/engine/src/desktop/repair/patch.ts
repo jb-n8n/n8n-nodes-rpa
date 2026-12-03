@@ -1,6 +1,7 @@
 import { oneLine } from '../../proposal/describe.js';
 import { parseDesktopScript } from '../../steps/parse.js';
 import type { DesktopLocator, DesktopScript, DesktopStep } from '../../types.js';
+import { rowCondOf } from '../rows.js';
 
 /** A repair fix would break a patch invariant; the message is engine text. */
 export class PatchError extends Error {
@@ -31,6 +32,8 @@ export type Recorded =
 export const WRITE_STEP_NOT_REPAIRED = 'it is a declared write step, and AI repair never changes a write step: update it by hand';
 /** Why a fill of a secret variable is never repaired. */
 export const SECRET_FILL_NOT_REPAIRED = 'it types a secret variable, and AI repair never moves a secret fill onto another control: update it by hand';
+/** Why a step whose target names a grid row by a column's value is never repaired: a new target would drop the row. */
+export const ROW_TARGET_NOT_REPAIRED = "it acts on a grid row named by a column's value, and AI repair never retargets a row step: update it by hand";
 
 const VAR_REF = /\{\{\s*var\.([A-Za-z0-9_]+)\s*\}\}/g;
 
@@ -42,12 +45,14 @@ export function isSecretFill(step: DesktopStep, isSecretVar: (name: string) => b
 }
 
 /**
- * Why a step may not be repaired at all (DR2), or undefined: a declared write step, or a fill of a secret variable.
- * `isSecretVar` defaults to "every variable is secret", so a caller that does not know the run's secrets fails closed.
+ * Why a step may not be repaired at all (DR2), or undefined: a declared write step, a fill of a secret variable, or a
+ * step whose target names a grid row. `isSecretVar` defaults to "every variable is secret", so a caller that does not
+ * know the run's secrets fails closed.
  */
 export function unrepairable(step: DesktopStep, isSecretVar: (name: string) => boolean = () => true): string | undefined {
   if (step.write === true) return WRITE_STEP_NOT_REPAIRED;
   if (isSecretFill(step, isSecretVar)) return SECRET_FILL_NOT_REPAIRED;
+  if (rowCondOf(step)) return ROW_TARGET_NOT_REPAIRED;
   return undefined;
 }
 
@@ -129,8 +134,9 @@ export function compileFix(
   const isTopHeader = fix.isTopHeader ?? (() => false);
   const base = doc.steps[fix.failedIndex];
   if (!base) throw new PatchError(`step ${fix.failedIndex} does not exist`);
-  // DR2: a failed write step is never repaired, not even by a step inserted before it.
+  // DR2: a failed write step is never repaired, not even by a step inserted before it; nor a row step.
   if (base.write === true) throw new PatchError(WRITE_STEP_NOT_REPAIRED);
+  if (rowCondOf(base)) throw new PatchError(ROW_TARGET_NOT_REPAIRED);
   let from = fix.failedIndex;
   let folded = 0;
   const kept: Recorded[] = [];

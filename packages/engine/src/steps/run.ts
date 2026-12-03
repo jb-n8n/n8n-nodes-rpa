@@ -1,7 +1,10 @@
 import type { Page } from 'playwright-core';
 import type { AllowedSubmit, WriteWindow } from '../browser/session.js';
 import { maskClipped, type Masker } from '../secrets/mask.js';
-import type { CodeProvider, Locator, PortalPolicy, PortalSecrets, RunState, Script, Step, StepLogEntry, StepsResult, StepWhen, Violation } from '../types.js';
+import type {
+  CodeProvider, DesktopStep, Locator, PortalPolicy, PortalSecrets, RunState, Script, Step, StepLogEntry, StepsResult, StepWhen, Violation,
+} from '../types.js';
+import { withRowCondition } from '../desktop/rows.js';
 import type { InterruptHandle } from './interrupts.js';
 import { HANDLERS, type AnyVerb } from './handlers/index.js';
 import { desktopVerbOf, groupValue, verbOf } from './parse.js';
@@ -292,10 +295,13 @@ export async function runSteps(
       await quietAfter();
       await endHook(false);
       // Signed steps: no Find-by advice, their owner cannot edit the step (signedStepMessage).
-      const shown = withDismissNote(messageOf(err, ctx.masker), err, ctx);
+      const dismissed = withDismissNote(messageOf(err, ctx.masker), err, ctx);
+      // A desktop row target's failure names its condition from the signed step: a {{var.name}}, never the rendered value.
+      const shown = surface.kind === 'desktop' ? withRowCondition(dismissed, err, step as unknown as DesktopStep, ctx.masker) : dismissed;
       const message = ctx.signed ? signedStepMessage(shown) : shown;
-      // A run limit (`limit: …`) always ends the run as incomplete: `optional` never swallows it.
-      if (step.optional && !message.startsWith('limit: ')) {
+      // A run limit (`limit: …`) always ends the run as incomplete: `optional` never swallows it, nor an error that says
+      // it is never skipped (a row target that matched several rows, or a refused hidden column).
+      if (step.optional && !message.startsWith('limit: ') && (err as { neverSkipped?: unknown } | null)?.neverSkipped !== true) {
         log('skipped', Date.now() - t0, { note: message });
       } else if (!ctx.violations.some((v) => v.fatal)) {
         log('failed', Date.now() - t0, { note: message });

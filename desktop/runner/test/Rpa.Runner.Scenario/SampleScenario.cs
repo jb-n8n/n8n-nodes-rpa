@@ -113,18 +113,20 @@ internal sealed partial class Scenario
 
     private readonly List<(string Kind, Verdict Verdict)> _findings = [];
 
+    private static Sample SampleOf(string kind) => kind switch
+    {
+        "wpf" => new Sample(kind, "WPF", "WPF Demo - Sign in", "WPF Demo - Customers", "gridCustomers", "dpRenewal", "100 customers", 100,
+            "Customer 0005", new { controlType = "DataItem", name = "Customer 0005" }, new { controlType = "DataItem", name = "Customer 0500" }, "Customer 0500",
+            "Text", "Custom", 900, 640),
+        "webview2" => new Sample(kind, "WebView2", "WebView2 Demo", "WebView2 Demo", "tblCustomers", "dtRenewal", "60 customers", 60,
+            "Customer 0005", new { automationId = "row5" }, new { automationId = "row300" }, "Customer 0300",
+            "DataItem", "DataItem", 960, 760),
+        _ => throw new ArgumentException("--sample is wpf or webview2"),
+    };
+
     private async Task SampleFlow(string kind)
     {
-        var s = kind switch
-        {
-            "wpf" => new Sample(kind, "WPF", "WPF Demo - Sign in", "WPF Demo - Customers", "gridCustomers", "dpRenewal", "100 customers", 100,
-                "Customer 0005", new { controlType = "DataItem", name = "Customer 0005" }, new { controlType = "DataItem", name = "Customer 0500" }, "Customer 0500",
-                "Text", "Custom", 900, 640),
-            "webview2" => new Sample(kind, "WebView2", "WebView2 Demo", "WebView2 Demo", "tblCustomers", "dtRenewal", "60 customers", 60,
-                "Customer 0005", new { automationId = "row5" }, new { automationId = "row300" }, "Customer 0300",
-                "DataItem", "DataItem", 960, 760),
-            _ => throw new ArgumentException("--sample is wpf or webview2"),
-        };
+        var s = SampleOf(kind);
         _runId = $"{kind}-" + Guid.NewGuid().ToString("N")[..8];
         var begun = false;
         var reachedEnd = false;

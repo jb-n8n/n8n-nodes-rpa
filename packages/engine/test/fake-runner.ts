@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
-import type { UiaCond, WindowSel } from '../src/types.js';
+import type { UiaCond, UiaRowCond, WindowSel } from '../src/types.js';
 import { hidesValue } from '../src/secrets/credential-field.js';
 import { gridText, noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
@@ -56,6 +56,8 @@ const INVALID_PARAMS = -32602;
 const METHOD_NOT_FOUND = -32601;
 /** RpcErrors.LimitCode, and GridReader.MaxRows and MaxTextBytes. */
 const RUNNER_LIMIT_CODE = -32009;
+/** RpcErrors.RowCode: a row target's condition matched no row, or several. */
+const RUNNER_ROW_CODE = -32010;
 const TABLE_MAX_ROWS = 10_000;
 const TABLE_MAX_TEXT_BYTES = 8 * 1024 * 1024;
 /** RunnerService.RepairRefusal: a repair-mode action or key the floor never allows. */
@@ -264,8 +266,10 @@ function describeWindow(s: WindowSel): string {
 const frontToBack = (app: AppModel, sel?: WindowSel) => [...app.windows].reverse().filter((w) => !sel || winMatches(w, sel));
 
 function describeTarget(t: RunnerTarget): string {
-  return t.path.map((c) => [c.controlType, c.automationId && `#${c.automationId}`, c.name !== undefined && `"${c.name}"`].filter(Boolean).join(' ')).join(' > ');
+  return t.path.map((c) => (c.row ? `{row: column=${columnText(c.row.column)}}` : [c.controlType, c.automationId && `#${c.automationId}`, c.name !== undefined && `"${c.name}"`].filter(Boolean).join(' '))).join(' > ');
 }
+/** ColumnRef.ToString: a header quoted (Describe.Quote), an index "2 (counted from 0)". */
+const columnText = (c: string | number) => (typeof c === 'number' ? `${c} (counted from 0)` : `"${c.length > 80 ? `${c.slice(0, 80)}...` : c}"`);
 
 interface Run {
   runId: string; leaseMs: number; exportDir: string; timer: NodeJS.Timeout; app?: AppModel; focus?: El;
@@ -573,6 +577,9 @@ export class FakeRunner {
 
   /** `anyProcess`: TargetResolver.AnyVisible (isVisible) does not filter by process; Resolve and act do. */
   private find(run: Run, target: RunnerTarget, anyProcess = false): { el: El; win: Win; candidate: number } {
+    // Params.ReqTarget: a row condition only in act (findRow).
+    const rowAt = target.path.findIndex((c) => c.row !== undefined);
+    if (rowAt >= 0) throw new RpcError(INVALID_PARAMS, `invalid params: target.path[${rowAt}]: a row condition is only allowed in act`);
     const app = run.app;
     if (!app || app.windows.length === 0) throw new RpcError(E.not_found, `no window for ${describeTarget(target)}`);
     const tries = [target, ...(target.fallbacks ?? [])];
@@ -607,6 +614,57 @@ export class FakeRunner {
         await new Promise((r) => setTimeout(r, 25));
       }
     }
+  }
+
+  /** The row targets act found (their counts, as RunnerService logs them: never the value). */
+  readonly rowFinds: { rows: number }[] = [];
+
+  /**
+   * RunnerService.ResolveRow and GridReader.FindRow over the fake's grids: the grid the conditions before the row
+   * condition find, the one row whose cell in the column holds the value exactly, then the conditions after it below
+   * that row (or its cell). A grid's headers are its `columns` (or the test's `table.columns`); its rows are its
+   * children, their cells their children, a cell's text its value, else its name. Hidden: a credential-like header, or
+   * a password cell anywhere in the column. In the runner's own sentences (gridText).
+   */
+  private async findRow(run: Run, target: RunnerTarget, timeoutMs: number): Promise<{ el: El; win: Win; cellHidden: boolean }> {
+    const at = target.path.findIndex((c) => c.row !== undefined);
+    const cond = target.path[at]!.row as UiaRowCond;
+    const { el: grid, win } = await this.findWithin(run, { ...(target.window ? { window: target.window } : {}), path: target.path.slice(0, at) }, timeoutMs);
+    if (grid.isPassword) throw new RpcError(E.policy_refused, 'policy_refused: reading a password or credential field is not allowed');
+    if (!grid.columns) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('NoRows')}`);
+    const headers = this.table?.columns ?? grid.columns;
+    const columnOf = (c: string | number): number => {
+      if (typeof c === 'number') return c;
+      const hits = headers.flatMap((h, i) => (h === c ? [i] : []));
+      if (hits.length === 0) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('NoColumn', columnText(c))}`);
+      if (hits.length > 1) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('NotOneColumn', columnText(c), hits.length)}`);
+      return hits[0]!;
+    };
+    const column = columnOf(cond.column);
+    const cell = cond.cell === undefined ? undefined : columnOf(cond.cell);
+    const hiddenColumns = new Set(headers.flatMap((h, i) => (hidesValue([h]) ? [i] : [])));
+    const refused = () => new RpcError(E.policy_refused, `policy_refused: ${gridText('HiddenColumn', columnText(cond.column))}`);
+    if (hiddenColumns.has(column)) throw refused();
+    const text = (c: El) => c.value ?? c.name;
+    const matches: El[] = [];
+    for (const row of grid.children) {
+      const own = row.children[column];
+      if (own?.isPassword) throw refused();
+      if (own && text(own) === cond.equals) matches.push(row);
+    }
+    if (matches.length === 0) throw new RpcError(RUNNER_ROW_CODE, `row: ${gridText('NoRow', columnText(cond.column))}`);
+    if (matches.length > 1) throw new RpcError(RUNNER_ROW_CODE, `row: ${gridText('SeveralRows', matches.length, columnText(cond.column))}`);
+    this.rowFinds.push({ rows: grid.children.length });
+    const row = matches[0]!;
+    let el = cell === undefined ? row : row.children[cell];
+    if (!el) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('NoCellElement')}`);
+    const cellHidden = cell !== undefined && (hiddenColumns.has(cell) || el.isPassword === true);
+    for (const c of target.path.slice(at + 1)) {
+      const found = descendants(el).filter((e) => condMatches(e, c) && e.visible);
+      if (found.length !== 1) throw new RpcError(found.length ? E.not_unique : E.not_found, `${found.length ? 'not_unique' : 'not_found'}: ${describeTarget(target)}`);
+      el = found[0]!;
+    }
+    return { el, win, cellHidden };
   }
 
   /** RunnerPolicy.IsGatedKey: a gated chord also gates the same key with extra modifiers. */
@@ -990,7 +1048,18 @@ export class FakeRunner {
       if (chord.key === 'Enter' && !chord.ctrl && !chord.alt && !chord.shift) (run.focus as (El & { onEnter?: () => void }) | undefined)?.onEnter?.();
       return {};
     }
-    const { el: e, win } = await this.findWithin(run, p.target as RunnerTarget, p.timeoutMs as number);
+    // RunnerService.ActOnce: a row target only on click, doubleClick, type, check, uncheck and a read of one cell, in step mode.
+    const target = p.target as RunnerTarget;
+    const rowAt = target.path.findIndex((c) => c.row !== undefined);
+    if (rowAt >= 0) {
+      if (!['click', 'doubleClick', 'type', 'check', 'uncheck', 'read'].includes(action)) throw new RpcError(INVALID_PARAMS, `invalid params: a row target is not allowed with ${action.toLowerCase()}`);
+      if (repair || probe) throw new RpcError(E.policy_refused, 'policy_refused: a row target acts in step mode only');
+      if (action === 'read' && (target.path[rowAt]!.row!.cell === undefined || rowAt !== target.path.length - 1)) {
+        throw new RpcError(INVALID_PARAMS, 'invalid params: a read of a row reads one of its cells: give cell, and no condition after the row');
+      }
+    }
+    const { el: e, win, cellHidden } = rowAt >= 0 ? await this.findRow(run, target, p.timeoutMs as number) : { ...(await this.findWithin(run, target, p.timeoutMs as number)), cellHidden: false };
+    if (action === 'read' && cellHidden) throw new RpcError(E.policy_refused, 'policy_refused: reading a password or credential field is not allowed');
     if (this.isWriteControl(win, e)) {
       if (repair) throw new RpcError(E.policy_refused, 'policy_refused: the target is a declared write control; repair mode never acts on it');
       if (probe) throw new RpcError(E.policy_refused, 'policy_refused: the target is a declared write control; probe mode never acts on it');

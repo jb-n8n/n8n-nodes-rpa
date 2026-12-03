@@ -14,7 +14,7 @@ import { approvalAi, hasSignature, verifyApproval, type TrustInput, type TrustRe
 import { effectiveAi, type AiPolicy } from '../ai-setting.js';
 import {
   DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
-  UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
+  runnerTooOldFor, UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
 } from '../messages.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { MAX_RENDERED } from '../secrets/render.js';
@@ -37,8 +37,10 @@ import type { ResumeBudget } from './resumable.js';
 import { peerText } from './peer-text.js';
 import {
   DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError,
-  RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
+  RowNotFoundError, RowsNotUniqueError, RUNNER_0_3, RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError,
+  runnerVersionBelow, RUNNER_ERROR_CODES,
 } from './protocol.js';
+import { needsRunner03 } from './rows.js';
 import { failureEvidence, type EvidenceMode } from './evidence.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
@@ -266,6 +268,10 @@ function codeOf(err: unknown, message: string): ErrorCode {
     return 'runner_unavailable';
   }
   if (err instanceof PolicyRefusedError || message.endsWith(UNSIGNED_SECRET_VARIABLE)) return 'policy_violation';
+  // A row target's condition: no row holds the value (the data is not there), or several do (the step cannot pick one).
+  // Neither is drift, and AI repair never runs on a row step.
+  if (err instanceof RowNotFoundError) return 'not_found';
+  if (err instanceof RowsNotUniqueError) return 'incomplete';
   if (
     err instanceof ElementNotFoundError || err instanceof ElementNotUniqueError || err instanceof ElementCannotActError || err instanceof RunnerTimeoutError
     || err instanceof DesktopDriftError
@@ -557,6 +563,9 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       // Another protocol, or a Windows package older than the previous minor version (the credential test asks the same).
       const refused = helloRefusal(hello);
       if (refused) return fail('runner_unavailable', refused, ids);
+      // Steps a 0.2 runner does not do: refused here, before run.begin, so no step runs (not at the step, after others).
+      const needs = needsRunner03(script);
+      if (needs !== undefined && runnerVersionBelow(hello.runner?.version, RUNNER_0_3)) return fail('runner_unavailable', runnerTooOldFor(needs, RUNNER_0_3), ids);
       const session = hello.runner?.session;
       if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
       try {

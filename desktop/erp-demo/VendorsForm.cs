@@ -25,11 +25,12 @@ internal static class Vendors
 
 /// <summary>
 /// The vendor list (ErpDemo.exe --vendors): a Win32 list view (WinForms ListView, details view) of the 300 vendors,
-/// taller than the window, as legacy apps show master data. Nothing in it writes.
+/// taller than the window, as legacy apps show master data. Nothing in it writes. With --pin-column it shows a PIN
+/// column after Status (made-up values).
 /// </summary>
 internal sealed class VendorsForm : Form
 {
-    public VendorsForm()
+    public VendorsForm(bool pinColumn = false)
     {
         Name = "VendorsForm";
         Text = "ERP Demo - Vendors";
@@ -48,9 +49,17 @@ internal sealed class VendorsForm : Form
         };
         foreach (var (column, width) in Vendors.Columns.Zip(new[] { 80, 240, 120, 100 }))
             list.Columns.Add(new ColumnHeader { Name = "col" + column, Text = column, Width = width });
+        if (pinColumn) list.Columns.Add(new ColumnHeader { Name = "colPin", Text = "PIN", Width = 60 });
         list.BeginUpdate();
+        var n = 0;
         foreach (var v in Vendors.All())
-            list.Items.Add(new ListViewItem(new[] { v.Id, v.Name, v.City, v.Status }) { Name = v.Id });
+        {
+            n++;
+            var cells = pinColumn
+                ? new[] { v.Id, v.Name, v.City, v.Status, (n * 7919 % 10000).ToString("0000", CultureInfo.InvariantCulture) }
+                : new[] { v.Id, v.Name, v.City, v.Status };
+            list.Items.Add(new ListViewItem(cells) { Name = v.Id });
+        }
         list.EndUpdate();
         Controls.Add(list);
     }

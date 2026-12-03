@@ -197,6 +197,153 @@ public sealed class GridReaderTests
         Assert.Equal(Enumerable.Range(0, 60).Select(i => (int?)i), seen);
     }
 
+    // FindRow: the one row a row condition names (a row target), through Scan.
+
+    private static RowCond Where(string column, string value, string? cell = null) =>
+        new(new ColumnRef(column, null), value, cell is null ? null : new ColumnRef(cell, null));
+
+    private static FoundRow Find(FakeGrid g, RowCond cond) => GridReader.FindRow(g, cond, InTime);
+
+    /// <summary>A virtualized grid of invoices with row and cell elements below a grid node.</summary>
+    private static FakeGrid Invoices(int rows = 500)
+    {
+        var g = new FakeGrid(rows) { Headers = ["Invoice", "Vendor", "Status"] };
+        for (var r = 0; r < rows; r++) g.Rows[r] = [$"INV-{r:D4}", $"Vendor {r % 7}", r % 2 == 0 ? "Open" : "Paid"];
+        return g.AttachTo(new FakeNode("DataGrid", "Invoices", "gridInvoices"));
+    }
+
+    [Fact]
+    public void FindRow_finds_the_one_row_whose_cell_holds_the_value_exactly_and_leaves_it_on_screen()
+    {
+        var g = Invoices();
+        var found = Find(g, Where("Invoice", "INV-0499"));
+        Assert.Same(g.RowNodes[499], found.Element);
+        Assert.False(found.Element.IsOffscreen);
+        Assert.False(found.CellHidden);
+        Assert.Equal(500, found.RowsRead);
+        Assert.Equal(0, g.Restores);
+        // A cell of that row by its column's header, or a column by its index.
+        Assert.Same(g.CellNodes[(42, 2)], Find(g, Where("Invoice", "INV-0042", "Status")).Element);
+        Assert.Same(g.RowNodes[7], GridReader.FindRow(g, new RowCond(new ColumnRef(null, 0), "INV-0007", null), InTime).Element);
+        // Exact and ordinal: no trimming, no case folding, no part of a text.
+        foreach (var near in new[] { "inv-0042", " INV-0042", "INV-0042 ", "INV-004" })
+            Assert.Equal(RpcErrors.RowCode, Assert.Throws<RpcException>(() => Find(g, Where("Invoice", near))).Code);
+    }
+
+    [Fact]
+    public void FindRow_fails_on_no_match_and_on_several_matches_with_the_count_never_the_value_and_puts_the_scroll_back()
+    {
+        var g = Invoices(60);
+        g.Top = 20;
+        var none = Assert.Throws<RpcException>(() => Find(g, Where("Invoice", "INV-9999")));
+        Assert.Equal((RpcErrors.RowCode, "row: no row of the list holds the value given in column \"Invoice\""), (none.Code, none.Message));
+        Assert.Equal(20, g.Top);
+        var several = Assert.Throws<RpcException>(() => Find(g, Where("Status", "Paid")));
+        Assert.Equal(RpcErrors.RowCode, several.Code);
+        Assert.StartsWith("row: 30 rows of the list hold the value given in column \"Status\"; a row target acts on one row.", several.Message);
+        Assert.DoesNotContain("Paid", several.Message);
+        Assert.DoesNotContain("9999", none.Message);
+        Assert.Equal(20, g.Top);
+        Assert.Equal(0, g.BroughtIntoView);
+    }
+
+    [Fact]
+    public void FindRow_refuses_a_column_hidden_by_its_header_before_any_row_is_read()
+    {
+        foreach (var header in new[] { "PIN", "API key", "Password" })
+        {
+            var g = Invoices(30);
+            g.Headers = ["Invoice", header, "Status"];
+            var e = Assert.Throws<RpcException>(() => Find(g, Where(header, "1234")));
+            Assert.Equal(RpcErrors.PolicyRefusedCode, e.Code);
+            Assert.Equal($"policy_refused: a row target may not look in column \"{header}\": a table read leaves its values out (a password or credential-like field)", e.Message);
+            Assert.Equal(0, g.RowReads);
+        }
+        // A header element that hides its value hides its column too, by index as well.
+        var h = Invoices(30);
+        h.HeaderElements = [null, new FakeNode("HeaderItem", "Code") { IsPassword = true }, null];
+        var byIndex = Assert.Throws<RpcException>(() => GridReader.FindRow(h, new RowCond(new ColumnRef(null, 1), "x", null), InTime));
+        Assert.Equal(RpcErrors.PolicyRefusedCode, byIndex.Code);
+        Assert.Equal(0, h.RowReads);
+    }
+
+    [Fact]
+    public void FindRow_refuses_a_hidden_cell_anywhere_in_the_column_alike_whether_a_row_matched_before_or_after_it()
+    {
+        string Refusal(int hiddenAt, string value)
+        {
+            var g = Invoices(60);
+            g.CellNodes[(hiddenAt, 1)].IsPassword = true;
+            var e = Assert.Throws<RpcException>(() => Find(g, Where("Vendor", value)));
+            Assert.Equal(RpcErrors.PolicyRefusedCode, e.Code);
+            return e.Message;
+        }
+        // Vendor 3 is in rows 3, 10, 17 ...: a match before the hidden cell, after it, the hidden cell's own text, none.
+        var said = new[] { Refusal(40, "Vendor 3"), Refusal(2, "Vendor 3"), Refusal(3, "Vendor 3"), Refusal(30, "nobody") };
+        Assert.Single(said.Distinct());
+        Assert.Equal("policy_refused: a row target may not look in column \"Vendor\": a table read leaves its values out (a password or credential-like field)", said[0]);
+    }
+
+    [Fact]
+    public void FindRow_says_whether_the_cell_it_targets_is_hidden_and_names_a_column_that_is_not_one()
+    {
+        var g = Invoices(20);
+        g.Headers = ["Invoice", "PIN", "Status"];
+        Assert.True(Find(g, Where("Invoice", "INV-0005", "PIN")).CellHidden);
+        Assert.False(Find(g, Where("Invoice", "INV-0005", "Status")).CellHidden);
+        var missing = Assert.Throws<RpcException>(() => Find(g, Where("Number", "INV-0005")));
+        Assert.Equal("invalid params: the element does not have a column \"Number\"", missing.Message);
+        g.Headers = ["Invoice", "Status", "Status"];
+        var twice = Assert.Throws<RpcException>(() => Find(g, Where("Invoice", "INV-0005", "Status")));
+        Assert.Equal("invalid params: the element does not have one column \"Status\": 2 columns have that header", twice.Message);
+    }
+
+    [Fact]
+    public void FindRow_reaches_the_row_from_the_top_when_the_grid_cannot_bring_one_row_into_view()
+    {
+        var g = Invoices(200);
+        g.ScrollsItems = false;
+        var found = Find(g, Where("Invoice", "INV-0150"));
+        Assert.Same(g.RowNodes[150], found.Element);
+        Assert.False(found.Element.IsOffscreen);
+    }
+
+    [Fact]
+    public void FindRow_finds_the_list_changed_when_the_row_shows_another_text_once_on_screen()
+    {
+        var g = Invoices(100);
+        var real = g;
+        g.ScrollsItems = false;
+        // Between the scan and the row's return to the screen, the app renumbers its rows.
+        var scrolledToTop = 0;
+        var changing = new ChangingGrid(g, () => { if (++scrolledToTop == 2) real.Rows[10] = ["INV-0010", "Vendor 9", "Void"]; });
+        Assert.Throws<RetryableActionException>(() => GridReader.FindRow(changing, Where("Invoice", "INV-0010"), InTime));
+        Assert.Equal(1, g.Restores);
+    }
+
+    [Fact]
+    public void FindRow_reads_at_most_5000_rows_and_names_only_the_filter_as_the_way_out()
+    {
+        var g = new FakeGrid(5001) { Headers = ["Invoice", "Vendor", "Status"] };
+        var e = Assert.Throws<RpcException>(() => Find(g, Where("Invoice", "r0c0")));
+        Assert.Equal((RpcErrors.LimitCode, "limit: the list has more than 5000 rows (it says 5001). Narrow the list with the app's own search or filter first"), (e.Code, e.Message));
+        var unnumbered = new FakeGrid(3) { Unnumbered = true };
+        Assert.StartsWith("invalid params: the element does not number its rows", Assert.Throws<RpcException>(() => GridReader.FindRow(unnumbered, new RowCond(new ColumnRef(null, 0), "r0c0", null), InTime)).Message);
+    }
+
+    /// <summary>A grid that runs <c>onTop</c> each time it scrolls to the top.</summary>
+    private sealed class ChangingGrid(FakeGrid inner, Action onTop) : IUiGrid
+    {
+        public IReadOnlyList<string> Headers => inner.Headers;
+        public IReadOnlyList<IUiNode?> HeaderElements => inner.HeaderElements;
+        public int? RowCount => inner.RowCount;
+        public IReadOnlyList<GridRow> RowsInView() => inner.RowsInView();
+        public void ScrollToTop() { inner.ScrollToTop(); onTop(); }
+        public bool ScrollDown() => inner.ScrollDown();
+        public void Restore() => inner.Restore();
+        public GridRow? BringIntoView(GridRow row) => inner.BringIntoView(row);
+    }
+
     /// <summary>A grid whose row indexes start at <c>by</c>, as one that did not scroll to its first row.</summary>
     private sealed class ShiftedGrid(FakeGrid inner, int by) : IUiGrid
     {
@@ -207,5 +354,6 @@ public sealed class GridReaderTests
         public void ScrollToTop() => inner.ScrollToTop();
         public bool ScrollDown() => inner.ScrollDown();
         public void Restore() => inner.Restore();
+        public GridRow? BringIntoView(GridRow row) => inner.BringIntoView(row with { Index = row.Index - by });
     }
 }

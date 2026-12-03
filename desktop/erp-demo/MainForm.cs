@@ -9,6 +9,7 @@ namespace ErpDemo;
 internal sealed class MainForm : Form
 {
     private readonly UiVersion _ui;
+    private readonly bool _pinColumn;
     private readonly ComboBox _company;
     private readonly TextBox _from;
     private readonly TextBox _to;
@@ -18,9 +19,11 @@ internal sealed class MainForm : Form
     private readonly ToolStripStatusLabel _status;
     private IReadOnlyList<LineItem> _rows = [];
 
-    public MainForm(UiVersion ui, string user)
+    /// <param name="pinColumn">The grid shows a PIN column after Status (--pin-column).</param>
+    public MainForm(UiVersion ui, string user, bool pinColumn = false)
     {
         _ui = ui;
+        _pinColumn = pinColumn;
         Name = "MainForm";
         Text = "ERP Demo - Line items";
         StartPosition = FormStartPosition.CenterScreen;
@@ -100,7 +103,7 @@ internal sealed class MainForm : Form
             MultiSelect = false,
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
         };
-        foreach (var name in new[] { "Document", "Date", "Company", "Vendor", "Amount", "Currency", "Status" })
+        foreach (var name in pinColumn ? LineItems.Columns.Append("PIN") : LineItems.Columns)
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "col" + name, HeaderText = name, SortMode = DataGridViewColumnSortMode.NotSortable });
         _grid.SelectionChanged += (_, _) => ShowDetail();
 
@@ -152,7 +155,11 @@ internal sealed class MainForm : Form
         }
         _rows = LineItems.Search(company, from, to);
         _grid.Rows.Clear();
-        foreach (var r in _rows) _grid.Rows.Add(r.Document, r.DateText, r.Company, r.Vendor, r.AmountText, r.Currency, r.Status);
+        foreach (var r in _rows)
+        {
+            if (_pinColumn) _grid.Rows.Add(r.Document, r.DateText, r.Company, r.Vendor, r.AmountText, r.Currency, r.Status, r.Pin);
+            else _grid.Rows.Add(r.Document, r.DateText, r.Company, r.Vendor, r.AmountText, r.Currency, r.Status);
+        }
         _count.Text = $"{_rows.Count} line items";
         if (_grid.Rows.Count > 0) _grid.Rows[0].Selected = true;
         ShowDetail();

@@ -55,6 +55,10 @@ const FIXTURES: Fixture[] = [
   { what: 'a version of 0', doc: { ...desktop(), version: 0 }, step: undefined, level: 'warning', says: /^the import replaces the version/ },
   { what: 'write on a desktop step', doc: desktop({ intent: 'Save', click: uia('Save', 'Button'), write: true }), step: 2, level: 'warning', says: /^write is chosen on the review page; the import removes it$/ },
   { what: 'two downloads', doc: browser({ intent: 'A', download: { trigger: loc } }, { intent: 'B', download: { trigger: loc } }), step: undefined, level: 'warning', says: /^AI repair does not run on these steps/ },
+  { what: 'a row condition first in its path', doc: desktop({ intent: 'Pick', click: { uia: { path: [{ row: { column: 'Id', equals: '7' } }, { controlType: 'Text' }] } } }), step: 2, level: 'error', says: /must follow the condition that finds the grid/, gap: true },
+  { what: 'a read of a row without a cell', doc: desktop({ intent: 'Read', read: { target: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }] } }, as: 'v' } }), step: 2, level: 'error', says: /a read of a row reads one of its cells/, gap: true },
+  { what: 'a read of a row with a condition after it', doc: desktop({ intent: 'Read', read: { target: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7', cell: 'Name' } }, { controlType: 'Text' }] } }, as: 'v' } }), step: 2, level: 'error', says: /a read of a row reads one of its cells/, gap: true },
+  { what: 'two row conditions in one path', doc: desktop({ intent: 'Pick', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }, { row: { column: 'Name', equals: 'x' } }] } } }), step: 2, level: 'error', says: /has more than one row condition/, gap: true },
   { what: 'a signature', doc: { ...browser({ intent: 'Click', click: loc }), signature: 'abc', approvedBy: 'a@example.com' }, step: undefined, level: 'warning', says: /signature.*Sign Steps signs/ },
 ];
 
@@ -183,6 +187,15 @@ describe('the step schema agrees with the parsers', () => {
       ['a readTable maxRows that is not whole', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', maxRows: 2.5 } })],
       ['a readTable with a column choice', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows', columns: ['Name'] } })],
       ['write on a readTable', desktop({ intent: 'x', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows' }, write: true })],
+      ['a row condition in waitFor', desktop({ intent: 'x', waitFor: { target: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }] } } } })],
+      ['a row condition in a fallback', desktop({ intent: 'x', click: { ...uia('A'), fallbacks: [{ uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }] } }] } })],
+      ['a row target with fallbacks', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }] }, fallbacks: [uia('B')] } })],
+      ['a row condition with another key', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { name: 'Row', row: { column: 'Id', equals: '7' } }] } } })],
+      ['a row condition with an empty value', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '' } }] } } })],
+      ['a row condition with a variable in its column', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: '{{var.c}}', equals: '7' } }] } } })],
+      ['a row condition with column 200', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 200, equals: '7' } }] } } })],
+      ['a row condition that contains', desktop({ intent: 'x', click: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', contains: '7' } }] } } })],
+      ['a row condition in select', desktop({ intent: 'x', select: { field: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Id', equals: '7' } }] } }, option: 'A' } })],
     ];
     for (const [what, doc] of invalid) {
       expect(parses(doc), `parser refuses ${what}`).toBe(false);
@@ -200,9 +213,23 @@ describe('the step schema agrees with the parsers', () => {
       { intent: 'i', expectFile: { pattern: '\\.csv$', mime: ['text/csv'], maxBytes: 1000, check: { minRows: 1 } } },
       { intent: 'j', readTable: { target: uia('Grid', 'DataGrid'), as: 'rows' }, write: false },
       { intent: 'k', readTable: { target: { ...uia('List', 'List'), fallbacks: [uia('Table', 'Table')] }, as: 'vendors', maxRows: 10_000 }, timeoutMs: 120_000 },
+      { intent: 'l', doubleClick: { uia: { window: { title: 'App' }, path: [{ controlType: 'DataGrid', automationId: 'grid' }, { row: { column: 'Invoice', equals: '{{var.invoice}}' } }] } } },
+      { intent: 'm', read: { target: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 0, equals: 'INV-1', cell: 'Amount' } }] } }, as: 'amount' } },
+      { intent: 'n', check: { field: { uia: { path: [{ controlType: 'DataGrid' }, { row: { column: 'Invoice', equals: 'INV-1', cell: 3 } }, { controlType: 'CheckBox' }] } } }, write: true },
     );
     expect(parses(valid)).toBe(true);
     expect(validate(valid), ajv.errorsText(validate.errors)).toBe(true);
+  });
+
+  it('the desktop step sets in docs/reference/steps.md parse as desktop steps, check clean and validate, the row target example among them', () => {
+    const page = readFileSync(new URL('docs/reference/steps.md', ROOT), 'utf8');
+    const docs = [...page.matchAll(/```jsonc?\n([\s\S]*?)```/g)].map((m) => m[1]).filter((b) => b.includes('"surface": "desktop"')).map((b) => JSON.parse(b) as unknown);
+    expect(docs.some((d) => JSON.stringify(d).includes('"row":'))).toBe(true);
+    for (const d of docs) {
+      expect(parses(d)).toBe(true);
+      expect(checkDocument(d).problems.filter((p) => p.level === 'error')).toEqual([]);
+      expect(validate(d), ajv.errorsText(validate.errors)).toBe(true);
+    }
   });
 });
 

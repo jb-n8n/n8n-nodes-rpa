@@ -24,8 +24,9 @@ function renderText(text: string, vars: Record<string, string>, masker: Masker):
 
 /**
  * The step with {{var.x}} rendered into its locators for this run: a browser locator's `name` (role form) and `text`
- * (text form), and a desktop UI Automation condition's `name`. Hosts, URLs, window selectors and the signed text are
- * never touched: the result is a copy and the step keeps its template. A step without a template is returned as is.
+ * (text form), and a desktop UI Automation condition's `name` and a row condition's `equals` (never its column or
+ * cell). Hosts, URLs, window selectors and the signed text are never touched: the result is a copy and the step keeps
+ * its template. A step without a template is returned as is.
  * `paginate.each` is left alone: the nested run renders its own steps, so no value is rendered twice.
  */
 export function renderLocators<T>(step: T, vars: Record<string, string>, masker: Masker): T {
@@ -41,7 +42,8 @@ export function renderLocators<T>(step: T, vars: Record<string, string>, masker:
     for (const [k, x] of Object.entries(v)) {
       if (key === 'paginate' && k === 'each') continue;
       const next = typeof x === 'string'
-        ? ((kind === 'role' && k === 'name') || (kind === 'text' && k === 'text') || (key === 'path' && k === 'name') ? renderText(x, vars, masker) : x)
+        ? ((kind === 'role' && k === 'name') || (kind === 'text' && k === 'text') || (key === 'path' && k === 'name') || (key === 'row' && k === 'equals')
+          ? renderText(x, vars, masker) : x)
         : walk(x, k);
       if (next !== x) set(k, next);
     }
