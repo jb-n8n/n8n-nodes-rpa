@@ -193,7 +193,9 @@ function refusal(where: string, target: string, waitSeconds: number, input: { co
   let message: string;
   switch (known) {
     case 'no_free_machine':
-      message = `No ${target} was free in RPA Control within the wait of ${waitSeconds} s (no_free_machine).`;
+      message = target.startsWith('pool ')
+        ? `No machine of ${target} was free in RPA Control within the wait of ${waitSeconds} s (no_free_machine).`
+        : `${target.charAt(0).toUpperCase()}${target.slice(1)} was not free in RPA Control within the wait of ${waitSeconds} s (no_free_machine).`;
       break;
     case 'machine_revoked':
       message = `RPA Control says the ${target} was revoked (machine_revoked): an administrator must enroll it again, or choose another machine or pool.`;
