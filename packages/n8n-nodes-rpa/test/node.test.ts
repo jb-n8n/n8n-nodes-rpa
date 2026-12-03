@@ -99,10 +99,12 @@ describe('RPA node', () => {
       await new Promise<void>((resolve) => control.close(() => resolve()));
     }
   });
-  it('the RPA Control slot shows on Run Steps unless Runs On is A browser', () => {
+  it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser; the RPA Desktop Runner slot when Direct', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
-      name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest', displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'] } },
+      name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
+      displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
     });
+    expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });
   it('execute dispatches Run Steps: empty steps with AI Repair off is a configuration error, before any browser', async () => {
     const params = { operation: 'runSteps', steps: '', startUrl: 'https://example.com/', requireSignedSteps: false, aiRepair: false, options: {} };

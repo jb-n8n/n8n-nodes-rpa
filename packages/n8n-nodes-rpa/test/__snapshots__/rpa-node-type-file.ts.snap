@@ -372,6 +372,41 @@ export interface PlaywrightV2Params {
     };
   };
 /**
+ * How desktop steps reach a Windows machine. Browser steps do not use it.
+ * @displayOptions.show { operation: ["runSteps"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @default direct
+ */
+    desktopConnection?: 'direct' | 'control';
+/**
+ * Where the run may go: any machine of a pool, or one machine by its name
+ * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @default pool
+ */
+    controlTarget?: 'pool' | 'machine';
+/**
+ * The pool as RPA Control names it. Type it in: an expression is refused.
+ * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"], controlTarget: ["pool"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @required when the displayOptions conditions above match
+ */
+    pool?: string;
+/**
+ * The machine as RPA Control names it. Type it in: an expression is refused.
+ * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"], controlTarget: ["machine"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @required when the displayOptions conditions above match
+ */
+    machine?: string;
+/**
+ * How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.
+ * @displayOptions.show { operation: ["runSteps"], desktopConnection: ["control"] }
+ * @displayOptions.hide { runsOn: ["browser"] }
+ * @default 300
+ */
+    waitForMachine?: number | Expression<number>;
+/**
  * A step document { name?, version?, startUrl?, steps: [...] } or a bare array of steps, as JSON text or an object. Map it from an item with an expression, for example {{ $json.steps }}. Empty means a first run, which needs AI Repair.
  * @hint Verbs and JSON shape: docs/reference/steps.md in the repository
  * @displayOptions.show { operation: ["runSteps"] }

@@ -156,7 +156,80 @@ function signedFields(): INodeProperties[] {
   ];
 }
 
+/** Wait for a Free Machine when it is not set, and the most it may be, in seconds. */
+export const WAIT_FOR_MACHINE_DEFAULT_S = 300;
+export const WAIT_FOR_MACHINE_MAX_S = 3600;
+
+/**
+ * Desktop Connection and what Through RPA Control needs (operations/runStepsParams.ts readDesktopConnection). Direct is
+ * the default, so a node saved before these fields runs on its RPA Desktop Runner as it did. Every field but the wait is
+ * typed in, never an expression: the connection decides which credential slot shows, and item data never chooses the
+ * machine a run goes to. A browser hides them all (a desktop run never reads them then).
+ */
+const desktopConnection = (show: Record<string, string[]> = {}): INodeProperties['displayOptions'] => ({ show: { operation: ['runSteps'], ...show }, hide: { runsOn: ['browser'] } });
+export const desktopConnectionProperties: INodeProperties[] = [
+  {
+    displayName: 'Desktop Connection',
+    name: 'desktopConnection',
+    type: 'options',
+    noDataExpression: true,
+    default: 'direct',
+    options: [
+      { name: 'Direct', value: 'direct', description: 'n8n connects to the desktop runner of one Windows machine, with the RPA Desktop Runner credential' },
+      { name: 'Through RPA Control', value: 'control', description: 'The Windows machines connect to RPA Control, and n8n asks it for a free machine, with the RPA Control credential' },
+    ],
+    description: 'How desktop steps reach a Windows machine. Browser steps do not use it.',
+    displayOptions: desktopConnection(),
+  },
+  {
+    displayName: 'Machine or Pool',
+    name: 'controlTarget',
+    type: 'options',
+    noDataExpression: true,
+    default: 'pool',
+    options: [
+      { name: 'A Pool', value: 'pool', description: 'The run takes any free machine of the pool' },
+      { name: 'One Machine', value: 'machine', description: 'The run waits for this machine only' },
+    ],
+    description: 'Where the run may go: any machine of a pool, or one machine by its name',
+    displayOptions: desktopConnection({ desktopConnection: ['control'] }),
+  },
+  {
+    displayName: 'Pool Name',
+    name: 'pool',
+    type: 'string',
+    noDataExpression: true,
+    required: true,
+    default: '',
+    placeholder: 'erp',
+    description: 'The pool as RPA Control names it. Type it in: an expression is refused.',
+    displayOptions: desktopConnection({ desktopConnection: ['control'], controlTarget: ['pool'] }),
+  },
+  {
+    displayName: 'Machine Name',
+    name: 'machine',
+    type: 'string',
+    noDataExpression: true,
+    required: true,
+    default: '',
+    placeholder: 'win-01',
+    description: 'The machine as RPA Control names it. Type it in: an expression is refused.',
+    displayOptions: desktopConnection({ desktopConnection: ['control'], controlTarget: ['machine'] }),
+  },
+  {
+    displayName: 'Wait for a Free Machine (Seconds)',
+    name: 'waitForMachine',
+    type: 'number',
+    default: WAIT_FOR_MACHINE_DEFAULT_S,
+    typeOptions: { minValue: 0, maxValue: WAIT_FOR_MACHINE_MAX_S, numberPrecision: 0 },
+    description:
+      'How long the run waits when every machine it may use is busy, at most 3,600 seconds. If none is free by then, nothing runs and the item fails with no_free_machine. The steps still get Options → Max Seconds after the wait, within 10 minutes in all.',
+    displayOptions: desktopConnection({ desktopConnection: ['control'] }),
+  },
+];
+
 export const runStepsProperties: INodeProperties[] = [
+  ...desktopConnectionProperties,
   {
     displayName: 'Steps (JSON)',
     name: 'steps',

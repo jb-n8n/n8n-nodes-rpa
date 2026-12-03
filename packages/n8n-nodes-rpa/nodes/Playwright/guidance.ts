@@ -174,6 +174,20 @@ export const ACTION_ADDRESS_GUIDANCE =
 /** The fix when the message itself says what to do (the guidance is empty: SAYS_WHAT_TO_DO). */
 export const MESSAGE_SAYS = 'The message says what to do: it names the credential or the desktop runner policy to change.';
 
+/**
+ * The engine's words when the connection through RPA Control ended during a run (a copy of the end of the engine's
+ * CONTROL_OUTCOME_UNKNOWN; error-catalogue.test.ts pins it). This module may not load the engine.
+ */
+export const OUTCOME_UNKNOWN_WORDS = 'so its outcome is unknown';
+export const OUTCOME_UNKNOWN_GUIDANCE =
+  "The connection through RPA Control ended while the steps ran, so they may have run in part or in full on the machine the item names. Check that machine's app before you run these steps again: n8n does not run them again by itself.";
+export const NO_FREE_MACHINE_GUIDANCE =
+  'No machine this run may use was free within Wait for a Free Machine, so nothing ran. Run it later; if it keeps happening, ask for a longer Wait for a Free Machine (at most 3,600 seconds) or more machines in the pool.';
+export const MACHINE_REVOKED_GUIDANCE =
+  'An RPA Control administrator revoked this machine, so nothing ran on it. Choose another machine or a pool in Machine or Pool, or have the machine enrolled again.';
+export const LOCK_LOST_GUIDANCE =
+  'RPA Control answered the run with lock_lost, an answer about work queue items, so nothing ran: this node and RPA Control may be versions that do not match. Update them to the same version.';
+
 /** A cause the message names, with its own guidance: the rules of guidanceFor, in its order. */
 export interface Cause {
   code: ErrorCode;
@@ -211,6 +225,11 @@ export const CAUSES: readonly Cause[] = [
   { code: 'locked_out', when: 'a login failure before the upgrade from 0.1.0 stopped every account of the Site Login', is: says('before the upgrade stopped every account'), guidance: fixed(LOCKED_BEFORE_UPGRADE_GUIDANCE), decidedBy: 'person' },
   { code: 'incomplete', when: 'self-repair went in circles or used its actions or tokens', is: (m) => repairStopped('incomplete', m), guidance: fixed(REPAIR_STOPPED_GUIDANCE), decidedBy: 'agent', docs: 'a-repair-that-stops' },
   { code: 'drift_detected', when: 'a repair of these steps already failed, so AI Repair did not run', is: says(REPAIR_HELD_WORDS), guidance: fixed(REPAIR_HELD_GUIDANCE), decidedBy: 'agent', docs: 'a-failed-repair-does-not-try-again' },
+  // Desktop steps through RPA Control: the error code RPA Control answered is in the engine's message, in brackets.
+  { code: 'runner_unavailable', when: 'the connection through RPA Control ended while the steps ran, so the outcome is unknown', is: says(OUTCOME_UNKNOWN_WORDS), guidance: fixed(OUTCOME_UNKNOWN_GUIDANCE), decidedBy: 'person' },
+  { code: 'busy', when: 'no machine was free in RPA Control within Wait for a Free Machine (no_free_machine)', is: says('(no_free_machine)'), guidance: fixed(NO_FREE_MACHINE_GUIDANCE), decidedBy: 'agent' },
+  { code: 'runner_unavailable', when: 'RPA Control says the machine was revoked (machine_revoked)', is: says('(machine_revoked)'), guidance: fixed(MACHINE_REVOKED_GUIDANCE), decidedBy: 'person' },
+  { code: 'runner_unavailable', when: 'RPA Control answered a desktop run with lock_lost', is: says('(lock_lost'), guidance: fixed(LOCK_LOST_GUIDANCE), decidedBy: 'person' },
   // Fixes Import Steps gives of its own: chosen where it fails, not by the message.
   { code: 'policy_violation', when: 'Import Steps checked the steps against the rules and did not run them', guidance: fixed(CHECKED_NOT_RUN), decidedBy: 'agent' },
 ];

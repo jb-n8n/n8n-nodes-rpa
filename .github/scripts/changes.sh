@@ -15,7 +15,7 @@ set -euo pipefail
 # Byte-wise globs: in a UTF-8 locale, bash 5.3's `*` does not match a path holding a byte that is not UTF-8.
 export LC_ALL=C
 
-KEYS="engine acceptance packages deploy browser_image images n8n_image control_db"
+KEYS="engine acceptance packages deploy browser_image images n8n_image control_db control_image"
 
 # input_of KEY PATH: is PATH an input of KEY's job?
 input_of() {
@@ -76,6 +76,12 @@ input_of() {
     # RPA Control's database tests (images/control): its schema, migrations, migration runner and their tests read
     # nothing outside images/control; the install and this workflow are in the list above.
     control_db)
+      case "$path" in
+        images/control/*) return 0 ;;
+      esac ;;
+    # The RPA Control image (images/control) and its docker tests: the Dockerfile copies the service and its migrations, and
+    # test/image.test.js reads the Dockerfile and the lockfile; nothing outside images/control.
+    control_image)
       case "$path" in
         images/control/*) return 0 ;;
       esac ;;

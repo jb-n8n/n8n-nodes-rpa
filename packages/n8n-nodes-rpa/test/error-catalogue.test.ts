@@ -4,10 +4,12 @@
 // in step, and keep the agent entry's answer on the same decision.
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { blockedActionAddress } from 'n8n-rpa-engine';
+import { blockedActionAddress, type ErrorCode } from 'n8n-rpa-engine';
+import { CONTROL_OUTCOME_UNKNOWN } from '../../engine/src/desktop/control-client.js';
 import {
   CAUSES, CHECKED_NOT_RUN, CODE_REFUSED_GUIDANCE, CONFIG_GUIDANCE, DECIDED_BY, decidedByFor, decisionFor, ERRORS_DOCS, errorCatalogue, GUIDANCE, guidanceFor,
-  LOGIN_PAGE_GUIDANCE, VALUE_NOT_TAKEN_GUIDANCE, writeMarkGuidance,
+  LOCK_LOST_GUIDANCE, LOGIN_PAGE_GUIDANCE, MACHINE_REVOKED_GUIDANCE, NO_FREE_MACHINE_GUIDANCE, OUTCOME_UNKNOWN_GUIDANCE, OUTCOME_UNKNOWN_WORDS, VALUE_NOT_TAKEN_GUIDANCE,
+  writeMarkGuidance, type DecidedBy,
 } from '../nodes/Playwright/errors.js';
 import { ACTION_ADDRESS_GUIDANCE, PACKAGE_VERSION } from '../nodes/Playwright/guidance.js';
 import { SIGN_IN_BUDGET_FIX } from '../nodes/Playwright/sign-in-budget.js';
@@ -123,6 +125,27 @@ describe('the error catalogue', () => {
     expect(guidanceFor('policy_violation', 'signIn: x is not one of the Pages Where the Password May Be Typed')).toBe(LOGIN_PAGE_GUIDANCE);
     expect(guidanceFor('policy_violation', 'Step 2 (Type into From): the field "From" did not take the value "x"')).toBe(VALUE_NOT_TAKEN_GUIDANCE);
     expect(guidanceFor('policy_violation', 'Step 9 (Click Post): the target is a declared write control and needs write: true')).toBe(writeMarkGuidance('9'));
+  });
+
+  it("gives RPA Control's answers their own fix: no_free_machine, machine_revoked, lock_lost, and a run whose outcome is unknown", () => {
+    const rows: [ErrorCode, string, string, DecidedBy][] = [
+      ['busy', 'No pool "erp" was free in RPA Control within the wait of 300 s (no_free_machine). Gave up after 1 attempt: the wait for a free machine (300 s) was over.', NO_FREE_MACHINE_GUIDANCE, 'agent'],
+      ['runner_unavailable', 'RPA Control says the machine "win-01" was revoked (machine_revoked): an administrator must enroll it again, or choose another machine or pool.', MACHINE_REVOKED_GUIDANCE, 'person'],
+      ['runner_unavailable', 'RPA Control refused the connection (lock_lost, HTTP 409).', LOCK_LOST_GUIDANCE, 'person'],
+      ['runner_unavailable', `the desktop runner did not answer act in time (${CONTROL_OUTCOME_UNKNOWN})`, OUTCOME_UNKNOWN_GUIDANCE, 'person'],
+    ];
+    for (const [code, message, fix, who] of rows) {
+      expect(guidanceFor(code, message), message).toBe(fix);
+      expect(decidedByFor(code, message), message).toBe(who);
+      expect(catalogue.codes.find((c) => c.code === code)!.causes, message).toContainEqual(expect.objectContaining({ fix, decidedBy: who }));
+    }
+    // The node's copy of the engine's words for an unknown outcome.
+    expect(CONTROL_OUTCOME_UNKNOWN).toContain(OUTCOME_UNKNOWN_WORDS);
+    // It never tells anyone to run the steps again as if nothing had happened.
+    expect(OUTCOME_UNKNOWN_GUIDANCE).not.toMatch(/try again|retry|safe/i);
+    // A busy desktop runner reached directly, and a runner n8n could not use, keep the code's own fix.
+    expect(guidanceFor('busy', 'the desktop runner is busy with another run')).toBe(GUIDANCE.busy);
+    expect(guidanceFor('runner_unavailable', 'Could not connect to the desktop runner at wss://runner.example.com:8765/rpa/v1')).toBe(GUIDANCE.runner_unavailable);
   });
 
   it('holds the fixes Import Steps gives of its own, with who acts on them', () => {

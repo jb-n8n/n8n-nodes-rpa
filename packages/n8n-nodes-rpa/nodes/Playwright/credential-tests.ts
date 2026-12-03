@@ -1,9 +1,9 @@
 import type { INodeCredentialTestResult } from 'n8n-workflow';
 import type { PortalPolicy } from 'n8n-rpa-engine';
 import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariablesConfig, signingKey, siteLoginConfig, type CredentialData } from './config.js';
-import { checkRpaControl, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
+import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
-import { checkBrowserEndpoint, checkDirectRunner, PolicyInvalidError, readInstancePolicy, type PolicyState } from './policy.js';
+import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, type PolicyState } from './policy.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 
 /** A policy that allows no host: the endpoint test only connects and closes. */
@@ -126,14 +126,18 @@ export async function desktopRunnerTestResult(
 /**
  * The RPA Control test: the credential's fields as the node reads them (the address rule and the client key's format
  * are RPA Control's own, and the key must belong to the RPA Control URL's address), then /healthz and the
- * authenticated no-op at that address only (control.ts checkRpaControl). No message holds the client key.
+ * authenticated no-op at that address only (control.ts checkRpaControl). No message holds the client key. An invalid
+ * instance policy, or one whose services.control does not list the address, refuses the test before any connection.
  */
-export async function rpaControlTestResult(data: CredentialData, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<INodeCredentialTestResult> {
+export async function rpaControlTestResult(
+  data: CredentialData, protocol: ControlProtocol, options: RpaControlCheckOptions = {}, policy: () => Promise<PolicyState> = () => readInstancePolicy(),
+): Promise<INodeCredentialTestResult> {
   let endpoint: RpaControlEndpoint;
   try {
     endpoint = rpaControlConfig(data, protocol);
+    checkControlAddress(await policy(), controlAddress(data, endpoint));
   } catch (error) {
-    // A ConfigError, whose message names the field and never shows its value.
+    // A ConfigError, whose message names the field and never shows its value, or the policy's refusal.
     return { status: 'Error', message: reason(error) };
   }
   return await checkRpaControl(endpoint, protocol, options);

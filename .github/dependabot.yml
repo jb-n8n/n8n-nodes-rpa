@@ -38,11 +38,21 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
 
-  # Base images of docker/n8n.Dockerfile, images/browser/Dockerfile and sandbox/portal/Dockerfile (pinned by digest).
+  # RPA Control's dependencies (images/control/package-lock.json, installed by images/control/Dockerfile).
+  - package-ecosystem: npm
+    directory: /images/control
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  # Base images of docker/n8n.Dockerfile, images/browser/Dockerfile, images/control/Dockerfile and sandbox/portal/Dockerfile (pinned by digest).
   - package-ecosystem: docker
     directories:
       - /docker
       - /images/browser
+      - /images/control
       - /sandbox/portal
     schedule:
       interval: weekly
