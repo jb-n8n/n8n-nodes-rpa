@@ -206,7 +206,7 @@ test('queues and items: statuses, defaults, lock rule, unique reference, queue k
     await refuses(q, "INSERT INTO queues (name, max_attempts) VALUES ('x', 0)", [], 'queues_max_attempts_positive');
     await refuses(q, "INSERT INTO queues (name, visibility_s) VALUES ('x', 0)", [], 'queues_visibility_positive');
 
-    const statuses = (await q("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'items_status_valid'")).rows[0].def;
+    const statuses = (await q("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'items_status_valid' AND connamespace = current_schema()::regnamespace")).rows[0].def;
     assert.deepEqual([...statuses.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]).sort(), ['abandoned', 'deferred', 'done', 'failed', 'in_progress', 'new', 'review']);
 
     const ins = 'INSERT INTO items (queue, reference, status, defer_until) VALUES ($1, $2, $3, $4)';

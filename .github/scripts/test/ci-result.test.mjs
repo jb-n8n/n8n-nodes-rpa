@@ -9,7 +9,7 @@ import { decide } from '../ci-result.mjs';
 const SCRIPT = fileURLToPath(new URL('../ci-result.mjs', import.meta.url));
 // As ci.yml's `test` job calls it.
 const SPECS = ['packages', 'engine:engine', 'acceptance:acceptance'];
-const CLASSES = { engine: 'true', acceptance: 'true', packages: 'true', deploy: 'true', browser_image: 'true', images: 'true', n8n_image: 'true', control_db: 'true', control_image: 'true' };
+const CLASSES = { engine: 'true', acceptance: 'true', packages: 'true', deploy: 'true', browser_image: 'true', images: 'true', n8n_image: 'true', control_db: 'true', control_image: 'true', control_e2e: 'true' };
 
 /** The needs context: `changes` with its result and outputs, then each job's result. */
 function needs({ changes = 'success', outputs = {}, packages = 'success', engine = 'success', acceptance = 'success' } = {}) {

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../changes.sh', import.meta.url));
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const KEYS = ['engine', 'acceptance', 'packages', 'deploy', 'browser_image', 'images', 'n8n_image', 'control_db', 'control_image'];
+const KEYS = ['engine', 'acceptance', 'packages', 'deploy', 'browser_image', 'images', 'n8n_image', 'control_db', 'control_image', 'control_e2e'];
 
 const parse = (out) => Object.fromEntries(out.trim().split('\n').map((l) => l.split('=')));
 const classify = (paths) => parse(execFileSync('bash', [SCRIPT, '--stdin'], { input: paths.join('\n'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }));
@@ -46,11 +46,15 @@ const CASES = [
   ["the browser image's Dockerfile", ['images/browser/Dockerfile'], only('packages', 'browser_image', 'images')],
   ['the gate', ['images/browser/gate/gate.mjs'], only('engine', 'acceptance', 'packages', 'browser_image', 'images', 'n8n_image')],
   ["the browser server's package.json (the engine pins the same playwright)", ['images/browser/server/package.json'], only('engine', 'packages', 'browser_image', 'images')],
-  ['the control service (its database tests; its Node tests also run in packages)', ['images/control/src/db.mjs'], only('packages', 'control_db', 'control_image')],
-  ['a control migration', ['images/control/migrations/0003_next.sql'], only('packages', 'control_db', 'control_image')],
-  ["the control image's Dockerfile", ['images/control/Dockerfile'], only('packages', 'control_db', 'control_image')],
-  ['the compose file (the image tests read it)', ['docker-compose.yml'], only('packages', 'browser_image')],
-  ['the n8n Dockerfile', ['docker/n8n.Dockerfile'], only('packages', 'n8n_image')],
+  ['the control service (its database tests and the end-to-end test; its Node tests also run in packages)', ['images/control/src/db.mjs'], only('packages', 'control_db', 'control_image', 'control_e2e')],
+  ['a control migration', ['images/control/migrations/0003_next.sql'], only('packages', 'control_db', 'control_image', 'control_e2e')],
+  ["the control image's Dockerfile", ['images/control/Dockerfile'], only('packages', 'control_db', 'control_image', 'control_e2e')],
+  ['the compose file (the image tests read it; the end-to-end test starts it)', ['docker-compose.yml'], only('packages', 'browser_image', 'control_e2e')],
+  ['the queue-mode compose file (the end-to-end test starts it)', ['docker-compose.queue.yml'], only('packages', 'control_e2e')],
+  ['the n8n Dockerfile (the end-to-end test builds it)', ['docker/n8n.Dockerfile'], only('packages', 'n8n_image', 'control_e2e')],
+  ['the end-to-end test through RPA Control (deploy/ is make -C deploy check\'s)', ['deploy/test/control-e2e.sh'], only('packages', 'deploy', 'control_e2e')],
+  ["the engine's transport through RPA Control", ['packages/engine/src/desktop/control-client.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
+  ["the node's RPA Control credential", ['packages/n8n-nodes-rpa/nodes/Playwright/control.ts'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
   ['another workflow', ['.github/workflows/codeql.yml'], only('packages')],
   ['this workflow', ['.github/workflows/ci.yml'], ALL],
   ['the change filter itself', ['.github/scripts/changes.sh'], ALL],
