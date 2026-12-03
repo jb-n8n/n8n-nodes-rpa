@@ -6,7 +6,7 @@ with the package. Plan for about 30 minutes.
 
 ## What you need
 
-- **n8n** with the RPA node, version 0.2.0 or later. The quickest way is the compose stack in this repository (skip
+- **n8n** with the RPA node, version 0.3.0 or later. The quickest way is the compose stack in this repository (skip
   this if you have it from the browser guide): in the repository folder,
   `test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env`,
   then `docker compose up --build -d`. `test -f .env ||` keeps a `.env` you have: new keys would leave a running n8n

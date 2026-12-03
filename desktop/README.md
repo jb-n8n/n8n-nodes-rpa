@@ -551,7 +551,7 @@ builds of the runner and the demo app (no .NET install needed).
 The maintainers release the Windows package, `rpa-windows-x64.zip`, the browser package `rpa-browser-windows-x64.zip`
 and the MSI `rpa-windows-x64.msi` from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
-`desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
+`desktop/Directory.Build.props` (for example `desktop-v0.3.0`), starts it. For a pre-release the `<Version>` is
 `<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
 the tag is `desktop-v0.3.0-beta.1`: the tag is always `desktop-v` and the `<Version>`, nothing else. The GitHub Release
 of a version with `-beta.<N>` is a prerelease. The version is one the MSI can carry: major and minor at most 255, a

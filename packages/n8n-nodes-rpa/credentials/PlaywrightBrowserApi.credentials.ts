@@ -7,7 +7,7 @@ export class PlaywrightBrowserApi implements ICredentialType {
 
   icon: Icon = { light: 'file:rpa.svg', dark: 'file:rpa.svg' };
 
-  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/operator.md#where-the-browser-runs';
+  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/operator.md#where-the-browser-runs';
 
   properties: INodeProperties[] = [
     {

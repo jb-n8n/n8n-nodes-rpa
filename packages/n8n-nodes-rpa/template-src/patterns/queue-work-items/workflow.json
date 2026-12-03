@@ -122,7 +122,7 @@
         "lockSeconds": 3600,
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "credentials": {},
@@ -156,7 +156,7 @@
         },
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "credentials": {},
@@ -181,7 +181,7 @@
         "submitted": "={{ $json.details?.nothingWritten !== true }}",
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "credentials": {},
@@ -240,7 +240,7 @@
         "errorText": "A business rule refused the item.",
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "credentials": {},
@@ -262,7 +262,7 @@
         "outcome": "done",
         "shippedWorkflow": {
           "id": "pattern-queue-work-items",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "credentials": {},

@@ -295,7 +295,7 @@
         },
         "shippedWorkflow": {
           "id": "coding-agent-access",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000016",
@@ -564,7 +564,7 @@
         },
         "shippedWorkflow": {
           "id": "coding-agent-access",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000027",
@@ -863,7 +863,7 @@
         "checkOnly": true,
         "shippedWorkflow": {
           "id": "coding-agent-access",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "7a9e4c10-2b3d-4f5e-8a61-000000000039",

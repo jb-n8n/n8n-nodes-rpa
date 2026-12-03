@@ -705,7 +705,7 @@
         },
         "shippedWorkflow": {
           "id": "import-and-approve-a-bot",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000505",
@@ -1153,7 +1153,7 @@
         "checkOnly": "={{ !$('Review and approve').isExecuted }}",
         "shippedWorkflow": {
           "id": "import-and-approve-a-bot",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000520",

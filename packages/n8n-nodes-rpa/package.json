@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-rpa",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Robotic process automation (RPA) for self-hosted n8n: browser and Windows desktop bots. Record or import them (UiPath, Chrome Recorder), approve and sign every version, let them repair themselves with AI, and build them with AI coding agents.",
   "license": "MIT",
   "homepage": "https://github.com/jb-n8n/n8n-nodes-rpa#readme",

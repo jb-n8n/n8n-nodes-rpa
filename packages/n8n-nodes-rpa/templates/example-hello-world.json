@@ -28,7 +28,7 @@
         "url": "https://example.com",
         "shippedWorkflow": {
           "id": "example-hello-world",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000503",
@@ -46,7 +46,7 @@
         "options": { "allowPrivateNetwork": true },
         "shippedWorkflow": {
           "id": "example-hello-world",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "5a1b2c3d-4e5f-4a60-8b70-000000000504",

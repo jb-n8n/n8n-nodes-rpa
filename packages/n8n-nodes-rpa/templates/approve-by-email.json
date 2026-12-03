@@ -258,7 +258,7 @@
         "checkOnly": true,
         "shippedWorkflow": {
           "id": "approve-by-email",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000323",
@@ -454,7 +454,7 @@
         "picturesAllowed": "={{ $('Timed out?').item.json.data.pictures === true }}",
         "shippedWorkflow": {
           "id": "approve-by-email",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-000000000311",
@@ -916,7 +916,7 @@
         "checkOnly": true,
         "shippedWorkflow": {
           "id": "approve-by-email",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003d3",
@@ -1094,7 +1094,7 @@
         "resignHmac": true,
         "shippedWorkflow": {
           "id": "approve-by-email",
-          "version": "0.2.0"
+          "version": "0.3.0"
         }
       },
       "id": "3d6f1a20-7b4c-4e8a-9c11-0000000003dc",

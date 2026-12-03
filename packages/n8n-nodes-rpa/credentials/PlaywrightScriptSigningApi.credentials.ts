@@ -7,7 +7,7 @@ export class PlaywrightScriptSigningApi implements ICredentialType {
 
   icon: Icon = { light: 'file:rpa.svg', dark: 'file:rpa.svg' };
 
-  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.2.0/docs/reference/security.md#signing-and-approval';
+  documentationUrl = 'https://github.com/jb-n8n/n8n-nodes-rpa/blob/v0.3.0/docs/reference/security.md#signing-and-approval';
 
   // Key Type defaults to HMAC (0.2): n8n stores no value equal to the default and drops the values of hidden fields, so
   // a credential saved before Key Type existed reads as HMAC with its Signing Key. An Ed25519 credential stores its type.
