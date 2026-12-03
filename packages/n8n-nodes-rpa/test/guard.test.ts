@@ -130,6 +130,16 @@ it('a static-data breaker blocks with an empty store', async () => {
   expect(await memoryGuardStore().getBreaker(KEY)).toMatchObject({ code: 'login_failed' }); // written through to the store
 });
 
+it('static data from before a newer trip (another execution) neither wins over the store nor overwrites it', async () => {
+  const older = { code: 'login_failed' as const, at: AT.toISOString(), resetKey: '', message: 'old' };
+  const newer = { ...older, at: '2026-10-05T10:05:00.000Z', message: 'new' };
+  await memoryGuardStore().setBreaker(KEY, newer);
+  const stale: IDataObject = { [BREAKER_KEY]: { [KEY]: older } };
+  expect(await openBreaker(memoryGuardStore(), stale, KEY, '')).toEqual(newer);
+  expect(await memoryGuardStore().getBreaker(KEY)).toEqual(newer);
+  expect((stale[BREAKER_KEY] as IDataObject)[KEY]).toEqual(newer); // the execution saves the newer one
+});
+
 describe('a shared store (Redis): static data is left alone unless the store fails', () => {
   const shared = (over: Partial<GuardStore> = {}): GuardStore => ({ ...memoryGuardStore(), shared: true, ...over });
   it('openBreaker reports a store-only record without writing it back to static data', async () => {
