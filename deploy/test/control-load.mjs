@@ -20,7 +20,8 @@
 //      RPA_LOAD_STEADY_S: the time each run takes to open its channel (from the worker's first connect to `ready`,
 //      retries after 503 not_leader included), and the leader's peak memory.
 //   5. Failover: M long runs (RPA_LOAD_STEPS steps of RPA_LOAD_STEP_MS) on a resumable channel; once each has run
-//      KILL_AT_STEP steps, `docker kill` of the leader. When the other replica led, when 50 %, 99 % and 100 % of the
+//      KILL_AT_STEP steps, `docker kill` of the leader. The runs last two minutes, longer than the slowest open, so all
+//      M are in flight at the kill. When the other replica led, when 50 %, 99 % and 100 % of the
 //      machines were welcomed again, how each run ended.
 //   6. From both replicas' logs: every refusal by path and code, every lease renewal that failed, every stop of a
 //      leader and why.
@@ -32,7 +33,7 @@
 // Settings (environment, set by control-load.sh): RPA_LOAD_URL (https://<host>:<port>, RPA Control's one address),
 // RPA_LOAD_ADDRESS (the address that host name stands for here: the balancer's published port), RPA_LOAD_CA_FILE (the
 // test CA), RPA_LOAD_PROJECT (the compose project), RPA_LOAD_OUT (a folder), RPA_LOAD_MACHINES (N, default 1000),
-// RPA_LOAD_RUNS (M, default 100), RPA_LOAD_STEADY_S (default 60), RPA_LOAD_STEPS (default 30), RPA_LOAD_STEP_MS
+// RPA_LOAD_RUNS (M, default 100), RPA_LOAD_STEADY_S (default 60), RPA_LOAD_STEPS (default 120), RPA_LOAD_STEP_MS
 // (default 1000), RPA_LOAD_POSTGRES (the database's version, for the report). Node 22 or later, no dependency; the
 // engine must be built (pnpm --filter n8n-rpa-engine build).
 import { execFile, spawn } from 'node:child_process';
@@ -74,7 +75,7 @@ if (!out) stop('RPA_LOAD_OUT must name a folder');
 const N = number('RPA_LOAD_MACHINES', 1000, 1, 20_000);
 const M = number('RPA_LOAD_RUNS', 100, 1, 2_000);
 const STEADY_S = number('RPA_LOAD_STEADY_S', 60, 5, 3_600);
-const STEPS = number('RPA_LOAD_STEPS', 30, 5, 600);
+const STEPS = number('RPA_LOAD_STEPS', 120, 5, 600);
 const STEP_MS = number('RPA_LOAD_STEP_MS', 1_000, 10, 60_000);
 if (M > N) stop('RPA_LOAD_RUNS must not be more than RPA_LOAD_MACHINES: each run holds a machine');
 
@@ -441,9 +442,10 @@ async function measure() {
   sampling = false;
   await sampler;
   result.memory.peakDuringRunsMiB = peak;
+  const inFlight = long.filter((r) => r.begun && r.outcome === undefined).length;
   const killedAt = Date.now();
   await docker('kill', replica(lead));
-  say(`killed replica ${lead}, the leader, with ${long.filter((r) => r.begun && r.outcome === undefined).length} runs in flight`);
+  say(`killed replica ${lead}, the leader, with ${inFlight} runs in flight`);
 
   // Every machine welcomed again, and every run ended.
   const settled = Promise.allSettled(running);
@@ -466,7 +468,7 @@ async function measure() {
   }
   const longOpens = long.filter((r) => r.openMs !== undefined).map((r) => r.openMs);
   result.failover = {
-    killedReplica: lead, runsInFlight: long.filter((r) => r.begun).length,
+    killedReplica: lead, runsInFlightAtKill: inFlight,
     openMs: { p50: Math.round(quantile(longOpens, 0.5)), p95: Math.round(quantile(longOpens, 0.95)), p99: Math.round(quantile(longOpens, 0.99)) },
     otherLedSeconds: took ? seconds(took.at - killedAt) : null, epoch: took ? { from: before?.epoch ?? null, to: took.epoch } : null,
     machinesBackSeconds: { p50: seconds(quantile(backMs, 0.5)), p99: seconds(quantile(backMs, 0.99)), all: backMs.length === N ? seconds(Math.max(...backMs)) : null, back: backMs.length, of: N },
@@ -544,7 +546,7 @@ function table() {
     ['Slowest opens (ms, connects)', (r.steady?.slowestOpens ?? []).map((o) => `${o.ms} (${o.connects})`).join(', ')],
     ['Leader killed: the other led after', `${f.otherLedSeconds} s (epoch ${f.epoch?.from} to ${f.epoch?.to})`],
     ['Machines connected again after the kill: 50 %, 99 %, 100 %', `${f.machinesBackSeconds?.p50} s, ${f.machinesBackSeconds?.p99} s, ${f.machinesBackSeconds?.all ?? `only ${f.machinesBackSeconds?.back} of ${N}`} s`],
-    ['Runs in flight at the kill that finished, every step once', `${f.runsExactlyOnce} of ${M}`],
+    ['Runs that finished with every step once', `${f.runsExactlyOnce} of ${M} (${f.runsInFlightAtKill} in flight at the kill)`],
     ['Runs that ended otherwise', Object.entries(f.runsOtherwise ?? {}).map(([k, v]) => `${v}: ${k}`).join('; ') || 'none'],
     ['New leader memory with N connected again', `${f.newLeaderMiB} MiB`],
     ['Refusals (both replicas, whole test)', Object.entries(r.logs?.refusals ?? {}).map(([k, v]) => `${v} × ${k}`).join('; ') || 'none'],
