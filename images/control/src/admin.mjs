@@ -2,7 +2,7 @@
 //   GET  /v1/admin/tokens                          the enrollment tokens that can still enroll (never a token or hash)
 //   POST /v1/admin/tokens                          { pool, uses?, hours? } -> 201, the token shown this once
 //   DELETE /v1/admin/tokens/<id>                   ends a token at once
-//   GET  /v1/admin/machines                        every machine row, with its connection as the registry reports it
+//   GET  /v1/admin/machines                        every machine, online and busy as this replica's registry knows them
 //   POST /v1/admin/machines/<name>/approve         pending -> active
 //   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
@@ -16,13 +16,13 @@
 // admin route answers 401 before it reads anything else of the request.
 //
 // Revoke and release mark the row (and, for revoke, list the key in revoked_keys) and commit first; then they ask the
-// machine registry to drop the machine's connection. They promise nothing about the machine's own state: nothing RPA
+// machine registry to drop the machine's connection (revoke sends `revoked` first; release closes with its code). They promise nothing about the machine's own state: nothing RPA
 // Control sends stops a machine for good, and the next connection of a revoked or released machine is refused.
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
 import { matchesFormat, nameKey, secretHash } from '../protocol/messages.mjs';
-import { machineIdOf, readBody, utf8 } from './enroll.mjs';
+import { readBody, utf8 } from './enroll.mjs';
 import { recordEvent } from './events.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { issueSecret, isSecret, sameHash } from './secrets.mjs';
@@ -43,8 +43,8 @@ export const ADMIN_MESSAGES = Object.freeze({
 
 const ACTIONS = Object.freeze({
   approve: { from: (s) => s === 'pending', to: 'active', drop: false },
-  release: { from: (s) => s !== 'released', to: 'released', drop: true },
-  revoke: { from: (s) => s !== 'revoked', to: 'revoked', drop: true },
+  release: { from: (s) => s !== 'released', to: 'released', drop: 'machine_released' },
+  revoke: { from: (s) => s !== 'revoked', to: 'revoked', drop: 'machine_revoked' },
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -119,10 +119,10 @@ function authorization(req) {
  * Registers the admin API on the admin listener.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hash: string, expiresAt: string } },
- *   log: { warn: Function, info: Function }, machines: { dropMachine(id: string): unknown, listMachines(): unknown },
- *   now?: () => number }} options machines: the registry of connected machines (ids in their wire form)
+ *   log: { warn: Function, info: Function }, registry: ReturnType<typeof import('./registry.mjs').createRegistry>,
+ *   now?: () => number }} options registry: the machine leg's registry, which lists machines and drops their legs
  */
-export function adminRoutes(admin, { pool, config, log, machines, now = Date.now }) {
+export function adminRoutes(admin, { pool, config, log, registry, now = Date.now }) {
   const keyConfig = config.adminKey;
 
   function authorized(req) {
@@ -174,17 +174,11 @@ export function adminRoutes(admin, { pool, config, log, machines, now = Date.now
 
   // ---- machines
   admin.route('GET', '/v1/admin/machines', guarded('machines.list', async (req, res, ctx) => {
-    const { rows } = await pool.query(`SELECT id, name, pool, status, version, enrolled_at, last_seen FROM machines ORDER BY ${foldSql('name')}, id`);
-    const live = new Map();
-    for (const m of (await machines.listMachines()) ?? []) if (m && typeof m.machineId === 'string') live.set(m.machineId, m);
+    const machines = await registry.list();
     return ctx.json(200, {
-      machines: rows.map((r) => {
-        const machineId = machineIdOf(r.id);
-        return {
-          machineId, name: r.name, pool: r.pool, status: r.status, version: r.version,
-          enrolledAt: iso(r.enrolled_at), lastSeen: iso(r.last_seen), connection: live.get(machineId) ?? null,
-        };
-      }),
+      machines: machines.map((m) => ({
+        machineId: m.machineId, name: m.name, pool: m.pool, status: m.status, version: m.version, online: m.online, busy: m.busy, lastSeen: m.lastSeen,
+      })),
     });
   }));
   const MACHINE_ACTION = /^([^/]+)\/(approve|release|revoke)$/;
@@ -201,7 +195,7 @@ export function adminRoutes(admin, { pool, config, log, machines, now = Date.now
       if (!rule.from(row.status)) return { error: 'invalid_state', status: 409 };
       await client.query('UPDATE machines SET status = $2 WHERE id = $1', [row.id, rule.to]);
       if (action === 'revoke') await client.query('INSERT INTO revoked_keys (public_key) VALUES ($1) ON CONFLICT DO NOTHING', [row.public_key]);
-      const machine = { machineId: machineIdOf(row.id), name: row.name, pool: row.pool, status: rule.to };
+      const machine = { machineId: row.id, name: row.name, pool: row.pool, status: rule.to };
       await recordEvent(client, `machine.${action}`, { actor: 'admin-key', from: row.status, machine: { id: machine.machineId, name: machine.name, pool: machine.pool, status: machine.status } });
       return { machine };
     });
@@ -209,7 +203,7 @@ export function adminRoutes(admin, { pool, config, log, machines, now = Date.now
     // The row is committed first; then the connection is dropped (the machine leg refuses the next one by the row).
     if (rule.drop) {
       try {
-        await machines.dropMachine(result.machine.machineId);
+        await registry.dropMachine(result.machine.machineId, rule.drop);
       } catch (err) {
         log.warn('could not drop the connection of a machine', { machineId: result.machine.machineId, error: err });
       }
@@ -275,6 +269,3 @@ export function adminRoutes(admin, { pool, config, log, machines, now = Date.now
     })),
   );
 }
-
-/** The registry stand-in until the machine leg provides one: no machine is connected. */
-export const NO_MACHINES = Object.freeze({ dropMachine() {}, listMachines: () => [] });

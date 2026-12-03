@@ -2,7 +2,7 @@
 
 The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package so far holds
 its Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`):
-two listeners with `/healthz` and `/metrics`, enrollment and the admin API. The machine leg, the worker leg and the
+two listeners with `/healthz` and `/metrics`, enrollment, the machine leg and the admin API. The worker leg and the
 queue API are added to it in later releases.
 
 ## Running the service
@@ -142,12 +142,13 @@ same pool. A revoked key is never accepted again. Every enrollment is an audit e
 ### Admin API
 
 `/v1/admin/*` on the admin listener only: `tokens` (GET, POST `{pool, uses?, hours?}`, DELETE `tokens/<id>`),
-`machines` (GET, and POST `machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST
-`{name, pools, queues, expiresAt?}`) and `queues` (GET, POST `{name}`). Every request needs
-`Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set,
-always expires, and every use is an audit event `key.use`. A token or client key is shown once, in the answer that
-makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound to the first of `RPA_CONTROL_PUBLIC_HOSTS`,
-the form the RPA Control credential in n8n takes. Revoke and release mark the machine and drop its connection; the
+`machines` (GET: every machine with `online` and `busy` as this replica's machine leg knows them; POST
+`machines/<name>/approve`, `release` or `revoke`), `client-keys` (GET, POST `{name, pools, queues, expiresAt?}`) and
+`queues` (GET, POST `{name}`). Every request needs `Authorization: Bearer rpa_ak_…`, the break-glass admin key: it is
+off unless `RPA_CONTROL_ADMIN_KEY_FILE` is set, always expires, and every use is an audit event `key.use`. A token or
+client key is shown once, in the answer that makes it. A client key is handed out as `rpa_ck_…@<host>[:<port>]`, bound
+to the first of `RPA_CONTROL_PUBLIC_HOSTS`, the form the RPA Control credential in n8n takes. Revoke and release mark
+the machine, then drop its machine leg (revoke sends `revoked` first; release closes with `machine_released`); the
 machine's next connection is refused. `npx n8n-nodes-rpa control` is the command line for this API.
 
 Make an admin key once, into a file only the service can read:

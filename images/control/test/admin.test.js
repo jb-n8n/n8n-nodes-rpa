@@ -8,7 +8,6 @@ import { inspect } from 'node:util';
 import { secretHash } from '../protocol/messages.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
-import { machineIdOf } from '../src/enroll.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
@@ -48,12 +47,12 @@ async function call(base, method, path, { key, body } = {}) {
   return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : undefined };
 }
 
-async function withControl(fn, { config = adminConfig({ key: ADMIN_KEY }), pool = noDatabase(), machines } = {}) {
+async function withControl(fn, { config = adminConfig({ key: ADMIN_KEY }), pool = noDatabase() } = {}) {
   const mem = memoryLog();
-  const control = createControl({ config, pool, log: mem.log, ...(machines ? { machines } : {}) });
+  const control = createControl({ config, pool, log: mem.log });
   await control.listen(LOOPBACK);
   try {
-    await fn({ admin: control.address('admin'), service: control.address('service'), mem });
+    await fn({ control, admin: control.address('admin'), service: control.address('service'), mem });
   } finally {
     await control.close(0);
   }
@@ -128,25 +127,27 @@ test('the admin key setting: a file with an expiry, holding an admin key; only i
 
 // ---- with a database
 
-/** A registry stand-in that records which machines were dropped and the status each row had at that moment. */
-function fakeRegistry(pool, live = []) {
-  const dropped = [];
-  return {
-    dropped,
-    listMachines: () => live,
-    async dropMachine(id) {
-      const { rows } = await pool.query('SELECT status FROM machines');
-      dropped.push({ id, statusThen: rows.map((r) => r.status) });
-    },
-  };
-}
-
 async function withDatabaseControl(fn, env = {}) {
   await withDatabase(async (pool) => {
     await migrate(pool, { log: () => {} });
-    const machines = fakeRegistry(pool);
-    await withControl((ctx) => fn({ ...ctx, pool, machines }), { config: adminConfig({ key: ADMIN_KEY, env }), pool, machines });
+    await withControl((ctx) => fn({ ...ctx, pool }), { config: adminConfig({ key: ADMIN_KEY, env }), pool });
   });
+}
+
+/**
+ * Puts a stand-in leg for the machine into the control's registry, as the machine leg does after a welcome. `ends`
+ * receives each close code the registry ends it with, and the machine's stored status at that moment.
+ */
+async function attachLeg(control, pool, machineId, ends) {
+  const { rows } = await pool.query('SELECT name, pool FROM machines WHERE id = $1', [machineId]);
+  const leg = {
+    send() {},
+    probe: async () => true,
+    end(code) {
+      ends.push(pool.query('SELECT status FROM machines WHERE id = $1', [machineId]).then((r) => ({ code, statusThen: r.rows[0].status })));
+    },
+  };
+  assert.ok(control.registry.attach({ machineId, name: rows[0].name, pool: rows[0].pool, leg }, control.registry.dropCount(machineId)));
 }
 
 const addMachine = async (pool, name, status = 'active') =>
@@ -184,24 +185,31 @@ test('a token is shown once, when it is made; the list holds no token and no has
   });
 });
 
-test('revoke and release write the row first, then drop the machine\'s connection; approve activates a pending machine', { skip: dbSkip }, async () => {
-  await withDatabaseControl(async ({ admin, pool, machines }) => {
+test('revoke and release write the row first, then drop the machine\'s leg in the registry; approve activates a pending machine', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ control, admin, pool }) => {
     const id = await addMachine(pool, 'PC-01');
+    const ends = [];
+    await attachLeg(control, pool, id, ends);
     const revoked = await call(admin, 'POST', '/v1/admin/machines/pc-01/revoke', { key: ADMIN_KEY });
     assert.equal(revoked.status, 200);
-    assert.deepEqual(revoked.json, { machineId: machineIdOf(id), name: 'PC-01', pool: 'Finance', status: 'revoked' });
-    assert.deepEqual(machines.dropped, [{ id: machineIdOf(id), statusThen: ['revoked'] }]);
+    assert.deepEqual(revoked.json, { machineId: id, name: 'PC-01', pool: 'Finance', status: 'revoked' });
+    assert.deepEqual(await Promise.all(ends), [{ code: 'machine_revoked', statusThen: 'revoked' }]);
+    assert.equal(control.registry.get(id), undefined, 'no leg held');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM revoked_keys WHERE public_key = $1', ['key-of-PC-01'])).rows[0].n, 1);
     assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-01/revoke', { key: ADMIN_KEY })).status, 409);
 
+    await attachLeg(control, pool, id, ends);
     const released = await call(admin, 'POST', '/v1/admin/machines/PC-01/release', { key: ADMIN_KEY });
     assert.equal(released.json.status, 'released');
-    assert.deepEqual(machines.dropped[1], { id: machineIdOf(id), statusThen: ['released'] });
+    assert.deepEqual((await Promise.all(ends))[1], { code: 'machine_released', statusThen: 'released' });
+    assert.equal(control.registry.get(id), undefined);
 
     const pendingId = await addMachine(pool, 'pc-02', 'pending');
+    await attachLeg(control, pool, pendingId, ends);
     const approved = await call(admin, 'POST', '/v1/admin/machines/pc-02/approve', { key: ADMIN_KEY });
     assert.equal(approved.json.status, 'active');
-    assert.equal(machines.dropped.length, 2, 'approving drops nothing');
+    assert.equal(ends.length, 2, 'approving drops nothing');
+    assert.ok(control.registry.get(pendingId), 'its leg stays');
     assert.equal((await pool.query('SELECT status FROM machines WHERE id = $1', [pendingId])).rows[0].status, 'active');
     assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-02/approve', { key: ADMIN_KEY })).status, 409);
     assert.equal((await call(admin, 'POST', '/v1/admin/machines/pc-09/revoke', { key: ADMIN_KEY })).status, 404);
@@ -211,19 +219,21 @@ test('revoke and release write the row first, then drop the machine\'s connectio
   });
 });
 
-test('the machine list holds every row with its connection as the registry reports it', { skip: dbSkip }, async () => {
-  await withDatabase(async (pool) => {
-    await migrate(pool, { log: () => {} });
+test('the machine list holds every stored machine, online and busy as the registry knows them', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ control, admin, pool }) => {
     const on = await addMachine(pool, 'pc-01');
-    await addMachine(pool, 'pc-02', 'pending');
-    const machines = fakeRegistry(pool, [{ machineId: machineIdOf(on), online: true, busy: false }]);
-    await withControl(async ({ admin }) => {
-      const r = await call(admin, 'GET', '/v1/admin/machines', { key: ADMIN_KEY });
-      assert.deepEqual(r.json.machines.map((m) => [m.name, m.status, m.connection]), [
-        ['pc-01', 'active', { machineId: machineIdOf(on), online: true, busy: false }],
-        ['pc-02', 'pending', null],
-      ]);
-    }, { config: adminConfig({ key: ADMIN_KEY }), pool, machines });
+    await addMachine(pool, 'PC-02', 'pending');
+    await attachLeg(control, pool, on, []);
+    control.registry.heartbeat(on, { version: '0.3.1', busy: true });
+    const r = await call(admin, 'GET', '/v1/admin/machines', { key: ADMIN_KEY });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.machines.map((m) => [m.name, m.status, m.version, m.online, m.busy]), [
+      ['pc-01', 'active', '0.3.1', true, true],
+      ['PC-02', 'pending', null, false, false],
+    ]);
+    assert.equal(r.json.machines[0].machineId, on);
+    assert.match(r.json.machines[0].lastSeen, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    assert.equal(r.json.machines[1].lastSeen, null);
   });
 });
 

@@ -162,7 +162,7 @@ async function perform(command: string, origin: string, key: string, sub: string
     const r = await call(origin, key, 'GET', '/v1/admin/machines');
     if ('unreachable' in r || r.status !== 200 || !Array.isArray(r.json?.machines)) return refused(command, origin, r);
     const machines: Json[] = r.json.machines;
-    const rows = machines.map((m) => [m.name, m.pool, m.status, m.connection ? 'connected' : 'not connected', m.lastSeen ?? 'never seen'].map((v) => printable(String(v))));
+    const rows = machines.map((m) => [m.name, m.pool, m.status, m.online === true ? (m.busy === true ? 'online, busy' : 'online') : 'offline', m.lastSeen ?? 'never seen'].map((v) => printable(String(v))));
     const widths = [0, 1, 2, 3].map((i) => Math.max(...rows.map((row) => row[i].length), 0));
     const text = rows.length === 0 ? 'No machine has enrolled yet.' : rows.map((row) => row.map((v, i) => (i < 4 ? v.padEnd(widths[i]) : v)).join('  ')).join('\n');
     return { env: { ok: true, command, data: { machines } }, text };

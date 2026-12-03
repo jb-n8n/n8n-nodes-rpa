@@ -112,11 +112,11 @@ describe('npx n8n-nodes-rpa control', () => {
 
   it('machines, approve, release, revoke: the admin API by the name as written', async () => {
     answer = (q) => q.method === 'GET'
-      ? { status: 200, body: { machines: [{ machineId: 'm1', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', enrolledAt: '2026-12-01T00:00:00.000Z', lastSeen: null, connection: { online: true } }] } }
+      ? { status: 200, body: { machines: [{ machineId: 'm1', name: 'PC-01', pool: 'finance', status: 'active', version: '0.3.0', online: true, busy: false, lastSeen: '2026-12-01T00:00:00.000Z' }] } }
       : { status: 200, body: { machineId: 'm1', name: 'PC-01', pool: 'finance', status: 'revoked' } };
     const list = await control('machines', ...auth());
     expect(list.code).toBe(EXIT.ok);
-    expect(list.out).toMatch(/PC-01\s+finance\s+active\s+connected/);
+    expect(list.out).toMatch(/PC-01\s+finance\s+active\s+online\s+2026-12-01T00:00:00.000Z/);
     for (const action of ['approve', 'release', 'revoke']) expect((await control(action, 'PC-01', ...auth())).code).toBe(EXIT.ok);
     expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual([
       'GET /v1/admin/machines', 'POST /v1/admin/machines/PC-01/approve', 'POST /v1/admin/machines/PC-01/release', 'POST /v1/admin/machines/PC-01/revoke',
