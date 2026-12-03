@@ -30,7 +30,7 @@ $script:KnownSteps = @(
   'turn off automatic sign-in', 'allow the bot user to sign in through Remote Desktop', 'turn on Remote Desktop',
   "store the bot user's password for the supervisor", 'sign the bot user out', 'register the supervisor service',
   'point the firewall rules at the supervisor', 'point the firewall rule at the supervisor', 'add the Start menu shortcut',
-  'start tasks')
+  'start tasks', 'enroll this machine with RPA Control')
 
 # ---- connection address: begin (the same text in scripts\Show-RpaConnection.ps1 and RpaInstall.Machine.ps1; a test
 # compares the two) ----
@@ -405,6 +405,7 @@ function Get-RpaMachineFacts {
     RemoteDesktopDenied        = $false
     RemoteDesktopServiceDisabled = $false
     InstalledMode              = $null
+    InstalledConnection        = $null
     InstalledSupervisorSecret  = $false
     InstalledIdleSeconds       = $null
     AutoSignInPassword         = $null
@@ -440,6 +441,8 @@ function Get-RpaMachineFacts {
     if ($install.autoSignIn -eq $true) { $facts.InstalledAutoSignInUser = [string]$install.user }
     $facts.InstalledAutoSignInForUser = ($install.autoSignIn -eq $true) -and $facts.InstalledForUser
     $facts.InstalledMode = [string]$install.mode
+    # outbound when the machine dials out to RPA Control (Install-Rpa.ps1 -ControlUrl, or rpa enroll).
+    $facts.InstalledConnection = [string]$install.connection
     if ($null -ne $install.idleSeconds) { $facts.InstalledIdleSeconds = [int]$install.idleSeconds }
     # What install.json records of -Unattended: the stored password (a failed run may have removed it again), and
     # anything an install with -Unattended:$false has to put back (also after a first attempt failed).
@@ -1929,6 +1932,16 @@ function New-RpaInstallRecord {
     else { $record.browserInnerPort = [int]$Parameters.BrowserPort + $script:InnerPortOffset }
     $record.listenAddresses = @('0.0.0.0')
   }
+  # A machine that dials out to RPA Control (the plan's Outbound): connection outbound, which the RPA Supervisor and the
+  # start scripts read. No firewall rule lets anything in, so the supervisor listens on 127.0.0.1 only; an upgrade of
+  # a machine rpa enroll switched keeps where its supervisor listens, as it keeps what its record lets in.
+  if ($Plan.Outbound) {
+    $record.connection = 'outbound'
+    if ($Plan.Unattended) {
+      $record.listenAddresses = @('127.0.0.1')
+      if ($Previous -and $Previous.listenAddresses) { $record.listenAddresses = @($Previous.listenAddresses) }
+    }
+  }
   $record.signInChanges = $changes
   $record
 }
@@ -2135,6 +2148,90 @@ function Wait-RpaFirstSignIn([hashtable]$Run, [int]$Port) {
   } catch {
     Write-Warning ('The first sign-in through the RPA Supervisor could not be checked: {0} A later connection can still work; see Show-RpaConnection.ps1.' -f $_.Exception.GetBaseException().Message)
   }
+}
+
+# Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url>` with the enrollment token as the
+# one line of its input, and waits for it, 120 s at most. The token is plain text only inside this function, for the
+# write to the program's input: it is never an argument of the program, a parameter of a command or part of a
+# pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what the program wrote to its
+# output (Output) and error output (Error), with every copy of the token in them replaced by <hidden>, so that no
+# message of the installer, its install log or a transcript can hold it. -Url is one Test-RpaControlUrl accepted.
+function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureString]$Token) {
+  $start = New-Object Diagnostics.ProcessStartInfo
+  $start.FileName = $Exe
+  $start.Arguments = 'enroll --url "{0}"' -f $Url
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  # Process.Start makes the writer of the program's input with the console's input encoding and flushes it at once,
+  # which writes that encoding's byte order mark (UTF-8 at a console set to code page 65001) before anything else: the
+  # token would then start with it. So the console's input encoding is one without a byte order mark while the program
+  # starts, and goes back afterwards.
+  $consoleEncoding = $null
+  try {
+    $current = [Console]::InputEncoding
+    if ($current.GetPreamble().Length -gt 0) {
+      [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+      $consoleEncoding = $current
+    }
+  } catch { }
+  try { $process = [Diagnostics.Process]::Start($start) }
+  finally { if ($consoleEncoding) { try { [Console]::InputEncoding = $consoleEncoding } catch { } } }
+  $pointer = [IntPtr]::Zero
+  $plain = $null
+  try {
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Token)
+    $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+    # The line goes as UTF-8 bytes without a byte order mark, straight to the input stream, whatever the encoding of
+    # the writer of StandardInput is.
+    # A program that ended before it read its input (wrong arguments) closed it: what it said tells why.
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($plain + "`n")
+    try {
+      $stdin = $process.StandardInput.BaseStream
+      $stdin.Write($bytes, 0, $bytes.Length)
+      $stdin.Flush()
+      $stdin.Close()
+    } catch { } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+    if (-not $process.WaitForExit(120000)) {
+      try { $process.Kill() } catch { }
+      throw ('{0} enroll did not finish within 120 s: RPA Control at {1} did not answer.' -f $Exe, $Url)
+    }
+    $said = [string]$output.Result
+    $failed = [string]$errors.Result
+    if ($plain) {
+      $said = $said.Replace($plain, '<hidden>')
+      $failed = $failed.Replace($plain, '<hidden>')
+    }
+    @{ Code = $process.ExitCode; Output = $said; Error = $failed }
+  } finally {
+    $plain = $null
+    if ($pointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+    # The writer of StandardInput may try to flush into the stream closed above.
+    try { $process.Dispose() } catch { }
+  }
+}
+
+# The step 'enroll this machine with RPA Control': RpaSupervisor.exe enroll, the same enrollment as rpa enroll. It
+# makes a new machine key in the Windows key store, enrolls the machine with RPA Control at -Url under this computer's
+# name, and writes connection.json (SYSTEM and Administrators only) and install.json's connection. What it says goes
+# below the step; when it fails, its reason fails the step. The RPA Supervisor started before the machine was enrolled,
+# so it is restarted, and dials out with the new settings; a failed restart is a warning, because the machine is
+# enrolled by then and a later start of the service connects.
+function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureString]$Token) {
+  $exe = Join-Path (Join-Path $Run.Layout.InstallDir 'runner') 'RpaSupervisor.exe'
+  $result = Invoke-RpaEnrollProgram $exe $Url $Token
+  foreach ($line in ($result.Output -split "`r?`n")) { if ($line.Trim()) { Write-Host ('    {0}' -f $line.Trim()) } }
+  if ($result.Code -ne 0) {
+    $why = (@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
+    if (-not $why) { $why = 'RpaSupervisor.exe enroll ended with exit code {0}.' -f $result.Code }
+    throw $why
+  }
+  try { Restart-Service -Name $script:SupervisorService }
+  catch { Write-Warning ('The RPA Supervisor could not be restarted ({0}); it connects to RPA Control when it starts next. Restart it with: Restart-Service ''RPA Supervisor''' -f $_.Exception.Message) }
 }
 
 # Points a firewall rule of the installer at another program; nothing when the rule is not there. Who may connect
@@ -2387,6 +2484,7 @@ function Invoke-RpaInstallPlan {
         'point the firewall rule at the supervisor' { Set-RpaSupervisorFirewall $run (-not $Parameters.NoBrowser) }
         'add the Start menu shortcut' { Add-RpaStartMenuShortcut $run }
         'start tasks' { Start-RpaTasks }
+        'enroll this machine with RPA Control' { Invoke-RpaEnrollment $run $Plan.ControlUrl $Parameters.EnrollmentToken }
       }
     } catch {
       if ($Parameters.Progress) { Write-RpaStepProgress $activity '' 0 0 }
@@ -2662,10 +2760,14 @@ function Invoke-RpaUninstall {
   $result = @{
     User = $null; UserKept = $false; AutoSignIn = $false; SignInKept = $false; SignInFailed = $false; HadChanges = $false; NotRestored = @()
     LeftoversFile = $null; LeftoversProblem = $null; DataRemoved = $false; DataKept = $false; BrowserTemp = @(); Layout = $layout
-    Switch = '-AutoSignIn'; RemoteDesktopOff = $false; ShortcutNotRemoved = @()
+    Switch = '-AutoSignIn'; RemoteDesktopOff = $false; ShortcutNotRemoved = @(); Enrolled = $false
   }
   if ($install) {
     $result.User = [string]$install.user
+    # A machine that dialed out to RPA Control: the service goes below, and with it the connection. RPA Control still
+    # lists the machine, connection.json stays or goes with the data directory, and the machine key stays in the
+    # Windows key store, where nothing uses it.
+    $result.Enrolled = [string]$install.connection -eq 'outbound'
     $result.AutoSignIn = $install.autoSignIn -eq $true
     # Records of -Unattended are there also after an install without it could not put them all back.
     if ($install.mode -eq 'unattended' -or @($install.signInChanges | Where-Object { $_ -and (Test-RpaUnattendedChange $_) }).Count -gt 0) { $result.Switch = '-Unattended' }
@@ -2792,6 +2894,10 @@ function Get-RpaUninstallSummary([hashtable]$Result) {
       $lines += '             what was typed into pages).'
       $lines += '             {0}' -f $entry.Why
     }
+  }
+  if ($Result.Enrolled) {
+    $lines += '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator revokes it'
+    $lines += '             there (control revoke <machine name>). Its machine key stays in the Windows key store, unused.'
   }
   if ($Result.DataRemoved) { $lines += '  Removed:   {0}' -f $Result.Layout.DataDir }
   elseif ($Result.DataKept) {

@@ -196,8 +196,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
   Win32 apps; WPF apps and apps that show WebView2 are not supported yet (the runner drives WPF and WebView2 apps with
   gaps: [Desktop support](docs/reference/desktop-support.md)). SAP GUI, Citrix, Java apps and on-screen
   text recognition have no equivalent.
-- **n8n connects to the Windows machine** on the runner's port; the machine never dials out. Where n8n cannot reach
-  it, use a private network or tunnel ([When n8n cannot reach this machine](docs/install/windows.md#when-n8n-cannot-reach-this-machine)).
+- **A Windows machine dials out to RPA Control over `https://`.** RPA Control serves plain HTTP, so a TLS proxy or
+  load balancer goes in front of it ([Through RPA Control](docs/install/windows.md#through-rpa-control)).
 - **The Windows package is not code-signed.** Check `Get-Rpa.ps1` with `gh attestation verify` before it runs.
 - **Desktop steps** have no loops, right-click, scroll or drag ([Steps](docs/reference/steps.md#desktop-steps)), and
   some controls cannot be read ([Desktop support](docs/reference/desktop-support.md)).

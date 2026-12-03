@@ -5,12 +5,18 @@ signed in, the `rpa` command, allowing apps, upgrades, changing tokens and certi
 fails. For the short path from nothing to a running bot, follow [Your first Windows desktop bot](../guides/desktop-bot.md).
 
 What the package puts on the machine:
-- **The desktop runner** (`RpaRunner.exe`): it runs n8n's desktop steps in Windows apps, on `wss://<machine>:8765/rpa/v1`.
+- **The desktop runner** (`RpaRunner.exe`): it runs n8n's desktop steps in Windows apps.
 - **The browser**, only when you add it with `-WithBrowser`: Chromium behind a token check with its own certificate,
   on `wss://<machine>:3000`. It comes in a second zip, `rpa-browser-windows-x64.zip`.
 - **The policy tool** (`RpaPolicy.exe`): with it an administrator decides which apps the runner may start.
 - **The RPA Recorder** (`RpaRecorder.exe`, Start menu **RPA Recorder**): records a flow ([Record a bot](../guides/record-a-bot.md)).
 - **ERP Demo**, a small sample app.
+
+n8n reaches the runner in one of two ways:
+- **Through RPA Control** (`-ControlUrl`): the machine dials out to RPA Control, the service n8n asks for a free machine.
+  The install makes no inbound firewall rule, and nothing on the network reaches the runner. Use it wherever you run
+  RPA Control, and always where n8n cannot reach the machine (a NAT, a home or office network, another cloud).
+- **Directly** (`-AllowFrom`): n8n connects to the runner at `wss://<machine>:8765/rpa/v1`.
 
 The runner (and the browser, when installed) runs in the Windows session of one user, the **bot user** (`rpa-runner`
 by default). A Windows service cannot drive a desktop, so the bot user is signed in whenever a run works: on Windows
@@ -27,12 +33,13 @@ provided as is: try it on a machine you can rebuild first.
 ## 1. Before you start
 
 - **Windows**: 64-bit Windows Server 2019 or later (Windows 10 1809 or later and Windows 11 work with `-AutoSignIn` or
-  a person who signs in, not unattended).
+  a person who signs in, not unattended, and so not through RPA Control).
 - **Disk**: about 3.5 GB free on drive C.
 - **An administrator account**, for the install and for every change to the policy.
-- **The network path**: n8n must reach TCP port **8765** (the runner) on this machine, and **3000** with the browser.
-  Note n8n's IP address as this machine sees it (for `-AllowFrom`), and open the port in any firewall between them
-  (a cloud security group).
+- **The network path**: through RPA Control, this machine opens RPA Control's `https://` address, and nothing has to
+  reach this machine. Directly, n8n must reach TCP port **8765** (the runner) on this machine, and **3000** with the
+  browser: note n8n's IP address as this machine sees it (for `-AllowFrom`), and open the port in any firewall between
+  them (a cloud security group).
 - **n8n** self-hosted, with the RPA node 0.2.0 or later.
 - **Licences**: read [the licensing note](licensing.md) and settle with your licensing contact what Windows needs.
 
@@ -40,6 +47,8 @@ Run every command on this page in **Windows PowerShell 5.1 opened with "Run as a
 administrator session. Not PowerShell 7 (`pwsh`) and not "Windows PowerShell (x86)": the installer refuses both.
 
 ## 2. Install
+
+Get the install script and check it:
 
 ```powershell
 Set-Location $env:USERPROFILE\Downloads
@@ -50,11 +59,6 @@ gh attestation verify Get-Rpa.ps1 --repo jb-n8n/n8n-nodes-rpa --signer-workflow 
 
 Run the script only when `gh` says the verification succeeded: it runs as administrator, and it holds the hash of each
 zip. Without the GitHub CLI (signed in) here, check it on another machine ([section 12](#12-download-and-check-by-hand)) and copy it.
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass -Force
-.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
-```
 
 The first line keeps the script out of `C:\Windows\system32`, where an administrator PowerShell starts. `<version>` is
 the latest Windows release's, from the [Releases page](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (tag
@@ -68,6 +72,49 @@ attestation check stops it before anything is unpacked; the check of the folder'
 before the installer starts. `-RequireAttestation` makes the attestation check mandatory, and `-Zip <path>` takes a
 zip you downloaded already (with its `.sha256` beside it).
 
+### Through RPA Control
+
+RPA Control is reached at an `https://` address. It speaks plain HTTP itself, so a TLS proxy or load balancer in front
+of its service listener serves that address, and `RPA_CONTROL_PUBLIC_HOSTS` names its host name
+([`images/control/README.md`](../../images/control/README.md)).
+
+1. **Make an enrollment token** on RPA Control's side, for the pool the machine joins. In the Compose stack:
+
+   ```sh
+   docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool <pool>
+   ```
+
+   Where RPA Control runs elsewhere, from a computer that reaches its admin listener through a tunnel or
+   `kubectl port-forward`: `npx n8n-nodes-rpa control token --pool <pool> --admin-url <url> --admin-key-file <file>`.
+   The token is shown once, and works once, for 24 hours (`--uses` and `--hours` change that).
+2. **On the Windows machine**, save the token as the one line of a file in the Downloads folder (`notepad token.txt`),
+   then install and remove the file:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass -Force
+   .\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
+   Remove-Item .\token.txt
+   ```
+
+   Without a file, `-EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)` asks for the token without
+   showing it. A token typed as text on the command line is refused. The installer lists what it will change and asks
+   you to type `YES`. Its last step enrolls the machine under the computer's name and prints
+   `This machine is enrolled with RPA Control as <name> in pool <pool> (machine id <id>).` When RPA Control approves
+   each new machine, it adds `Its status is pending`: run `control approve <name>` on RPA Control's side.
+3. **See it online.** On RPA Control's side, `control machines` (as in step 1) lists the machine, its pool and whether
+   it is connected. Here, `rpa status` ([section 5](#5-the-rpa-command)) shows RPA Control's address and the machine id.
+   In n8n, run its desktop steps with **Desktop Connection** set to **Through RPA Control** ([section 6](#6-connect-n8n)).
+
+The install is unattended (section 4), has no browser, and is refused on a machine that has RPA installed already:
+there, `rpa enroll` ([section 5](#5-the-rpa-command)) switches the install to dial out.
+
+### Directly
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+.\Get-Rpa.ps1 -AllowFrom <n8n's IP address>
+```
+
 The install has no browser unless you add `-WithBrowser`. With it, `Get-Rpa.ps1` also downloads
 `rpa-browser-windows-x64.zip` from the same release, checks it the same way, and unpacks it into the package folder
 (with `-Zip`, give it with `-BrowserZip <path>`). To add the browser later, run the same `Get-Rpa.ps1` again with
@@ -76,22 +123,28 @@ and starts the installer, when that folder holds the package of the same version
 and it has no browser yet. Otherwise it stops and says why. Without `Get-Rpa.ps1`, unpack the browser zip into the
 `rpa-windows-x64` folder (`Expand-Archive <zip> -DestinationPath "<that folder>"`) and run `Install-Rpa.ps1 -WithBrowser`.
 
-Each zip carries the licences of the software by others in it: `THIRD-PARTY-NOTICES.md` and the folder `licenses` in
-the package, `browser\THIRD-PARTY-NOTICES.md` and `browser\licenses` in the browser zip. The installer copies them to
-`C:\Program Files\RPA Runner` with the rest of each zip, and `-NoBrowser` removes the browser's with its files.
-
 The installer lists what it will change and asks you to type `YES`. On Windows Server, a first install for a new bot
 user with no sign-in mode is **unattended** (section 4), and the list starts with
 `No sign-in mode was given, so this install is unattended (-Unattended): the default on Windows Server for a new bot user.`
-Behind a NAT it then asks once for the name or address n8n can reach this machine at (`-Address` below).
+Behind a NAT it then asks once for the name or address n8n can reach this machine at (`-Address` below). Where n8n
+cannot reach this machine at all, install through RPA Control instead.
+
+### Both ways
+
+Each zip carries the licences of the software by others in it: `THIRD-PARTY-NOTICES.md` and the folder `licenses` in
+the package, `browser\THIRD-PARTY-NOTICES.md` and `browser\licenses` in the browser zip. The installer copies them to
+`C:\Program Files\RPA Runner` with the rest of each zip, and `-NoBrowser` removes the browser's with its files.
 
 The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 
 | Parameter | What it does |
 |---|---|
+| `-ControlUrl <https address>` | RPA Control's address: the machine dials out to it and is enrolled as the install's last step. No inbound firewall rule. Unattended only, without the browser, on a machine without RPA. |
+| `-EnrollmentTokenFile <file>` | With `-ControlUrl`: a file whose one line is the enrollment token. It is read once, before the first step. |
+| `-EnrollmentToken <SecureString>` | With `-ControlUrl`: the token, for example `-EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)`. It is never shown or written to the install log. |
 | `-AllowFrom <IP address>[,<IP address>...]` | The firewall rules let in only these IP addresses (or ranges such as `10.0.0.0/24`; a host name is refused), normally the n8n host's. List every address of n8n's workers in queue mode. |
 | `-AllowFromAnyAddress` | The rules let in any address, on Domain and Private networks. On a Public network (most cloud machines) add `-IncludePublicNetwork`. |
-| `-NoFirewall` | Leave Windows Firewall alone. A first install needs one of these three. |
+| `-NoFirewall` | Leave Windows Firewall alone. A first direct install needs one of these three. |
 | `-Address <name or address>` | The name or address n8n reaches this machine at, for the Connection Lines. `rpa connection` and upgrades keep it. Without it, behind a NAT (this machine's address towards the one `-AllowFrom` address is private, and that address is not), the installer asks for it once after `YES`, and Enter keeps the private one. Not with `-Force` or `-Unattended`. |
 | `-User <name>` | The bot user. Default `rpa-runner`, created as a standard user. An existing administrator is refused. |
 | `-UserPassword <SecureString>` | A password for the bot user, for example `-UserPassword (Read-Host 'Password' -AsSecureString)`. Give one you keep if a person will ever sign in as the bot user. |
@@ -102,11 +155,9 @@ The parameters (all of them work with `Get-Rpa.ps1` and `Install-Rpa.ps1`):
 | `-NoBrowser` | No browser, which is the default. On an install that has the browser, it removes the browser. |
 | `-Force` | Do not ask, and upgrade even while a run is going on. |
 
-**When n8n cannot reach this machine** (a NAT, a home or office network, another cloud): install with `-NoFirewall`
-and follow [When n8n cannot reach this machine](#when-n8n-cannot-reach-this-machine).
-
 At the end it prints `RPA is installed.`, what is installed and `Next:`; where everything is goes to `install.log` in
-the install folder. After an unattended install, `y` at its last question prints the Connection Line with its token (section 6).
+the install folder. After a direct unattended install, `y` at its last question prints the Connection Line with its
+token (section 6).
 
 ## 3. What the install changes
 
@@ -116,7 +167,10 @@ the install folder. After an unattended install, `y` at its last question prints
   certificate the runner makes at its first start, `logs\`, `policy-backups\` and `policy-changes\`.
 - **The bot user**, when it did not exist: a local standard user.
 - **A scheduled task**, `\RPA\RPA Runner`: it starts the runner at the bot user's sign-in, and again within 10 s after it exits.
-- **A firewall rule**, `RPA-Runner-In` (not with `-NoFirewall`). Nothing else in the firewall changes.
+- **A firewall rule**, `RPA-Runner-In`, on a direct install without `-NoFirewall`. Nothing else in the firewall changes.
+- **Through RPA Control**: `connection.json` in the data (RPA Control's address and the machine id; only SYSTEM and
+  administrators can read it), and a machine key in the Windows key store that cannot be exported. The RPA Supervisor
+  and the runner listen on `127.0.0.1` only.
 - **A Start menu entry** for all users, **RPA Recorder**. With `-Unattended` or `-AutoSignIn`: what section 4 lists.
 - With `-WithBrowser`, also: `browser\` in the programs, the token `browser-token` and the browser's certificate in the
   data, the task `\RPA\RPA Browser` and the firewall rule `RPA-Browser-In` for port 3000.
@@ -129,75 +183,14 @@ it can open any address this machine reaches and read any file the bot user can 
 The runner's policy does not limit that. So add the browser only when your bots need a browser on this machine (a site
 only this machine reaches). Otherwise keep the default and run the browser elsewhere. Either way, use `-AllowFrom`.
 
-n8n opens the connection to this machine, and the machine never dials out to n8n. So n8n must be able to reach the
-runner's port: a firewall rule for n8n's address, and the address n8n reaches it at in the Connection Line (the
-installer's `-Address` or its question, or `rpa connection -Address`).
+Installed directly, n8n opens the connection to this machine. So n8n must be able to reach the runner's port: a
+firewall rule for n8n's address, and the address n8n reaches it at in the Connection Line (the installer's `-Address`
+or its question, or `rpa connection -Address`). On a private network both machines join (a VPN, two cloud networks
+joined), install directly with `-AllowFrom <n8n's IP address on it>`. Through RPA Control, nothing reaches the ports:
+the RPA Supervisor dials out, and carries each run RPA Control sends to the runner on `127.0.0.1`.
 
 With nobody signed in, any connection that reaches the runner's port makes the supervisor sign the bot user in, before
 the token is checked. Without the token nothing runs. Give `-AllowFrom` only n8n's address, so nothing else causes a sign-in.
-
-### When n8n cannot reach this machine
-
-When this machine is behind a NAT (a router that shares one public address) or in a network n8n has no route into,
-carry n8n's connection through a tunnel (a connection that carries other connections inside it) or a private network
-that both machines join. The product does not run one. Any tunnel or private network works when these hold:
-
-- **This machine listens, n8n connects.** The listening end on n8n's side is an address n8n can open, on the runner's
-  port (8765, and 3000 for the browser), because the Connection Line carries the port. It leads to that port here.
-- **The line names that address**: install with `-Address <that address>`, which `rpa connection` keeps using, or
-  print the line with `rpa connection -ShowTokens -Address <that address>` (section 6).
-- **Only n8n reaches the listening end.** Any connection there makes the supervisor sign the bot user in.
-- **It stays up.** Runs fail `runner_unavailable` while it is down.
-
-On a private network (a WireGuard network, a VPN, two cloud networks joined), install with
-`-AllowFrom <n8n's IP address on it>`. The line then carries this machine's address on it, which `-Address` can change.
-
-The connection inside stays encrypted (TLS) from n8n to the runner: n8n checks the runner's certificate fingerprint
-before it sends the token. Whoever runs the tunnel or the network sees that the two machines talk, when and how much,
-but not the token, the steps or the values. They can stop or delay the connection.
-
-**A widely used way: an SSH tunnel from this machine to n8n's host.** This machine opens an SSH connection to the
-machine n8n runs on and has it listen on `127.0.0.1:8765` there, for the runner here. You need an OpenSSH server on
-n8n's host and the OpenSSH client on Windows (`ssh.exe`, an optional feature of Windows Server 2019 and later). For n8n
-in a container, use the host's Docker bridge address (often `172.17.0.1`) for `127.0.0.1` below, and add `GatewayPorts
-clientspecified` to the `Match` block.
-
-1. Install RPA with `-NoFirewall`: the tunnel's connections arrive from this machine itself, so no port opens.
-2. On n8n's host, add the user (`sudo useradd -m -s /usr/sbin/nologin rpa-tunnel`), append this to
-   `/etc/ssh/sshd_config`, check it with `sudo sshd -t` and reload the SSH server. The user may only listen on that port:
-
-   ```text
-   Match User rpa-tunnel
-       AllowTcpForwarding remote
-       PermitListen 127.0.0.1:8765
-       PermitTTY no
-       X11Forwarding no
-       ForceCommand /bin/false
-   ```
-
-3. On Windows, in the administrator PowerShell, add the client if `Get-WindowsCapability -Online -Name OpenSSH.Client*`
-   does not say `Installed`, make a key that only administrators and SYSTEM can read, and connect once by hand:
-
-   ```powershell
-   Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
-   $dir = "$env:ProgramData\rpa-tunnel"; New-Item -ItemType Directory -Force $dir | Out-Null
-   icacls $dir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F'
-   ssh-keygen -t ed25519 -N '""' -f "$dir\id_ed25519"
-   $arg = "-N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o UserKnownHostsFile=""$dir\known_hosts"" -i ""$dir\id_ed25519"" -R 127.0.0.1:8765:127.0.0.1:8765 rpa-tunnel@<n8n host>"
-   ```
-
-   Put the line in `$dir\id_ed25519.pub` into `/home/rpa-tunnel/.ssh/authorized_keys` on n8n's host (folder mode 700,
-   file 600, both owned by `rpa-tunnel`). Then run `Start-Process -NoNewWindow -Wait ssh.exe $arg`, check that the host
-   key it shows is the server's, type `yes`, and stop it with Ctrl+C.
-4. Keep it up with a task that SYSTEM runs at start-up and every minute (a second copy does not start while one runs):
-
-   ```powershell
-   $triggers = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
-   Register-ScheduledTask -TaskPath '\RPA Tunnel\' -TaskName 'RPA Tunnel' -User 'SYSTEM' -Trigger $triggers -Action (New-ScheduledTaskAction -Execute "$env:WINDIR\System32\OpenSSH\ssh.exe" -Argument "-o BatchMode=yes $arg") -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew)
-   ```
-
-5. Print the line with `rpa connection -ShowTokens -Address 127.0.0.1` and paste it into n8n. For the browser
-   (`-WithBrowser`), add `PermitListen 127.0.0.1:3000` and `-R 127.0.0.1:3000:127.0.0.1:3000` the same way.
 
 ## 4. Signing in
 
@@ -217,7 +210,8 @@ browser's when the browser is installed. When n8n connects, it signs the bot use
 connection from the machine to itself, waits until the runner listens, and passes the connection through unchanged:
 TLS, the token and the n8n credentials stay as they are. A run after a quiet time waits about 5 to 20 seconds for the
 sign-in. The node waits up to 60 seconds, and tries once more when the connection drops during the TLS handshake. The
-bot user must be a local user.
+bot user must be a local user. Through RPA Control the service listens on `127.0.0.1` only: it holds the connection to
+RPA Control and signs the bot user in when RPA Control sends a run.
 
 What it changes:
 - the bot user joins **Remote Desktop Users**,
@@ -281,7 +275,8 @@ the RPA Desktop Runner credential (new fingerprint, same token).
 | Command | What it does |
 |---|---|
 | `& "C:\Program Files\RPA Runner\rpa.cmd" connection -ShowTokens` | Prints the Connection Lines for n8n, with the tokens. Without `-ShowTokens` the tokens are hidden. Add `-Address <name or address>` for another address than the one section 6 describes. |
-| `& "C:\Program Files\RPA Runner\rpa.cmd" status` | Whether the runner (and the browser) listen, the mode, the bot user's sessions, and in unattended mode the supervisor and its last failure. No secrets. |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" status` | Whether the runner (and the browser) listen, the mode, the bot user's sessions, and in unattended mode the supervisor and its last failure; through RPA Control also its address and the machine id. No secrets. |
+| `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl <https address>` | Asks for an enrollment token without showing it, and switches an unattended install to dial out to RPA Control. It removes the inbound firewall rules (`-KeepInbound` keeps them). |
 | `& "C:\Program Files\RPA Runner\rpa.cmd" policy apply <file>` | Applies a policy change file. The tool copies the file into `policy-changes\`, shows what it changes, and asks `Apply these changes? [y/N]`. |
 
 Do administrator work from an administrator's own session (a second Remote Desktop session on Windows Server, or a
@@ -290,7 +285,9 @@ shell cannot answer the policy tool's question, it writes nothing: run it in an 
 
 ## 6. Connect n8n
 
-Run `rpa connection -ShowTokens` (section 5). It prints a line for the credential's **Connection Line** field:
+**Through RPA Control** there is no line to paste here: in n8n, set the desktop steps' **Desktop Connection** to
+**Through RPA Control** and **Machine or Pool** to the pool, with an RPA Control credential. Installed directly,
+run `rpa connection -ShowTokens` (section 5). It prints a line for the credential's **Connection Line** field:
 
 - `rpa-runner://<address>:8765/rpa/v1#token=<token>&fingerprint=<64 hex digits>`
 
@@ -401,7 +398,7 @@ rule, token, certificate and files. `Get-Rpa.ps1` records the SHA-256 of the pac
 folder as it is and stops. When the folder holds the same build, it says to run the `Install-Rpa.ps1` in it (only
 `-WithBrowser` adds to that folder: the browser, when it has none yet). When it holds another build of that version (one
 you built before the release, say), or has no record of its zip (you unpacked it by hand, say), it says so, also with
-`-WithBrowser`: remove that folder, then run it again.
+`-WithBrowser`: remove that folder, then run it again. An install through RPA Control stays enrolled.
 
 **Another bot user.** Uninstall with `-RemoveData`, then install for the new user. That is a first install: a new
 policy, new tokens and certificates, and new Connection Lines in n8n.
@@ -419,6 +416,8 @@ that version stops, because the folder is there). After an unattended install it
 11). To remove the data too, sign the bot user out (`quser`, then `logoff <ID>`), and run it again from the package:
 `powershell.exe -ExecutionPolicy Bypass -File "C:\Program Files\RPA package\<version>\rpa-windows-x64\Uninstall-Rpa.ps1" -RemoveData`.
 Remove the user with `Remove-LocalUser rpa-runner` when you no longer need it.
+Through RPA Control the machine stops connecting. `connection.json` stays with the data (`-RemoveData` removes it) and
+the machine key in the Windows key store, unused; RPA Control lists the machine until you run `control revoke <name>`.
 
 ## 10. Changing the tokens and the certificates
 
@@ -454,6 +453,7 @@ Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs are in `C:\Pro
 | What you see | What it means | What to do |
 |---|---|---|
 | `runner_unavailable: Could not connect to the desktop runner at ... Is it running, and is the port open?` | n8n cannot reach the runner, or the supervisor could not sign the bot user in. | Run it again once. Then `rpa status`: is the runner listening, and what is the supervisor's last failure? Check the firewall rule (`Get-NetFirewallRule -Name RPA-Runner-In \| Get-NetFirewallAddressFilter`) and the network path. |
+| `The enrollment did not go through: RPA Control at ... could not be reached` or `... refused the enrollment` | This machine cannot open RPA Control's address, or the token is used, expired or from another RPA Control. The install did not finish, and nothing was enrolled. | Check the `https://` address from this machine, make a new token (section 2) and run the install command again. |
 | `rpa status` says `Supervisor's last failure: UserSignedIn: ...` | Someone is signed in as the bot user. | Sign that session out. |
 | `WrongPassword: ...` or `PasswordExpired: ...`, and `sign-ins are blocked until the service is restarted` | The stored password is wrong or expired. The supervisor stops trying so it does not lock the account. | Give the bot user a password that does not expire, store it with `Install-Rpa.ps1 -Unattended -UserPassword (...)`, then change the runner's certificate (section 10). |
 | `Nothing listened on 127.0.0.1:18765 within 90 s ...` | The runner did not start in the bot user's session. | Read `logs\runner.out.log`. `cannot read the runner certificate` there means the bot user's password was changed: remove the certificate (section 10). |
