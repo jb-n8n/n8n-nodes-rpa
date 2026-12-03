@@ -54,13 +54,16 @@ export async function createToken(db, { createdBy, ...request }) {
 /** The most tokens the list shows. */
 export const TOKEN_LIST_LIMIT = 200;
 
+/** SQL that is true for a token that has ended: no use left (used up or ended by an admin), or expired. */
+export const TOKEN_ENDED_SQL = '(uses_left = 0 OR expires_at <= now())';
+
 /**
  * The enrollment tokens, newest first (at most TOKEN_LIST_LIMIT), without their hashes. `ended`: no use is left (used
  * up or ended by an admin) or the token has expired.
  */
 export async function listTokens(db) {
   const { rows } = await db.query(
-    'SELECT id, pool, uses_left, created_at, expires_at, created_by, (uses_left = 0 OR expires_at <= now()) AS ended FROM tokens ORDER BY created_at DESC, id LIMIT $1',
+    `SELECT id, pool, uses_left, created_at, expires_at, created_by, ${TOKEN_ENDED_SQL} AS ended FROM tokens ORDER BY created_at DESC, id LIMIT $1`,
     [TOKEN_LIST_LIMIT],
   );
   return rows.map((r) => ({ id: r.id, pool: r.pool, usesLeft: r.uses_left, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(), ended: r.ended, createdBy: r.created_by }));

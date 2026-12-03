@@ -7,6 +7,11 @@
     <RootNamespace>Rpa.Supervisor.Core</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The rule every log of the Windows package follows (rotate at 50 MiB, keep two older files): the runner's file,
+         compiled in, so the runner's log and the supervisor's log rotate by one implementation. -->
+    <Compile Include="..\Rpa.Runner.Core\RotatingLogFile.cs" Link="RotatingLogFile.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Rpa.Supervisor.Core.Tests" />
   </ItemGroup>
 </Project>
