@@ -54,7 +54,13 @@ are this address, and it must reach {{ if eq $c.tls.mode "pod" }}the Service {{ 
 Admin commands run in the pod, on its loopback{{ if eq (int $c.replicas) 2 }} (in either pod: the one that does not lead passes them on){{ end }}:
   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "rpa-browser.controlName" . }} -- /opt/rpa-control/entrypoint.sh control machines
 {{- if not $c.adminKey.existingSecret }}
+{{- if $c.console.issuer }}
+They need the admin key, which is off: with single sign-on, the console at {{ trimSuffix "/" $c.console.url }}/console makes enrollment
+tokens and client keys and manages the machines. The admin key is the fallback, for when sign-in does not work and for
+control audit: set control.adminKey.existingSecret and control.adminKey.expires, then upgrade.
+{{- else }}
 They need the admin key: set control.adminKey.existingSecret and control.adminKey.expires, then upgrade.
+{{- end }}
 {{- end }}
 {{- if not $c.database.migrate.enabled }}
 

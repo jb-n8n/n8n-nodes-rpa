@@ -5,7 +5,7 @@ import {
 import { flattenSteps } from '../policy/validate.js';
 import { nameAndVersion, startHostOf, verifyScript } from '../sign.js';
 import type { AiChoice } from '../ai-setting.js';
-import { ENVELOPE_PREFIX, verifySignedSteps, type StatementCheck } from '../sign3.js';
+import { ENVELOPE_PREFIX, verifySignedSteps, verifyStatement, type StatementCheck, type StepsStatement } from '../sign3.js';
 import { parseScript } from '../steps/parse.js';
 import { hostOf } from '../steps/urls.js';
 import type { PortalPolicy, Script, Step } from '../types.js';
@@ -104,6 +104,26 @@ function keyPairCheck(raw: unknown, trust: TrustInput, now: Date): StatementChec
   const v = trust.verify;
   if (!v) return undefined;
   return verifySignedSteps(raw, trust.signature as string, { keys: v.keys, trusted: v.trusted, siteLogin: trust.expect?.siteLoginId ?? '', instance: v.instance, now });
+}
+
+/**
+ * A key-pair approval made on another n8n instance (after a restore to a new database, or steps brought over from an
+ * n8n with the same key pair), that would run here but for its binding: verifySignedSteps with the same keys, trusted
+ * set and Site Login refuses it with bind_mismatch only, its instance is not this one, and its version is not below
+ * Revoked Versions. Returns its statement and the fingerprint of the key that verified it, what re-signing it here
+ * carries over (rebound). Undefined for every other row: one that runs here as it is, one for another Site Login of
+ * this instance, an HMAC approval, or one that does not verify (an untrusted key, changed steps, expired).
+ */
+export function approvalFromElsewhere(raw: unknown, trust: TrustInput, now: Date = new Date()): { statement: StepsStatement; fingerprint: string } | undefined {
+  const v = trust.verify;
+  if (!v || !isKeyPairSignature(trust.signature)) return undefined;
+  const signature = trust.signature as string;
+  const checked = keyPairCheck(raw, trust, now);
+  if (!checked || checked.ok || checked.reason !== 'bind_mismatch') return undefined;
+  const read = verifyStatement(signature, { keys: v.keys, trusted: v.trusted, now });
+  if (!read.ok || read.statement.bind.instance === v.instance) return undefined;
+  if (revoked(read.statement.name, read.statement.version, trust)) return undefined;
+  return { statement: read.statement, fingerprint: read.fingerprint };
 }
 
 /**

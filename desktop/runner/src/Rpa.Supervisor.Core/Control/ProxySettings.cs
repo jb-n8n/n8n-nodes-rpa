@@ -153,7 +153,7 @@ public sealed class ProxyCredential
         catch (Exception e) when (e is JsonException or InvalidOperationException or ControlRouteException)
         {
         }
-        throw new InvalidDataException("The proxy credential kept at enrollment is not one.");
+        throw new InvalidDataException("The proxy credential kept for this machine is not one.");
     }
 
     public override string ToString() => "a proxy credential (not shown)";
@@ -188,17 +188,17 @@ public sealed record ControlRoute(ProxySource Source, Uri? Proxy, Uri? Pac, bool
     /// <summary>The route in words, after "goes": never a credential.</summary>
     public string Describe() => (Source, Proxy, Pac) switch
     {
-        (ProxySource.Direct, _, _) => "directly: no proxy was given at enrollment, and the machine's WinHTTP settings name none",
-        (ProxySource.Install, null, { } pac) => $"directly, as the PAC file {InstallProxy.Display(pac)} given at enrollment says",
-        (ProxySource.Install, { } proxy, { } pac) => $"through the proxy {proxy.Authority} that the PAC file {InstallProxy.Display(pac)} given at enrollment names{Credential}",
-        (ProxySource.Install, { } proxy, null) => $"through the proxy {proxy.Authority} given at enrollment{Credential}",
+        (ProxySource.Direct, _, _) => "directly: no proxy is set for this machine, and the machine's WinHTTP settings name none",
+        (ProxySource.Install, null, { } pac) => $"directly, as the PAC file {InstallProxy.Display(pac)} set for this machine says",
+        (ProxySource.Install, { } proxy, { } pac) => $"through the proxy {proxy.Authority} that the PAC file {InstallProxy.Display(pac)} set for this machine names{Credential}",
+        (ProxySource.Install, { } proxy, null) => $"through the proxy {proxy.Authority} set for this machine{Credential}",
         (ProxySource.WinHttp, null, _) => "directly: the machine's WinHTTP proxy settings leave RPA Control out (their bypass list, or no proxy for https)",
         (ProxySource.WinHttp, { } proxy, _) => $"through the machine's WinHTTP proxy {proxy.Authority}, with this machine's account if it asks",
         _ => "directly",
     };
 
     private string Credential => !CredentialsOffered ? ", with no credential (the PAC file is fetched over http)"
-        : WithCredential ? ", with the user name and password given then" : ", with this machine's account if it asks";
+        : WithCredential ? ", with the user name and password set with it" : ", with this machine's account if it asks";
 }
 
 /// <summary>
@@ -221,7 +221,7 @@ public sealed class ProxySettings
     public ProxySettings(InstallProxy? install, ProxyCredential? credential, IProxyMachine machine)
     {
         if (credential is not null && install is null)
-            throw new ControlRouteException(ControlRouteProblem.Settings, "Proxy credentials go with a proxy given at enrollment (-Proxy).");
+            throw new ControlRouteException(ControlRouteProblem.Settings, "Proxy credentials go with a proxy set for this machine (-Proxy).");
         if (credential is not null && install is { IsClearTextPac: true })
             throw new ControlRouteException(ControlRouteProblem.Settings, $"Proxy credentials do not go with a PAC file fetched over http: {InstallProxy.ClearTextPacRule}.");
         Install = install;
@@ -244,7 +244,7 @@ public sealed class ProxySettings
             var offered = !Install.IsClearTextPac;
             if (string.IsNullOrWhiteSpace(list)) return new ControlRoute(ProxySource.Install, null, pac, withCredential, offered);
             var picked = ProxyLists.Pick(list, url)
-                ?? throw new ControlRouteException(ControlRouteProblem.Settings, $"The PAC file {InstallProxy.Display(pac)} given at enrollment names no proxy this machine can use for {url.Authority}.");
+                ?? throw new ControlRouteException(ControlRouteProblem.Settings, $"The PAC file {InstallProxy.Display(pac)} set for this machine names no proxy this machine can use for {url.Authority}.");
             return new ControlRoute(ProxySource.Install, picked, pac, withCredential, offered);
         }
         var winHttp = _machine.ReadWinHttp();

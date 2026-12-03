@@ -19,7 +19,9 @@ const SECRET_ON_ARGV = /rpa_(?:ak|ck|et|cs|ch)_/;
 const ADMIN_KEY = /^rpa_ak_[A-Za-z0-9_-]{43}$/;
 const BOUND_CLIENT_KEY = /^rpa_ck_[A-Za-z0-9_-]{43}@[a-z0-9.-]+(?::[0-9]{1,5})?$/;
 const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** RPA Control's name rule (the protocol's name format, `formats.name` in its constants.json): machines, pools, queues, keys. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+const NAME_RULE = '1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const TIMEOUT_MS = 30_000;
 const MAX_KEY_FILE_BYTES = 8192;
@@ -176,7 +178,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
   }
 
   if (sub === 'token') {
-    if (!values.pool || !NAME.test(values.pool)) return usageError(command, '--pool needs a pool name: 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
+    if (!values.pool || !NAME.test(values.pool)) return usageError(command, `--pool needs a pool name: ${NAME_RULE}.`, CONTROL_USAGE);
     const body: Json = { pool: values.pool };
     if (values.uses !== undefined) {
       body.uses = whole(values.uses, 1, 500);
@@ -233,7 +235,7 @@ async function perform(command: string, origin: string, keys: string[], sub: str
 
   if (sub === 'approve' || sub === 'release' || sub === 'revoke') {
     const name = args[0];
-    if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name: npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
+    if (args.length !== 1 || !NAME.test(name)) return usageError(command, `Give one machine name (${NAME_RULE}): npx n8n-nodes-rpa control ${sub} <name>.`, CONTROL_USAGE);
     const r = await call(origin, keys, 'POST', `/v1/admin/machines/${name}/${sub}`);
     if ('unreachable' in r || r.status !== 200 || typeof r.json?.status !== 'string') return refused(command, origin, r);
     const after = sub === 'approve' ? '' : sub === 'revoke'
@@ -320,15 +322,15 @@ async function perform(command: string, origin: string, keys: string[], sub: str
         text: `Client key ${printable(String(k.name))} (${printable(String(k.id))}) is revoked since ${printable(k.revokedAt)}. Workers that use it are refused from now on, and its connections on the replica that answered were ended.`,
       };
     }
-    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create --pools <p,…> (or --audit), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
+    if (args[0] !== 'create' || args.length !== 1) return usageError(command, 'The key commands are: control key create [--pools <p,…>] [--queues <q,…>] (or --audit), control key list, control key rotate <id>, control key revoke <id> [--value <value id>].', CONTROL_USAGE);
     const pools = nameList(values.pools);
     const queues = nameList(values.queues);
     const audit = values.audit === true;
-    if (!pools || !queues) return usageError(command, '--pools and --queues take names separated by commas.', CONTROL_USAGE);
+    if (!pools || !queues) return usageError(command, `--pools and --queues take names separated by commas, each ${NAME_RULE}.`, CONTROL_USAGE);
     if (audit && pools.length + queues.length > 0) return usageError(command, 'control key create --audit takes no --pools or --queues: an audit key only posts audit events.', CONTROL_USAGE);
     if (!audit && pools.length + queues.length === 0) return usageError(command, 'Give --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key).', CONTROL_USAGE);
     const name = values.name ?? (audit ? 'n8n-audit' : 'n8n');
-    if (!NAME.test(name)) return usageError(command, '--name needs 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.', CONTROL_USAGE);
+    if (!NAME.test(name)) return usageError(command, `--name needs ${NAME_RULE}.`, CONTROL_USAGE);
     const body: Json = { name, pools, queues, ...(audit ? { audit: true } : {}) };
     if (values.expires !== undefined) {
       body.expiresAt = expiry(values.expires);

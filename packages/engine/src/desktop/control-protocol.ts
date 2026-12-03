@@ -16,7 +16,7 @@
 // controlPublicKeyObject = publicKeyObject, controlReconnectAction = reconnectAction, controlReconnectDelayMs =
 // reconnectDelayMs, controlRetryAfterSeconds = retryAfterSeconds, controlConnectRequest = connectQuery plus the headers,
 // controlErrorAnswer = errorAnswer, controlReadyMessage = message.ready, controlNameKey = nameKey, matchesControlFormat =
-// matchesFormat, queuePath = queuePath, CONTROL_QUEUE_* = QUEUE_*, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS,
+// matchesFormat, queuePath = queuePath, itemPath = itemPath, CONTROL_QUEUE_* = QUEUE_*, CONTROL_FAILURE_KINDS = FAILURE_KINDS, CONTROL_AUDIT_LIMITS = AUDIT_LIMITS,
 // CONTROL_BOT_NAME_REFUSED = BOT_NAME_REFUSED, CONTROL_MACHINE_CLOSES = MACHINE_CLOSES.
 
 import { createHash, createPublicKey, KeyObject, verify } from 'node:crypto';
@@ -32,7 +32,7 @@ export const CONTROL_HEADERS = Object.freeze({
 });
 
 /** The path prefix /v1 is the protocol version. */
-export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', machines: '/v1/machines', audit: '/v1/audit' });
+export const CONTROL_PATHS = Object.freeze({ machine: '/v1/machine', connect: '/v1/connect', data: '/v1/data/', enroll: '/v1/enroll', queues: '/v1/queues/', items: '/v1/items/', machines: '/v1/machines', audit: '/v1/audit' });
 
 /** Every secret the service issues: its kind's prefix, then 32 random bytes in base64url without padding. */
 export const CONTROL_SECRET_PREFIXES = Object.freeze({
@@ -162,9 +162,13 @@ export const CONTROL_FORMATS = Object.freeze({
   bearer: '^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$',
   signatureAuthorization: '^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$',
   dataPath: '^/v1/data/([0-9a-f]{32})$',
-  queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$',
+  /** A queue's claim (next) or its items (add). */
+  queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$',
+  /** What a claimer does with one item it holds. */
+  itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
-  claimId: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
+  queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
   /** RFC 3339 in UTC with milliseconds. Besides the pattern, a real time: 31 February is not. */
@@ -233,16 +237,33 @@ export type ControlErrorCode = keyof typeof CONTROL_ERRORS;
  */
 export const CONTROL_MACHINE_CLOSES = Object.freeze({ silence: 1001, welcomeTimeout: 1001, shutdown: 1001, signingFailed: 1011, afterRevoked: 1000 });
 
-/** The statuses of a work queue item (deferred: not due yet), and what a failed item's failureKind says. */
-export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned'] as const);
+/**
+ * The statuses of a work queue item (deferred: not due yet; review: a person decides, because it failed after a write
+ * may have gone out or its lock ran out with no result), what a failed item's failureKind says, and how a claimer
+ * completes an item.
+ */
+export const CONTROL_QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review'] as const);
 export const CONTROL_FAILURE_KINDS = Object.freeze(['business', 'system'] as const);
+export const CONTROL_QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system'] as const);
 /**
  * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds min..max (asked; the answer has what
- * was granted), limit 1..maxLimit. Queue names are compared without ASCII case, like machine and pool names.
+ * was granted), limit 1..maxLimit. Queue names are compared without ASCII case, like machine and pool names. A queue's
+ * own lock setting (the most a claim or an extend is granted) is defaultLockSeconds unless set otherwise, at most
+ * maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
  */
-export const CONTROL_QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
-/** A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer. */
-export const CONTROL_QUEUE_LIMITS = Object.freeze({ maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024 });
+export const CONTROL_QUEUE_NEXT = Object.freeze({
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+});
+/**
+ * A queue item's payload and result as JSON text (UTF-8 bytes) and its error text (UTF-16 code units); a claim answer
+ * and an add request as a whole. An add holds 1 to maxAddItems items; a reference is 1 to maxReferenceChars code
+ * points; a priority 0 to maxPriority. A defer names a time minDeferSeconds to maxDeferSeconds ahead of RPA Control's
+ * clock; an add's deferUntil at most maxDeferSeconds ahead.
+ */
+export const CONTROL_QUEUE_LIMITS = Object.freeze({
+  maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
+  maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
+});
 /** POST /v1/audit: one event as JSON text (UTF-8 bytes), events in one request, the body (bytes). */
 export const CONTROL_AUDIT_LIMITS = Object.freeze({ maxEventBytes: 65_536, maxEvents: 100, maxBodyBytes: 1_048_576 });
 
@@ -299,17 +320,36 @@ export interface ControlDataRequest { channel: string; machineId: string; signat
 export interface ControlEnrollRequest { readonly token: string; name: string; publicKey: string; proof: string; currentKeyProof?: string }
 export interface ControlEnrollAnswer { machineId: string; name: string; pool: string; status: ControlEnrollStatus }
 export interface ControlErrorAnswer { error: string; message: string }
-export interface ControlQueueClaim { max: number; waitMs: number; lockSeconds: number; watcher: string; limit: number; peek?: boolean; claimId?: string }
+/** Open in an answer: a newer RPA Control may send a status or failureKind this version does not know (kept as given). */
+export type ControlQueueItemStatus = Open<(typeof CONTROL_QUEUE_ITEM_STATUSES)[number]>;
+export type ControlFailureKind = Open<(typeof CONTROL_FAILURE_KINDS)[number]>;
+export type ControlQueueOutcome = (typeof CONTROL_QUEUE_OUTCOMES)[number];
+export interface ControlQueueAddItem { reference?: string; payload: Record<string, unknown>; priority?: number; deferUntil?: string }
+export interface ControlQueueAdd { items: ControlQueueAddItem[] }
+export interface ControlQueueAddAnswer { added: { index: number; id: string }[]; skipped: { index: number; reference: string; id: string }[] }
+export interface ControlQueueClaim { max: number; waitMs: number; lockSeconds: number; watcher: string; limit: number; peek?: boolean }
 export interface ControlQueueItem {
   id: string;
+  reference?: string;
   payload: Record<string, unknown>;
   attempt: number;
   lockToken?: string;
   lockedUntil?: string;
   lockSeconds?: number;
-  deadline?: string;
 }
 export interface ControlQueueClaimAnswer { items: ControlQueueItem[] }
+export interface ControlQueueComplete { lockToken: string; outcome: ControlQueueOutcome; result?: Record<string, unknown>; error?: string; submitted?: boolean }
+export interface ControlQueueExtend { lockToken: string; lockSeconds: number }
+export interface ControlQueueDefer { lockToken: string; until: string }
+export interface ControlQueueItemAnswer {
+  id: string;
+  status: ControlQueueItemStatus;
+  attempt: number;
+  failureKind?: ControlFailureKind;
+  lockedUntil?: string;
+  lockSeconds?: number;
+  deferUntil?: string;
+}
 /** "parked" is a machine's only, "stop" a worker's only. */
 export type ControlReconnectAction = 'retry' | 'pending' | 'parked' | 'stop';
 /**
@@ -643,28 +683,100 @@ export function controlSecretHash(secret: string): string {
 
 // ---- work queues
 
-export function parseQueuePath(path: string): { queue: string } {
+/** A queue path, as written (never percent-decoded): { queue, action }, action next (claim) or items (add). */
+export function parseQueuePath(path: string): { queue: string; action: 'next' | 'items' } {
   const m = F.queuePath.exec(typeof path === 'string' ? path : '');
   if (!m) throw invalid('queue');
-  return { queue: m[1] };
+  return { queue: m[1], action: m[2] as 'next' | 'items' };
 }
 
-/** The path of a claim for a queue (POST): the builder parseQueuePath reads back. */
-export function queuePath(queue: string): string {
+/** An item path: { id, action }, action complete, extend or defer. */
+export function parseItemPath(path: string): { id: string; action: 'complete' | 'extend' | 'defer' } {
+  const m = F.itemPath.exec(typeof path === 'string' ? path : '');
+  if (!m) throw invalid('item');
+  return { id: m[1], action: m[2] as 'complete' | 'extend' | 'defer' };
+}
+
+/** The path of a queue's claim (next) or add (items), POST: the builder parseQueuePath reads back. */
+export function queuePath(queue: string, action: 'next' | 'items' = 'next'): string {
   if (typeof queue !== 'string' || !F.name.test(queue)) throw invalid('queue');
-  return `${CONTROL_PATHS.queues}${queue}/next`;
+  if (action !== 'next' && action !== 'items') throw invalid('action');
+  return `${CONTROL_PATHS.queues}${queue}/${action}`;
 }
 
+/** The path of what a claimer does with an item, POST: the builder parseItemPath reads back. */
+export function itemPath(id: string, action: 'complete' | 'extend' | 'defer'): string {
+  if (typeof id !== 'string' || !F.queueItemId.test(id)) throw invalid('item');
+  if (!['complete', 'extend', 'defer'].includes(action)) throw invalid('action');
+  return `${CONTROL_PATHS.items}${id}/${action}`;
+}
+
+/** No U+0000 in any string or key: PostgreSQL stores neither text nor JSON with one. */
+function noNul(value: unknown): boolean {
+  if (typeof value === 'string') return !value.includes('\0');
+  if (value === null || typeof value !== 'object') return true;
+  const items: unknown[] = Array.isArray(value) ? value : Object.entries(value).flat();
+  return items.every(noNul);
+}
+/** A JSON object up to maxBytes as compact JSON text; over is too_large at the field. */
+function jsonObject(obj: Json, name: string, maxBytes: number, prefix = ''): Json {
+  const v = field(obj, name, (x): x is Json => isJsonObject(x) && noNul(x), prefix);
+  if (Buffer.byteLength(JSON.stringify(v), 'utf8') > maxBytes) throw new ControlProtocolError('too_large', prefix + name);
+  return v;
+}
+/** C0, DEL, C1 and the two line separators: a reference holds none of them. */
+const REFERENCE_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const isReference: Check<string> = (v): v is string => typeof v === 'string' && !REFERENCE_REFUSED.test(v)
+  && [...v].length >= 1 && [...v].length <= CONTROL_QUEUE_LIMITS.maxReferenceChars;
+const isLockSeconds = integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds);
+const oneOf = <T extends string>(list: readonly T[]): Check<T> => (v): v is T => (list as readonly unknown[]).includes(v);
+
+/** The body of POST /v1/queues/<queue>/items: 1 to maxAddItems items, at most maxAddBytes in all. */
+export function parseQueueAdd(text: unknown): ControlQueueAdd {
+  const r = decodeObject(text, CONTROL_QUEUE_LIMITS.maxAddBytes);
+  const items = field(r, 'items', (v): v is unknown[] => Array.isArray(v) && v.length >= 1 && v.length <= CONTROL_QUEUE_LIMITS.maxAddItems);
+  return {
+    items: items.map((item, at) => {
+      const p = `items.${at}.`;
+      if (!isObject(item)) throw invalid(`items.${at}`);
+      return defined({
+        reference: optional(item, 'reference', isReference, p),
+        payload: jsonObject(item, 'payload', CONTROL_QUEUE_LIMITS.maxPayloadBytes, p),
+        priority: optional(item, 'priority', integer(0, CONTROL_QUEUE_LIMITS.maxPriority), p),
+        deferUntil: optional(item, 'deferUntil', isTime, p),
+      });
+    }),
+  };
+}
+
+const isIndex = integer(0, CONTROL_QUEUE_LIMITS.maxAddItems - 1);
+
+/** The 200 answer of an add: the items added, and those skipped because the queue holds their reference already. */
+export function parseQueueAddAnswer(text: unknown): ControlQueueAddAnswer {
+  const a = decodeObject(text);
+  const list = <T>(name: string, read: (x: Json, p: string) => T): T[] =>
+    field(a, name, (v): v is unknown[] => Array.isArray(v) && v.length <= CONTROL_QUEUE_LIMITS.maxAddItems).map((x, at) => {
+      if (!isObject(x)) throw invalid(`${name}.${at}`);
+      return read(x, `${name}.${at}.`);
+    });
+  return {
+    added: list('added', (x, p) => ({ index: field(x, 'index', isIndex, p), id: field(x, 'id', str(F.queueItemId), p) })),
+    skipped: list('skipped', (x, p) => ({
+      index: field(x, 'index', isIndex, p), reference: field(x, 'reference', isReference, p), id: field(x, 'id', str(F.queueItemId), p),
+    })),
+  };
+}
+
+/** The body of POST /v1/queues/<queue>/next. */
 export function parseQueueClaim(text: unknown): ControlQueueClaim {
   const r = decodeObject(text);
   return defined({
     max: field(r, 'max', integer(1, CONTROL_QUEUE_NEXT.maxItems)),
     waitMs: field(r, 'waitMs', integer(0, CONTROL_QUEUE_NEXT.maxWaitMs)),
-    lockSeconds: field(r, 'lockSeconds', integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds)),
+    lockSeconds: field(r, 'lockSeconds', isLockSeconds),
     watcher: field(r, 'watcher', str(F.watcher)),
     limit: field(r, 'limit', integer(1, CONTROL_QUEUE_NEXT.maxLimit)),
     peek: optional(r, 'peek', isBool),
-    claimId: optional(r, 'claimId', str(F.claimId)),
   });
 }
 
@@ -674,22 +786,76 @@ function queueItem(item: unknown, at: number): ControlQueueItem {
   const p = `items.${at}.`;
   if (!isObject(item)) throw invalid(`items.${at}`);
   const id = field(item, 'id', str(F.queueItemId), p);
-  const payload = field(item, 'payload', isJsonObject, p);
-  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > CONTROL_QUEUE_LIMITS.maxPayloadBytes) throw new ControlProtocolError('too_large', `${p}payload`);
+  const reference = optional(item, 'reference', isReference, p);
+  const payload = jsonObject(item, 'payload', CONTROL_QUEUE_LIMITS.maxPayloadBytes, p);
   const attempt = field(item, 'attempt', integer(1, CONTROL_LIMITS.maxRunVersion), p);
+  // A claimed item holds a lock (all three fields); a peeked one holds none.
   const locked = LOCK_FIELDS.some((f) => Object.hasOwn(item, f));
   const lock = locked ? {
     lockToken: field(item, 'lockToken', str(F.lockToken), p),
     lockedUntil: field(item, 'lockedUntil', isTime, p),
-    lockSeconds: field(item, 'lockSeconds', integer(CONTROL_QUEUE_NEXT.minLockSeconds, CONTROL_QUEUE_NEXT.maxLockSeconds), p),
+    lockSeconds: field(item, 'lockSeconds', isLockSeconds, p),
   } : {};
-  return defined({ id, payload, attempt, ...lock, deadline: optional(item, 'deadline', isTime, p) });
+  return defined({ id, reference, payload, attempt, ...lock });
 }
 
+/** The 200 answer of a claim: up to maxItems items, none when nothing was ready within waitMs. */
 export function parseQueueClaimAnswer(text: unknown): ControlQueueClaimAnswer {
   const a = decodeObject(text, CONTROL_QUEUE_LIMITS.maxClaimAnswerBytes);
   const items = field(a, 'items', (v): v is unknown[] => Array.isArray(v) && v.length <= CONTROL_QUEUE_NEXT.maxItems);
   return { items: items.map(queueItem) };
+}
+
+/**
+ * The body of POST /v1/items/<id>/complete. outcome done, business (a final failure) or system (tried again unless
+ * submitted). error only with a failure; submitted only with system: true when a write may have gone out.
+ */
+export function parseQueueComplete(text: unknown): ControlQueueComplete {
+  const r = decodeObject(text);
+  const lockToken = field(r, 'lockToken', str(F.lockToken));
+  const outcome = field(r, 'outcome', oneOf(CONTROL_QUEUE_OUTCOMES));
+  const result = Object.hasOwn(r, 'result') ? jsonObject(r, 'result', CONTROL_QUEUE_LIMITS.maxResultBytes) : undefined;
+  let error: string | undefined;
+  if (Object.hasOwn(r, 'error')) {
+    if (outcome === 'done') throw invalid('error');
+    error = field(r, 'error', (v): v is string => typeof v === 'string' && noNul(v));
+    if (error.length > CONTROL_QUEUE_LIMITS.maxErrorChars) throw new ControlProtocolError('too_large', 'error');
+  }
+  if (Object.hasOwn(r, 'submitted') && outcome !== 'system') throw invalid('submitted');
+  return defined({ lockToken, outcome, result, error, submitted: optional(r, 'submitted', isBool) });
+}
+
+/** The body of POST /v1/items/<id>/extend: the lock asked for from now (RPA Control grants at most the queue's setting). */
+export function parseQueueExtend(text: unknown): ControlQueueExtend {
+  const r = decodeObject(text);
+  return { lockToken: field(r, 'lockToken', str(F.lockToken)), lockSeconds: field(r, 'lockSeconds', isLockSeconds) };
+}
+
+/** The body of POST /v1/items/<id>/defer: not before `until` (RPA Control checks it against its clock). */
+export function parseQueueDefer(text: unknown): ControlQueueDefer {
+  const r = decodeObject(text);
+  return { lockToken: field(r, 'lockToken', str(F.lockToken)), until: field(r, 'until', isTime) };
+}
+
+/**
+ * The 200 answer of complete, extend and defer: the item's status and attempt, its lock while in_progress (the lock
+ * fields but the token), its failureKind once failed or in review by a failure, its time while deferred. status and
+ * failureKind are open enumerations: a value this version does not know, in the queueEnumValue format, is kept as given
+ * (a newer RPA Control applied the write; the client reports what it says).
+ */
+export function parseQueueItemAnswer(text: unknown): ControlQueueItemAnswer {
+  const a = decodeObject(text);
+  const id = field(a, 'id', str(F.queueItemId));
+  const status = field(a, 'status', str(F.queueEnumValue));
+  return defined({
+    id,
+    status,
+    attempt: field(a, 'attempt', integer(0, CONTROL_LIMITS.maxRunVersion)),
+    failureKind: optional(a, 'failureKind', str(F.queueEnumValue)),
+    lockedUntil: status === 'in_progress' ? field(a, 'lockedUntil', isTime) : undefined,
+    lockSeconds: status === 'in_progress' ? field(a, 'lockSeconds', isLockSeconds) : undefined,
+    deferUntil: status === 'deferred' ? field(a, 'deferUntil', isTime) : undefined,
+  });
 }
 
 // ---- signatures

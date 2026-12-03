@@ -104,6 +104,11 @@ export interface InstancePolicy {
   services: { browser?: readonly AllowedService[]; control?: readonly AllowedService[] };
   /** desktop.direct: false turns direct desktop runners (RPA Desktop Runner) off. Default true. */
   desktopDirect: boolean;
+  /**
+   * desktop.evidence: "off" keeps failure evidence (the masked picture and the control list) off every failed desktop
+   * item. Absent when the key is left out, which is "on".
+   */
+  desktopEvidence?: 'on' | 'off';
   /** The last day (YYYY-MM-DD, UTC) HMAC (pw-steps/2) approvals run, at most the engine's ACCEPT_HMAC_UNTIL. Absent: that day. */
   acceptHmacUntil?: string;
   /** How many days an approval Sign Steps makes lasts, 1 to the engine's MAX_APPROVAL_DAYS. Absent: MAX_APPROVAL_DAYS. */
@@ -490,7 +495,8 @@ const AUDIT_POLICY_KEYS = ['url', 'hmacKeyFile', 'clientKeyFile', 'required'] as
 const SIGNING_KEYS = ['trustedKeys', 'required'] as const;
 const SERVICES_KEYS = ['browser', 'control'] as const;
 const SERVICE_KEYS = ['url', 'fingerprints'] as const;
-const DESKTOP_KEYS = ['direct'] as const;
+const DESKTOP_KEYS = ['direct', 'evidence'] as const;
+const EVIDENCE_VALUES = ['on', 'off'] as const;
 
 function objectAt(v: Json | undefined, path: string, known: readonly string[]): JsonObject {
   if (!isJsonObject(v)) return refuse(path ? `${path} must be an object ({ ... })` : 'it must be one JSON object ({ ... })');
@@ -672,6 +678,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
   }
 
   let desktopDirect = true;
+  let desktopEvidence: 'on' | 'off' | undefined;
   const desktop = top.get('desktop');
   if (desktop !== undefined) {
     const d = objectAt(desktop, 'desktop', DESKTOP_KEYS);
@@ -679,6 +686,11 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     if (direct !== undefined) {
       if (typeof direct !== 'boolean') refuse('desktop.direct must be true or false');
       desktopDirect = direct as boolean;
+    }
+    const evidence = d.get('evidence');
+    if (evidence !== undefined) {
+      if (!(typeof evidence === 'string' && (EVIDENCE_VALUES as readonly string[]).includes(evidence))) refuse('desktop.evidence must be "on" or "off", or left out (which is "on")');
+      desktopEvidence = evidence as 'on' | 'off';
     }
   }
   // Both only tighten: HMAC approvals end no later than the node's own last day, approvals last no longer than its limit.
@@ -716,6 +728,7 @@ function policyFrom(root: Json, engine: PolicyEngine): InstancePolicy {
     ...(days !== undefined ? { maxApprovalDays: days as number } : {}),
     ...(audit ? { audit } : {}),
     ...(ai !== undefined ? { ai: ai as AiPolicy } : {}),
+    ...(desktopEvidence !== undefined ? { desktopEvidence } : {}),
   });
 }
 
@@ -793,6 +806,12 @@ export function approvalDaysFor(state: PolicyState): number | undefined {
 export function aiPolicyFor(state: PolicyState): AiPolicy | undefined {
   const s = usable(state);
   return s.state === 'valid' ? s.policy.ai : undefined;
+}
+
+/** Whether failed desktop items may carry failure evidence: false only when the policy sets desktop.evidence to "off". */
+export function desktopEvidenceOn(state: PolicyState): boolean {
+  const s = usable(state);
+  return !(s.state === 'valid' && s.policy.desktopEvidence === 'off');
 }
 
 /**

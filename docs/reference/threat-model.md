@@ -137,7 +137,10 @@ describes.
 - **Crosses:** each run, from the RPA Supervisor (LocalSystem) to the runner (the bot user) on `127.0.0.1`.
 - **Authenticated by:** the runner's token, which only SYSTEM, administrators and the bot user can read.
 - **Checked:** the runner's policy, which only administrators can change: the allowed apps, the write controls, the
-  gated keys ([Desktop runs](security.md#desktop-runs)).
+  gated keys ([Desktop runs](security.md#desktop-runs)). With nobody signed in, the sign-in checks who answers: the
+  supervisor's Remote Desktop connection to `127.0.0.2:3389` does not check the server's identity, but it starts only
+  after every listener on that port is found to be the Remote Desktop service, and while that service listens Windows
+  refuses any other process a listener there (seen on Windows Server 2022 and 2025; the windows job tests it).
 - **Not defended:** a local administrator. With nobody signed in, a connection to the runner's port signs the bot user
   in before the token is checked ([Who can reach the ports](../install/windows.md#who-can-reach-the-ports)).
 - **A user signed in on the machine can stop unattended sign-ins.** A standard user can open a listener of their own on

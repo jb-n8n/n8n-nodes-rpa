@@ -9,7 +9,7 @@
 //   token list | token revoke <id>
 //   machines
 //   approve | release | revoke <machine name>
-//   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
+//   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>] (at least one of the two)
 //   key create --audit [--name <name>] [--expires <RFC 3339 time>]
 //   key list
 //   key rotate <id> [--expires <RFC 3339 time>]
@@ -20,14 +20,15 @@
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { adminKeyTexts, ConfigError, loadConfig } from './config.mjs';
+import { matchesFormat } from '../protocol/messages.mjs';
+import { adminKeyTexts, ConfigError, loadAdminCliConfig } from './config.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
   token list | token revoke <id>                           list the tokens (never a token); end one at once
   machines                                                 list the machines
   approve | release | revoke <machine name>                change a machine's status
-  key create --pools <a,b> --queues <a,b> [--name <name>] [--expires <time>]   (at least one of the two)
+  key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
   key create --audit [--name <name>] [--expires <time>]    make an audit key: it only posts the RPA node's audit
                                                            events (audit.clientKeyFile), and reaches no pool or queue
@@ -37,6 +38,7 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
   key revoke <id> [--value <value id>]                     turn a client key off at once and end its connections; with
                                                            --value, end only that value (as key rotate and key list show it)
   audit                                                    the audit outbox: where events go, the backlog, the last error
+A machine, pool, queue or key name is 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.
 The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -71,7 +73,13 @@ function parse(argv) {
   return { words, flags, json };
 }
 
-const list = (text) => (text ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '');
+/** The service's name rule (the protocol's name format), said the way the service says it. */
+const NAME_RULE = '1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit';
+const named = (value, what) => {
+  if (!matchesFormat('name', value)) throw new UsageError(`${what} is ${NAME_RULE}`);
+  return value;
+};
+const list = (text, what) => (text ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '').map((n) => named(n, what));
 const whole = (text, name) => {
   if (text === undefined) return undefined;
   if (!/^[0-9]{1,4}$/.test(text)) throw new UsageError(`--${name} must be a whole number`);
@@ -100,7 +108,7 @@ function request({ words, flags }) {
   }
   if (command === 'token' && rest.length === 0) {
     if (!flags.pool) throw new UsageError('token needs --pool');
-    const body = { pool: flags.pool };
+    const body = { pool: named(flags.pool, 'a pool name') };
     const uses = whole(flags.uses, 'uses');
     const hours = whole(flags.hours, 'hours');
     if (uses !== undefined) body.uses = uses;
@@ -110,15 +118,15 @@ function request({ words, flags }) {
   if (command === 'machines' && rest.length === 0) return ['GET', '/v1/admin/machines'];
   if (command === 'audit' && rest.length === 0) return ['GET', '/v1/admin/audit'];
   if (['approve', 'release', 'revoke'].includes(command) && rest.length === 1) {
-    if (!/^[A-Za-z0-9._-]{1,64}$/.test(rest[0])) throw new UsageError('a machine name is 1 to 64 of A-Z a-z 0-9 . _ -');
+    named(rest[0], 'a machine name');
     return ['POST', `/v1/admin/machines/${rest[0]}/${command}`];
   }
   if (command === 'key' && rest.length === 1 && rest[0] === 'create') {
-    const pools = list(flags.pools);
-    const queues = list(flags.queues);
+    const pools = list(flags.pools, 'a pool name');
+    const queues = list(flags.queues, 'a queue name');
     if (flags.audit && pools.length + queues.length > 0) throw new UsageError('key create --audit takes no --pools or --queues: an audit key only posts audit events');
     if (!flags.audit && pools.length + queues.length === 0) throw new UsageError('key create needs --pools, --queues or both: a client key reaches at least one pool or queue (or --audit for an audit key)');
-    const body = { name: flags.name ?? (flags.audit ? 'n8n-audit' : 'n8n'), pools, queues, ...(flags.audit ? { audit: true } : {}) };
+    const body = { name: named(flags.name ?? (flags.audit ? 'n8n-audit' : 'n8n'), 'a key name'), pools, queues, ...(flags.audit ? { audit: true } : {}) };
     if (flags.expires !== undefined) {
       body.expiresAt = expiry(flags.expires);
       if (!body.expiresAt) throw new UsageError('--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)');
@@ -236,7 +244,7 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   let origin;
   let keys;
   try {
-    const config = loadConfig(env, readFile ? { readFile } : {});
+    const config = loadAdminCliConfig(env, readFile ? { readFile } : {});
     keys = adminKeyTexts(env, readFile ? { readFile } : {});
     if (config.adminKey === undefined || keys === undefined) {
       err('The admin key is off: set RPA_CONTROL_ADMIN_KEY_FILE and RPA_CONTROL_ADMIN_KEY_EXPIRES for RPA Control.');

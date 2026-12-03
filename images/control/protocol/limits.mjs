@@ -27,8 +27,10 @@ export const CONTROL_PATHS = Object.freeze({
   data: '/v1/data/',
   /** Enrollment (POST, JSON). */
   enroll: '/v1/enroll',
-  /** A queue claim (POST, JSON) is this, the queue name, then "/next". */
+  /** A queue's claim (POST, JSON) is this, the queue name, then "/next"; adding items, then "/items". */
   queues: '/v1/queues/',
+  /** An item a claimer holds (POST, JSON): this, the item id, then "/complete", "/extend" or "/defer". */
+  items: '/v1/items/',
   /** The machines of the client key's pools (GET, JSON). */
   machines: '/v1/machines',
   /** Audit events a sender posts with an audit key (POST, JSON lines). */
@@ -195,10 +197,13 @@ export const CONTROL_FORMATS = Object.freeze({
   bearer: '^Bearer (rpa_ck_[A-Za-z0-9_-]{43})$',
   signatureAuthorization: '^RPA-Signature ([A-Za-z0-9_-]{1,64}) ([A-Za-z0-9_-]{86})$',
   dataPath: '^/v1/data/([0-9a-f]{32})$',
-  /** The queue name has the name format: compared without ASCII case, like machine and pool names. */
-  queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/next$',
+  /** A queue's claim (next) or its items (add). The queue name has the name format, compared without ASCII case. */
+  queuePath: '^/v1/queues/([A-Za-z0-9][A-Za-z0-9._-]{0,62})/(next|items)$',
+  /** What a claimer does with one item it holds. */
+  itemPath: '^/v1/items/([A-Za-z0-9_-]{1,64})/(complete|extend|defer)$',
   watcher: '^[A-Za-z0-9_.:-]{1,128}$',
-  claimId: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  /** A work queue item's status or failureKind in an answer: an open enumeration (a client keeps one it does not know). */
+  queueEnumValue: '^[a-z][a-z0-9_]{0,31}$',
   queueItemId: '^[A-Za-z0-9_-]{1,64}$',
   lockToken: '^[A-Za-z0-9_-]{1,128}$',
   /** RFC 3339 in UTC with milliseconds, from the service's clock. Besides the pattern, a real time: 31 February is not. */
@@ -286,18 +291,35 @@ export const MACHINE_CLOSES = Object.freeze({
   afterRevoked: 1000,
 });
 
-/** The statuses of a work queue item, as stored. deferred: its "not before" time is in the future. */
-export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review', 'abandoned']);
+/**
+ * The statuses of a work queue item, as stored. deferred: its "not before" time is in the future; review: a person
+ * decides (it failed after a write may have gone out, or its lock ran out with no result).
+ */
+export const QUEUE_ITEM_STATUSES = Object.freeze(['new', 'deferred', 'in_progress', 'done', 'failed', 'review']);
 /** What a failed item's failureKind says: a business rule refused it, or something broke. */
 export const FAILURE_KINDS = Object.freeze(['business', 'system']);
+/** How a claimer completes an item: done, or failed as one of FAILURE_KINDS. */
+export const QUEUE_OUTCOMES = Object.freeze(['done', 'business', 'system']);
 
-/** POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit 1..maxLimit. */
-export const QUEUE_NEXT = Object.freeze({ maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100 });
+/**
+ * POST /v1/queues/<queue>/next: max 1..maxItems, waitMs 0..maxWaitMs, lockSeconds minLockSeconds..maxLockSeconds, limit
+ * 1..maxLimit. A queue's own lock setting (the most a claim or an extend is granted) is defaultLockSeconds unless set
+ * otherwise, at most maxLockSeconds. A client key holds at most maxWaitingClaims claims waiting at once (a peek is not one).
+ */
+export const QUEUE_NEXT = Object.freeze({
+  maxItems: 50, maxWaitMs: 25_000, minLockSeconds: 30, maxLockSeconds: 3600, maxLimit: 100, defaultLockSeconds: 900, maxWaitingClaims: 100,
+});
 /**
  * A queue item's payload and result as JSON text (bytes of UTF-8), its error text (UTF-16 code units); over: 413
- * too_large. A claim answer as a whole, in bytes.
+ * too_large. A claim answer and an add request as a whole, in bytes. An add holds 1 to maxAddItems items; a reference
+ * is 1 to maxReferenceChars characters (code points); a priority 0 to maxPriority (higher is claimed sooner). A defer
+ * names a time minDeferSeconds to maxDeferSeconds ahead of RPA Control's clock; an add's deferUntil at most
+ * maxDeferSeconds ahead.
  */
-export const QUEUE_LIMITS = Object.freeze({ maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024 });
+export const QUEUE_LIMITS = Object.freeze({
+  maxPayloadBytes: 262_144, maxResultBytes: 262_144, maxErrorChars: 8192, maxClaimAnswerBytes: 16 * 1024 * 1024,
+  maxAddItems: 100, maxAddBytes: 16 * 1024 * 1024, maxReferenceChars: 256, maxPriority: 100, minDeferSeconds: 30, maxDeferSeconds: 30 * 24 * 3600,
+});
 /**
  * POST /v1/audit: one event as JSON text, in bytes of UTF-8; events in one request; the request's body, in bytes. Over
  * any of them: 413 too_large.

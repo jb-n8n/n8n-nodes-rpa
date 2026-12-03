@@ -186,7 +186,8 @@ stores only its SHA-256. In one transaction an enrollment spends one use of the 
 one of `RPA_CONTROL_PUBLIC_HOSTS`), and adds the machine (`active`, or `pending` with
 `RPA_CONTROL_APPROVE_NEW_MACHINES=1`); a refusal uses nothing. A name that is taken is refused (`name_taken`, also in
 another letter case) unless the request carries its current key, or an admin released it and the token is for the
-same pool. A revoked key is never accepted again. Every enrollment is an audit event `machine.enroll` with
+same pool. A key enrolled under one `pending` or `active` name is refused for any other (`name_taken`). A revoked key
+is never accepted again, by enrollment or by the machine leg. Every enrollment is an audit event `machine.enroll` with
 `alert: true`.
 
 ### Audit delivery
@@ -291,8 +292,8 @@ changed without a moment where one replica refuses what the other accepts:
 and the second only when the first is refused as unauthorized.
 
 Two command lines use it. Inside the image, next to the service, `entrypoint.sh control <command>` reads the
-service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file. In the
-Compose stack, where the admin listener is on the container's loopback only:
+service's own settings: the admin listener (`RPA_CONTROL_ADMIN_LISTEN`, on the loopback) and the admin key file, and
+no other (the service checks the rest when it starts). In the Compose stack, where the admin listener is on the container's loopback only:
 
 ```sh
 docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance
@@ -434,6 +435,12 @@ Rules for writing a migration:
   (an exact foreign key). A database that already holds two names differing only in case makes that migration stop
   with `MigrationError` code `name_clash`, naming them (at most two names per group and 20 groups; control
   characters shown as `?`) and changing nothing; rename or delete one of each pair and start again.
+- One public key belongs to one `pending` or `active` machine (`0009_machine_key_one_name.sql`, a unique index on
+  `machines.public_key` among those rows; a revoked or released row may share a key). A database where one key is
+  held by two or more such names makes that migration stop with `MigrationError` code `key_clash`, naming them in the
+  same way and changing and deleting nothing; with the previous release, revoke or release all but one name of each
+  group (revoke when the key may have been copied: it then stays refused for every name), and start again. It waits
+  for writes to `machines` like the case rule above.
 - That migration waits for writes to `machines` and `queues` (heartbeats included) and makes new ones wait while it
   runs. Each attempt waits at most 5 s for its locks, it is tried 5 times with a pause of 0.2 s times the attempt
   number between tries (about 27 s at most), then fails with code `lock` and changes nothing. Run it when machine and
@@ -463,7 +470,8 @@ to switch roles:
   the schema is behind (`MigrationError` code `behind`). It is one read of `schema_migrations`: no lock, no write, no
   DDL, and it works through a pooler.
 
-Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`, `name_clash`.
+Error codes (`MigrationError.code`): `gap`, `name`, `checksum`, `ahead`, `behind` (verify only), `lock`, `name_clash`,
+`key_clash`.
 
 ## Tests
 

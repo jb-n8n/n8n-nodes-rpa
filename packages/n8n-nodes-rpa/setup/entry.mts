@@ -4,7 +4,7 @@
 // What it writes on the entry: the header its trigger's own address asks for (a credential with a random value, made
 // once, never printed and kept nowhere else), the credentials the import form uses (the browser, the Site Login, RPA
 // Step Verification on Try steps, Import for approval and Check Only; the signing key on Check Only only while the project
-// has no RPA Step Verification, the 0.2 layout), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
+// has no RPA Step Verification, the 0.2 layout, and never in a project of bots), the form's One-Time Code Workflow, RPA: Approve by email on Send for approval when it
 // finds the one that fits (pickApproval), what it found about approval by email in Set by setup, and there the Site
 // Login Import for approval imports with (approve compares the two before it imports). What a person set on the entry
 // is kept: its credentials, the trigger's address, and every setting on Try steps and Import for approval but the
@@ -138,7 +138,10 @@ export function approvalFacts(form: any, approval: any): { ref?: Ref; facts: Ent
  * `facts` and the Site Login Import for approval gets (importSiteLoginId and importSiteLogin, empty for none).
  */
 export function entryNodes(old: any | undefined, w: {
-  header: Ref; signing: Ref; browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
+  header: Ref;
+  /** The signing key for Check Only when there is no verify credential: the 0.2 layout of one project only, never in a project of bots. */
+  signing?: Ref;
+  browser?: Ref; siteLogin?: Ref; formSiteLogin?: Ref; codeWorkflow?: unknown; approval?: Ref; facts: EntryFacts; allowPrivateNetwork?: boolean;
   /** RPA: Approved steps, which the entry's reads (ENTRY_READS) call: this run's. */
   approvedSteps?: Ref;
   /** The RPA Step Verification the entry checks approvals with and passes on: this run's, else the entry's own. */
@@ -204,8 +207,9 @@ export function entryNodes(old: any | undefined, w: {
     if (n.name === ENTRY_NODE.check) {
       const site = siteOf(n);
       // The entry tries steps, so it holds no key that can approve: Check Only checks with the verify credential. Only a
-      // project without one keeps the 0.2 layout, the signing key (the closing lines say to make one).
-      n.credentials = { ...(verify ? { [VERIFY.type]: verify } : { [SIGNING.type]: w.signing }), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
+      // project without one keeps the 0.2 layout, the signing key (the closing lines say to make one); in a project of
+      // bots (--profile enterprise) no signing key is given, and Check Only waits for a person to pick the verify one.
+      n.credentials = { ...(verify ? { [VERIFY.type]: verify } : w.signing ? { [SIGNING.type]: w.signing } : {}), ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) };
     }
     if (n.name === ENTRY_NODE.send && w.approval) {
       n.parameters.workflowId = { __rl: true, mode: 'list', value: w.approval.id, cachedResultName: w.approval.name };
@@ -355,10 +359,12 @@ export function approvalTie(tie: Ref[]): string {
  * Makes or updates the entry in the project `home` and publishes it. `form` is the import form this run ended with (its
  * Site Login, browser, One-Time Code Workflow, Approve steps and Notify approvers say what the entry gets), `site` the
  * Site Login --site-login named. Returns the entry, or throws Stop: the caller says so and the form stays set up.
+ * Without `signing` (the entry in a project of bots), no node gets the signing key and one the entry held is taken off.
  */
 export async function setupEntry(c: {
   client: Client; credentials: any[]; workflows: any[]; home: string | undefined; projectId: string | undefined;
-  signing: Ref; verify?: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
+  /** The signing key Check Only falls back on without a verify credential: only in the one-project (0.2) layout. */
+  signing?: Ref; verify?: Ref; browser?: Ref; site?: Ref; form: Record<string, any>;
   /** --allow-private-network (or --sample-site): Allow Private Network on, on Try steps and Import for approval. */
   allowPrivateNetwork?: boolean;
   /** --code-workflow: the One-Time Code Workflow it names, on Try steps and Import for approval in place of any other. */
@@ -370,6 +376,8 @@ export async function setupEntry(c: {
   /** keptLooser: what a person set there that is looser than the template. */ kept: string[];
   /** approvalTie: several approval workflows fit and this run picked none; the person picks one. */ note?: string;
   /** The name up to 0.2.0 this run renamed the entry from. */ renamedFrom?: string;
+  /** Without `signing`: the signing key the entry held on Check Only, taken off by this run. */ tookSigning?: Ref;
+  /** Without `signing`: Check Only has no RPA Step Verification, so a person picks one. */ needsVerify?: boolean;
 }> {
   const { client, home } = c;
   const mine = (w: any) => w?.isArchived !== true && (!home || ownerProject(w, 'workflow') === home);
@@ -424,7 +432,7 @@ export async function setupEntry(c: {
   // As the setup command keeps it on the form (template.mts updatedNodes): with the switch on, or on a version 1 node.
   const formSharesRedis = formImport?.parameters?.[SHARE_ACROSS_WORKERS] === true || formImport?.typeVersion < 2;
   const nodes = entryNodes(old, {
-    header, signing: c.signing, ...(c.verify ? { verify: c.verify } : {}), browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
+    header, ...(c.signing ? { signing: c.signing } : {}), ...(c.verify ? { verify: c.verify } : {}), browser: c.browser ?? refOf(formImport?.credentials?.[BROWSER.type]),
     ...(c.site ? { siteLogin: c.site } : {}), formSiteLogin,
     codeWorkflow: formImport?.parameters?.options?.codeWorkflowId, ...(approvalRef ? { approval: approvalRef } : {}), facts,
     ...(c.allowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
@@ -433,6 +441,11 @@ export async function setupEntry(c: {
     ...(c.approvedSteps ? { approvedSteps: c.approvedSteps } : {}),
   });
   const settings = entrySettings(old?.settings ?? template.settings);
+  // In a project of bots: the signing key an entry held on Check Only goes, and without a verify credential a person
+  // picks one (Check Only has no key until then).
+  const checkNow = nodes.find((n) => n.name === ENTRY_NODE.check);
+  const heldSigning = c.signing ? undefined : refOf(nodeIn(old, ENTRY_NODE.check)?.credentials?.[SIGNING.type]);
+  const lacks = { ...(heldSigning ? { tookSigning: heldSigning } : {}), ...(!c.signing && !checkNow?.credentials?.[VERIFY.type] ? { needsVerify: true } : {}) };
   // Only an entry that was there has options a person set.
   const kept = old ? keptLooser(nodes, { allowPrivateNetwork: c.allowPrivateNetwork }) : [];
   const note = tie ? approvalTie(tie) : undefined;
@@ -442,7 +455,7 @@ export async function setupEntry(c: {
   const holds = !!old && entryHolds(old, nodes, template.connections, settings);
   if (old && holds && !renamedFrom) {
     detail(`reused   workflow "${clean(old.name, old.id)}" (id ${clean(old.id)}): the agent entry, as this version's template has it`);
-    return { id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept, ...(note ? { note } : {}) };
+    return { id: String(old.id), name: String(old.name), made: false, changed: false, changes: [], kept, ...(note ? { note } : {}), ...lacks };
   }
   for (const line of edited) say(line);
   let w: any;
@@ -463,7 +476,7 @@ export async function setupEntry(c: {
   if (!approvalRef && !tie) detail(`         without approval by email: this project has no RPA: Approve by email the form picks or one of that name, so approve answers needsForm`);
   return {
     id: String(w.id), name: String(w.name ?? ENTRY_NAME), made: !old, changed: !!old && !holds, changes: old && !holds ? entryChanges(old, nodes) : [], kept,
-    ...(renamedFrom ? { renamedFrom } : {}), ...(note ? { note } : {}),
+    ...(renamedFrom ? { renamedFrom } : {}), ...(note ? { note } : {}), ...lacks,
   };
 }
 

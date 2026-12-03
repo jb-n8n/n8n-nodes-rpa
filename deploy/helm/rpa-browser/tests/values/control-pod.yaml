@@ -1,8 +1,9 @@
 # RPA Control beside the browser service, as two replicas (one leads), with TLS in the pod: the certificate from an existing kubernetes.io/tls Secret,
 # a LoadBalancer Service on 443 for the machines, the admin key on, the migration Job with the owner role's URL, the
 # database's CA from a ConfigMap, a ServiceMonitor scraping the admin listener (Prometheus admitted by the admin policy),
-# audit delivery to a collector on its own port (its key from a Secret, its private CA from a ConfigMap), and the console
-# with single sign-on (Entra ID; the client secret from an existing Secret, egress to the provider).
+# audit delivery to a collector on its own port (its key and Authorization value from a Secret, its private CA from a
+# ConfigMap), and the console with single sign-on (Entra ID; the client secret from an existing Secret, egress to the
+# provider).
 image:
   repository: ghcr.io/example/rpa-browser
   tag: "1.63.0"
@@ -45,6 +46,8 @@ control:
     url: https://siem.example.com:8443/rpa-audit
     hmacKeySecret:
       name: rpa-control-audit
+    authorizationSecret:
+      name: rpa-control-audit
     caConfigMap:
       name: rpa-control-audit-ca
   console:
@@ -57,7 +60,7 @@ control:
       name: rpa-console-idp-ca
     identityProviderTo:
       - ipBlock:
-          cidr: 0.0.0.0/0
+          cidr: 203.0.113.0/24
   approveNewMachines: true
   service:
     type: LoadBalancer

@@ -57,7 +57,7 @@ public static class MachineKey
 
     /// <summary>Makes a new key of this name in the machine key store, owned by Administrators and usable by SYSTEM only,
     /// and opens it. Refuses a name that already has a key, also one this account cannot see.</summary>
-    public static IMachineKey Create(string name) => CreateFor(name, [LocalSystem]);
+    public static CreatedMachineKey Create(string name) => CreateFor(name, [LocalSystem]);
 
     /// <summary>Opens the key of this name from the machine key store. Refuses a name without a key (it makes none), a
     /// key this account may not use, a key not protected as Create protects it, a key that is not ECDSA P-256 and a key
@@ -65,7 +65,7 @@ public static class MachineKey
     public static IMachineKey Open(string name) => OpenFor(name, [LocalSystem]);
 
     /// <summary>Create, for the accounts given (tests add their own account, so they can open and delete the key).</summary>
-    internal static IMachineKey CreateFor(string name, IReadOnlyList<SecurityIdentifier> accounts)
+    internal static CreatedMachineKey CreateFor(string name, IReadOnlyList<SecurityIdentifier> accounts)
     {
         CheckName(name);
         var parameters = new CngKeyCreationParameters
@@ -90,7 +90,29 @@ public static class MachineKey
         {
             throw new MachineKeyException($"The machine key {name} could not be made ({MachineKeyException.Describe(e)}).");
         }
-        return Use(name, key, accounts);
+        // The handle Create gave is kept (Use works on a copy of it): it is the one that can remove the key again, also
+        // when this account may not open a key only SYSTEM may use.
+        IMachineKey used;
+        try
+        {
+            using var handle = key.Handle;
+            CngKey copy;
+            try
+            {
+                copy = CngKey.Open(handle, CngKeyHandleOpenOptions.None);
+            }
+            catch (CryptographicException e)
+            {
+                throw new MachineKeyException($"The machine key {name} could not be read after it was made ({MachineKeyException.Describe(e)}).");
+            }
+            used = Use(name, copy, accounts);
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
+        return new CreatedMachineKey(name, used, key);
     }
 
     /// <summary>Open, accepting use by the accounts given (tests add their own account).</summary>
@@ -177,5 +199,50 @@ public static class MachineKey
         ArgumentNullException.ThrowIfNull(name);
         if (!Names.IsMatch(name))
             throw new ArgumentException("A machine key name is 1 to 64 of A-Z a-z 0-9 . _ - and starts with a letter or a digit.", nameof(name));
+    }
+}
+
+/// <summary>A key MachineKey.Create made: it signs as the key it is, and keeps the handle Create gave, with which the key
+/// can be removed from the store again (Remove) when no enrollment uses it. That handle is the creator's: an
+/// administrator's process can remove through it a key it may not open again by name.</summary>
+[SupportedOSPlatform("windows")]
+public sealed class CreatedMachineKey : IMachineKey
+{
+    private readonly IMachineKey _key;
+    private readonly CngKey _stored;
+
+    internal CreatedMachineKey(string name, IMachineKey key, CngKey stored)
+    {
+        Name = name;
+        _key = key;
+        _stored = stored;
+    }
+
+    /// <summary>The key's name in the machine key store.</summary>
+    public string Name { get; }
+
+    public string PublicKey => _key.PublicKey;
+
+    public string Sign(string text) => _key.Sign(text);
+
+    /// <summary>Removes the key from the machine key store; it signs nothing afterwards. Throws MachineKeyException that
+    /// says why when the key store refuses (the key then stays where it is).</summary>
+    public void Remove()
+    {
+        _key.Dispose();
+        try
+        {
+            _stored.Delete();
+        }
+        catch (CryptographicException e)
+        {
+            throw new MachineKeyException($"The machine key {Name} could not be removed from the Windows key store ({MachineKeyException.Describe(e)}).");
+        }
+    }
+
+    public void Dispose()
+    {
+        _key.Dispose();
+        _stored.Dispose();
     }
 }

@@ -1453,7 +1453,7 @@ test('database: the channel store keeps a record for its lease, moves it, and de
   await withDatabase(async (pool) => {
     await migrate(pool);
     const owner = async (n) => {
-      const m = await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k', 'active') RETURNING id::text", [`win-0${n}`]);
+      const m = await pool.query("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'finance', 'k-' || $1, 'active') RETURNING id::text", [`win-0${n}`]);
       const k = await pool.query("INSERT INTO client_keys (hash, name, pools, created_by) VALUES ($1, 'k', '{finance}', 'admin') RETURNING id::text", [String(n).repeat(64)]);
       return { machineId: m.rows[0].id, keyId: k.rows[0].id };
     };

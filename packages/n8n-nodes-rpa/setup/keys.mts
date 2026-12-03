@@ -31,7 +31,7 @@ const FINGERPRINT = /^[0-9a-f]{64}$/i;
 
 /** What the operator must still do: always the Legacy HMAC Key sentence, last. */
 const LEGACY =
-  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that (RPA: Approve by email, Re-sign 0.2 approvals); so does an earlier acceptHmacUntil in the policy, or Revoked Versions.';
+  'While the Legacy HMAC Key stays in RPA Step Verification, whoever holds that key can still approve steps. Removing it after re-signing ends that (RPA: Approve by email, Re-sign approvals); so does an earlier acceptHmacUntil in the policy, or Revoked Versions.';
 
 const answer = (command: string, data: Obj & { changed: string; next: string[] }, audited?: Audited): Outcome => ({
   env: { ok: true, command, data: audited ? { ...data, audit: audited.data } : data },
@@ -167,7 +167,7 @@ async function rotate(argv: string[], at: Date, env: Readonly<Record<string, str
       `In n8n, RPA Step Verification → Public Keys: add Key ID ${pair.keyId}, Use This Instance, and this public key:\n${pair.publicKey.trim()}\n     Keep the old key there until every bot it approved is approved again.`,
       `If the instance policy lists trusted keys: npx n8n-nodes-rpa keys trust ${pair.fingerprint} --policy-file <the policy file>.`,
       `In n8n, RPA Step Signing: Key Type Ed25519, Key ID ${pair.keyId}, and as Private Key the text of ${out}. Then delete that file. Approvals made from then on use the new key.`,
-      'Approve the bots again with the new key (the import form, or for 0.2 approvals the Re-sign 0.2 approvals page), then retire the old key: npx n8n-nodes-rpa keys retire <its fingerprint>.',
+      'Approve the bots again with the new key (the import form, or for 0.2 approvals the Re-sign approvals page), then retire the old key: npx n8n-nodes-rpa keys retire <its fingerprint>.',
       LEGACY,
     ],
   }, await auditRotate(read.values['policy-file'], env, { id: pair.keyId, fingerprint: pair.fingerprint }));

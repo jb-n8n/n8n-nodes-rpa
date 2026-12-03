@@ -43,10 +43,10 @@ Terms used on this page:
 ## Conventions
 
 **Control messages** are JSON objects sent as WebSocket text messages, one object per message, with a `type` field.
-The same rules apply to every JSON body in this protocol (enrollment, errors, run metadata, work queue claims):
+The same rules apply to every JSON body in this protocol (enrollment, errors, run metadata, work queues):
 
-- At most **1 MiB** (1,048,576 bytes of UTF-8) per message, except a work queue claim answer (at most **16 MiB**, see
-  [Work queues](#work-queues)). Before a machine has authenticated (until its `welcome`), at most **4,096 bytes** per
+- At most **1 MiB** (1,048,576 bytes of UTF-8) per message, except a work queue add and a claim answer (at most
+  **16 MiB** each, see [Work queues](#work-queues)). Before a machine has authenticated (until its `welcome`), at most **4,096 bytes** per
   message in both directions: what the machine sends (an `auth` is about 200) and what it receives, the `challenge`
   and the `welcome` included. A larger one closes the connection with `too_large`.
 - Control messages are text messages only. A binary message on the machine leg (before or after `welcome`) is
@@ -93,6 +93,7 @@ from; `^` and `$` mark the very start and end of the value, so no line break can
 | audience | The host a machine dialled and its port: a host of 1 to 253 of `a-z 0-9 . -` starting with a letter or digit, `:`, and the port (1 to 65535, no leading zero), for example `rpa.example.com:443`. See [Signatures](#signatures). |
 | feature | 1 to 32 of `a-z 0-9 -`. |
 | enumeration value | 1 to 32 of `A-Z a-z 0-9`, starting with a letter. |
+| queue enumeration value | 1 to 32 of `a-z 0-9 _`, starting with a letter, for example `in_progress`. |
 | time | RFC 3339 in UTC with milliseconds, for example `2026-12-02T09:30:00.000Z`, from RPA Control's clock. It must be a real time: written back from its value it gives the same text, so 31 February, 29 February of a common year and second 60 are refused. |
 
 Base64url is always the one canonical spelling: no padding, no `+` or `/`, and unused bits at the end are zero.
@@ -121,6 +122,8 @@ the receiver keeps one it does not know as it is:
 | heartbeat `session` | `active`, `disconnected`, `signedOut`, `other` |
 | run metadata `mode` | `run`, `repair`, `proof`, `import`, `try` |
 | enrollment answer `status` | `active`, `pending`. Any other status counts as not active. |
+| work queue item answer `status` (a queue enumeration value) | `new`, `deferred`, `in_progress`, `done`, `failed`, `review`. A client reports any other status as given. |
+| work queue item answer `failureKind` (a queue enumeration value) | `business`, `system`. A client reports any other kind as given. |
 
 **Features.** `welcome` (RPA Control's), `heartbeat` (the machine's) and `ready` (the machine's, passed to the worker)
 may carry `features`: a list of at most 32 feature tokens, naming what a peer supports beyond version 1. Version 1
@@ -163,9 +166,9 @@ its `auth`; an HTTP refusal is at most P for a machine (see Reconnecting). S is 
 | `policy_invalid` | 403 | | service | P | S | RPA Control requires a policy hash (see [Worker leg](#worker-leg)) and the worker sent none. |
 | `token_invalid` | 403 | | service | P | S | Enrollment: the token is unknown, expired or used up (one answer for all three). |
 | `proof_invalid` | 400 | | service | P | S | Enrollment: a proof does not verify. |
-| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released. |
+| `name_taken` | 409 | | service | P | S | Enrollment: the name belongs to another machine, or to a revoked one not yet released, or the key is enrolled under another name. |
 | `no_free_machine` | 409 | 4503 | service | P | S | No machine was free within the wait (409 when RPA Control knows at once, for example `waitMs=0`). |
-| `lock_lost` | 409 | | service | P | S | Work queues: the item's lock token is no longer valid. |
+| `lock_lost` | 409 | | service | P | S | Work queues: the lock token is not the item's, the item is unknown, or its lock ran out. |
 | `machine_revoked` | 410 | 4410 | service | L | S | The machine was revoked. |
 | `machine_pending` | | 4403 | service | P | S | The machine waits for an admin to approve it. |
 | `machine_released` | | 4404 | service | L | S | An admin released the machine's name; the machine must enroll again. |
@@ -283,7 +286,7 @@ refused as malformed and never looked up. The prefix also lets secret scanners r
 
 RPA Control stores only the SHA-256 of the whole secret (prefix included) as 64 lowercase hex digits, and compares
 hashes in constant time. A secret is shown once, when it is made. RPA Control never logs an `Authorization` header,
-the decoded `X-RPA-Run`, an enrollment token or a queue item's payload.
+the decoded `X-RPA-Run`, an enrollment token, or a queue item's payload, result or error text.
 
 ## Signatures
 
@@ -359,8 +362,8 @@ upgrade of a data channel.
    `auth_timeout`).
 3. RPA Control looks up the machine id and checks the signature against the machine's registered public key. If either
    fails, it closes with `unauthorized`. Only when the signature verifies does it look at the machine's status: a
-   `pending` machine closes with `machine_pending`, a `revoked` one with `machine_revoked`, a `released` one with
-   `machine_released`. So nobody without the machine's key learns anything about it.
+   `pending` machine closes with `machine_pending`, a `revoked` one (or one whose key was revoked under another name)
+   with `machine_revoked`, a `released` one with `machine_released`. So nobody without the machine's key learns anything about it.
 4. If the machine id has another connection, RPA Control pings that one. Without an answer within **5 seconds** it
    closes the old connection and keeps the new one; otherwise it closes the new one with `machine_duplicate` and
    records the event `machine.duplicate`.
@@ -610,8 +613,11 @@ its token is valid. The rules:
   use.
 - A move to a new key (`currentKeyProof`) keeps the machine id, never makes a status `active`, and answers `pending`
   when admins approve new machines.
-- A revoked key is never accepted again. The name of a revoked machine answers `name_taken` until an admin releases
-  it; a released name goes to the first valid enrollment with a token of the same pool.
+- A key belongs to one name: a request for another name with a key that a `pending` or `active` machine holds, or a
+  move to such a key, is refused with `name_taken`. A released name holds no key.
+- A revoked key is never accepted again, under any name: not by enrollment (`machine_revoked`), and not on the machine
+  leg. The name of a revoked machine answers `name_taken` until an admin releases it; a released name goes to the
+  first valid enrollment with a token of the same pool.
 - Every enrollment of an existing name is recorded in the audit log.
 
 The answer is `200`:
@@ -631,7 +637,7 @@ The answer is `200`:
   /64. At most **64** connections from one address and **4,096** from all addresses together (a setting) may be open
   without having authenticated; the next gets `429` `too_many_connections` with `Retry-After: 1`.
 - **Caps per client key.** A client key has caps on the connects waiting at once, the data channels open at once and
-  the work queue watchers; over a cap, `429` `rate_limited` with `Retry-After`.
+  the work queue claims waiting at once (100, peeks not counted); over a cap, `429` `rate_limited` with `Retry-After`.
 - **No caching.** RPA Control answers every request of this protocol with `Cache-Control: no-store`, refusals
   included. The machine leg's upgrade is the same request for every machine and carries no credential, and some
   refusals (a `410`, a `404`) may be kept by a cache by default: a cache on the path that kept one would give it to
@@ -639,49 +645,183 @@ The answer is `200`:
 
 ## Work queues
 
-**Claiming items.** `POST /v1/queues/<queue>/next` with `Authorization: Bearer rpa_ck_…`. The queue is a name (format
-above), taken as written and never percent-decoded, and compared without ASCII case like machine and pool names. The
-JSON body:
+A workflow adds items to a named queue; a claimer (the RPA Queue Trigger, or any client with a client key) claims
+items, each under a lock that runs out, and completes each one as done or as a failure. Five routes, each a `POST` with
+`Authorization: Bearer rpa_ck_…` and a JSON body, all served by the replica that leads (the other answers `503`
+`not_leader`):
+
+| Route | What it does |
+|---|---|
+| `/v1/queues/<queue>/items` | Adds 1 to 100 items. |
+| `/v1/queues/<queue>/next` | Claims items, waiting for one up to 25 seconds (a long poll). |
+| `/v1/items/<id>/complete` | Completes a claimed item: done, a business failure or a system failure. |
+| `/v1/items/<id>/extend` | Lengthens a claimed item's lock. |
+| `/v1/items/<id>/defer` | Gives a claimed item back, not to be claimed before a time. |
+
+The queue is a name (format above) and the id 1 to 64 of `A-Z a-z 0-9 _ -`; both are taken as written and never
+percent-decoded, and a queue name is compared without ASCII case like machine and pool names.
+
+**Which queues a key reaches.** A client key reaches the queues its list of queues names, as it reaches the pools its
+list of pools names; there is no key for "all queues". A queue the key does not name and a queue that does not exist
+get the same answer, `403` `forbidden`. On the three item routes, an item of a queue the key does not name gets
+`409` `lock_lost`, as an unknown id does.
+
+**Never put a secret in a payload.** RPA Control stores a payload as given, hands it to every claimer and shows it to
+an admin who reads the item. Put the name of an n8n credential in it, never the secret.
+
+**What is never recorded.** No audit event, log line or metric holds a payload, a result or an error text. The error
+text is kept only in the item's own field (at most 8,192 characters). Events name the item's id, its queue, its
+reference and its status.
+
+### Adding items
+
+`POST /v1/queues/<queue>/items`. The body, at most 16 MiB in all:
+
+| Field | Value |
+|---|---|
+| `items` | A list of 1 to 100 items, each an object with the fields below. A refusal names the field as `items.<index>.<field>`, for example `items.0.payload`. |
+| `reference` | Optional: the item's own key, such as an invoice number: 1 to 256 characters (counted in code points), with no control character (U+0000 to U+001F, U+007F to U+009F) and no U+2028 or U+2029. Unique in the queue and compared exactly. |
+| `payload` | A JSON object, at most 262,144 bytes of UTF-8 as compact JSON text (as `JSON.stringify` writes it, without spaces), with no U+0000 in any string or name (PostgreSQL stores none). |
+| `priority` | Optional: 0 (the default) to 100. A higher priority is claimed sooner; within a priority, the oldest first. |
+| `deferUntil` | Optional: a time before which the item is not claimed, at most 30 days ahead of RPA Control's clock (a later one is `400` `invalid_message` at `items.<index>.deferUntil`). A time that has passed adds the item as ready. |
+
+One add is one transaction: every item is added or skipped, or, on a refusal, none. An item whose `reference` the
+queue holds already, or an earlier item of the same add holds, is **skipped** and reported, never added twice. The
+answer is `200`:
+
+| Field | Value |
+|---|---|
+| `added` | A list of `{ "index", "id" }`: each added item's place in the request (0 to 99) and its new id. |
+| `skipped` | A list of `{ "index", "reference", "id" }`: each skipped item's place, its reference and the id of the item that holds that reference. |
+
+**Use a reference.** An add without references that is sent again after its answer was lost (a timeout, a dropped
+connection) can add its items a second time: nothing tells the two adds apart. With a reference, the second add skips
+the items the first one added and reports their ids.
+
+A reference stays taken as long as its item is kept: RPA Control deletes items that are `done` or `failed` after the
+queue's retention time (30 days by default), and keeps items in `review` until an admin resolves them.
+
+### Claiming items
+
+`POST /v1/queues/<queue>/next`. The body:
 
 | Field | Value |
 |---|---|
 | `max` | How many items to claim at most, 1 to 50. |
 | `waitMs` | How long to wait for an item, 0 to 25,000. |
-| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting (30 to 3,600 seconds), so a granted value always parses. |
+| `lockSeconds` | How long the worker asks each claimed item to stay locked, 30 to 3,600. RPA Control grants at most the queue's own lock setting, so a granted value always parses. |
 | `watcher` | A stable id of the claimer, 1 to 128 of `A-Z a-z 0-9 _ . : -`, for example the workflow id and the trigger node's id. |
 | `limit` | How many items this client key and `watcher` may have in progress together, 1 to 100: the queue trigger node's setting for how many items run at once. |
-| `peek` | Optional: `true` returns items without claiming them (a manual test in the editor). A peek is recorded in the audit log. |
-| `claimId` | Optional: a UUID in lowercase. A repeat of a claim with the same `claimId` within the lock time returns the same items and lock tokens, so a lost answer can be asked for again. |
+| `peek` | Optional: `true` reads items without claiming them (a manual test in the editor); see **Peek** below. |
 
 RPA Control answers at once when items are ready; otherwise it holds the request for up to `waitMs` and then answers
 `200 {"items": []}`. It counts the items of this client key and `watcher` that are `in_progress` and hands out at most
-`limit` minus that count, so the caller keeps no count of its own. `limit` caps the caller's own items; it is not a
+`limit` minus that count, so the caller keeps no count of its own; two claims of one watcher at the same time are
+counted one after the other, so together they never pass `limit`. `limit` caps the caller's own items; it is not a
 fairness rule between workflows. This is plain HTTP long polling: there is no queue WebSocket.
+
+**Claims waiting per key.** A client key holds at most **100** claims waiting at once; the next gets `429`
+`rate_limited` with `Retry-After: 1`. A published queue trigger keeps one claim waiting, so one client key serves about
+100 published queue triggers; give more triggers another key.
+
+**The lock.** A queue's lock setting is the most one claim or extend is granted: **900 seconds** (15 minutes) unless
+set otherwise, at most 3,600. This version has no admin option to change it, so every queue grants at most 900
+seconds; a run that may take longer extends its lock before it runs out.
+
+**Peek.** A claim with `peek: true` answers at once, whatever `waitMs` says, with up to `max` items that are `new`
+(the next ones a claim would take), without `lockToken`, `lockedUntil` and `lockSeconds`, and changes nothing: no item
+is locked and no attempt counted. A peeked item's `attempt` is the attempt its next claim would be. A peek ignores
+`waitMs`, `lockSeconds` and `limit` (they must still be valid), is not one of the key's 100 waiting claims and does not
+count toward the watcher's `limit`. Each peek is recorded in the audit log with the queue, the `watcher` and the ids
+it returned.
 
 The answer is `200` with `items`, a list of at most 50 (checked before any item), at most 16 MiB of UTF-8 in all:
 
 | Field | Value |
 |---|---|
 | `id` | The item's id, 1 to 64 of `A-Z a-z 0-9 _ -`. |
-| `payload` | A JSON object, at most 262,144 bytes of UTF-8 as compact JSON text (as `JSON.stringify` writes it, without spaces). Checked before `attempt`. |
-| `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647. |
-| `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. |
+| `reference` | The item's reference, when it has one. |
+| `payload` | The item's payload, as added. Checked before `attempt`. |
+| `attempt` | Which attempt this is, a whole number from 1 to 2,147,483,647: 1 on its first claim (for a peek: the attempt its next claim would be). |
+| `lockToken` | 1 to 128 of `A-Z a-z 0-9 _ -`. The claimer sends it back to complete, extend or defer the item. |
 | `lockedUntil` | A time. |
 | `lockSeconds` | The lock's length RPA Control granted (30 to 3,600). Clients act on this duration, never on their own clock. |
-| `deadline` | Optional: a time after which the item is abandoned. |
 
 A claimed item has all three of `lockToken`, `lockedUntil` and `lockSeconds`; a peeked one has none of them. A
-refusal inside the list names the field as `items.<index>.<field>`, for example `items.0.payload`. A claimed item
-whose execution never started comes back when its lock runs out.
+refusal inside the list names the field as `items.<index>.<field>`.
 
-An item's stored status is one of `new`, `deferred` (its "not before" time is still ahead), `in_progress`, `done`,
-`failed`, `review` (it failed after a write may have gone out, so a person decides) and `abandoned` (its deadline
-passed). A failed item has a `failureKind`: `business` (a business rule refused it) or `system` (something broke).
-Sizes: a result at most 262,144 bytes as JSON text, an error text at most 8,192 characters; larger is `413`
-`too_large`.
+### Completing, extending and deferring
 
-The rest of the queue API (adding, completing, failing, deferring, extending and releasing items, and the status
-changes) is specified with the queue API; version 1 of this protocol fixes only the claim above.
+Each body starts with the `lockToken` the claim gave. `409` `lock_lost` answers a token that is not the item's, an
+unknown id, and an item whose lock ran out, with two exceptions for a complete: a repeat (below), and a complete after
+the lock ran out ([Statuses](#statuses)).
+
+**The token is kept.** RPA Control keeps an item's lock token after the item is completed, until the item is claimed
+again (a new token) or deleted at the end of the queue's retention time.
+
+**A complete can be sent again.** A complete whose answer was lost can be sent again: a repeat with the item's lock
+token and the same `outcome`, after the first was applied, answers `200` with the item as it is now and changes nothing
+(its `result`, `error` and `submitted` are not compared, and not stored again). A repeat with another `outcome` is `409`
+`lock_lost`. So a `200` means the outcome was applied, once. A repeat also gets `lock_lost` once the item was claimed
+again (only a system failure with nothing submitted is tried again, so that item is retried either way) or deleted.
+Extend and defer have no such repeat: an extend sent again sets the lock from RPA Control's clock again, and a defer
+sent again after it was applied gets `lock_lost`.
+
+`POST /v1/items/<id>/complete`:
+
+| Field | Value |
+|---|---|
+| `lockToken` | The item's lock token. |
+| `outcome` | `done`; `business`: a business rule refused the item (final, never tried again); or `system`: something broke. |
+| `result` | Optional: a JSON object, at most 262,144 bytes as compact JSON text, with no U+0000. |
+| `error` | Optional, with `business` or `system` only: why it failed, at most 8,192 characters (UTF-16 code units; more is `413` `too_large`), with no U+0000. |
+| `submitted` | Optional, with `system` only: `true` when a write may have gone out before it broke (a form was sent, a button pressed). The item then goes to `review` and is never tried again by itself. |
+
+`POST /v1/items/<id>/extend`: `lockToken`, and `lockSeconds` (30 to 3,600): the lock now runs that long from RPA
+Control's clock, at most the queue's own lock setting.
+
+`POST /v1/items/<id>/defer`: `lockToken`, and `until`, a time 30 seconds to 30 days ahead of RPA Control's clock
+(else `400` `invalid_message` at `until`). The item is not claimed before then, and the attempt is given back: its
+next claim has the same `attempt` number.
+
+Each answers `200` with the item as it now is:
+
+| Field | Value |
+|---|---|
+| `id` | The item's id. |
+| `status` | Its status (below). |
+| `attempt` | The attempts it has had, 0 to 2,147,483,647. |
+| `failureKind` | Optional: `business` or `system`, once it failed, or went to `review` by a failure. |
+| `lockedUntil`, `lockSeconds` | While `in_progress` (after an extend): when the lock runs out, and its granted length. |
+| `deferUntil` | While `deferred`: when it can be claimed again. |
+
+### Statuses
+
+An item's status is one of `new` (ready to claim), `deferred` (its time is still ahead), `in_progress` (claimed, under
+a lock), `done`, `failed` and `review` (a person decides). A failed item has a `failureKind`: `business` or `system`.
+
+| From | What happens | To |
+|---|---|---|
+| | Added | `new`, or `deferred` with a `deferUntil` ahead |
+| `deferred` | Its time comes | `new` |
+| `new` | Claimed | `in_progress`, one more attempt |
+| `in_progress` | Completed `done` | `done` |
+| `in_progress` | Completed `business` | `failed` (`business`) |
+| `in_progress` | Completed `system`, nothing submitted | `new` while the queue's attempts (3 by default) are not used up; else `failed` (`system`) |
+| `in_progress` | Completed `system`, `submitted: true` | `review` (`system`) |
+| `in_progress` | Extended | `in_progress`, with a later `lockedUntil` |
+| `in_progress` | Deferred | `deferred`, the attempt given back |
+| `in_progress` | Its lock runs out with no result | `review`, whatever the attempts, with an audit event saying the lock ran out |
+| `review`, after its lock ran out, not completed since | Completed with the item's lock token | as from `in_progress` |
+| `review` | An admin resolves it | `new`, `done` or `failed` (a repeat of the claimer's complete, if one was applied, still answers `200` with the item as it is) |
+
+**Review on lock expiry.** An item whose lock runs out never goes back to `new` by itself: nobody reported a result,
+so a write may have gone out, and a second run could make it again, or run beside a slow claimer still at work. The
+one exception to `lock_lost`: a complete with the item's lock token is accepted for an item in `review` because its
+lock ran out (the token shows it is the claimer, and nobody else was handed the item meanwhile). An extend or a defer
+of such an item stays `lock_lost`. Only "system failure, nothing submitted" is tried again by itself.
+
+RPA Control records an audit event when an item fails and when it goes to `review`.
 
 ## Audit intake
 
@@ -1055,8 +1195,10 @@ this section's tables with `constants.json`.
 | Feature tokens in a list | 32 | `maxFeatures` |
 | Fragments of one WebSocket message; least fragment a sender sends | 8,192; 16 KiB | `maxFragments`, `minFragmentBytes` |
 | Enrollment token: uses; lifetime | 500; 168 hours | `enrollmentTokenMaxUses`, `enrollmentTokenMaxHours` |
-| Queue claim: items, wait, lock, limit | 50; 25 s; 30 to 3,600 s; 100 | `queueNext` |
+| Queue claim: items, wait, lock, limit; a queue's lock unless set otherwise; claims waiting per client key | 50; 25 s; 30 to 3,600 s; 100; 900 s; 100 | `queueNext` |
 | Queue item payload, result; error text; claim answer | 262,144 bytes each; 8,192 characters; 16 MiB | `queueLimits` |
+| Queue add: items; size; reference; priority | 100; 16 MiB; 256 characters; 0 to 100 | `queueLimits` |
+| Queue defer: how far ahead (an add's time: at most the same) | 30 s to 30 days | `queueLimits` |
 | Audit intake: event; events, body of one request | 65,536 bytes; 100, 1 MiB | `auditLimits` |
 
 ## Versions
@@ -1104,7 +1246,9 @@ wait for a given random number, and the reading of `Retry-After` headers), `not-
 data channel open or an enrollment again after `503` `not_leader` (RPA Control and the RPA Supervisor; a worker sends
 neither), and `audience.json` the
 audience a machine derives from a URL (RPA Control and the RPA Supervisor; a worker never derives one). The keys in `signatures.json` were
-made for the fixtures only, and every secret in the fixtures is a synthetic value. Each implementation runs every file:
+made for the fixtures only, and every secret in the fixtures is a synthetic value. The work queue cases are in
+`fixtures/queue/`, which RPA Control and the engine run and the RPA Supervisor does not. Each implementation runs every
+file it implements:
 
 ```
 node --test "images/control/test/*.test.js"
