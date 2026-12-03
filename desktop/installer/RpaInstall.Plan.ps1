@@ -59,12 +59,17 @@ function Test-RpaAddress([string]$Text) {
 }
 
 # RPA Control's address as -ControlUrl takes it: https, a host name or an IPv4 address, an optional port, and at most
-# a / after it (the enrollment and the connection add their own paths). http only to this machine itself (localhost,
-# 127.0.0.1), as RpaSupervisor.exe enroll accepts it. RPA Control speaks plain HTTP behind a TLS proxy or load balancer,
-# which serves the https address.
+# a / after it (the enrollment and the connection add their own paths). Only https, also to this machine itself: the
+# RPA Supervisor connects to RPA Control over TLS only. RPA Control speaks plain HTTP behind a TLS proxy or load
+# balancer, which serves the https address.
 function Test-RpaControlUrl([string]$Text) {
-  if (-not ($Text -match '^(https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|http://(?:localhost|127\.0\.0\.1))(?::([1-9][0-9]{0,4}))?/?$')) { return $false }
-  -not $Matches[2] -or [int]$Matches[2] -le 65535
+  if (-not ($Text -match '^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::([1-9][0-9]{0,4}))?/?$')) { return $false }
+  -not $Matches[1] -or [int]$Matches[1] -le 65535
+}
+
+# A machine's name as RPA Control takes it (-Name): 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or a digit.
+function Test-RpaMachineName([string]$Text) {
+  $Text -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
 }
 
 # The enrollment token in a file (-EnrollmentTokenFile): its one line, without the spaces around it, as a SecureString.
@@ -253,7 +258,7 @@ function Get-RpaBrowserFilesRefusal([hashtable]$Facts, [bool]$Kept) {
 # Decides what an install does. -Parameters holds Install-Rpa.ps1's parameters (User, UserPassword, RunnerPort,
 # BrowserPort, NoBrowser, WithBrowser, NoFirewall, AllowFrom, AllowFromAnyAddress, IncludePublicNetwork, Address,
 # AutoSignIn, Unattended, UnattendedGiven, IdleSeconds, IdleSecondsGiven, ControlUrl, EnrollmentToken,
-# EnrollmentTokenFile, Force); -Facts is what Get-RpaMachineFacts returns. With a
+# EnrollmentTokenFile, Name, Force); -Facts is what Get-RpaMachineFacts returns. With a
 # refusal there are no steps: the installer changes nothing. Questions are what the installer has confirmed with YES before the
 # first step (with -Force they are warnings). AllowFrom in the result is what the firewall rules let in: addresses and
 # ranges, or the one word any, or nothing without rules; PublicNetwork says whether the rules also apply on networks
@@ -269,7 +274,8 @@ function Get-RpaBrowserFilesRefusal([hashtable]$Facts, [bool]$Kept) {
 # records. AskAddress says whether Install-Rpa.ps1 may ask for one behind a NAT (Read-RpaReachableAddress): when there
 # is none, neither -Force nor -Unattended was given, and n8n connects to this machine. Outbound says whether the machine
 # dials out to RPA Control instead (-ControlUrl, whose address is ControlUrl, or an install that does): then there is no
-# firewall rule, no Connection Line and no address to ask for. The plan never holds the enrollment token.
+# firewall rule, no Connection Line and no address to ask for. MachineName is the name it enrolls under (-Name), or
+# nothing for the computer's name. The plan never holds the enrollment token.
 function Get-RpaInstallPlan {
   param(
     [Parameter(Mandatory = $true)][hashtable]$Parameters,
@@ -292,6 +298,8 @@ function Get-RpaInstallPlan {
   # upgrade keeps install.json's connection. n8n never connects to it, so no firewall rule is made.
   $controlUrl = ([string]$Parameters.ControlUrl).Trim()
   $enroll = [bool]$controlUrl
+  # The machine's name at RPA Control (-Name), else the computer's name, which RpaSupervisor.exe enroll takes.
+  $machineName = ([string]$Parameters.Name).Trim()
   $outbound = $enroll -or ($upgrade -and [string]$Facts.InstalledConnection -eq 'outbound')
   if ($outbound) { $firewall = $false }
   $autoSignIn = [bool]$Parameters.AutoSignIn
@@ -475,6 +483,8 @@ function Get-RpaInstallPlan {
     $tokenGiven = $null -ne $Parameters.EnrollmentToken
     $tokenFileGiven = [bool]$Parameters.EnrollmentTokenFile
     if (($tokenGiven -or $tokenFileGiven) -and -not $enroll) { $refusals.Add('-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.') }
+    if ($machineName -and -not $enroll) { $refusals.Add("-Name is this machine's name at RPA Control and goes with -ControlUrl.") }
+    elseif ($machineName -and -not (Test-RpaMachineName $machineName)) { $refusals.Add(('-Name {0} is not a machine name RPA Control takes: 1 to 63 of A-Z a-z 0-9 . _ - that start with a letter or a digit.' -f $machineName)) }
     if ($enroll) {
       if (-not (Test-RpaControlUrl $controlUrl)) { $refusals.Add(("-ControlUrl {0} is not RPA Control's address. Give its https address, such as https://rpa.example.com." -f $controlUrl)) }
       if ($tokenGiven -and $tokenFileGiven) { $refusals.Add('Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.') }
@@ -705,7 +715,7 @@ function Get-RpaInstallPlan {
     AllowFrom = $allowFrom; PublicNetwork = $publicNetwork; Notice = $notice; Unattended = $unattended; IdleSeconds = $idleSeconds
     Browser = $browser; BrowserNotice = $browserNotice
     Address = $address; AskAddress = (-not $address) -and $refusals.Count -eq 0 -and -not $Parameters.Force -and -not $Parameters.Unattended -and -not $outbound
-    Outbound = $outbound; ControlUrl = $controlUrl
+    Outbound = $outbound; ControlUrl = $controlUrl; MachineName = $machineName
   }
 }
 

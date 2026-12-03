@@ -3,7 +3,7 @@
 # folder this file is in):
 #
 #   .\Install-Rpa.ps1 -ControlUrl <https address> (-EnrollmentTokenFile <file> | -EnrollmentToken <SecureString>)
-#                     [-User <name>] [-UserPassword <SecureString>] [-IdleSeconds 15] [-Force]
+#                     [-Name <machine name>] [-User <name>] [-UserPassword <SecureString>] [-IdleSeconds 15] [-Force]
 #
 #   .\Install-Rpa.ps1 [-User <name>] [-UserPassword <SecureString>] [-RunnerPort 8765] [-BrowserPort 3000]
 #                     [-AllowFrom <IP address>[,<IP address>...] | -AllowFromAnyAddress [-IncludePublicNetwork] | -NoFirewall]
@@ -19,7 +19,7 @@
 #                  of RPA Control serves it). The machine then dials out to RPA Control, which carries n8n's runs to
 #                  it: the install makes no inbound firewall rule, the runner and the RPA Supervisor listen on 127.0.0.1
 #                  only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa enroll does) under this
-#                  computer's name. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
+#                  computer's name, or -Name. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
 #                  new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On a
 #                  machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
 #                  machine dialing out without -ControlUrl.
@@ -30,6 +30,8 @@
 #                  A token typed as text on the command line is refused: a command line is seen by other programs and
 #                  kept in histories. Neither form of the token is shown, written to install.log or passed on as an
 #                  argument: RpaSupervisor.exe reads it on its input.
+#   -Name          With -ControlUrl: the name this machine enrolls under at RPA Control, 1 to 63 of A-Z a-z 0-9 . _ -
+#                  that start with a letter or a digit. Without it, the computer's name.
 #
 #   -User          The bot user (default rpa-runner). A local user that does not exist is created as a standard user;
 #                  DOMAIN\name must exist already. An existing user's password is never changed, and an existing user
@@ -139,6 +141,7 @@ param(
   [string]$ControlUrl,
   [Security.SecureString]$EnrollmentToken,
   [string]$EnrollmentTokenFile,
+  [string]$Name,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -314,7 +317,7 @@ $parameters = @{
   AllowFrom = $AllowFrom; AllowFromAnyAddress = [bool]$AllowFromAnyAddress; IncludePublicNetwork = [bool]$IncludePublicNetwork; Address = $Address;
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
   UnattendedGiven = $PSBoundParameters.ContainsKey('Unattended'); IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
-  ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile
+  ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile; Name = $Name
 }
 $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (Get-RpaMachineFacts -Parameters $parameters -SourceDir $package)
 foreach ($warning in $plan.Warnings) { Write-Warning $warning }
