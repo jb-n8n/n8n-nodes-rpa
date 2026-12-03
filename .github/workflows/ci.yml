@@ -82,16 +82,7 @@ jobs:
       - name: Install Chromium
         if: github.event_name != 'push'
         timeout-minutes: 16
-        run: |
-          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
-          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
-          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
-          for attempt in 1 2 3; do
-            timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
-            echo "::warning::Chromium install attempt $attempt failed or timed out"
-            sleep 10
-          done
-          exit 1
+        uses: ./.github/actions/install-chromium
       # Every workspace package but the engine (its shards are the engine job) and the root (whose `test` is all of this).
       - name: The packages' tests
         if: github.event_name != 'push'
@@ -133,16 +124,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium
         timeout-minutes: 16
-        run: |
-          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
-          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
-          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
-          for attempt in 1 2 3; do
-            timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
-            echo "::warning::Chromium install attempt $attempt failed or timed out"
-            sleep 10
-          done
-          exit 1
+        uses: ./.github/actions/install-chromium
       # The engine's `test` script is `vitest run`; the guard test in .github/scripts/test holds the two together.
       - name: The engine's tests, shard ${{ matrix.shard }} of 2
         timeout-minutes: 15
@@ -171,16 +153,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium
         timeout-minutes: 16
-        run: |
-          # The runner image can still be running its own apt-get when the job starts; apt then fails at once with
-          # "Could not get lock /var/lib/dpkg/lock-frontend", three times in a row. Let apt wait for the lock.
-          echo 'DPkg::Lock::Timeout "240";' | sudo tee /etc/apt/apt.conf.d/99-wait-for-lock >/dev/null
-          for attempt in 1 2 3; do
-            timeout --kill-after=15 300 npx --yes playwright@1.63.0 install --with-deps chromium && exit 0
-            echo "::warning::Chromium install attempt $attempt failed or timed out"
-            sleep 10
-          done
-          exit 1
+        uses: ./.github/actions/install-chromium
       - run: pnpm acceptance
         timeout-minutes: 15
         env:
@@ -524,7 +497,7 @@ jobs:
       - name: Every action is pinned by a full commit SHA
         run: |
           set -euo pipefail
-          unpinned="$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml | grep -vE 'uses:[[:space:]]+(\./[^[:space:]]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40})([[:space:]]+#.*)?$' || true)"
+          unpinned="$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml .github/actions/*/action.yml | grep -vE 'uses:[[:space:]]+(\./[^[:space:]]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40})([[:space:]]+#.*)?$' || true)"
           if [ -n "$unpinned" ]; then
             echo "::error::these actions are not pinned by a full commit SHA (owner/repo@<40 hex digits> # vX.Y.Z):"
             echo "$unpinned"
