@@ -353,6 +353,8 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
     const slot = {
       machineId: entry.machineId,
       keyId,
+      // What the console shows as the machine's run in progress (declared by the worker, not verified).
+      run: { bot: waiter.run?.bot, version: waiter.run?.version, since: new Date() },
       handle: {
         close: (code = CLOSE.goingAway, options = {}) => {
           if (handle) handle.close(code, options);
@@ -444,6 +446,19 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
         ended++;
       }
       return ended;
+    },
+    /** The runs in progress on this replica, by machine id: { bot, version, since: Date } as the worker declared them. */
+    runs() {
+      const out = new Map();
+      for (const [, a] of active) out.set(a.machineId, a.run);
+      return out;
+    },
+    /** How many connections of a client key are on this replica: waiting connects and open channels (what endKey ends). */
+    connectionsOfKey(keyId) {
+      let n = 0;
+      for (const w of waiters) if (w.client.id === keyId) n++;
+      for (const [, a] of active) if (a.keyId === keyId) n++;
+      return n;
     },
     endAll,
     /** The stop: endAll, and the line of waiters ends for good. */

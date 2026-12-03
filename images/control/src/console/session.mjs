@@ -11,6 +11,7 @@
 //
 // The role is read from the identity provider's claim at sign-in and kept for the session: a role taken away at the
 // identity provider holds until the session ends (at most ABSOLUTE_MS, or IDLE_MS idle).
+import { randomBytes } from 'node:crypto';
 import { secretHash } from '../../protocol/messages.mjs';
 import { CONSOLE_ROLES } from '../config.mjs';
 import { issueSecret, isSecret } from '../secrets.mjs';
@@ -23,23 +24,27 @@ export const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
 export const SESSION_COOKIE = '__Host-rpa_console';
 
 /**
- * What each role may do in the console, by action. A viewer sees every page and changes nothing; an operator also
- * works the queues' items; an admin also changes machines, enrollment tokens, client keys and queues. A page that
- * changes something checks its action here (hasRole(session.role, CONSOLE_RIGHTS[action])).
+ * What each role may do in the console, by action. A viewer sees every page and changes nothing. An operator runs the
+ * fleet day to day: approves a machine that enrolled with a token an admin made, releases a machine's name so it can
+ * enroll again (only with such a token), and works the queues' items. An admin also does what grants or takes away
+ * access for good: makes and ends enrollment tokens and client keys (each a secret that lets something in), revokes a
+ * machine (its key is never accepted again), makes queues, and ends a person's console sessions. A page that changes
+ * something checks its action here (route(..., { role: CONSOLE_RIGHTS[action] })).
  */
 export const CONSOLE_RIGHTS = Object.freeze({
   view: 'viewer',
   'items.retry': 'operator',
   'items.resolve': 'operator',
   'items.delete': 'operator',
-  'machines.approve': 'admin',
-  'machines.release': 'admin',
+  'machines.approve': 'operator',
+  'machines.release': 'operator',
   'machines.revoke': 'admin',
   'tokens.create': 'admin',
   'tokens.revoke': 'admin',
   'client-keys.create': 'admin',
   'client-keys.revoke': 'admin',
   'queues.create': 'admin',
+  'sessions.end': 'admin',
 });
 
 /** Whether `role` is `needed` or above it (viewer < operator < admin). */
@@ -117,6 +122,91 @@ export async function loadSession(db, secret) {
   const role = CONSOLE_ROLES.includes(row.claims?.role) ? row.claims.role : undefined;
   if (role === undefined) return undefined;
   return { subject: row.subject, role, name: typeof row.claims.name === 'string' ? row.claims.name : row.subject, secret };
+}
+
+// ---- Forms sent once
+//
+// A page whose form makes a secret (an enrollment token, a client key) carries a form id: 16 random bytes in base64url,
+// new each time the page is shown. The POST spends it in the same transaction that makes the secret, by adding it to
+// the session row's claims.forms (the last FORMS_KEPT ids). A form sent again (a reload of the answer, the back button,
+// a double click) finds its id spent: nothing is made, and the secret made the first time is not shown again (it was
+// never stored). The ids are no secret and nothing else is kept.
+
+/** Form ids a session keeps as spent. */
+export const FORMS_KEPT = 32;
+const FORM_ID = /^[A-Za-z0-9_-]{22}$/;
+
+/** A new form id for a page that makes a secret. */
+export function newFormId() {
+  return randomBytes(16).toString('base64url');
+}
+
+/**
+ * Spends a form id for the session, inside the caller's transaction. Resolves to undefined when it was fresh, else to
+ * 'form_used' (spent before, or malformed, or the session is gone): the caller then makes nothing.
+ * @param {{ query: Function }} client
+ */
+export async function spendFormId(client, secret, formId) {
+  if (typeof formId !== 'string' || !FORM_ID.test(formId) || !isSecret('sessionCookie', secret)) return 'form_used';
+  const { rowCount } = await client.query(
+    `UPDATE sessions
+        SET claims = jsonb_set(claims, '{forms}', to_jsonb((ARRAY[$2::text] || ARRAY(SELECT jsonb_array_elements_text(COALESCE(claims->'forms', '[]'::jsonb))))[1:$3::int]))
+      WHERE id_hash = $1 AND NOT (COALESCE(claims->'forms', '[]'::jsonb) ? $2)`,
+    [secretHash(secret), formId, FORMS_KEPT],
+  );
+  return rowCount === 1 ? undefined : 'form_used';
+}
+
+// ---- Who is signed in
+
+/** A session that has not ended, as SQL on the sessions table. */
+const LIVE_SQL = 'expires_at > now() AND last_seen > now() - make_interval(secs => $1)';
+
+/**
+ * One page of the sessions that have not ended, the most recently used first, and how many match: { total, sessions }
+ * with { subject, name, role, since, lastUsed, current } (current: the session of `secret`). prefix: names that start
+ * with it, without regard to case; role: one of the roles.
+ */
+export async function pageSessions(db, { prefix = '', role, limit, offset, secret }) {
+  const values = [IDLE_MS / 1000];
+  const where = [LIVE_SQL];
+  if (prefix !== '') {
+    values.push(`${prefix.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`);
+    where.push(`lower(COALESCE(claims->>'name', subject)) LIKE $${values.length} ESCAPE '\\'`);
+  }
+  if (role !== undefined) {
+    values.push(role);
+    where.push(`claims->>'role' = $${values.length}`);
+  }
+  const filter = `WHERE ${where.join(' AND ')}`;
+  const count = await db.query(`SELECT count(*)::int AS n FROM sessions ${filter}`, values);
+  const { rows } = await db.query(
+    `SELECT id_hash, subject, claims->>'name' AS name, claims->>'role' AS role, created_at, last_seen FROM sessions ${filter}
+      ORDER BY last_seen DESC, id_hash LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+    [...values, limit, offset],
+  );
+  const mine = isSecret('sessionCookie', secret) ? secretHash(secret) : undefined;
+  return {
+    total: count.rows[0].n,
+    sessions: rows.map((r) => ({
+      subject: r.subject, name: r.name ?? r.subject, role: r.role, since: r.created_at.toISOString(), lastUsed: r.last_seen?.toISOString() ?? null, current: r.id_hash === mine,
+    })),
+  };
+}
+
+/** The sessions of one person (by the identity provider's subject) that have not ended: { count, name }. */
+export async function userSessions(db, subject) {
+  const { rows } = await db.query(
+    `SELECT count(*)::int AS n, max(claims->>'name') AS name FROM sessions WHERE subject = $2 AND ${LIVE_SQL}`,
+    [IDLE_MS / 1000, subject],
+  );
+  return { count: rows[0].n, name: rows[0].name ?? subject };
+}
+
+/** Ends every session of one person, inside the caller's transaction: their next request is signed out. Resolves to how many. */
+export async function endUserSessions(client, subject) {
+  const { rowCount } = await client.query('DELETE FROM sessions WHERE subject = $1', [subject]);
+  return rowCount;
 }
 
 /** Deletes a session (sign-out), inside the caller's transaction. Resolves to whether there was one. */

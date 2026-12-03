@@ -1,16 +1,17 @@
 // The admin console on the admin listener: sign-in with single sign-on, the session, the role check and CSRF
-// protection, and the one page that shows who is signed in. The console exists only when single sign-on is configured
+// protection, the home page, and the pages (pages/: Machines, Enrollment tokens, Client keys, Sessions; each file lists
+// its paths and roles). The console exists only when single sign-on is configured
 // (config.console, the RPA_CONTROL_OIDC_* settings and RPA_CONTROL_CONSOLE_URL); otherwise no /console path is
 // registered and every one answers 404. It is never on the service listener (http.mjs keeps /console off it).
 //
-//   GET  /console              who is signed in, with which role, and a sign-out button (any role)
+//   GET  /console              who is signed in, with which role, the pages, and a sign-out button (any role)
 //   GET  /console/login        starts a sign-in (?return=<a /console path>) and sends the browser to the provider
 //   GET  /console/callback     the redirect URI: completes the sign-in, makes the session, returns to the path
 //   POST /console/logout       ends the session (CSRF token required)
 //   GET  /console/signed-out   the page after sign-out (it does not sign in again by itself)
 //   GET  /console/console.css  the stylesheet
 //
-// Later pages register through route(method, path, { role }, handler) and get, in this order: a session (no session:
+// The pages register through route(method, path, { role }, handler) and get, in this order: a session (no session:
 // a GET goes to sign-in and comes back, anything else answers 401), for any method but GET, HEAD and OPTIONS the
 // CSRF check (csrf.mjs) on a form body of at most MAX_FORM_BYTES, then the role check (session.mjs CONSOLE_RIGHTS).
 // A refused CSRF or role check answers 403 and is an audit event (console.refused). GET, HEAD and OPTIONS never change
@@ -19,7 +20,8 @@
 //
 // Every answer of the console carries CONSOLE_HEADERS: a Content-Security-Policy that allows no script at all and
 // nothing from another origin, no framing, Cache-Control: no-store, no Referer. Every value written into a page is
-// escaped (html``). Audit events: console.sign-in, console.sign-in-refused, console.sign-out, console.refused. A
+// escaped (html.mjs). Audit events: console.sign-in, console.sign-in-refused, console.sign-out, console.refused (and
+// the pages' actions write the admin API's events, via: console, and console.sessions-end). A
 // refused sign-in without a verified user (everything but no_role and claim_overage, which come after a checked ID
 // token) can be caused by anyone with a sign-in cookie from /console/login, as often as they like: it is counted and
 // written as one event per reason per minute, so a flood of them cannot fill the outbox.
@@ -37,8 +39,12 @@ import { recordEvent } from '../audit.mjs';
 import { readBody, utf8 } from '../enroll.mjs';
 import { addressBucket } from '../http.mjs';
 import { SAFE_METHODS, csrfAllowed, csrfToken } from './csrf.mjs';
+import { STYLESHEET, html, renderPage } from './html.mjs';
 import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, VERIFIED_REASONS, createOidc, localReturnPath } from './oidc.mjs';
+import { consolePages } from './pages/pages.mjs';
 import { ABSOLUTE_MS, CONSOLE_RIGHTS, SESSION_COOKIE, cookieValue, createSession, deleteSession, hasRole, hostCookie, loadSession } from './session.mjs';
+
+export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
 
 /** The headers of every console answer. */
 export const CONSOLE_HEADERS = Object.freeze({
@@ -62,60 +68,6 @@ export const SIGN_IN_FAILURE_LIMIT = 10;
 export const SIGN_IN_FAILURE_WINDOW_MS = 60_000;
 /** Addresses counted at once at most; past it, the oldest count is dropped. */
 const SIGN_IN_FAILURE_ADDRESSES = 10_000;
-
-// ---- Escaping ----
-
-const RAW = Symbol('html');
-/** Text already safe for HTML (made by html``). */
-const safe = (text) => ({ [RAW]: text });
-const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-/** Text escaped for an HTML element or a quoted attribute. */
-export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ESCAPES[c]);
-function render(v) {
-  if (v === undefined || v === null || v === false) return '';
-  if (Array.isArray(v)) return v.map(render).join('');
-  if (typeof v === 'object' && Object.hasOwn(v, RAW)) return v[RAW];
-  return escapeHtml(v);
-}
-/** The text of what html`` made (or of any value, escaped). */
-export const htmlText = render;
-/** A template tag: every value is escaped, except what html`` made (so templates nest). */
-export function html(strings, ...values) {
-  let out = strings[0];
-  values.forEach((v, i) => {
-    out += render(v) + strings[i + 1];
-  });
-  return safe(out);
-}
-
-/** A whole page. */
-export function renderPage(title, body) {
-  return render(html`<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} - RPA Control</title>
-<link rel="stylesheet" href="/console/console.css">
-</head>
-<body>
-<header><strong>RPA Control</strong></header>
-<main>
-<h1>${title}</h1>
-${body}
-</main>
-</body>
-</html>
-`);
-}
-
-const STYLESHEET = `body{font-family:system-ui,sans-serif;margin:0;color:#1d1d1f;background:#f6f6f7}
-header{background:#1d1d1f;color:#fff;padding:.75rem 1.5rem}
-main{max-width:48rem;margin:2rem auto;padding:0 1.5rem}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:.5rem 1rem}
-dt{font-weight:600}
-button{font:inherit;padding:.4rem 1rem;cursor:pointer}
-`;
 
 // ---- Answers ----
 
@@ -177,9 +129,12 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  * (nothing is registered), else { route, close }.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: ReturnType<typeof import('../config.mjs').loadConfig>, log: any,
- *   audit: { emit: Function }, now?: () => number }} options pool: where the console writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and connect)
+ *   audit: { emit: Function }, registry?: any, workerLeg?: any, now?: () => number }} options pool: where the console
+ *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
+ *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
+ *   from and whose connections an action ends (pages/pages.mjs)
  */
-export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now }) {
+export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, now = Date.now }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
   const oidc = createOidc({ settings, now });
@@ -275,23 +230,32 @@ export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now 
         return send(res, 401, renderPage('Signed out', html`<p>Your session has ended. <a href="/console/login">Sign in again</a>.</p>`), { cookies });
       }
       const session = found;
+      const shown = { ...userOf(session), csrf: csrfToken(session.secret) };
+      const framed = (title, body) => renderPage(title, body, { session: shown });
       let form;
       if (!safeMethod) {
         form = await readForm(req);
-        if (typeof form === 'number') return send(res, form, renderPage('Not accepted', html`<p>The console takes a form of at most 64 KiB here.</p>`));
+        if (typeof form === 'number') return send(res, form, framed('Not accepted', html`<p>The console takes a form of at most 64 KiB here.</p>`));
         if (!csrfAllowed(req, form, session.secret, settings.url)) {
           refused(session, 'csrf', role, ctx, req.method);
-          return send(res, 403, renderPage('Not allowed', html`<p>This request did not come from a console page. Go back to the <a href="/console">console</a> and try again.</p>`));
+          return send(res, 403, framed('Not allowed', html`<p class="problem">This request did not come from a console page, so nothing was changed. Go back to the <a href="/console">console</a> and try again.</p>`));
         }
       }
-      if (!hasRole(session.role, role)) {
-        refused(session, 'role', role, ctx, req.method);
-        return send(res, 403, renderPage('Not allowed', html`<p>This needs the ${role} role; you are signed in as ${session.role}.</p>`));
-      }
-      ctx.session = { ...userOf(session), csrf: csrfToken(session.secret) };
+      /** The role check: true when the session has `needed`; else a refusal (403 page, console.refused) and false. */
+      const allowed = (needed) => {
+        if (hasRole(session.role, needed)) return true;
+        refused(session, 'role', needed, ctx, req.method);
+        send(res, 403, framed('Not allowed', html`<p class="problem">This needs the ${needed} role; you are signed in as ${session.role}. Nothing was changed.</p><p><a href="/console">Back to the console</a></p>`));
+        return false;
+      };
+      if (!allowed(role)) return undefined;
+      ctx.session = shown;
+      /** A further role check for a route that serves actions of several roles (the route's own role is the least). */
+      ctx.need = allowed;
       Object.defineProperty(ctx, 'secret', { value: session.secret, enumerable: false });
       ctx.form = form;
-      ctx.page = (status, title, body) => send(res, status, renderPage(title, body));
+      /** A page in the console's frame; current: the section's path for the navigation. */
+      ctx.page = (status, title, body, { current } = {}) => send(res, status, renderPage(title, body, { session: shown, current }));
       ctx.redirect = (location, cookies) => redirect(res, location, cookies);
       return handler(req, res, ctx);
     });
@@ -366,8 +330,15 @@ export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now 
   route('GET', '/console', { role: CONSOLE_RIGHTS.view }, (req, res, ctx) => {
     const s = ctx.session;
     return ctx.page(200, 'Console', html`<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
-<form method="post" action="/console/logout"><input type="hidden" name="csrf" value="${s.csrf}"><button type="submit">Sign out</button></form>`);
+<ul>
+<li><a href="/console/machines">Machines</a>: approve, release and revoke machines, and see what they run.</li>
+<li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
+<li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
+<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
+</ul>`);
   });
+
+  consolePages({ route, pool, config, log, registry, workerLeg, now });
 
   admin.route('GET', '/console/console.css', (req, res) => send(res, 200, STYLESHEET, { type: 'text/css; charset=utf-8' }));
 
