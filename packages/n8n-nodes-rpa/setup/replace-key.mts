@@ -97,7 +97,7 @@ async function storedHmacRows(client: Client): Promise<{ rows: Json[] } | { why:
   let why: string | undefined;
   for (const t of steps) {
     const r = await client.listAll(`/data-tables/${encodeURIComponent(String(t.id))}/rows`);
-    if (!r.ok) why ??= `n8n would not give the rows of ${STEPS_TABLE} (${client.reason(r.response)}; the API key needs the scope dataTableRow:read)`;
+    if (!r.ok) why ??= `n8n would not give the rows of ${STEPS_TABLE} (${client.reason(r.response)}; the API key needs the scopes dataTable:list and dataTableRow:read)`;
     else rows.push(...r.items.filter((x) => HMAC_SIGNATURE.test(String(x?.signature ?? ''))));
   }
   return rows.length ? { rows } : { why: why ?? `${STEPS_TABLE} holds no 0.2 approval` };

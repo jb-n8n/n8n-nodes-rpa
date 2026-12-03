@@ -509,7 +509,8 @@ approver, for the one version that runs.
 n8n's address), and says whether the people who edit bots can approve them, and whether each bot can get its approved
 steps. It changes nothing, and it never prints a key, a secret or a credential's data: it reads none, and names what it
 finds. Each finding is one sentence: what is wrong, where (the workflow, node, credential, project or person, by name),
-and the one thing to do. It finds:
+and the one thing to do. Archived workflows are not looked at, by it or by `--fix`: a Run Steps node in one keeps the
+credentials it has, and `check layout` reports it once the workflow is unarchived. It finds:
 
 - a Run Steps node that holds RPA Step Signing;
 - any other RPA node that holds RPA Step Signing in a workflow outside the approvals side, such as **Check the active
@@ -578,10 +579,13 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
    you type `REPLACE`, it says what the replacement loses and lists every Run Steps node that holds RPA Step Signing.
    Then it asks for the 0.2 signing key (not shown as you paste it; Enter goes on without it) and checks it against
    the 0.2 approvals in `playwright_steps` when the API key may read them (scopes `dataTable:list` and
-   `dataTableRow:read`), asking once more for a key that checks none. Only then does it write, in this order: RPA Step
-   Verification with the new public key and that key as its **Legacy HMAC Key**; RPA Step Verification in place of
-   RPA Step Signing on each of those nodes, as `check layout --fix` does it; the key pair in RPA Step Signing. So no
-   Run Steps node ever holds the new private key, and the bots approved in 0.2 keep running. When RPA Step
+   `dataTableRow:read`; without them it says the key was not checked and uses it as pasted), asking once more for a
+   key that checks none. Only then does it write, in this order: RPA Step Verification with the new public key and
+   that key as its **Legacy HMAC Key**; RPA Step Verification in place of RPA Step Signing on each of those nodes, as
+   `check layout --fix` does it; the key pair in RPA Step Signing. So no Run Steps node of a workflow that is not
+   archived holds the new private key, and the bots approved in 0.2 keep running. Archived workflows are not looked
+   at: a Run Steps node in one keeps RPA Step Signing, which then holds the new private key, and `check layout`
+   reports it once the workflow is unarchived. When RPA Step
    Verification cannot be made, nothing is moved and the key is not replaced. When a node cannot be moved, or the
    workflows listed again right before the last write show a Run Steps node that holds the key, the key is not
    replaced either: the run stops and names each such node with the reason, and what it changed already. The nodes
@@ -731,8 +735,10 @@ rely on them.
 
 ## If the signing key is lost or changed
 
-Every signed step list is bound to the key. When the RPA Step Signing key changes, or the credential is lost (for
-example with n8n's encryption key), every signed row stops: Run Steps fails `script_untrusted` and runs nothing. The
+Every signed step list is bound to the key it was signed with. Run Steps checks it with the public keys of RPA Step
+Verification (an HMAC key: its Legacy HMAC Key), so a new signing key alone stops no bot while RPA Step Verification
+still holds the old key. Every signed row stops when RPA Step Verification no longer holds that key, or when n8n's
+credentials are lost (for example with n8n's encryption key): Run Steps fails `script_untrusted` and runs nothing. The
 same happens when workflows move to another n8n, because the Site Login's credential ID changes.
 
 To sign the step lists again with the new key:
@@ -760,7 +766,12 @@ To sign the step lists again with the new key:
 The form cannot tell a row signed with the old key from a row changed in the Data Table since it was approved (see
 [An old key or an edit](#signing-and-approval)). Approve only steps you have read.
 
-Keep a copy of the key where you keep other recovery secrets, so that a lost n8n does not mean re-approving every bot.
+There is no copy of the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the
+file `keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
+`N8N_ENCRYPTION_KEY` kept apart from it ([Backup and restore](backup-and-restore.md)): without that backup, a lost n8n
+means a new key pair and every bot approved again. A lost private key alone stops approving, not running: make a new key
+pair (step 1) and approve new versions with it; a bot approved with the old key runs while RPA Step Verification holds
+its public key.
 
 ## Desktop runs
 

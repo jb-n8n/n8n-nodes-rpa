@@ -112,8 +112,11 @@ What changed after the backup is gone from n8n, and what was undone comes back:
 
 **Where they are.** The private key is only in RPA Step Signing, in n8n's database. `keys rotate --out <file>` writes a
 new one once, to a file only its user can read, for you to paste into RPA Step Signing and then delete
-([Key commands](security.md#signing-and-approval)). Keep a copy where you keep other recovery secrets. The public key is
-in RPA Step Verification, and the instance policy's `signing.trustedKeys` lists its fingerprint. Neither is secret.
+([Key commands](security.md#signing-and-approval)). There is no copy of the private key to keep: it is only in RPA Step
+Signing, the setup command never prints it, and the file `keys rotate --out` writes is deleted once pasted. n8n's own
+backup protects it, n8n's database with `N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means
+a new key pair and every bot approved again. The public key is in RPA Step Verification, and the instance policy's
+`signing.trustedKeys` lists its fingerprint. Neither is secret.
 
 **A lost private key** stops approving, not running: Run Steps checks an approval with the public keys of RPA Step
 Verification and never reads RPA Step Signing. Make a new key pair, add its public key to RPA Step Verification, trust

@@ -1428,7 +1428,7 @@ describe('npx n8n-nodes-rpa setup', () => {
     for (const flag of ['--api-key', '--no-api-key', '--url', '--approver', '--form-login', '--allow-http', '--show-signing-key', '--replace-signing-key', '--new-form-password', '--browser-url', '--site-login', '--allow-private-network', '--code-workflow', 'N8N_API_KEY', 'RPA_CONNECTION_LINE']) expect(help.out).toContain(flag);
     // The API key: all scopes and the shortest expiry by default, revoked after; the stricter scope list on one line.
     expect(help.out).toContain('with Scopes All and the shortest expiry, and revoke it when the setup is done.');
-    expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read\n');
+    expect(help.out).toContain('The stricter way, Scopes Custom with only: workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read\n');
     // No command at all is a usage error of the command line (cli.test.ts): exit 1, with the list of commands.
     expect((await run([])).code).toBe(1);
   });
@@ -3883,7 +3883,7 @@ describe('--replace-signing-key on a 0.2 layout: the upgrade to key-pair approva
     const unread = await layout02({ tables: false });
     const used = await replace(unread, [[KEY_QUESTION, KEY02]]);
     expect(used.code, used.out).toBe(0);
-    expect(used.out).toMatch(/No stored 0\.2 approval could be read to check this key against \(n8n would not list its Data Tables \(.*\), so it was not checked: it becomes the Legacy HMAC Key as you pasted it\./);
+    expect(used.out).toMatch(/No stored 0\.2 approval could be read to check this key against \(n8n would not list its Data Tables \(.*; the API key needs the scopes dataTable:list and dataTableRow:read\)\), so it was not checked: it becomes the Legacy HMAC Key as you pasted it\./);
     expect(credOf(unread, 'rpaStepVerifyApi').data.legacySecretKey).toBe(KEY02);
     expectNoSecrets(used.out, [KEY02]);
   });
