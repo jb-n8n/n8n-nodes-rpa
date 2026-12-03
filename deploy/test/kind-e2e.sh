@@ -367,14 +367,21 @@ k create secret generic rpa-control-audit --from-file=hmac-key="$WORK/audit-hmac
 k create secret tls rpa-control-tls --cert="$CA/control.pem" --key="$CA/control.key" >/dev/null
 k create secret tls audit-receiver-tls --cert="$CA/receiver.pem" --key="$CA/receiver.key" >/dev/null
 k create configmap e2e-ca --from-file=ca.crt="$CA/ca.pem" >/dev/null
-# The receiver and the fake machine with the protocol modules it imports, run by the RPA Control image's Node.
+# The receiver and the fake machine with the protocol modules, run by the RPA Control image's Node. Every module of the
+# protocol folder goes in, whatever the fake machine imports today: a list kept by hand here went stale the day a module
+# was added (the machine stopped with ERR_MODULE_NOT_FOUND).
+PROTOCOL_FILES=()
+PROTOCOL_ITEMS=""
+for f in "$ROOT"/images/control/protocol/*.mjs; do
+  n="$(basename "$f")"
+  PROTOCOL_FILES+=(--from-file="protocol-$n=$f")
+  [ -z "$PROTOCOL_ITEMS" ] || PROTOCOL_ITEMS+=$'\n'
+  PROTOCOL_ITEMS+="          - { key: protocol-$n, path: images/control/protocol/$n }"
+done
+[ "${#PROTOCOL_FILES[@]}" -gt 0 ] || fail "no protocol module found under images/control/protocol"
 k create configmap e2e-code --from-file=receiver.mjs="$ROOT/deploy/test/audit-receiver.mjs" \
   --from-file=machine.mjs="$ROOT/deploy/test/fake-machine.mjs" \
-  --from-file=protocol-fake-machine.mjs="$ROOT/images/control/protocol/fake-machine.mjs" \
-  --from-file=errors.mjs="$ROOT/images/control/protocol/errors.mjs" \
-  --from-file=limits.mjs="$ROOT/images/control/protocol/limits.mjs" \
-  --from-file=messages.mjs="$ROOT/images/control/protocol/messages.mjs" \
-  --from-file=ws.mjs="$ROOT/images/control/protocol/ws.mjs" >/dev/null
+  "${PROTOCOL_FILES[@]}" >/dev/null
 say "secrets, certificates and the test code are in the cluster"
 
 # The pods of the test: non-root, no privileges, a read-only root, as RPA Control's own.
@@ -548,11 +555,7 @@ spec:
         name: e2e-code
         items:
           - { key: machine.mjs, path: deploy/test/fake-machine.mjs }
-          - { key: protocol-fake-machine.mjs, path: images/control/protocol/fake-machine.mjs }
-          - { key: errors.mjs, path: images/control/protocol/errors.mjs }
-          - { key: limits.mjs, path: images/control/protocol/limits.mjs }
-          - { key: messages.mjs, path: images/control/protocol/messages.mjs }
-          - { key: ws.mjs, path: images/control/protocol/ws.mjs }
+$PROTOCOL_ITEMS
     - { name: token, secret: { secretName: e2e-machine-token } }
     - { name: ca, configMap: { name: e2e-ca } }
 EOF
