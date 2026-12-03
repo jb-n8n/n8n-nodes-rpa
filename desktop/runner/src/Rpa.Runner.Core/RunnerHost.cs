@@ -110,6 +110,7 @@ public sealed class RunnerHost : IAsyncDisposable
                  $"{policy.GatedKeys.Count} gated key(s), maxFileBytes={policy.MaxFileBytes}");
         var cert = CertificateStore.LoadOrCreate(options.DataDir, protector, log);
         var fingerprint = CertificateStore.Fingerprint(cert);
+        paths.WritePrivateFile(Path.Combine(options.DataDir, CertificateStore.FingerprintFileName), fingerprint);
         var exportRoot = Path.Combine(options.DataDir, "exports");
         var runs = new RunManager(exportRoot, processes, time, log, paths);
         runs.SweepStaleExportDirs();

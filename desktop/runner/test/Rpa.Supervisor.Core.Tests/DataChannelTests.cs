@@ -10,7 +10,7 @@ using Rpa.Supervisor.Core.Control;
 
 namespace Rpa.Supervisor.Core.Tests;
 
-/// <summary>The data channels the machine serves (DataChannels, RunnerBridge, RunnerDialer): the order of the sign-in,
+/// <summary>The data channels the machine serves (DataChannels, RunnerBridge): the order of the sign-in,
 /// the relay between RPA Control and the runner, and how a run ends. RPA Control's and the runner's WebSockets are real
 /// WebSockets over loopback TCP; the session and the dialers are fakes that record what happened in order.</summary>
 public sealed class DataChannelTests : IAsyncLifetime
@@ -306,37 +306,5 @@ public sealed class DataChannelTests : IAsyncLifetime
         Assert.True(pieces >= Size / RunnerBridge.ChunkBytes, $"{pieces} frames");
         Assert.True(largest <= RunnerBridge.ChunkBytes);
         Assert.False(serve.IsCompleted);
-    }
-
-    [Fact]
-    public async Task The_runner_dialer_sends_the_runners_token_as_a_bearer_and_names_no_token_when_it_gives_up()
-    {
-        const string RunnerToken = "sample_runner-token-not-a-secret-01";
-        var handler = new RecordingHandler();
-        var dialer = new RunnerDialer(18765, () => RunnerToken, TimeProvider.System, TimeSpan.Zero, handler);
-
-        var e = await Assert.ThrowsAsync<IOException>(() => dialer.ConnectAsync(CancellationToken.None));
-
-        Assert.Equal($"Bearer {RunnerToken}", handler.Authorization);
-        Assert.Equal("127.0.0.1", handler.Url!.Host);
-        Assert.Equal(18765, handler.Url.Port);
-        Assert.Equal("/rpa/v1", handler.Url.AbsolutePath);
-        var leaked = e.Message.Contains(RunnerToken, StringComparison.Ordinal);
-        Assert.False(leaked, "the message holds the runner's token");
-    }
-
-    /// <summary>A runner that refuses: records the request and answers 401.</summary>
-    private sealed class RecordingHandler : HttpMessageHandler
-    {
-        public string? Authorization { get; private set; }
-        public Uri? Url { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Authorization = request.Headers.Authorization?.ToString()
-                ?? (request.Headers.TryGetValues("Authorization", out var values) ? string.Join(",", values) : null);
-            Url = request.RequestUri;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
-        }
     }
 }

@@ -85,7 +85,7 @@ internal sealed class SupervisorService : ServiceBase
         if (options is null)
         {
             if (outbound)
-                StartConnector(null, RunnerPortOf(install));
+                StartConnector(null, RunnerPortOf(install), BotUserOf(install));
             else
                 _log.Info($"{InstallFilePath} sets neither {InstallFile.Mode} to \"{InstallFile.Unattended}\" nor {InstallFile.Connection} to \"{InstallFile.Outbound}\"; the RPA Supervisor does nothing.");
             return;
@@ -103,7 +103,7 @@ internal sealed class SupervisorService : ServiceBase
         var ports = string.Join(", ", options.Ports.Select(p => $"{p.ListenPort} to 127.0.0.1:{p.TargetPort}"));
         _log.Info($"The RPA Supervisor started for {options.User}: it listens on {string.Join(", ", options.ListenAddresses)} " +
             $"and passes port {ports}; the session is signed out after {options.IdleSeconds} s without a connection.");
-        if (outbound) StartConnector(options, options.Ports[0].TargetPort);
+        if (outbound) StartConnector(options, options.Ports[0].TargetPort, BotUserOf(install));
     }
 
     // The runner's port in install.json when the supervisor does not proxy it (no unattended mode), or 0.
@@ -113,16 +113,67 @@ internal sealed class SupervisorService : ServiceBase
         return document.RootElement.TryGetProperty(InstallFile.RunnerPort, out var port) && port.TryGetInt32(out var value) ? value : 0;
     }
 
-    private static string RunnerToken() =>
-        File.ReadAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", "token")).Trim();
+    private static string RunnerDataPath(string name) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RPA Runner", name);
+
+    private static string RunnerToken() => File.ReadAllText(RunnerDataPath("token")).Trim();
+
+    // The bot user's account from install.json's user (name, .\name or MACHINE\name), or null when it names no local
+    // account of this machine.
+    private static SecurityIdentifier? BotUserOf(string install)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(install);
+        if (!document.RootElement.TryGetProperty(InstallFile.User, out var user) || user.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+        var name = user.GetString()!;
+        if (name.Split('\\') is [var prefix, var bare] && (prefix == "." || string.Equals(prefix, Environment.MachineName, StringComparison.OrdinalIgnoreCase)))
+            name = bare;
+        if (name.Length == 0 || name.Contains('\\') || name.Contains('@')) return null;
+        try
+        {
+            return new NTAccount(Environment.MachineName, name).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        }
+        catch (Exception e) when (e is IdentityNotMappedException or SystemException)
+        {
+            return null;
+        }
+    }
+
+    // The fingerprint the runner wrote at its start, read only when protected as the runner writes it (ProtectedFile);
+    // null otherwise, and then the dialer sends nothing. What is wrong is logged once each time it changes.
+    private Func<string?> RunnerFingerprint(SecurityIdentifier? botUser)
+    {
+        var path = RunnerDataPath("runner-certificate.sha256");
+        string? logged = null;
+        return () =>
+        {
+            string? problem;
+            try
+            {
+                if (botUser is not null) return ProtectedFile.ReadForBotUser(path, botUser);
+                problem = $"install.json's {InstallFile.User} names no account of this machine, so the runner's certificate fingerprint is not trusted";
+            }
+            catch (FileNotFoundException)
+            {
+                // The runner has not started yet.
+                return null;
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                problem = e.Message;
+            }
+            if (problem != Interlocked.Exchange(ref logged, problem))
+                _log.Failure(null, $"The RPA Supervisor does not connect to the runner: {problem}");
+            return null;
+        };
+    }
 
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
     // the settings rpa enroll wrote (connection.json, read only when SYSTEM and Administrators alone may change it,
     // ProtectedFile) and the machine key they name. Without them, or with a file or key that is refused, it says so and
     // does not dial; the rest of the service goes on. Each data channel RPA Control opens is relayed to the runner on
     // 127.0.0.1:runnerPort (DataChannels), after the bot user is signed in when the supervisor signs it in (unattended
-    // mode).
-    private void StartConnector(SupervisorOptions? unattended, int runnerPort)
+    // mode), to the runner whose certificate fingerprint the runner wrote (RunnerDialer).
+    private void StartConnector(SupervisorOptions? unattended, int runnerPort, SecurityIdentifier? botUser)
     {
         var path = Program.ConnectionFilePath;
         if (!File.Exists(path))
@@ -146,7 +197,7 @@ internal sealed class SupervisorService : ServiceBase
         var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
         var channels = new DataChannels(new ControlDataChannelDialer(ControlWebSocketFactory.DefaultHandler()),
             (IRunSession?)_manager ?? new NoRunSession(),
-            new RunnerDialer(runnerPort, RunnerToken, TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90)), _log);
+            new RunnerDialer(runnerPort, RunnerToken, RunnerFingerprint(botUser), TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90)), _log);
         var connector = new ControlConnector(options, new ControlWebSocketFactory(ControlWebSocketFactory.DefaultHandler()),
             new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
         _machineKey = key;

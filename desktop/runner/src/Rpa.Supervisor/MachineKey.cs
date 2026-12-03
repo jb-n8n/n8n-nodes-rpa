@@ -120,11 +120,13 @@ public static class MachineKey
 
     /// <summary>What is wrong with a key's owner and access list, measured against what SecurityDescriptor sets for the
     /// accounts; null when nothing is. The owner is SYSTEM or Administrators; the access list is there, protected (no
-    /// entry from the folder), and holds only entries that allow use to one of the accounts.</summary>
-    internal static string? AccessProblem(RawSecurityDescriptor descriptor, IReadOnlyList<SecurityIdentifier> accounts)
+    /// entry from the folder), and holds only entries that allow use to one of the accounts. alsoOwner: one more account
+    /// that may own it (the bot user, for a file the runner writes).</summary>
+    internal static string? AccessProblem(RawSecurityDescriptor descriptor, IReadOnlyList<SecurityIdentifier> accounts, SecurityIdentifier? alsoOwner = null)
     {
         if (descriptor.Owner is not { } owner) return "it has no owner";
-        if (owner != LocalSystem && owner != Administrators) return $"its owner is {owner.Value}, not SYSTEM or Administrators";
+        if (owner != LocalSystem && owner != Administrators && owner != alsoOwner)
+            return $"its owner is {owner.Value}, not SYSTEM or Administrators{(alsoOwner is null ? "" : $" or {alsoOwner.Value}")}";
         if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0 || descriptor.DiscretionaryAcl is not { } dacl)
             return "it has no access list, so every account may use it";
         if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) return "its access list takes entries from the folder it is in";

@@ -58,6 +58,17 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_fingerprint_is_written_beside_the_certificate_for_the_RPA_Supervisor_to_pin()
+    {
+        var path = Path.Combine(_dir, CertificateStore.FingerprintFileName);
+
+        Assert.Equal(_host.Fingerprint, File.ReadAllText(path));
+        Assert.DoesNotContain(Directory.GetFiles(_dir), f => f.EndsWith(".new", StringComparison.Ordinal));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+    }
+
+    [Fact]
     public async Task Hello_over_wss_with_the_token_and_the_pinned_certificate()
     {
         using var ws = Client(GoodToken);
