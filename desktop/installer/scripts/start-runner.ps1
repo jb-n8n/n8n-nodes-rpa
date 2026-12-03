@@ -7,7 +7,9 @@
 # itself is never put in the environment, because the apps the runner launches would inherit it. In unattended mode
 # (install.json's mode, from Install-Rpa.ps1 -Unattended) the RPA Supervisor listens on the runner's port and passes
 # each connection on, so the runner listens on 127.0.0.1 only (RPA_RUNNER_BIND), at runnerInnerPort; this task then
-# starts when the supervisor signs the bot user in. Its output goes to
+# starts when the supervisor signs the bot user in. When the machine dials out to RPA Control (install.json's connection
+# is outbound, set by rpa enroll), the RPA Supervisor carries each run to the runner, so the runner listens on 127.0.0.1
+# only in every mode and nothing on the network reaches it. Its output goes to
 # %ProgramData%\RPA Runner\logs\runner.out.log and runner.err.log (the previous run's in runner.*.1.log), where
 # Show-RpaConnection.ps1 finds the certificate fingerprint the runner prints on start. The loop is start-loop.ps1.
 $ErrorActionPreference = 'Stop'
@@ -23,5 +25,6 @@ if ($install.mode -eq 'unattended') {
   $env:RPA_RUNNER_PORT = [string]$install.runnerInnerPort
   $env:RPA_RUNNER_BIND = '127.0.0.1'
 }
+if ($install.connection -eq 'outbound') { $env:RPA_RUNNER_BIND = '127.0.0.1' }
 
 & (Join-Path $PSScriptRoot 'start-loop.ps1') -Name 'runner' -Label 'runner' -Exe $exe -WorkingDirectory $runnerDir -Target $exe
