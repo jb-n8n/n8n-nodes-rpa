@@ -16,6 +16,7 @@
     'Get-RpaUninstallFacts'
     'Read-RpaReachableAddress'
     'Read-RpaYes'
+    'Read-RpaEnrollmentTokenFile'
     'Get-RpaInstallEnding'
     'Get-RpaInstallLog'
     'Add-RpaInstallLog'

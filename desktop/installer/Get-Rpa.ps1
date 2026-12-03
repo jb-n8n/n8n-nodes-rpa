@@ -1,6 +1,8 @@
 # Gets the RPA Windows package of the release this file is published with, checks it, unpacks it and starts its
 # installer. Run it from an administrator Windows PowerShell (powershell.exe, 64-bit):
 #
+#   .\Get-Rpa.ps1 -ControlUrl <RPA Control's https address> -EnrollmentTokenFile <file> [-RequireAttestation]
+#                 [-Zip <path>] [the other parameters of Install-Rpa.ps1]
 #   .\Get-Rpa.ps1 -AllowFrom <n8n's IP address> [-RequireAttestation] [-Zip <path> [-BrowserZip <path>]]
 #                 [the other parameters of Install-Rpa.ps1, -WithBrowser among them]
 #
@@ -41,7 +43,8 @@
 #      not unpacked from the zip this script names (its rpa-windows-x64.zip.sha256 says another SHA-256, or nothing)
 #      holds another build of the version, one built before the release: it stops and says to remove it first.
 #   6. Starts rpa-windows-x64\Install-Rpa.ps1 from there, in this PowerShell, with the parameters it was given (a
-#      -UserPassword as the same SecureString). The installer then checks the package itself, as it always does.
+#      -UserPassword or -EnrollmentToken as the same SecureString). The installer then checks the package itself, as it
+#      always does.
 #
 # What it trusts: this script itself (check it before you run it: it prints its own SHA-256 first); the GitHub Release
 # for the .sha256 files (the hash shows only that a zip is the file published beside it); the attestation, when gh
@@ -69,6 +72,9 @@ param(
   [switch]$AutoSignIn,
   [switch]$Unattended,
   [ValidateRange(0, 86400)][int]$IdleSeconds = 15,
+  [string]$ControlUrl,
+  [Security.SecureString]$EnrollmentToken,
+  [string]$EnrollmentTokenFile,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -81,7 +87,7 @@ $Repository = 'jb-n8n/n8n-nodes-rpa'
 $PackageName = 'rpa-windows-x64'
 $BrowserPackageName = 'rpa-browser-windows-x64'
 # Install-Rpa.ps1's parameters, in its order: what is passed on, and how it is shown.
-$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'Force')
+$InstallParameters = @('User', 'UserPassword', 'RunnerPort', 'BrowserPort', 'AllowFrom', 'AllowFromAnyAddress', 'IncludePublicNetwork', 'Address', 'NoBrowser', 'WithBrowser', 'NoFirewall', 'AutoSignIn', 'Unattended', 'IdleSeconds', 'ControlUrl', 'EnrollmentToken', 'EnrollmentTokenFile', 'Force')
 
 # A path the person typed, as a full path: a relative one is resolved against PowerShell's current location (not the
 # process's folder, which .NET uses and which is not where the person is), as the file system would read what was
@@ -113,13 +119,13 @@ function Get-RpaInstallArguments($Bound) {
   $arguments
 }
 
-# The parameters as one line to show, without the password.
+# The parameters as one line to show, without the password and the enrollment token.
 function Format-RpaInstallArguments($Arguments) {
   $parts = @()
   foreach ($name in $InstallParameters) {
     if (-not $Arguments.Contains($name)) { continue }
     $value = $Arguments[$name]
-    if ($name -eq 'UserPassword') { $parts += '-UserPassword (given)' }
+    if ($name -eq 'UserPassword' -or $name -eq 'EnrollmentToken') { $parts += '-{0} (given)' -f $name }
     elseif ($value -is [switch] -or $value -is [bool]) { if ([bool]$value) { $parts += "-$name" } else { $parts += "-${name}:`$false" } }
     elseif ($name -eq 'User') { $parts += "-User '{0}'" -f ([string]$value).Replace("'", "''") }
     else { $parts += '-{0} {1}' -f $name, (@($value) -join ',') }

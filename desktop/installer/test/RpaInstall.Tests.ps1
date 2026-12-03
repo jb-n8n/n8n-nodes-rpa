@@ -1732,6 +1732,104 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Notice[3] | Should -BeExactly '    and signs it out again 15 s after the last connection. The runner listens on 127.0.0.1 only, at port 18765.'
     }
   }
+
+  # -ControlUrl: the machine dials out to RPA Control, which carries n8n's runs to it. On a new Windows Server machine
+  # the whole install is -ControlUrl and the enrollment token: nothing about the firewall.
+  Context 'dialing out to RPA Control (-ControlUrl)' {
+    BeforeAll {
+      $script:ControlUrl = 'https://rpa.example.com'
+      $script:OpensPort = '-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.'
+      # Install-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile C:\token.txt and nothing else.
+      function New-OutboundParameters([hashtable]$Change = @{}) {
+        $merged = @{ AllowFrom = @(); WithBrowser = $false; ControlUrl = $script:ControlUrl; EnrollmentTokenFile = 'C:\token.txt' }
+        foreach ($key in $Change.Keys) { $merged[$key] = $Change[$key] }
+        New-TestParameters $merged
+      }
+    }
+
+    It 'a first install makes no firewall rule, asks for no address, and enrolls the machine as its last step' {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters) -Facts (New-TestFacts)
+      $plan.Refusals | Should -BeNullOrEmpty
+      $plan.Steps | Should -BeExactly @(
+        'copy program files'
+        'create user'
+        'protect the data directory'
+        'write policy'
+        'write token'
+        'register the runner task'
+        'write install.json'
+        'allow the bot user to sign in through Remote Desktop'
+        "store the bot user's password for the supervisor"
+        'register the supervisor service'
+        'add the Start menu shortcut'
+        'enroll this machine with RPA Control'
+      )
+      $plan.Outbound | Should -BeTrue
+      $plan.ControlUrl | Should -BeExactly $script:ControlUrl
+      $plan.AllowFrom | Should -BeNullOrEmpty
+      $plan.AskAddress | Should -BeFalse
+      $known = InModuleScope RpaInstall { $script:KnownSteps }
+      foreach ($step in $plan.Steps) { $known | Should -Contain $step }
+    }
+
+    It 'says before the first step that the RPA Supervisor dials out and that nothing on the network reaches the runner' {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ Unattended = $true; UnattendedGiven = $true }) -Facts (New-TestFacts)
+      $plan.Notice[0..4] | Should -BeExactly @(
+        '-Unattended changes how this machine works:'
+        '  - The service RPA Supervisor (RpaSupervisor.exe, running as SYSTEM, started with Windows) dials out to RPA Control'
+        '    at https://rpa.example.com. For each run RPA Control sends, it signs rpa-runner in through a Remote Desktop'
+        '    connection from this machine to itself, and signs it out again 15 s after the run. No inbound firewall rule'
+        '    is made, and the runner listens on 127.0.0.1 only: nothing on the network reaches it.'
+      )
+      ($plan.Notice -join "`n") | Should -Not -Match 'listens on port|When n8n connects|firewall rule for port'
+    }
+
+    It 'refuses <Why> before anything changes' -ForEach @(
+      @{ Why = '-AllowFrom'; Change = @{ AllowFrom = @('10.0.0.5') }; Upgrade = $false; Expected = '-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.' }
+      @{ Why = '-AllowFromAnyAddress'; Change = @{ AllowFromAnyAddress = $true; IncludePublicNetwork = $true }; Upgrade = $false; Expected = '-AllowFrom, -AllowFromAnyAddress and -IncludePublicNetwork let n8n in through the firewall, and a machine that dials out to RPA Control needs no inbound port. Leave them out.' }
+      @{ Why = 'no enrollment token'; Change = @{ EnrollmentTokenFile = $null }; Upgrade = $false; Expected = "-ControlUrl needs the enrollment token RPA Control made for this machine: -EnrollmentTokenFile <file>, or -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString)." }
+      @{ Why = 'the token given twice'; Change = @{ EnrollmentToken = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'Give the enrollment token one way: -EnrollmentTokenFile or -EnrollmentToken.' }
+      @{ Why = 'a token without -ControlUrl'; Change = @{ ControlUrl = $null; AllowFrom = @('10.0.0.5') }; Upgrade = $false; Expected = '-EnrollmentToken and -EnrollmentTokenFile go with -ControlUrl, the address of RPA Control.' }
+      @{ Why = 'an address that is not https'; Change = @{ ControlUrl = 'http://rpa.example.com' }; Upgrade = $false; Expected = "-ControlUrl http://rpa.example.com is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
+      @{ Why = 'an address with a path'; Change = @{ ControlUrl = 'https://rpa.example.com/v1/enroll' }; Upgrade = $false; Expected = "-ControlUrl https://rpa.example.com/v1/enroll is not RPA Control's address. Give its https address, such as https://rpa.example.com." }
+      @{ Why = 'a person signing the bot user in'; Change = @{ Unattended = $false; UnattendedGiven = $true; UserPassword = (New-Object Security.SecureString) }; Upgrade = $false; Expected = 'A machine that dials out to RPA Control runs unattended (-Unattended, Windows Server 2019 or later): the RPA Supervisor holds the connection and signs the bot user in for each run.' }
+      @{ Why = '-WithBrowser'; Change = @{ WithBrowser = $true }; Upgrade = $false; Expected = '-WithBrowser is for a machine n8n connects to: through RPA Control n8n reaches the runner only. Leave out -WithBrowser.' }
+      @{ Why = 'an install that is there'; Change = @{}; Upgrade = $true; Expected = 'RPA is installed on this machine already, and an upgrade keeps how n8n reaches it. To have it dial out to RPA Control, run rpa enroll -ControlUrl https://rpa.example.com (rpa.cmd in the install folder; it reads the token from its input).' }
+    ) {
+      $facts = New-TestFacts
+      if ($Upgrade) { $facts = New-UnattendedFacts @{ InstalledBrowser = $false; InstalledBrowserPort = $null } }
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters $Change) -Facts $facts
+      $plan.Refusals | Should -BeExactly @($Expected)
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    It 'takes http only to this machine itself, as RpaSupervisor.exe enroll does' {
+      foreach ($url in 'http://127.0.0.1:8090', 'http://localhost:8090', 'https://rpa.example.com:8443', 'https://RPA.example.com/', 'https://10.0.0.7') {
+        (Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ ControlUrl = $url }) -Facts (New-TestFacts)).Refusals | Should -BeNullOrEmpty
+      }
+    }
+
+    It 'an upgrade of a machine that dials out keeps dialing out: no firewall step, no new enrollment, and -AllowFrom is refused' {
+      # A machine rpa enroll switched: its record still names the addresses its rules let in before.
+      $facts = New-UnattendedFacts @{ InstalledConnection = 'outbound'; InstalledBrowser = $false; InstalledBrowserPort = $null }
+      $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AllowFrom = @(); WithBrowser = $false }) -Facts $facts
+      $plan.Refusals | Should -BeNullOrEmpty
+      $plan.Outbound | Should -BeTrue
+      @($plan.Steps | Where-Object { $_ -match 'firewall|enroll' }) | Should -BeNullOrEmpty
+      $plan.Steps | Should -Contain 'register the supervisor service'
+      (Get-RpaInstallPlan -Parameters (New-TestParameters @{ WithBrowser = $false }) -Facts $facts).Refusals | Should -BeExactly @($script:OpensPort)
+    }
+
+    It 'an upgrade of an install n8n connects to (connection inbound, or none recorded) keeps its rule and enrolls nothing' {
+      foreach ($connection in 'inbound', $null) {
+        $facts = New-UnattendedFacts @{ InstalledConnection = $connection; InstalledBrowser = $false; InstalledBrowserPort = $null }
+        $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ AllowFrom = @(); WithBrowser = $false }) -Facts $facts
+        $plan.Outbound | Should -BeFalse
+        $plan.Steps | Should -Contain 'add the runner firewall rule'
+        $plan.Steps | Should -Not -Contain 'enroll this machine with RPA Control'
+      }
+    }
+  }
 }
 
 Describe 'Remove-RpaOldTokens' {
@@ -2968,6 +3066,13 @@ Describe 'What the uninstaller reports' {
     $lines = Get-Summary (New-UninstallResult @{ AutoSignIn = $false; HadChanges = $false; UserKept = $false })
     ($lines -join "`n") | Should -Not -Match 'the Windows user'
   }
+
+  It 'after a machine that dialed out to RPA Control, says that RPA Control lists it until it is revoked there' {
+    $lines = Get-Summary (New-UninstallResult @{ AutoSignIn = $false; Enrolled = $true })
+    $lines | Should -Contain '  RPA Control: this machine no longer connects. RPA Control lists it until an administrator revokes it'
+    $lines | Should -Contain '             there (control revoke <machine name>). Its machine key stays in the Windows key store, unused.'
+    (Get-Summary (New-UninstallResult)) -join "`n" | Should -Not -Match 'RPA Control'
+  }
 }
 
 Describe 'What the uninstaller could not put back' {
@@ -3228,6 +3333,21 @@ Describe 'install.json' {
     $json = $record | ConvertTo-Json -Depth 5 | ConvertFrom-Json
     @($json.listenAddresses) | Should -BeExactly @('0.0.0.0')
     $json.listenAddresses.GetType().IsArray | Should -BeTrue
+  }
+
+  It 'for a machine that dials out to RPA Control holds connection outbound, nothing to let in, and the supervisor on 127.0.0.1 only' {
+    $plan = @{ Steps = @('write install.json'); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 15; Outbound = $true; ControlUrl = 'https://rpa.example.com' }
+    $record = New-TestRecord $plan $null @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
+    $record.connection | Should -BeExactly 'outbound'
+    $record.allowFrom | Should -BeExactly 'none'
+    $json = $record | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+    @($json.listenAddresses) | Should -BeExactly @('127.0.0.1')
+    # An upgrade of a machine rpa enroll switched keeps where its supervisor listens and what its record lets in.
+    $previous = '{ "user": "rpa-runner", "autoSignIn": false, "allowFrom": ["10.0.0.5"], "publicNetwork": true, "mode": "unattended", "connection": "outbound", "listenAddresses": ["0.0.0.0"], "signInChanges": [] }' | ConvertFrom-Json
+    $record = New-TestRecord @{ Steps = @(); AllowFrom = $null; PublicNetwork = $false; Unattended = $true; IdleSeconds = 15; Outbound = $true } $previous @{ Unattended = $true; NoBrowser = $true; AllowFrom = @() }
+    $record.connection | Should -BeExactly 'outbound'
+    @($record.listenAddresses) | Should -BeExactly @('0.0.0.0')
+    @($record.allowFrom) | Should -BeExactly @('10.0.0.5')
   }
 
   It 'with -Unattended -NoBrowser has no browser port, so that the RPA Supervisor passes on the runner port only' {
@@ -3968,6 +4088,23 @@ Describe "The installer's ending" {
     $ending.Lines[-2] | Should -BeExactly 'Next: restart this machine now (Restart-Computer): Windows then signs rpa-runner in and starts the runner. About a minute after its desktop shows, in an administrator PowerShell, run:'
     $ending.Lines[-1] | Should -BeExactly ('  & "{0}" connection -ShowTokens' -f $script:Rpa)
     $ending.Line | Should -BeFalse
+  }
+
+  It 'after an install that dials out to RPA Control: no Connection Line, no inbound rule, and where to see the machine' {
+    $ending = Get-TestEnding @{ AllowFrom = @(); ControlUrl = 'https://rpa.example.com'; EnrollmentTokenFile = 'C:\token.txt' }
+    $ending.Lines | Should -BeExactly @(
+      '  The runner runs as rpa-runner. Nobody needs to be signed in: the RPA Supervisor signs rpa-runner in for each run.'
+      '  Firewall:  no inbound rule: this machine dials out to RPA Control, and the runner listens on 127.0.0.1 only'
+      ('  Where everything is, and what changed: {0}' -f $script:Log)
+      ''
+      "Next: on RPA Control's side, control machines lists this machine; it shows as online once it has connected."
+      '  In n8n, run its desktop steps with Desktop Connection: Through RPA Control.'
+    )
+    $ending.Line | Should -BeFalse
+    $ending.Ask | Should -BeFalse
+    $ending.Details | Should -Contain '  RPA Control: https://rpa.example.com (settings in C:\ProgramData\RPA Runner\connection.json)'
+    $ending.Details | Should -Contain '  Service:   RPA Supervisor dials out to RPA Control, signs rpa-runner in for each run and out 15 s after it;'
+    ($ending.Details -join "`n") | Should -Not -Match 'RPA-Runner-In|when n8n connects'
   }
 
   It 'says the firewall in one line: <Why>' -ForEach @(
@@ -4972,6 +5109,73 @@ public static class Program {
   }
 }
 
+# The installer's enrollment (Install-Rpa.ps1 -ControlUrl): the token comes as a SecureString or in a file, and goes to
+# RpaSupervisor.exe enroll, the program rpa enroll runs, on its input only.
+Describe 'The enrollment with RPA Control' {
+  BeforeAll {
+    $script:EnrollToken = New-MadeUpPassword
+    $script:EnrollRoot = Join-Path ([IO.Path]::GetTempPath()) ('rpa-enroll-' + [guid]::NewGuid().ToString('N'))
+    $script:EnrollExe = Join-Path (Join-Path $script:EnrollRoot 'runner') 'RpaSupervisor.exe'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:EnrollExe) | Out-Null
+    # A stand-in for RpaSupervisor.exe enroll: prints each argument in brackets and whether its input was the token
+    # (never the token itself). For an address with "echo" in it, it repeats its input in its error output and fails,
+    # as a program would that put what it was given into a message.
+    if ($env:OS -eq 'Windows_NT') {
+      Add-Type -OutputType ConsoleApplication -OutputAssembly $script:EnrollExe -TypeDefinition (@'
+public static class Program {
+  public static int Main(string[] args) {
+    foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
+    string input = System.Console.In.ReadLine();
+    foreach (string arg in args) if (arg.Contains("echo")) { System.Console.Error.WriteLine("The enrollment did not go through: RPA Control refused " + input + "."); return 1; }
+    System.Console.WriteLine(input == "TOKEN" ? "token on the input" : "no token on the input");
+    return 0;
+  }
+}
+'@).Replace('TOKEN', $script:EnrollToken.Text)
+    }
+  }
+  AfterAll { Remove-Item -LiteralPath $script:EnrollRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+  It 'Install-Rpa.ps1 takes the token as a SecureString or in a file, and refuses it as plain text' {
+    $paramBlock = [Management.Automation.Language.Parser]::ParseFile((Join-Path $script:InstallerDir 'Install-Rpa.ps1'), [ref]$null, [ref]$null).ParamBlock.Extent.Text
+    $install = [scriptblock]::Create("[CmdletBinding()]`n$paramBlock`n'bound'")
+    { & $install -ControlUrl 'https://rpa.example.com' -EnrollmentToken 'rpa_et_typed' } | Should -Throw -ExpectedMessage '*EnrollmentToken*'
+    & $install -ControlUrl 'https://rpa.example.com' -EnrollmentToken $script:EnrollToken.Secure | Should -BeExactly 'bound'
+    & $install -ControlUrl 'https://rpa.example.com' -EnrollmentTokenFile 'C:\token.txt' | Should -BeExactly 'bound'
+  }
+
+  It 'reads the one line of a token file into a SecureString, and refuses a file that is empty or holds more lines' {
+    $file = Join-Path $TestDrive 'token.txt'
+    [IO.File]::WriteAllText($file, "  $($script:EnrollToken.Text)`r`n")
+    $secure = Read-RpaEnrollmentTokenFile $file
+    $secure | Should -BeOfType [Security.SecureString]
+    (New-Object Net.NetworkCredential ('', $secure)).Password | Should -BeExactly $script:EnrollToken.Text
+    [IO.File]::WriteAllText($file, "`r`n")
+    { Read-RpaEnrollmentTokenFile $file } | Should -Throw -ExpectedMessage 'The file is empty*'
+    [IO.File]::WriteAllText($file, "first`nsecond")
+    { Read-RpaEnrollmentTokenFile $file } | Should -Throw -ExpectedMessage 'The file holds more than one line*'
+    { Read-RpaEnrollmentTokenFile (Join-Path $TestDrive 'missing.txt') } | Should -Throw -ExpectedMessage 'There is no such file.'
+  }
+
+  It 'hands the token to RpaSupervisor.exe enroll on its input only' -Skip:($env:OS -ne 'Windows_NT') {
+    $result = InModuleScope RpaInstall -Parameters @{ Exe = $script:EnrollExe; Token = $script:EnrollToken.Secure } { Invoke-RpaEnrollProgram $Exe 'https://rpa.example.com' $Token }
+    $result.Code | Should -Be 0
+    @($result.Output -split "`r?`n" | Where-Object { $_ }) | Should -BeExactly @('[enroll]', '[--url]', '[https://rpa.example.com]', 'token on the input')
+  }
+
+  It 'keeps the token out of what the installer says and of install.log when the program repeats it' -Skip:($env:OS -ne 'Windows_NT') {
+    $run = @{ Layout = @{ InstallDir = $script:EnrollRoot } }
+    $failure = InModuleScope RpaInstall -Parameters @{ Run = $run; Token = $script:EnrollToken.Secure } {
+      try { Invoke-RpaEnrollment $Run 'https://echo.example.com' $Token; $null } catch { $_.Exception.Message }
+    }
+    $failure | Should -BeExactly 'The enrollment did not go through: RPA Control refused <hidden>.'
+    $plan = @{ Steps = @('enroll this machine with RPA Control'); Warnings = @(); Notice = @(); BrowserNotice = @() }
+    $log = Get-RpaInstallLog -Plan $plan -Version '0.3.0' -Time ([DateTimeOffset]::UtcNow) -Failure $failure -FailedStep 'enroll this machine with RPA Control'
+    $log.Contains($script:EnrollToken.Text) | Should -BeFalse
+    $log | Should -Match ([regex]::Escape('RPA Control refused <hidden>.'))
+  }
+}
+
 # What start-runner.ps1 and start-browser.ps1 hand to their program, read from a made-up install: a start-loop.ps1 in
 # its place prints the program's settings instead of starting it. Each runs in a PowerShell of its own.
 Describe 'The start scripts' {
@@ -5413,6 +5617,11 @@ Describe 'Get-Rpa.ps1' {
   It 'shows what it passes on without the password' {
     $arguments = [ordered]@{ AllowFrom = @('10.0.0.5', '10.0.0.6'); UserPassword = (New-Object Security.SecureString); Unattended = [switch]$false; NoBrowser = [switch]$true; RunnerPort = 9000; User = 'bot 2' }
     Format-RpaInstallArguments $arguments | Should -BeExactly "-User 'bot 2' -UserPassword (given) -RunnerPort 9000 -AllowFrom 10.0.0.5,10.0.0.6 -NoBrowser -Unattended:`$false"
+  }
+
+  It 'shows what it passes on without the enrollment token: -EnrollmentToken (given), the address and the file as they are' {
+    $arguments = [ordered]@{ EnrollmentTokenFile = 'C:\token.txt'; ControlUrl = 'https://rpa.example.com'; EnrollmentToken = (New-Object Security.SecureString) }
+    Format-RpaInstallArguments $arguments | Should -BeExactly '-ControlUrl https://rpa.example.com -EnrollmentToken (given) -EnrollmentTokenFile C:\token.txt'
   }
 
   It 'reads the SHA-256 at the start of a .sha256 file, and nothing else' {

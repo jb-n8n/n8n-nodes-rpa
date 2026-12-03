@@ -2,14 +2,34 @@
 # an install. Run it from an administrator Windows PowerShell (powershell.exe, 64-bit), from the unpacked package (the
 # folder this file is in):
 #
+#   .\Install-Rpa.ps1 -ControlUrl <https address> (-EnrollmentTokenFile <file> | -EnrollmentToken <SecureString>)
+#                     [-User <name>] [-UserPassword <SecureString>] [-IdleSeconds 15] [-Force]
+#
 #   .\Install-Rpa.ps1 [-User <name>] [-UserPassword <SecureString>] [-RunnerPort 8765] [-BrowserPort 3000]
 #                     [-AllowFrom <IP address>[,<IP address>...] | -AllowFromAnyAddress [-IncludePublicNetwork] | -NoFirewall]
 #                     [-Address <name or address>] [-WithBrowser | -NoBrowser] [-AutoSignIn | -Unattended [-IdleSeconds 15]]
 #                     [-Force]
 #
+# The first form makes a machine that dials out to RPA Control, the second one that n8n connects to.
 # The programs run inside the signed-in session of one Windows user, the bot user, started by scheduled tasks at that
 # user's logon. Someone signs the bot user in (by hand, or Windows with -AutoSignIn), or, with -Unattended, the service
 # RPA Supervisor does it for each run.
+#
+#   -ControlUrl    RPA Control's https address (such as https://rpa.example.com: a TLS proxy or load balancer in front
+#                  of RPA Control serves it). The machine then dials out to RPA Control, which carries n8n's runs to
+#                  it: the install makes no inbound firewall rule, the runner and the RPA Supervisor listen on 127.0.0.1
+#                  only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa enroll does) under this
+#                  computer's name. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
+#                  new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On a
+#                  machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
+#                  machine dialing out without -ControlUrl.
+#   -EnrollmentTokenFile  A file whose one line is the enrollment token RPA Control made for this machine (control
+#                  token --pool <pool> on RPA Control's side). It is read once, before the first step. Remove the file
+#                  after the install.
+#   -EnrollmentToken  The token as a SecureString, for example -EnrollmentToken (Read-Host 'Enrollment token' -AsSecureString).
+#                  A token typed as text on the command line is refused: a command line is seen by other programs and
+#                  kept in histories. Neither form of the token is shown, written to install.log or passed on as an
+#                  argument: RpaSupervisor.exe reads it on its input.
 #
 #   -User          The bot user (default rpa-runner). A local user that does not exist is created as a standard user;
 #                  DOMAIN\name must exist already. An existing user's password is never changed, and an existing user
@@ -116,6 +136,9 @@ param(
   [switch]$AutoSignIn,
   [switch]$Unattended,
   [ValidateRange(0, 86400)][int]$IdleSeconds = 15,
+  [string]$ControlUrl,
+  [Security.SecureString]$EnrollmentToken,
+  [string]$EnrollmentTokenFile,
   [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -291,6 +314,7 @@ $parameters = @{
   AllowFrom = $AllowFrom; AllowFromAnyAddress = [bool]$AllowFromAnyAddress; IncludePublicNetwork = [bool]$IncludePublicNetwork; Address = $Address;
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
   UnattendedGiven = $PSBoundParameters.ContainsKey('Unattended'); IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
+  ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile
 }
 $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (Get-RpaMachineFacts -Parameters $parameters -SourceDir $package)
 foreach ($warning in $plan.Warnings) { Write-Warning $warning }
@@ -298,6 +322,16 @@ if ($plan.Refusals.Count -gt 0) {
   foreach ($refusal in $plan.Refusals) { Write-Host $refusal }
   Write-Host 'Nothing was changed.'
   exit 1
+}
+# The enrollment token in -EnrollmentTokenFile, read once before anything changes (a relative path from the current
+# folder). It stays a SecureString until the enrollment hands it to RpaSupervisor.exe on its input.
+if ($EnrollmentTokenFile) {
+  try { $parameters.EnrollmentToken = Read-RpaEnrollmentTokenFile $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EnrollmentTokenFile) }
+  catch {
+    Write-Host ('The enrollment token could not be read from {0}: {1}' -f $EnrollmentTokenFile, $_.Exception.Message)
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
 }
 
 # What the installer has confirmed before it changes anything: another -User than the one the install was made for,
