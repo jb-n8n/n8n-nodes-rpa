@@ -196,7 +196,7 @@ const tooLarge = (max = MAX_POLICY_BYTES) => `it is larger than ${max.toLocaleSt
  * The HMAC key in audit.hmacKeyFile: its UTF-8 text without white space at either end, one line of at least
  * MIN_AUDIT_KEY_CHARS characters (as RPA Control reads its own). The problem names the key and never holds the text.
  */
-async function readAuditKey(path: string): Promise<string | { problem: string }> {
+export async function readAuditKey(path: string): Promise<string | { problem: string }> {
   const field = 'audit.hmacKeyFile';
   const read = await readPolicyFile(path, MAX_AUDIT_KEY_BYTES);
   if (typeof read === 'string') return { problem: `${field}: ${read}` };

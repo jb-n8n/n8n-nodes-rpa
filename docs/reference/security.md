@@ -419,7 +419,9 @@ says what is left to do by hand in n8n:
   holds it.
 
 No command prints a private key or takes one on its command line. The last trusted key is never taken out. The policy
-file is checked before and after, and written again in one step; n8n reads it again on the next run.
+file is checked before and after, and written again in one step; n8n reads it again on the next run. With the `audit`
+key in that policy (for `keys rotate`, give it with `--policy-file`), each change is an audit event, and the command
+says whether it was accepted ([Events of the key commands](audit-events.md#events-of-the-key-commands)).
 
 ## Secret variables
 

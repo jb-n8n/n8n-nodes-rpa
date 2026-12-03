@@ -108,7 +108,7 @@ runs looser on an older node.
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
 | `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. | Where the node sends its [audit events](#audit-events). Required with `audit`. |
 | `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. Required with `audit`. |
-| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s. Left out, nothing waits. |
+| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s: `approvals` Sign Steps' approvals, rejections and re-signings; `runs` Run Steps' runs and the items of Screenshot, Get Page, PDF, Extract, Fill Form and Download; `all` both. Left out, nothing waits. |
 
 **A trusted key** is either:
 
@@ -283,9 +283,10 @@ the run's audit record, as declared, next to the id and name of the client key (
 
 ## Audit events
 
-With the `audit` key, the node sends an event for every approval, rejection, import, run and policy refusal to an
-HTTPS receiver, signed like RPA Control's own ([Events of the RPA node](audit-events.md#events-of-the-rpa-node) lists
-them, with the fields, the delivery and how to check the signature). Three keys, and nothing else to set:
+With the `audit` key, the node sends an event for every approval, rejection, re-signing, import, run, item of a quick
+operation and policy refusal to an HTTPS receiver, signed like RPA Control's own, and so do the `keys` commands for
+each key they make or change ([Events of the RPA node](audit-events.md#events-of-the-rpa-node) lists them, with the
+fields, the delivery and how to check the signature). Three keys, and nothing else to set:
 
 ```jsonc
 {
@@ -303,12 +304,15 @@ them, with the fields, the delivery and how to check the signature). Three keys,
   a policy that asks for events never runs without them by mistake. The messages name the key, never its content.
 - Give the key file the same care as the policy: readable by n8n, writable only by an administrator. Whoever holds the
   key can make events the receiver accepts.
-- `required` makes Sign Steps (`approvals`), Run Steps (`runs`) or both (`all`) wait up to 5 s for the receiver to
-  accept the action's event. An approval that is not accepted is not stored, and a run that is not accepted does not
-  start; the message names the receiver's host and what to check. Without `required`, an event that cannot be delivered
-  never fails an action: it is counted, and the receiver sees the count.
+- `required` makes Sign Steps (`approvals`: approvals, rejections and re-signings), Run Steps and the quick operations
+  that drive a browser (`runs`), or both (`all`) wait up to 5 s for the receiver to accept the action's event. An
+  approval or a re-signing that is not accepted is not stored, and a run or an item that is not accepted does not
+  start; the message names the receiver's host and what to check
+  ([the table](audit-events.md#events-of-the-rpa-node)). Without `required`, an event that cannot be delivered never
+  fails an action: it is counted, and the receiver sees the count.
 - What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs` adds
-  two per Run Steps item, one before it starts and one after it ends, each waited for (up to 5 s), so a run of many
-  items takes that much longer, item by item.
+  two per Run Steps item, one before it starts and one after it ends, and one per item of Screenshot, Get Page, PDF,
+  Extract, Fill Form or Download before it starts, each waited for (up to 5 s), so a run of many items takes that much
+  longer, item by item.
 - Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
   unless `required` covers that action.
