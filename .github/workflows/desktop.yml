@@ -586,7 +586,19 @@ jobs:
           $env:TEMP = 'C:\rpa-ci\temp'; $env:TMP = 'C:\rpa-ci\temp'
           Import-Module Pester -MinimumVersion 5.0
           Write-Host "Windows PowerShell $($PSVersionTable.PSVersion), Pester $((Get-Module Pester).Version)"
-          Invoke-Pester desktop/installer/test -CI
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'desktop/installer/test'
+          $config.Run.PassThru = $true
+          $config.TestResult.Enabled = $true
+          $config.Output.CIFormat = 'GithubActions'
+          $result = Invoke-Pester -Configuration $config
+          if ($result.Result -ne 'Passed') { throw "the installer tests did not pass: $($result.FailedCount) failed, $($result.FailedContainersCount) files or blocks failed" }
+          # Every test runs here, as the C# tests do: this job is Windows, an administrator, before the install. A skip
+          # (a condition that did not hold, such as an install's firewall rules already there) fails the step.
+          $skipped = @($result.Skipped)
+          foreach ($test in $skipped) { Write-Host "::error::skipped: $($test.ExpandedPath)" }
+          if ($skipped.Count -gt 0) { throw "$($skipped.Count) installer tests were skipped" }
+          Write-Host "$($result.PassedCount) installer tests passed, none skipped"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1276,15 +1288,18 @@ jobs:
           Write-Host "quser.exe's exit code with no session left: $LASTEXITCODE"
           $global:LASTEXITCODE = 0
 
-      # The same install through RPA Control: RPA Control from this checkout on the image's PostgreSQL behind a TLS front
-      # with a test CA (in the machine's trusted roots for this step only), a token and a client key from its admin API,
-      # rpa enroll with the token on the input, and the protocol scenario as an n8n worker on the worker leg: each step
-      # goes worker -> RPA Control -> RPA Supervisor -> runner and back, the bot user signed in for the data channel.
-      # Invoke-CiControlScenario.ps1 says each check; every process it starts is stopped when it ends.
-      - name: Run the scenario through RPA Control (enroll, the supervisor dials out, the run comes on a data channel)
-        timeout-minutes: 15
+      # Through RPA Control: RPA Control from this checkout on the image's PostgreSQL behind a TLS front with a test CA (in
+      # the machine's trusted roots for this step only), tokens and a client key from its admin API. First rpa enroll
+      # switches the install above, with the token on the input. Then that install goes with its data, and a first
+      # install for a new bot user is made with -ControlUrl -EnrollmentTokenFile -Name, as the guide shows it, and the
+      # protocol scenario runs as an n8n worker on the worker leg against it: each step goes worker -> RPA Control ->
+      # RPA Supervisor -> runner and back, the bot user signed in for the data channel. Invoke-CiControlScenario.ps1
+      # says each check; every process it starts is stopped when it ends.
+      - name: Run the scenario through RPA Control (rpa enroll, then an install with -ControlUrl; the run comes on a data channel)
+        timeout-minutes: 20
         run: |
           & desktop/installer/test/Invoke-CiControlScenario.ps1 -Install (Join-Path $env:ProgramFiles 'RPA Runner') `
+            -Package 'C:\rpa-ci\package\rpa-windows-x64' `
             -Scenario desktop/runner/test/Rpa.Runner.Scenario/bin/Release/net8.0/Rpa.Runner.Scenario.dll `
             -Out "$env:OUT\control" -Work "$env:RUNNER_TEMP\rpa-control"
           exit $LASTEXITCODE
@@ -1298,9 +1313,10 @@ jobs:
           Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' } | Remove-Item
           if (@(Get-ChildItem Cert:\LocalMachine\Root | Where-Object { $_.Subject -eq 'CN=RPA CI test CA' }).Count) { throw 'the test CA is still in the trusted roots' }
 
-      # The uninstall puts back what -Unattended changed: the service, the group membership, Remote Desktop as found. Then
-      # an install without a mode for the same bot user is refused (the password stored for it is gone).
-      - name: Uninstall the install with -Unattended
+      # The uninstall of the install made with -ControlUrl (unattended) puts back what -Unattended changed: the service,
+      # the group membership, Remote Desktop as found. Then an install without a mode for the same bot user is refused
+      # (the password stored for it is gone).
+      - name: Uninstall the install made through RPA Control
         timeout-minutes: 10
         shell: powershell
         run: |
@@ -1314,8 +1330,8 @@ jobs:
           Assert (-not (Get-Service -Name 'RPA Supervisor' -ErrorAction SilentlyContinue)) 'the service RPA Supervisor is gone'
           Assert (-not [Diagnostics.EventLog]::SourceExists('RPA Supervisor')) 'its event source is gone'
           $rdpUsers = ((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-555').Translate([Security.Principal.NTAccount]).Value -split '\\')[-1]
-          $groups = @(([ADSI]"WinNT://$env:COMPUTERNAME/rpa-ci-unattended,user").Groups() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
-          Assert ($groups -notcontains $rdpUsers) "rpa-ci-unattended is no longer in $rdpUsers"
+          $groups = @(([ADSI]"WinNT://$env:COMPUTERNAME/rpa-ci-outbound,user").Groups() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
+          Assert ($groups -notcontains $rdpUsers) "rpa-ci-outbound is no longer in $rdpUsers"
           $deny = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections).fDenyTSConnections
           Assert ($deny -eq $before.deny) "Remote Desktop is as it was found (fDenyTSConnections $deny)"
           Assert (@(Get-NetFirewallRule -Name 'RPA-*' -ErrorAction SilentlyContinue).Count -eq 0) 'the firewall rule is gone'
@@ -1324,10 +1340,10 @@ jobs:
           # install without a mode then stops before any step and names the ways out, also with -Force: it does not end
           # signed in without a word.
           $global:LASTEXITCODE = 0
-          $said = @(& 'C:\rpa-ci\package\rpa-windows-x64\Install-Rpa.ps1' -User rpa-ci-unattended -AllowFrom 127.0.0.1 -Force 6>&1 | ForEach-Object { "$_" })
+          $said = @(& 'C:\rpa-ci\package\rpa-windows-x64\Install-Rpa.ps1' -User rpa-ci-outbound -AllowFrom 127.0.0.1 -Force 6>&1 | ForEach-Object { "$_" })
           $code = $LASTEXITCODE
           $said | ForEach-Object { Write-Host "  | $_" }
-          Assert ($code -eq 1 -and @($said | Where-Object { $_ -like 'rpa-ci-unattended was the bot user of an install with -Unattended. *Uninstall-Rpa.ps1 -RemoveData*add -Unattended:$false.' }).Count -eq 1) "Install-Rpa.ps1 without a mode after that uninstall refuses and names the ways out (exit code $code)"
+          Assert ($code -eq 1 -and @($said | Where-Object { $_ -like 'rpa-ci-outbound was the bot user of an install with -Unattended. *Uninstall-Rpa.ps1 -RemoveData*add -Unattended:$false.' }).Count -eq 1) "Install-Rpa.ps1 without a mode after that uninstall refuses and names the ways out (exit code $code)"
           Assert (-not (Test-Path -LiteralPath "$install\install.json") -and @(Get-ScheduledTask -TaskPath '\RPA\' -ErrorAction SilentlyContinue).Count -eq 0) 'and it changed nothing: no install.json, no task'
           # The refusal's exit code 1 was expected and checked above: it is not this step's own.
           $global:LASTEXITCODE = 0
