@@ -3638,7 +3638,7 @@ Describe 'A failed install' {
       $run = New-FailedRun (Join-Path $TestDrive 'msi-upgrade.json')
       $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $true; $run.Upgrade = $true
       $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
-      $env:RPA_TEST_ORDER | Should -BeExactly ''
+      $env:RPA_TEST_ORDER | Should -BeNullOrEmpty
     }
 
     It 'names the program files when they cannot be removed, and still removes the data directory' {
@@ -3656,7 +3656,7 @@ Describe 'A failed install' {
       $run = New-FailedRun (Join-Path $TestDrive 'msi-not-put-back.json')
       $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
       $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
-      $env:RPA_TEST_ORDER | Should -BeExactly ''
+      $env:RPA_TEST_ORDER | Should -BeNullOrEmpty
     }
   }
 

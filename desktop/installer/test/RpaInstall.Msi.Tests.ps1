@@ -79,7 +79,7 @@ Describe 'The properties the MSI hands to Install-Rpa.ps1 -FromMsi' {
   }
 
   # The proxy's password would end at ;BOTPASSWORD= and leave the rest in the bot user's password.
-  It 'refuses a value that holds ;<the next name>=, without showing it' {
+  It 'refuses a value that holds the next property''s ;NAME=, without showing it' {
     $proxyPassword = New-MadeUp 'Px-'
     $thrown = $null
     try { Read-Input (New-MsiInput @{ CONTROL_URL = 'https://rpa.example.com'; PROXYPASSWORD = "$proxyPassword;BOTPASSWORD=$proxyPassword"; BOTPASSWORD = 'other' }) } catch { $thrown = $_.Exception.Message }
