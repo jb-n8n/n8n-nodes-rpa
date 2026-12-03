@@ -177,7 +177,7 @@ public sealed class SupervisorFilesWindowsTests : IDisposable
     {
         ProtectedFileWindowsTests.Plant(Path.Combine(_folder, SupervisorFiles.TokenFileName), ProtectedFileWindowsTests.AsTheInstallerWritesIt, FileText);
 
-        Assert.Null(SupervisorFiles.RunnerToken(_folder, null, _log)());
-        Assert.Contains("names no account of this machine, so the runner's token is not trusted", Assert.Single(_log.Failures).Message, StringComparison.Ordinal);
+        Assert.Null(SupervisorFiles.RunnerToken(_folder, (SecurityIdentifier?)null, _log)());
+        Assert.Contains("names no account of this machine or its domain that Windows can find now, so the runner's token is not trusted", Assert.Single(_log.Failures).Message, StringComparison.Ordinal);
     }
 }

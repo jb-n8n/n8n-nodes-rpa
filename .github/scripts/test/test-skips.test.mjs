@@ -60,6 +60,9 @@ const SKIPS = [
   ['images/control/test/admin.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/audit.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/connect.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/console-auth.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  // Skipped without a Keycloak, and otherwise without a database (dbSkip): the job starts one and sets both.
+  ['images/control/test/console-keycloak.test.js', 'keycloakSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_KEYCLOAK_URL', 'https://localhost:8443'] }],
   ['images/control/test/connect-named.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/enroll.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/machine-leg.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],

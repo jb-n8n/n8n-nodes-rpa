@@ -89,6 +89,8 @@ spec:
               value: {{ .Values.sessionsPerReplica | quote }}
             - name: BROWSER_GATE_DRAIN_SECONDS
               value: {{ .Values.drainSeconds | quote }}
+            - name: BROWSER_GATE_REQUIRE_POLICY
+              value: {{ ternary "1" "0" .Values.requirePolicy | quote }}
             # The root filesystem is read-only: fontconfig and other caches go to /tmp.
             - name: XDG_CACHE_HOME
               value: /tmp/.cache

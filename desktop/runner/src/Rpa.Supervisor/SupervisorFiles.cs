@@ -76,17 +76,25 @@ internal static class SupervisorFiles
     /// another file; null otherwise, and then the dialer makes no attempt. Its form is checked by the dialer
     /// (RunnerDialer.IsRunnerToken) before it goes into a header.</summary>
     internal static Func<string?> RunnerToken(string dataDirectory, SecurityIdentifier? botUser, ISupervisorLog log) =>
+        RunnerToken(dataDirectory, () => botUser, log);
+
+    /// <summary>RunnerToken with the bot user found at each read until it is found (a domain user's account).</summary>
+    internal static Func<string?> RunnerToken(string dataDirectory, Func<SecurityIdentifier?> botUser, ISupervisorLog log) =>
         RunnerFile(Path.Combine(dataDirectory, TokenFileName), "the runner's token", botUser, ProtectedFile.ReadInstalledForBotUser, log);
 
     /// <summary>The fingerprint the runner wrote at its start in dataDirectory, read only when protected as the runner
     /// writes it; null otherwise, and then the dialer sends nothing.</summary>
     internal static Func<string?> RunnerFingerprint(string dataDirectory, SecurityIdentifier? botUser, ISupervisorLog log) =>
+        RunnerFingerprint(dataDirectory, () => botUser, log);
+
+    /// <summary>RunnerFingerprint with the bot user found at each read until it is found (a domain user's account).</summary>
+    internal static Func<string?> RunnerFingerprint(string dataDirectory, Func<SecurityIdentifier?> botUser, ISupervisorLog log) =>
         RunnerFile(Path.Combine(dataDirectory, FingerprintFileName), "the runner's certificate fingerprint", botUser, ProtectedFile.ReadForBotUser, log);
 
     // A file of the runner's data folder read with read (a ProtectedFile read for the bot user), or null when it is
     // missing (the runner has not started yet), refused, or there is no bot user to read it for. What is wrong is logged
     // once each time it changes, never the file's text.
-    private static Func<string?> RunnerFile(string path, string what, SecurityIdentifier? botUser, Func<string, SecurityIdentifier, string> read,
+    private static Func<string?> RunnerFile(string path, string what, Func<SecurityIdentifier?> botUser, Func<string, SecurityIdentifier, string> read,
         ISupervisorLog log)
     {
         string? logged = null;
@@ -95,8 +103,8 @@ internal static class SupervisorFiles
             string? problem;
             try
             {
-                if (botUser is not null) return read(path, botUser);
-                problem = $"install.json's {InstallFile.User} names no account of this machine, so {what} is not trusted";
+                if (botUser() is { } account) return read(path, account);
+                problem = $"install.json's {InstallFile.User} names no account of this machine or its domain that Windows can find now, so {what} is not trusted";
             }
             catch (FileNotFoundException)
             {

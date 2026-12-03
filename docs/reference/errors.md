@@ -37,7 +37,10 @@ true nor false is a configuration error too, with its own guidance: set it in **
 The [instance policy](instance-policy.md) adds two: a refusal by the policy is a configuration error whose message starts
 with `instance policy:`, and a policy file that is set but not valid stops every RPA operation before its first item
 with `policy_invalid: <what is wrong>` (`details.code` `policy_invalid` on its error items). See
-[When the policy is not valid](instance-policy.md#when-the-policy-is-not-valid).
+[When the policy is not valid](instance-policy.md#when-the-policy-is-not-valid). An RPA Site Login or RPA Secret
+Variables credential with **Require Instance Policy** on, on an n8n process without a policy, is a configuration error
+of the item whose message starts with `policy_invalid:` and whose `details.code` is `policy_invalid`
+([Secrets that require a policy](instance-policy.md#secrets-that-require-a-policy)).
 
 ## Codes
 
@@ -76,6 +79,7 @@ The messages you meet most, word for word:
 | No server reachable | `browser_unavailable`: `Could not connect to the browser server at ws://browser:3000/. Is it running? With the compose stack: docker compose up -d browser; on a Windows machine, run & "C:\Program Files\RPA Runner\rpa.cmd" status there in an administrator PowerShell (README: Where the browser runs).` |
 | Wrong token | `browser_unavailable`: `The browser server at ws://browser:3000/ refused the token. Check the Token in the RPA Browser credential.` |
 | Version mismatch | `browser_unavailable`: `The browser server is version X but this node needs Y. Use image mcr.microsoft.com/playwright:vY.` |
+| The browser service requires an instance policy, and this n8n has none | `browser_unavailable`: `The browser service at ws://browser:3000/ accepts only an n8n that runs under an instance policy (BROWSER_GATE_REQUIRE_POLICY), and this n8n process has none. Set RPA_POLICY_FILE on every n8n process that runs workflows (docs/reference/instance-policy.md).` |
 | Every browser session busy for 60 s | `browser_unavailable`: `The browser service at ws://browser:3000/ had no free browser session for 60 s. Add browser capacity (more replicas or sessions per replica) or start fewer RPA runs at once.` |
 | Local Chromium missing | `browser_unavailable`: `Chromium not found. Run: npx playwright install chromium` |
 | Certificate not trusted (Browser Server mode, no fingerprint) | `browser_unavailable`: `n8n does not trust the browser server's certificate. If the server uses a certificate of its own, put its SHA-256 fingerprint in Certificate Fingerprint (SHA-256) on the RPA Browser credential.` When the certificate is that of the configured address itself, no request and no token was sent. Read the fingerprint from the certificate file on the server (`openssl x509 -in <certificate file> -noout -fingerprint -sha256`). |

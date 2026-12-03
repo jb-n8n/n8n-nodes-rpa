@@ -1,5 +1,5 @@
-# The RPA Control image: the service (src/, its migrations), the one dependency (pg) installed from package-lock.json, and
-# the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp, so the root file system can be
+# The RPA Control image: the service (src/, its migrations), its dependencies (pg; openid-client for the console's sign-in)
+# installed from package-lock.json, and the entrypoint. Runs as the base image's non-root user `node` and writes only /tmp, so the root file system can be
 # read-only. The protocol fixtures, the reference machine and the tests are not in the image (.dockerignore; nothing below copies them).
 # npm ci checks every package against the lockfile's integrity hashes, so the container downloads nothing at start.
 # Build context: this directory (images/control). Compose and Kubernetes run this same image; a database is not in it.

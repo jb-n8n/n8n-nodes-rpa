@@ -9,7 +9,7 @@ import { openLaneRuntime, CANCELLED } from '../src/lane/script-lane.js';
 import { runTask } from '../src/lane/task.js';
 import {
   BROWSER_CERT_NOT_TRUSTED, BROWSER_CERT_NOT_TRUSTED_CDP, BROWSER_FINGERPRINT_INVALID, BROWSER_FINGERPRINT_MISMATCH, BROWSER_FINGERPRINT_NEEDS_WSS,
-  browserUnreachable, noFreeBrowserSession, tokenRefused,
+  browserPolicyRequired, browserUnreachable, noFreeBrowserSession, tokenRefused,
 } from '../src/messages.js';
 import { createMasker } from '../src/secrets/mask.js';
 import type { BrowserEndpoint } from '../src/types.js';
@@ -203,6 +203,83 @@ describe('waiting for a free browser session', () => {
       expect(first).toMatchObject({ ok: false, lane: 'agent', code: 'incomplete', message: CANCELLED });
       expect(Date.now() - t2).toBeLessThan(bound(1500));
     } finally { await held.close(); await closeGate(gate); }
+  });
+});
+
+/**
+ * The gate with BROWSER_GATE_REQUIRE_POLICY on (createGate's requirePolicy): the engine sends the node's policy hash as
+ * X-RPA-Policy-Hash beside the token in Browser Server mode, and a refusal for the lack of one says so.
+ */
+describe('a browser service that requires the policy hash', () => {
+  const HASH = 'c'.repeat(64);
+  async function startPolicyGate(): Promise<{ gate: Gate; url: string }> {
+    const gate = createGate({ token: TOKEN, upstreamPort: Number(new URL(runServer.wsEndpoint()).port), upstreamPath: UPSTREAM_PATH, maxSessions: 1, requirePolicy: true });
+    await new Promise<void>((r) => gate.listen(0, '127.0.0.1', r));
+    return { gate, url: `ws://127.0.0.1:${(gate.address() as { port: number }).port}/` };
+  }
+
+  it('a session with the policy hash connects', async () => {
+    const { gate, url } = await startPolicyGate();
+    try {
+      const s = await openSession({ endpoint: endpoint(url, { policyHash: HASH }), policy, masker });
+      try {
+        expect(s.closed).toBe(false);
+        expect(gate.stats()).toMatchObject({ sessionsTotal: 1, refused: { forbidden: 0 } });
+      } finally { await s.close(); }
+    } finally { await closeGate(gate); }
+  });
+
+  it('a session without one fails at once with a message that names the policy, not the token', async () => {
+    const { gate, url } = await startPolicyGate();
+    try {
+      const t0 = Date.now();
+      const err = await openSession({ endpoint: endpoint(url), policy, masker }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(BrowserUnavailableError);
+      expect((err as Error).message).toBe(browserPolicyRequired(url));
+      expect((err as Error).message).not.toContain(TOKEN);
+      expect(Date.now() - t0).toBeLessThan(bound(1000));
+      expect(gate.stats()).toMatchObject({ sessionsTotal: 0, refused: { forbidden: 1 } });
+    } finally { await closeGate(gate); }
+  });
+
+  it('a wrong token is still a refused token, with or without the hash', async () => {
+    const { gate, url } = await startPolicyGate();
+    try {
+      const err = await openSession({ endpoint: endpoint(url, { token: 'wrong-token-123456', policyHash: HASH }), policy, masker: createMasker(['wrong-token-123456']) })
+        .catch((e: Error) => e);
+      expect((err as Error).message).toBe(tokenRefused(url));
+      expect(gate.stats().refused.unauthorized).toBe(1);
+    } finally { await closeGate(gate); }
+  });
+
+  it('sends the hash beside the token in Browser Server mode only, and refuses one that is not 64 lowercase hex digits before connecting', async () => {
+    const seen: (Record<string, string> | undefined)[] = [];
+    const connectServer: ConnectServer = async (_url, options) => { seen.push(options.headers); throw new Error('stop here'); };
+    await openSession({ endpoint: endpoint('ws://127.0.0.1:9/', { policyHash: HASH }), policy, masker, connectServer }).catch(() => undefined);
+    expect(seen).toEqual([{ Authorization: `Bearer ${TOKEN}`, 'X-RPA-Policy-Hash': HASH }]);
+    await openSession({ endpoint: endpoint('ws://127.0.0.1:9/'), policy, masker, connectServer }).catch(() => undefined);
+    expect(seen[1]).toEqual({ Authorization: `Bearer ${TOKEN}` });
+    for (const policyHash of ['C'.repeat(64), 'c'.repeat(63), `${'c'.repeat(64)}\r\nX: y`]) {
+      const err = await openSession({ endpoint: endpoint('ws://127.0.0.1:9/', { policyHash }), policy, masker, connectServer }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(BrowserUnavailableError);
+      expect((err as Error).message).toBe('The instance policy hash must be 64 lowercase hexadecimal digits.');
+    }
+    expect(seen).toHaveLength(2);
+  });
+
+  it('a CDP endpoint never gets the hash', async () => {
+    const headers: Record<string, unknown>[] = [];
+    const srv = createHttpServer((q, res) => { headers.push({ ...q.headers }); res.writeHead(404); res.end(); });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/`;
+      await openSession({ endpoint: { mode: 'cdp', wsUrl: url, token: TOKEN, policyHash: HASH }, policy, masker }).catch(() => undefined);
+      expect(headers.length).toBeGreaterThan(0);
+      for (const h of headers) {
+        expect(h.authorization).toBe(`Bearer ${TOKEN}`);
+        expect(h['x-rpa-policy-hash']).toBeUndefined();
+      }
+    } finally { srv.closeAllConnections(); await new Promise((r) => srv.close(r)); }
   });
 });
 

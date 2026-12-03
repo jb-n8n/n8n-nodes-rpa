@@ -42,6 +42,7 @@ import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
 import { advertisedAdminAddress, createAdminForwarding } from './admin-forward.mjs';
+import { consoleRoutes } from './console/console.mjs';
 import { createAudit } from './audit.mjs';
 import { createChannelRecords, createChannelStore } from './channel-records.mjs';
 import { healthRoute, createHealth } from './health.mjs';
@@ -244,6 +245,9 @@ export function createControl({
   service.upgrade('/v1/connect', workerLeg.connect);
   service.route('GET', CONTROL_PATHS.machines, machinesRoute({ registry, lookupClientKey: (key) => lookupClientKey(pool, key), log }));
   adminRoutes(admin, { pool: writes, config, log, registry, workerLeg, audit });
+  // The console, only with single sign-on configured; its writes go through the leader's check, as the admin API's.
+  const consoleUi = consoleRoutes(admin, { pool: writes, config, log, audit });
+  if (consoleUi) closers.push(() => consoleUi.close());
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
   metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());

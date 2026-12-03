@@ -36,7 +36,10 @@ test('a masked frame is unmasked with its key, whatever the length modulo 4', ()
   for (const len of [1, 2, 3, 4, 5, 6, 7]) {
     const payload = Buffer.from('abcdefg'.slice(0, len));
     const frame = encodeFrame(OPCODE.text, payload, true);
-    assert.notDeepEqual(frame.subarray(-len), payload);
+    // On the wire the payload is XORed with the frame's own key (bytes 2 to 5 of a short masked frame). Compared with
+    // that, not with "differs from the payload": a random key whose first byte is 0 leaves a one-byte payload as it is.
+    const key = frame.subarray(2, 6);
+    assert.deepEqual(frame.subarray(-len), Buffer.from(payload.map((b, k) => b ^ key[k % 4])));
     assert.equal(new FrameReader(true, 100).push(frame)[0].payload.toString(), payload.toString());
   }
 });

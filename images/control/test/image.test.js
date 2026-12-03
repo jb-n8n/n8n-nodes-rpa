@@ -91,6 +91,12 @@ test("package-lock.json holds the same pg as package.json (the image installs fr
   assert.equal(lock.packages['node_modules/pg'].version, pkg.dependencies.pg);
 });
 
+test('openid-client (the console\'s sign-in) is pinned to one version, the same in package.json and package-lock.json', () => {
+  assert.match(pkg.dependencies['openid-client'], /^\d+\.\d+\.\d+$/, 'an exact version, not a range');
+  assert.equal(lock.packages[''].dependencies['openid-client'], pkg.dependencies['openid-client']);
+  assert.equal(lock.packages['node_modules/openid-client'].version, pkg.dependencies['openid-client']);
+});
+
 test('the image runs as a non-root user', { skip, timeout: TIMEOUT }, () => {
   const config = JSON.parse(execFileSync('docker', ['image', 'inspect', IMAGE, '--format', '{{json .Config}}'], { encoding: 'utf8' }));
   assert.equal(config.User, 'node');

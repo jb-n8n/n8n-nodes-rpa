@@ -5,7 +5,7 @@ import { createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ICredentialsDecrypted, ICredentialTestFunctions, IDataObject, IExecuteFunctions, INodeExecutionData } from 'n8n-workflow';
+import type { ICredentialDataDecryptedObject, ICredentialsDecrypted, ICredentialTestFunctions, IDataObject, IExecuteFunctions, INodeExecutionData } from 'n8n-workflow';
 import * as real from 'n8n-rpa-engine';
 import type { TaskInput, TaskResult } from 'n8n-rpa-engine';
 import { FakeRunner } from '../../engine/test/fake-runner.js';
@@ -171,6 +171,133 @@ describe('instance policy: the node', () => {
   });
 });
 
+describe('Require Instance Policy: a secret is not used on a process without a valid policy', () => {
+  const SITE_PASSWORD = 'Site-Pass-7731-secret';
+  const SECRET_VALUE = 'Var-Secret-4419-value';
+  const REQUIRED = 'policy_invalid: The RPA Site Login credential has Require Instance Policy on, so it requires an instance policy, and this n8n process has none (RPA_POLICY_FILE and RPA_POLICY are not set). Nothing ran.';
+  const REQUIRED_VARS = REQUIRED.replace('RPA Site Login', 'RPA Secret Variables');
+  /** Credential data that records the name of every field (but `then`, which every await of it looks up) the node reads from it. */
+  function recorded(data: ICredentialDataDecryptedObject) {
+    const reads: string[] = [];
+    const proxy = new Proxy(data, { get: (t, k, r) => { if (typeof k === 'string' && k !== 'then') reads.push(k); return Reflect.get(t, k, r); } });
+    return { proxy, reads };
+  }
+  const siteLogin = (requireInstancePolicy?: boolean) =>
+    recorded({ loginUrl: 'https://example.com/login', username: 'site-user', password: SITE_PASSWORD, ...(requireInstancePolicy === undefined ? {} : { requireInstancePolicy }) });
+  const secretVariables = (requireInstancePolicy?: boolean) =>
+    recorded({ variables: { values: [{ name: 'pw', value: SECRET_VALUE }] }, ...(requireInstancePolicy === undefined ? {} : { requireInstancePolicy }) });
+  const DESKTOP = { surface: 'desktop', name: 'erp-orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click', click: { uia: { path: [{ controlType: 'Button', automationId: 'ok' }] } } }] };
+  const SIGNING = { playwrightScriptSigningApi: { secretKey: 'sign-steps-signing-key-0123456789abcdef' } };
+  const SIGN = { operation: 'signSteps', approved: true, approverId: 'approver@example.com', approverAllowlist: 'approver@example.com' };
+  /** The item's error and details, checked to hold no secret value. */
+  const refusedWith = (item: INodeExecutionData, message: string) => {
+    expect(item.json.error).toBe(message);
+    expect(details(item).code).toBe('policy_invalid');
+    expect(json(item)).not.toContain(SITE_PASSWORD);
+    expect(json(item)).not.toContain(SECRET_VALUE);
+  };
+
+  it('Run Steps in a browser: the Site Login with the switch on is refused without a policy, and only the switch is read', async () => {
+    const { engine } = engineFor();
+    const login = siteLogin(true);
+    const [items] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: login.proxy } }));
+    refusedWith(items[0], REQUIRED);
+    expect(login.reads).toEqual(['requireInstancePolicy']);
+    expect(engine.calls).toHaveLength(0);
+    // Without continue-on-fail the execution stops with the same message.
+    const error = await failure(harness({ params: RUN_STEPS, credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: siteLogin(true).proxy } }));
+    expect(error?.message).toBe(REQUIRED);
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('Run Steps: Secret Variables with the switch on are refused without a policy, before the browser and before the steps run', async () => {
+    const { engine } = engineFor();
+    const vars = secretVariables(true);
+    const [items] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED, rpaSecretVariablesApi: vars.proxy } }));
+    refusedWith(items[0], REQUIRED_VARS);
+    expect(vars.reads).toEqual(['requireInstancePolicy']);
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('desktop steps: Secret Variables with the switch on are refused before the runner credential is read', async () => {
+    const { desktopRuns } = engineFor();
+    const vars = secretVariables(true);
+    const ctx = ctxOf({ ...RUN_STEPS, steps: DESKTOP, startUrl: '' }, { credentials: { rpaDesktopRunnerApi: { connectionLine: 'not read' }, rpaSecretVariablesApi: vars.proxy } });
+    const read = vi.spyOn(ctx, 'getCredentials');
+    const [items] = await exec(ctx);
+    refusedWith(items[0], REQUIRED_VARS);
+    expect(vars.reads).toEqual(['requireInstancePolicy']);
+    expect(read).not.toHaveBeenCalledWith('rpaDesktopRunnerApi', expect.anything());
+    expect(desktopRuns).not.toHaveBeenCalled();
+  });
+
+  it('AI Repair: the Site Login with the switch on is refused before any repair', async () => {
+    const { engine } = engineFor();
+    const login = siteLogin(true);
+    const [items] = await exec(ctxOf({ ...RUN_STEPS, steps: '', aiRepair: true, goal: 'Read the orders' }, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: login.proxy } }));
+    refusedWith(items[0], REQUIRED);
+    expect(login.reads).toEqual(['requireInstancePolicy']);
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('Import Steps and its try: the Site Login with the switch on is refused', async () => {
+    const { engine, tries, adoptions } = engineFor();
+    const login = siteLogin(true);
+    const [imported] = await exec(ctxOf(IMPORT, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: login.proxy } }));
+    refusedWith(imported[0], REQUIRED);
+    const tryLogin = siteLogin(true);
+    const [tried] = await exec(ctxOf({ ...IMPORT, options: { tryOnly: true, saveTrace: 'never' } }, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: tryLogin.proxy } }));
+    expect((tried[0].json.refused as IDataObject).message).toBe(REQUIRED);
+    expect(json(tried[0])).not.toContain(SITE_PASSWORD);
+    expect([...login.reads, ...tryLogin.reads]).toEqual(['requireInstancePolicy', 'requireInstancePolicy']);
+    expect(engine.calls).toHaveLength(0);
+    expect(tries).not.toHaveBeenCalled();
+    expect(adoptions).not.toHaveBeenCalled();
+  });
+
+  it('Sign Steps: the Site Login with the switch on is refused; Check Only, which never reads it, still answers', async () => {
+    const login = siteLogin(true);
+    const [signed] = await exec(ctxOf(SIGN, { credentials: { ...SIGNING, playwrightSiteLoginApi: login.proxy } }));
+    refusedWith(signed[0], REQUIRED);
+    expect(login.reads).toEqual(['requireInstancePolicy']);
+    const unread = siteLogin(true);
+    const [checked] = await exec(ctxOf({ ...SIGN, checkOnly: true }, { credentials: { ...SIGNING, playwrightSiteLoginApi: unread.proxy } }));
+    expect(checked[0].json).toMatchObject({ checkOnly: true, siteLogin: 'playwrightSiteLoginApi credential' });
+    expect(unread.reads).toEqual([]);
+  });
+
+  it('with a valid policy the switch changes nothing: the run goes on and carries the policy hash', async () => {
+    const text = json({ version: 1 });
+    vi.stubEnv('RPA_POLICY', text);
+    const { engine } = engineFor();
+    const [items] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: siteLogin(true).proxy, rpaSecretVariablesApi: secretVariables(true).proxy } }));
+    expect(items[0].json.error).toBeUndefined();
+    expect(items[0].json.policyHash).toBe(sha256(text));
+    expect(engine.calls).toHaveLength(1);
+  });
+
+  it('off (the default, and every credential saved before the switch) runs as today without a policy', async () => {
+    const { engine } = engineFor();
+    for (const on of [false, undefined]) {
+      const [items] = await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED, playwrightSiteLoginApi: siteLogin(on).proxy, rpaSecretVariablesApi: secretVariables(on).proxy } }));
+      expect(items[0].json.error, String(on)).toBeUndefined();
+    }
+    expect(engine.calls).toHaveLength(2);
+  });
+});
+
+describe('the policy hash goes to the browser service', () => {
+  it('Run Steps hands the engine the hash of a valid policy for the browser, and none without a policy', async () => {
+    const { engine } = engineFor();
+    await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls[0].endpoint).not.toHaveProperty('policyHash');
+    const text = json({ version: 1, services: { browser: [{ url: 'ws://browser:3000' }] } });
+    vi.stubEnv('RPA_POLICY', text);
+    await exec(ctxOf(RUN_STEPS, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(engine.calls[1].endpoint).toMatchObject({ mode: 'playwright', wsUrl: 'ws://browser:3000/', policyHash: sha256(text) });
+  });
+});
+
 describe('instance policy: no value from the file reaches a message, an item or the console', () => {
   const MARKER = 'S3cr3t-Value-0042';
   const pem = (body: string) => `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----\n`;
@@ -266,6 +393,15 @@ describe('instance policy: credential tests', () => {
     expect(await browserTestResult({ mode: 'local' }, engine, 1500, policy())).toMatchObject({ status: 'OK' });
     expect(await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/' }, engine, 1500, policy(ONLY_LISTED))).toMatchObject({ status: 'OK' });
     expect(openSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('the RPA Browser test sends the policy hash, so a browser service that requires one takes its session', async () => {
+    const { engine, openSession } = stubBrowser();
+    await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/' }, engine, 1500, policy(ONLY_LISTED));
+    await browserTestResult({ mode: 'playwright', wsUrl: 'ws://browser:3000/' }, engine, 1500, policy());
+    const sent = openSession.mock.calls.map((call) => (call as unknown as [{ endpoint: IDataObject }])[0].endpoint);
+    expect(sent[0]).toMatchObject({ mode: 'playwright', wsUrl: 'ws://browser:3000/', policyHash: sha256(ONLY_LISTED) });
+    expect(sent[1]).not.toHaveProperty('policyHash');
   });
 
   it('the RPA Desktop Runner test does not connect when desktop.direct is false or the policy is invalid', async () => {

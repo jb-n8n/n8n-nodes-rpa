@@ -104,6 +104,13 @@ rollback.
 | `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` | A file holding the value of an `Authorization` header sent with every delivery, such as `Splunk <token>` or `Bearer <token>`. | none |
 | `RPA_CONTROL_AUDIT_CA_FILE` | A file holding PEM CA certificates the audit address's certificate may chain to, besides the public CAs (a company CA). | none |
 | `RPA_CONTROL_AUDIT_RETENTION_DAYS` | Days a delivered audit event stays in the outbox before it is deleted, 1 to 3650. An event that was not delivered is never deleted. | `30` |
+| `RPA_CONTROL_OIDC_ISSUER` | The identity provider's issuer, an `https://` address exactly as its discovery document gives `issuer` (Entra ID: `https://login.microsoftonline.com/<tenant id>/v2.0`). With the next three it turns the [console](#console) on. | none: no console |
+| `RPA_CONTROL_OIDC_CLIENT_ID` | The console's client (application) id at the identity provider. Required with the issuer. | none |
+| `RPA_CONTROL_OIDC_CLIENT_SECRET_FILE` | A file holding that client's secret. Required with the issuer. | none |
+| `RPA_CONTROL_CONSOLE_URL` | The address admins open the console at, `https://host[:port]` without a path: your TLS proxy in front of the admin listener. `<this>/console/callback` is the redirect URI to register. Required with the issuer. | none |
+| `RPA_CONTROL_OIDC_ROLES_CLAIM` | The ID token claim that holds the user's roles. | `roles` |
+| `RPA_CONTROL_OIDC_ROLE_MAP` | Which claim values give which role: `role=value` pairs, comma-separated (`admin=<group id>,viewer=<group id>`); a role may be named more than once. | the values `admin`, `operator`, `viewer` |
+| `RPA_CONTROL_OIDC_CA_FILE` | A file holding PEM CA certificates the identity provider's certificate may chain to, besides the public CAs. | none |
 
 Switches take `1` or `0`; anything else is refused.
 
@@ -258,6 +265,20 @@ Make an admin key once, into a file only the service can read:
 ```sh
 printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
 ```
+
+### Console
+
+`/console` on the admin listener, only when single sign-on is configured (`RPA_CONTROL_OIDC_ISSUER`,
+`RPA_CONTROL_OIDC_CLIENT_ID`, `RPA_CONTROL_OIDC_CLIENT_SECRET_FILE`, `RPA_CONTROL_CONSOLE_URL`); without them every
+`/console` path is `404`, and it is never on the service listener. Sign-in is OpenID Connect with the authorization code
+flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `viewer`) comes from the roles claim of
+the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
+cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
+changes something needs the session's CSRF token. Setting it up with Entra ID or Keycloak:
+[The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The source is
+`src/console/`; the audit events are `console.sign-in`, `console.sign-in-refused`, `console.sign-out` and
+`console.refused` ([audit events](../../docs/reference/audit-events.md)). With two replicas the leader serves the
+console, and the other passes console requests on to it like every admin request ([Two replicas](#two-replicas)).
 
 ### Two replicas
 

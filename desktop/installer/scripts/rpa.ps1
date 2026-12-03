@@ -22,6 +22,15 @@
 #                                                              command line. -ControlCa: the root CA RPA Control's
 #                                                              certificate must chain to (else the Windows trust
 #                                                              store). See docs/install/windows-proxy.md.
+#   rpa set-password                                           Stores a new password of the bot user (after your
+#                                                              directory or vault changed it) where the install keeps
+#                                                              it: for the RPA Supervisor (-Unattended) or for
+#                                                              automatic sign-in. The password is read from the input
+#                                                              (the first line piped in, as UTF-8, or typed hidden),
+#                                                              never from the command line. Windows checks it once; a
+#                                                              password it does not accept is not stored and not tried
+#                                                              again. Nothing else changes. See
+#                                                              docs/install/windows-domain.md.
 #
 # The programs are found beside this script, in the install folder, which only administrators can change. Each
 # argument is handed on as one argument; none is read as a command.
@@ -357,10 +366,56 @@ if ($Command -eq 'enroll' -and -not $Action -and -not $File -and $given.Count -e
   }
   exit 0
 }
+if ($Command -eq 'set-password' -and -not $Action -and -not $File -and $given.Count -eq 0 -and -not $enrollGiven) {
+  # The installer's module from the install folder: it stores the password the way the install does.
+  Import-Module (Join-Path $installDir 'RpaInstall.psd1') -Force
+  # Checked before the password is read: an administrator, and an install that keeps the bot user's password.
+  if (-not (Test-RpaAdministrator)) {
+    Write-Output 'rpa set-password stores the password where only SYSTEM and administrators can read it: run it from an administrator PowerShell. Nothing was changed.'
+    exit 1
+  }
+  $layout = Get-RpaLayout
+  $layout.InstallDir = $installDir
+  $layout.InstallFile = Join-Path $installDir 'install.json'
+  $install = $null
+  try { $install = [IO.File]::ReadAllText($layout.InstallFile) | ConvertFrom-Json } catch { }
+  $targets = Get-RpaPasswordTargets $install $layout.InstallFile
+  if ($targets.Refusal) {
+    Write-Output $targets.Refusal
+    exit 1
+  }
+  # The password: the first line piped in, read as UTF-8 without a leading byte order mark and kept as it is (spaces
+  # too), else typed without being shown. It goes into a SecureString one character at a time, through no command and
+  # no pipeline (PowerShell's module logging records both), and is never an argument of anything.
+  if ([Console]::IsInputRedirected) {
+    $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false), $true)
+    try { $plain = $reader.ReadLine() } finally { $reader.Dispose() }
+    if ($null -eq $plain) { $plain = '' }
+    if ($plain.Length -gt 0 -and $plain[0] -eq [char]0xFEFF) { $plain = $plain.Substring(1) }
+    $password = New-Object Security.SecureString
+    foreach ($char in $plain.ToCharArray()) { $password.AppendChar($char) }
+    $plain = $null
+  } else {
+    $password = Read-Host -AsSecureString ('New password of {0}' -f $targets.User)
+  }
+  if ($password.Length -eq 0) {
+    Write-Output 'No password was given. Nothing was changed.'
+    exit 1
+  }
+  $password.MakeReadOnly()
+  try { $result = Set-RpaBotPassword -Layout $layout -Password $password }
+  catch {
+    Write-Output ('{0} The password may not be stored: run rpa set-password again.' -f $_.Exception.Message)
+    exit 1
+  } finally { $password.Dispose() }
+  foreach ($line in @($result.Lines)) { Write-Output $line }
+  exit $result.Code
+}
 Write-Output 'Usage:'
 Write-Output '  rpa connection [-ShowTokens] [-Address <name or address>]   the lines and values for the n8n credentials'
 Write-Output '  rpa status                                                 the programs, the mode, the sessions and RPA Control'
 Write-Output '  rpa policy apply <file>                                    RpaPolicy.exe apply <file>: shows the change and asks'
 Write-Output '  rpa enroll -ControlUrl <url> [-Name <name>] [-KeepInbound] enrolls with RPA Control (the token is read from the input)'
 Write-Output '             [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> | -ProxyCredential]] [-ControlCa <file>]'
+Write-Output '  rpa set-password                                           stores a new password of the bot user (read from the input)'
 exit 1
