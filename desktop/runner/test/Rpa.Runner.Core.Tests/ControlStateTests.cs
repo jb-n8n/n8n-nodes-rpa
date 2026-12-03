@@ -440,23 +440,68 @@ public sealed class ControlStateTests
     public void A_password_field_that_shows_no_mask_has_no_length(string? value, string? text) =>
         Assert.Null(FillCheck.MaskedLength(value, text));
 
+    private static PasswordCount Cleared(string typed, int? before = 0, int? empty = 0)
+    {
+        var count = new PasswordCount(typed);
+        count.Before(before);
+        count.Empty(empty);
+        return count;
+    }
+
     [Fact]
-    public void A_password_fill_is_confirmed_by_the_count_and_fails_on_another_one()
+    public void A_password_fill_is_confirmed_by_a_count_that_was_0_while_empty_and_followed_the_typing()
     {
         // The masks arrive a moment after the keys, as on a web page.
         var at = _clock.GetUtcNow() + TimeSpan.FromMilliseconds(600);
         int? Late() => _clock.GetUtcNow() >= at ? 8 : 0;
-        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(Late, "demo1234", Wait()));
-        // A clear that landed after the keys: the field stays empty.
-        Assert.Equal(PasswordFill.NotTaken, FillCheck.WaitPasswordHolds(() => 0, "demo1234", Wait()));
-        Assert.Equal(PasswordFill.NotTaken, FillCheck.WaitPasswordHolds(() => 4, "demo1234", Wait()));
-        // A field that shows no count cannot be confirmed, which is not a failure.
-        Assert.Equal(PasswordFill.NotConfirmable, FillCheck.WaitPasswordHolds(() => null, "demo1234", Wait()));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("demo1234").Wait(Late, Wait(), last: false));
         // Counted in UTF-16 units or in characters as a person sees them.
-        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 2, "a\U0001F600", Wait()));
-        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 3, "a\U0001F600", Wait()));
-        Assert.Equal(PasswordFill.Confirmed, FillCheck.WaitPasswordHolds(() => 0, "", Wait()));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("a\U0001F600").Wait(() => 2, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("a\U0001F600").Wait(() => 3, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, Cleared("").Wait(() => 0, Wait(), last: false));
+        // A field that shows no count cannot be confirmed, which is not a failure.
+        Assert.Equal(PasswordFill.NotConfirmable, Cleared("demo1234", null, null).Wait(() => null, Wait(), last: false));
         Assert.Equal("the password field did not take the typed text", FillCheck.PasswordNotTaken);
+    }
+
+    [Fact]
+    public void Keys_a_late_clear_wiped_are_not_taken_and_the_direct_set_is_checked()
+    {
+        // The defect: the field was empty, the keys went out, a clear landed after them. The count stays 0.
+        var count = Cleared("demo1234");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        // The text set directly shows: confirmed.
+        Assert.Equal(PasswordFill.Confirmed, count.Wait(() => 8, Wait(), last: true));
+        // Some keys lost: not yet, then the direct set.
+        count = Cleared("demo1234");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 5, Wait(), last: false));
+        Assert.Equal(PasswordFill.Confirmed, count.Wait(() => 8, Wait(), last: true));
+        // A field that showed a count of its content (before the clear) and is still empty after the keys and the
+        // direct set did not take the text: the step fails.
+        count = Cleared("demo1234", before: 4);
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: true));
+    }
+
+    [Fact]
+    public void A_control_that_draws_its_own_number_of_masks_is_never_failed_for_it()
+    {
+        // The same 8 masks empty and filled: its count is not trusted, at once (no wait).
+        var start = _clock.GetUtcNow();
+        Assert.Equal(PasswordFill.Untrusted, Cleared("abcde", before: 8, empty: 8).Wait(() => 8, Wait(), last: false));
+        Assert.Equal(start, _clock.GetUtcNow());
+        // No masks when empty, 8 once it holds anything: after the direct set its count still differs and is not 0,
+        // which cannot be told from a control's own number of masks.
+        var count = Cleared("abcde");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 8, Wait(), last: false));
+        Assert.Equal(PasswordFill.Untrusted, count.Wait(() => 8, Wait(), last: true));
+        // No masks ever: the count never followed the typing.
+        count = Cleared("abcde");
+        Assert.Equal(PasswordFill.NotTaken, count.Wait(() => 0, Wait(), last: false));
+        Assert.Equal(PasswordFill.Untrusted, count.Wait(() => 0, Wait(), last: true));
+        // The notes and the failure name no length.
+        foreach (var said in new[] { FillCheck.PasswordConfirmedNote, FillCheck.PasswordNotConfirmableNote, FillCheck.PasswordUntrustedNote, FillCheck.PasswordNotTaken })
+            Assert.False(said.Any(char.IsDigit), said);
     }
 
     /// <summary>A field that applies a value set on it <paramref name="lagMs"/> after the call, as a web page does.</summary>

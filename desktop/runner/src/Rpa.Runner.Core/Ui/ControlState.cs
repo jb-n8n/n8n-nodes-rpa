@@ -297,24 +297,6 @@ public static class FillCheck
         className.StartsWith("WindowsForms10.EDIT.", StringComparison.OrdinalIgnoreCase) ||
         className.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Waits until a password field shows as many characters as were typed (counted in UTF-16 units or in
-    /// characters as a person sees them). A field that shows no count (<paramref name="shownLength"/> null) cannot be
-    /// confirmed; that answer is not a failure.</summary>
-    public static PasswordFill WaitPasswordHolds(Func<int?> shownLength, string typed, IUiWait wait)
-    {
-        var result = PasswordFill.NotTaken;
-        var elements = new StringInfo(typed).LengthInTextElements;
-        wait.Until(() =>
-        {
-            var n = shownLength();
-            if (n is null) result = PasswordFill.NotConfirmable;
-            else if (n == typed.Length || n == elements) result = PasswordFill.Confirmed;
-            else return false;
-            return true;
-        }, ShowLimit);
-        return result;
-    }
-
     /// <summary>The step's failure when a password field does not show the fill: it names neither the password nor its
     /// length, nor what the field holds.</summary>
     public const string PasswordNotTaken = "the password field did not take the typed text";
@@ -324,6 +306,9 @@ public static class FillCheck
 
     /// <inheritdoc cref="PasswordConfirmedNote"/>
     public const string PasswordNotConfirmableNote = "password field: shows no count, fill not confirmed";
+
+    /// <inheritdoc cref="PasswordConfirmedNote"/>
+    public const string PasswordUntrustedNote = "password field: its count does not follow the typing, fill not confirmed";
 
     private static string Normalize(string s) => s.ReplaceLineEndings("\n").Trim();
 
@@ -386,17 +371,70 @@ public static class FillCheck
     }
 }
 
-/// <summary>What a password field showed after a fill (<see cref="FillCheck.WaitPasswordHolds"/>).</summary>
+/// <summary>What a password field showed after a fill (<see cref="PasswordCount"/>).</summary>
 public enum PasswordFill
 {
-    /// <summary>It shows as many characters as were typed.</summary>
+    /// <summary>It shows as many characters as were typed, and its count is trusted.</summary>
     Confirmed,
 
-    /// <summary>It shows nothing to count them by, so the fill is taken as done once every character went to it.</summary>
+    /// <summary>It shows nothing to count by, so the fill is taken as done once every character went to it.</summary>
     NotConfirmable,
 
-    /// <summary>It shows another count.</summary>
+    /// <summary>Its count cannot be trusted (not 0 while empty, or it did not follow the typing): the fill is taken as
+    /// done, as for a field that shows no count.</summary>
+    Untrusted,
+
+    /// <summary>Not yet the count typed (the text is set directly next), or, at the last check, a field that counts
+    /// shows itself empty after text was typed into it: the step fails.</summary>
     NotTaken,
+}
+
+/// <summary>
+/// The count of a password field over one fill, from what it shows without its text (masks, a window text length).
+/// The count is trusted only when the field showed 0 while it was empty (after the clear) and the count changed with
+/// the typing; a control that draws its own number of masks (the same empty and filled, or a fixed number once it
+/// holds anything) is never failed for it. A trusted count must equal the number of characters typed. At the last
+/// check (after the direct set) the step fails only when the field shows itself empty after it showed a count of its
+/// content in this fill: a count that still differs and is not 0 cannot be told from a control's own number of masks.
+/// </summary>
+public sealed class PasswordCount(string typed)
+{
+    private readonly string _typed = typed;
+    private readonly int _elements = new StringInfo(typed).LengthInTextElements;
+    private bool _zeroWhenEmpty;
+    private bool _counted;
+
+    /// <summary>What the field showed before the clear.</summary>
+    public void Before(int? n)
+    {
+        if (n > 0) _counted = true;
+    }
+
+    /// <summary>What the field shows once cleared, before the first key.</summary>
+    public void Empty(int? n)
+    {
+        if (n == 0) _zeroWhenEmpty = true;
+    }
+
+    /// <summary>Waits up to <see cref="FillCheck.ShowLimit"/> for the typed count. <paramref name="last"/>: no direct set
+    /// follows.</summary>
+    public PasswordFill Wait(Func<int?> shown, IUiWait wait, bool last)
+    {
+        if (!_zeroWhenEmpty) return shown() is null ? PasswordFill.NotConfirmable : PasswordFill.Untrusted;
+        int? n = null;
+        var confirmed = wait.Until(() =>
+        {
+            n = shown();
+            if (n > 0) _counted = true;
+            return n is null || Matches(n.Value);
+        }, FillCheck.ShowLimit);
+        if (n is null) return PasswordFill.NotConfirmable;
+        if (confirmed) return PasswordFill.Confirmed;
+        if (!last) return PasswordFill.NotTaken;
+        return n == 0 && _typed.Length > 0 && _counted ? PasswordFill.NotTaken : PasswordFill.Untrusted;
+    }
+
+    private bool Matches(int n) => n == _typed.Length || n == _elements;
 }
 
 /// <summary>What the driver could read of an element for a <c>read</c> step.</summary>

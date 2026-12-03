@@ -226,8 +226,8 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     /// runner never sends editing keys (Ctrl+A, Delete) of its own.
     /// Then the field is read back (reading is not input), and the step succeeds only when it shows what was typed,
     /// allowing for the control's own formatting (FillCheck.Shows).
-    /// A password field is never read as text: it must show as many characters as were typed (PasswordLength), with
-    /// the same direct set and second check as any field when it does not.
+    /// A password field is never read as text: its count (PasswordLength, PasswordCount) must show as many characters
+    /// as were typed, with the same direct set and second check as any field when it does not.
     /// </summary>
     private void Type(UiaNode node, UiOperation op)
     {
@@ -239,16 +239,17 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         var ct = UiaNode.Guard(() => el.Properties.ControlType.ValueOrDefault);
         var wait = new PollingWait(op.Timeout);
         var password = node.IsPassword;
+        var count = password ? new PasswordCount(text) : null;
         var editable = ct is ControlType.Edit or ControlType.Document or ControlType.ComboBox;
         if (!editable || text.Any(char.IsControl))
         {
             if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the text");
-            if (Holds(node, op, text, password, wait)) return;
+            if (Holds(node, op, text, count, wait, last: true)) return;
             // A part of a date or time field (a spinner of a web page's date input) can ignore a value set behind its
             // back and take the same digits typed into it, as a person types them.
             if (ct == ControlType.Spinner && !password && !text.Any(char.IsControl))
             {
-                TypeKeys(node, node, op, text, clear: false, password);
+                TypeKeys(node, node, op, text, clear: false, null);
                 if (Shows(node, text, wait)) return;
             }
             throw NotTaken(node, text, password);
@@ -257,31 +258,34 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         // so the typing starts in its first part, where a person clicks.
         // Such a field is not cleared: a web page ignores an empty value set on it, and each part's digits replace it.
         var firstPart = ct == ControlType.Edit ? FirstPart(el) : null;
-        TypeKeys(node, firstPart ?? node, op, text, clear: firstPart is null, password);
-        if (Holds(node, op, text, password, wait)) return;
+        TypeKeys(node, firstPart ?? node, op, text, clear: firstPart is null, count);
+        if (Holds(node, op, text, count, wait, last: false)) return;
         // The app changed what was typed (an autocompletion, or a field that formats as it is typed), or the keys did
         // not all land: the text is set directly, then checked again.
         if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the typed text");
-        if (Holds(node, op, text, password, wait)) return;
+        if (Holds(node, op, text, count, wait, last: true)) return;
         throw NotTaken(node, text, password);
     }
 
     private static bool Shows(UiaNode node, string text, IUiWait wait) =>
         FillCheck.WaitShows(() => node.Value, text, wait, System.Globalization.CultureInfo.CurrentCulture);
 
-    /// <summary>Whether the field holds the fill. A password field that shows no count of its characters (no mask, no
-    /// window text length) cannot be confirmed: its fill succeeds once every character went to it, as it always did,
-    /// and the log line says so.</summary>
-    private static bool Holds(UiaNode node, UiOperation op, string text, bool password, IUiWait wait)
+    /// <summary>Whether the field holds the fill (<paramref name="count"/>: a password field's). A password field that
+    /// shows no count of its characters (no mask, no window text length), or whose count cannot be trusted, cannot be
+    /// confirmed: its fill succeeds once every character went to it, as it always did, and the log line says so.</summary>
+    private static bool Holds(UiaNode node, UiOperation op, string text, PasswordCount? count, IUiWait wait, bool last)
     {
-        if (!password) return Shows(node, text, wait);
-        switch (FillCheck.WaitPasswordHolds(() => PasswordLength(node, text.Length), text, wait))
+        if (count is null) return Shows(node, text, wait);
+        switch (count.Wait(() => PasswordLength(node, text.Length), wait, last))
         {
             case PasswordFill.Confirmed:
                 op.Note?.Invoke(FillCheck.PasswordConfirmedNote);
                 return true;
             case PasswordFill.NotConfirmable:
                 op.Note?.Invoke(FillCheck.PasswordNotConfirmableNote);
+                return true;
+            case PasswordFill.Untrusted:
+                op.Note?.Invoke(FillCheck.PasswordUntrustedNote);
                 return true;
             default:
                 return false;
@@ -294,15 +298,16 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         new(password ? FillCheck.PasswordNotTaken : FillCheck.Mismatch(text, node.Value));
 
     /// <summary>
-    /// How many characters a password field holds, without its text. A Win32 edit (also WinForms') answers
-    /// WM_GETTEXTLENGTH with the length only; its value is a fixed text and its text pattern gives the password itself
-    /// (WinForms), so neither is read. Other fields show masks: a web page's value and document text are a bullet per
-    /// character, a WPF PasswordBox's document text is (its value is always empty). Null when the field shows neither.
+    /// How many characters a password field holds, without its text. A field with its own window (Win32, WinForms) never
+    /// has its text pattern read: WinForms' gives the password itself. A Win32 edit answers WM_GETTEXTLENGTH with the
+    /// length only (its value is a fixed text); another windowed field has no count. Fields without a window show masks:
+    /// a web page's value and document text are a bullet per character, a WPF PasswordBox's document text is (its value
+    /// is always empty). Null when the field shows no count.
     /// </summary>
     private static int? PasswordLength(UiaNode node, int typedLength)
     {
         var h = node.Handle;
-        if (h != IntPtr.Zero && FillCheck.IsWin32Edit(node.ClassName)) return Native.TextLength(h);
+        if (h != IntPtr.Zero) return FillCheck.IsWin32Edit(node.ClassName) ? Native.TextLength(h) : null;
         return FillCheck.MaskedLength(node.Value, DocumentText(node.Element, typedLength + 16));
     }
 
@@ -323,7 +328,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     /// <paramref name="clear"/> empties the field through its value pattern, so a field that never got the focus keeps
     /// its text, and the keys wait until the field shows the clear (FillCheck.ClearBeforeTyping): a clear that lands
     /// after them wipes them.</summary>
-    private void TypeKeys(UiaNode node, UiaNode focusOn, UiOperation op, string text, bool clear, bool password)
+    private void TypeKeys(UiaNode node, UiaNode focusOn, UiOperation op, string text, bool clear, PasswordCount? count)
     {
         UiaNode.Guard(() => focusOn.Element.Focus());
         var wait = new PollingWait(op.Timeout);
@@ -348,13 +353,16 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         op.Guard(receiver!);
         if (clear)
         {
-            // A password field is compared by its masks, never by its text.
+            // A password field is compared by its count, never by its text; its count once cleared tells whether it
+            // can be trusted (PasswordCount).
             string? Shown()
             {
-                if (!password) return node.Value;
+                if (count is null) return node.Value;
                 return PasswordLength(node, 0) is { } n ? new string('*', n) : null;
             }
+            count?.Before(PasswordLength(node, 0));
             FillCheck.ClearBeforeTyping(Shown, () => TrySetValue(node.Element, ""), wait);
+            count?.Empty(PasswordLength(node, 0));
             // The wait may have let the focus move: the receiver is checked again before the first key.
             op.Guard(TypingReceiver(op, node));
         }
