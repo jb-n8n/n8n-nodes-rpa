@@ -98,7 +98,8 @@ default, so a release without it upgrades in place). It adds:
   own pods, on the admin port only, for the admin hop of two replicas
 - a migration Job (a Helm hook, with the database owner's URL), a PodDisruptionBudget and an optional ServiceMonitor
 - with `control.audit.url`, delivery of its audit events to your SIEM over HTTPS, signed with the key of
-  `control.audit.hmacKeySecret`, and egress to `control.networkPolicy.audit.to` on the address's port
+  `control.audit.hmacKeySecret` (and, for a collector that wants a token, the `Authorization` value of
+  `control.audit.authorizationSecret`), and egress to `control.networkPolicy.audit.to` on the address's port
 
 Every secret comes from an existing Secret, mounted as a file; the chart never takes a secret as a value. The operator
 guide, with the secrets, the values, the TLS choices, audit delivery, the admin commands and upgrades:

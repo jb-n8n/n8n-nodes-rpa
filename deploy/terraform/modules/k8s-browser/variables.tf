@@ -350,9 +350,16 @@ variable "control" {
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
-    fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. ca: a ConfigMap with the CA
-    certificate of a collector whose certificate a private CA issued. to: where the collector is (egress on the
-    address's port; required while network_policy_enabled). Null (the default): events stay in RPA Control's database.
+    fragment). hmac_key: the Secret holding the HMAC key that signs every delivery. authorization: the Secret holding
+    the Authorization header value of a collector that wants a token (Bearer <token>; it may be another key of
+    hmac_key's Secret). ca: a ConfigMap with the CA certificate of a collector whose certificate a private CA issued.
+    to: where the collector is (egress on the address's port; required while network_policy_enabled). Null (the
+    default): events stay in RPA Control's database.
+    console: the admin console with single sign-on (docs/install/rpa-control-console.md), the chart's control.console
+    values as they are, checked by the chart: issuer, client_id, client_secret (the Secret holding the client secret),
+    url, roles_claim and role_map (empty: RPA Control's defaults), ca (a ConfigMap with a private provider CA) and
+    identity_provider_to (where the provider is, egress on 443). It needs network_policy_enabled and admin_from (your
+    ingress controller's pods). Null (the default): the console is off.
   EOT
   type = object({
     replicas = optional(number, 1)
@@ -422,11 +429,35 @@ variable "control" {
         secret_name = string
         key         = optional(string, "hmac-key")
       })
+      authorization = optional(object({
+        secret_name = string
+        key         = optional(string, "authorization")
+      }))
       ca = optional(object({
         config_map_name = string
         key             = optional(string, "ca.crt")
       }))
       to = optional(list(object({
+        pod_selector       = optional(map(string))
+        namespace_selector = optional(map(string))
+        cidr               = optional(string)
+      })), [])
+    }))
+    console = optional(object({
+      issuer    = string
+      client_id = string
+      client_secret = object({
+        secret_name = string
+        key         = optional(string, "client-secret")
+      })
+      url         = string
+      roles_claim = optional(string, "")
+      role_map    = optional(string, "")
+      ca = optional(object({
+        config_map_name = string
+        key             = optional(string, "ca.crt")
+      }))
+      identity_provider_to = optional(list(object({
         pod_selector       = optional(map(string))
         namespace_selector = optional(map(string))
         cidr               = optional(string)
@@ -491,10 +522,10 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : alltrue([
-      for p in concat(var.control.service_from, var.control.database_to) :
+      for p in concat(var.control.service_from, var.control.database_to, try(var.control.console.identity_provider_to, [])) :
       (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))
     ])
-    error_message = "Each control.service_from and control.database_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
+    error_message = "Each control.service_from, control.database_to and control.console.identity_provider_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
   }
   validation {
     condition = var.control == null ? true : (
@@ -512,11 +543,11 @@ variable "control" {
     condition = var.control == null ? true : (
       var.control.audit == null ? true : (
         can(regex("^https://[A-Za-z0-9.-]+(:[1-9][0-9]{0,4})?(/[^\\s?#]*)?$", var.control.audit.url)) &&
-        var.control.audit.hmac_key.secret_name != "" &&
+        var.control.audit.hmac_key.secret_name != "" && try(var.control.audit.authorization.secret_name, "-") != "" &&
         alltrue([for p in var.control.audit.to : (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))]) &&
         (!var.network_policy_enabled || length(var.control.audit.to) > 0)
       )
     )
-    error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
+    error_message = "control.audit needs url, the collector's https:// address (no query, user name or #fragment), hmac_key.secret_name (the Secret with the key that signs every delivery), authorization.secret_name when authorization is given, and to (where the collector is: { cidr } or { pod_selector and/or namespace_selector }) while network_policy_enabled."
   }
 }

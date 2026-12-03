@@ -68,6 +68,7 @@ const SETS = [
       serviceMonitor: true, ingress: false,
       audit: {
         url: 'https://siem.example.com:8443/rpa-audit', port: 8443, secret: { name: 'rpa-control-audit', key: 'hmac-key' },
+        authorization: { name: 'rpa-control-audit', key: 'authorization' },
         ca: { name: 'rpa-control-audit-ca', key: 'ca.crt' }, to: [{ ipBlock: { cidr: '192.0.2.10/32' } }],
       },
       console: {
@@ -571,12 +572,13 @@ function controlChecks(set, all, t) {
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
       assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
     }
-    // Audit delivery: the address as given, the HMAC key a file from its Secret, the collector's CA a file from its
-    // ConfigMap. Without control.audit.url nothing of it is rendered.
-    const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
+    // Audit delivery: the address as given, the HMAC key and the collector's Authorization value files from their Secret,
+    // the collector's CA a file from its ConfigMap. Without control.audit.url nothing of it is rendered.
+    const auditSettings = ['RPA_CONTROL_AUDIT_URL', 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
     if (c.audit) {
       assert.equal(e.RPA_CONTROL_AUDIT_URL.value, c.audit.url);
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_HMAC_KEY_FILE.value), { kind: 'Secret', ...c.audit.secret, mode: 0o440 });
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_AUTHORIZATION_FILE.value), { kind: 'Secret', ...c.audit.authorization, mode: 0o440 });
       assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_AUDIT_CA_FILE.value), { kind: 'ConfigMap', ...c.audit.ca, mode: 0o444 });
     } else {
       for (const name of auditSettings) assert.equal(e[name], undefined, `${name}: no audit delivery without control.audit.url`);

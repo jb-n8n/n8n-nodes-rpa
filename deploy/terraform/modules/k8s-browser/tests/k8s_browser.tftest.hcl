@@ -653,10 +653,11 @@ run "control_audit_maps_to_the_chart_values" {
       service_from    = [{ cidr = "198.51.100.0/24" }]
       database_to     = [{ cidr = "10.20.0.0/24" }]
       audit = {
-        url      = "https://siem.example.com:8443/rpa-audit"
-        hmac_key = { secret_name = "rpa-control-audit" }
-        ca       = { config_map_name = "rpa-control-audit-ca" }
-        to       = [{ cidr = "192.0.2.10/32" }]
+        url           = "https://siem.example.com:8443/rpa-audit"
+        hmac_key      = { secret_name = "rpa-control-audit" }
+        authorization = { secret_name = "rpa-control-audit" }
+        ca            = { config_map_name = "rpa-control-audit-ca" }
+        to            = [{ cidr = "192.0.2.10/32" }]
       }
     }
   }
@@ -664,13 +665,14 @@ run "control_audit_maps_to_the_chart_values" {
   assert {
     condition = (
       yamldecode(helm_release.this.values[0]).control.audit == {
-        url           = "https://siem.example.com:8443/rpa-audit"
-        hmacKeySecret = { name = "rpa-control-audit", key = "hmac-key" }
-        caConfigMap   = { name = "rpa-control-audit-ca", key = "ca.crt" }
+        url                 = "https://siem.example.com:8443/rpa-audit"
+        hmacKeySecret       = { name = "rpa-control-audit", key = "hmac-key" }
+        authorizationSecret = { name = "rpa-control-audit", key = "authorization" }
+        caConfigMap         = { name = "rpa-control-audit-ca", key = "ca.crt" }
       } &&
       yamldecode(helm_release.this.values[0]).control.networkPolicy.audit == { to = [{ ipBlock = { cidr = "192.0.2.10/32" } }] }
     )
-    error_message = "control.audit maps to the chart's audit values: the key by Secret name and key only, the collector as a NetworkPolicy peer."
+    error_message = "control.audit maps to the chart's audit values: the key and the Authorization value by Secret name and key only, the collector as a NetworkPolicy peer."
   }
   assert {
     condition = alltrue([
@@ -702,6 +704,100 @@ run "control_without_audit_writes_no_audit_values" {
       !contains(keys(yamldecode(helm_release.this.values[0]).control.networkPolicy), "audit")
     )
     error_message = "Without control.audit the module writes no audit values: the chart's default (no delivery) applies."
+  }
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.this.values[0]).control), "console")
+    error_message = "Without control.console the module writes no console values: the chart's default (the console off) applies."
+  }
+}
+
+run "control_audit_without_authorization_writes_none" {
+  command = plan
+
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit           = { url = "https://siem.example.com/rpa-audit", hmac_key = { secret_name = "rpa-control-audit" }, to = [{ cidr = "192.0.2.10/32" }] }
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(yamldecode(helm_release.this.values[0]).control.audit), "authorizationSecret")
+    error_message = "Without control.audit.authorization the module writes no authorizationSecret: no Authorization header is sent."
+  }
+}
+
+run "refuses_control_audit_authorization_without_its_secret" {
+  command = plan
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      audit = {
+        url           = "https://siem.example.com/rpa-audit"
+        hmac_key      = { secret_name = "rpa-control-audit" }
+        authorization = { secret_name = "" }
+        to            = [{ cidr = "192.0.2.10/32" }]
+      }
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "control_console_passes_the_chart_values_through" {
+  command = plan
+
+  variables {
+    control = {
+      image           = { repository = "ghcr.io/example/rpa-control", tag = "0.3.0" }
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      admin_from      = [{ namespace_selector = { "kubernetes.io/metadata.name" = "ingress-nginx" } }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+      console = {
+        issuer               = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0"
+        client_id            = "11111111-1111-1111-1111-111111111111"
+        client_secret        = { secret_name = "rpa-console-oidc" }
+        url                  = "https://rpa-admin.example.com"
+        role_map             = "admin=g1,viewer=g2"
+        identity_provider_to = [{ cidr = "0.0.0.0/0" }]
+      }
+    }
+  }
+
+  assert {
+    condition = yamldecode(helm_release.this.values[0]).control.console == {
+      issuer             = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0"
+      clientId           = "11111111-1111-1111-1111-111111111111"
+      clientSecret       = { existingSecret = "rpa-console-oidc", key = "client-secret" }
+      url                = "https://rpa-admin.example.com"
+      rolesClaim         = ""
+      roleMap            = "admin=g1,viewer=g2"
+      caConfigMap        = { name = "", key = "ca.crt" }
+      identityProviderTo = [{ ipBlock = { cidr = "0.0.0.0/0" } }]
+    }
+    error_message = "control.console maps to the chart's console values as they are: the client secret by Secret name and key only, the provider as a NetworkPolicy peer."
+  }
+  assert {
+    condition = alltrue([
+      for k in keys(yamldecode(helm_release.this.values[0]).control.console) :
+      contains(keys(jsondecode(file("${helm_release.this.chart}/values.schema.json")).properties.control.properties.console.properties), k)
+    ])
+    error_message = "A console value name the module writes is not in the chart's schema."
   }
 }
 

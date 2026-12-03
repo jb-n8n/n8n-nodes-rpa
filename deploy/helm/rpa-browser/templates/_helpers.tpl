@@ -321,8 +321,8 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- end -}}
 {{- if $c.audit.url -}}
 {{- $_ = required "control.audit.hmacKeySecret.name is required with control.audit.url: an existing Secret whose key holds the HMAC key that signs every delivery, at least 32 characters (openssl rand -hex 32 > hmac-key && kubectl create secret generic rpa-control-audit --from-file=hmac-key=hmac-key)" $c.audit.hmacKeySecret.name -}}
-{{- else if or $c.audit.hmacKeySecret.name $c.audit.caConfigMap.name $c.networkPolicy.audit.to -}}
-{{- fail "control.audit.hmacKeySecret, control.audit.caConfigMap and control.networkPolicy.audit.to need control.audit.url, the collector's https:// address: set it too, or none of them (events then stay in RPA Control's database)" -}}
+{{- else if or $c.audit.hmacKeySecret.name $c.audit.authorizationSecret.name $c.audit.caConfigMap.name $c.networkPolicy.audit.to -}}
+{{- fail "control.audit.hmacKeySecret, control.audit.authorizationSecret, control.audit.caConfigMap and control.networkPolicy.audit.to need control.audit.url, the collector's https:// address: set it too, or none of them (events then stay in RPA Control's database)" -}}
 {{- end -}}
 {{- if eq $c.tls.mode "pod" -}}
 {{- $_ = required "control.tls.existingSecret is required with control.tls.mode pod: a kubernetes.io/tls Secret with the certificate for the public hosts (or set control.tls.mode proxy for TLS at an ingress)" $c.tls.existingSecret -}}

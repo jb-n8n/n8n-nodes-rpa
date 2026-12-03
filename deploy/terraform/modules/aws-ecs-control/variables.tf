@@ -328,6 +328,17 @@ variable "audit_hmac_key_secret_arn" {
   }
 }
 
+variable "audit_authorization_secret_arn" {
+  description = "For a collector that wants a token: the secret holding the whole Authorization header value sent with every audit delivery (RPA_CONTROL_AUDIT_AUTHORIZATION_FILE), one line of printable ASCII with the scheme the collector names, such as Bearer <token>. Written to a file in the task like the HMAC key, never in RPA Control's environment. Null (the default): no Authorization header. Only with audit_url."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_authorization_secret_arn == null || (var.audit_url != null && can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.audit_authorization_secret_arn)))
+    error_message = "audit_authorization_secret_arn is only for an audit_url, and must be a full Secrets Manager secret ARN, ending in the 6-character suffix."
+  }
+}
+
 variable "audit_ca_pem" {
   description = "The PEM certificate(s) of the CA that issued the collector's certificate, when that is not a public CA; not a secret: written to /tmp/rpa-secrets/audit_ca.pem in the task (RPA_CONTROL_AUDIT_CA_FILE). Null: the public CAs only."
   type        = string

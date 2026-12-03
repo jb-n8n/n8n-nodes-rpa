@@ -172,6 +172,10 @@ must_fail 'control: an audit address over plain HTTP' 'control.audit.url' "${CON
 must_fail 'control: an audit address with a query (where a token would be a value)' 'control.audit.url' "${CONTROL[@]}" \
   --set 'control.audit.url=https://siem.example.com/rpa-audit?token=abc'
 must_fail 'control: an audit HMAC key as a value' 'control.audit.*(hmacKey|additional)' "${CONTROL[@]}" --set control.audit.hmacKey=abcdefabcdefabcdefabcdefabcdefabcdef
+# The collector's Authorization value: from an existing Secret only, and only with the address.
+must_fail 'control: an audit Authorization Secret without the address' 'control.audit.authorizationSecret.*need control.audit.url' "${PROXY[@]}" \
+  --set control.audit.authorizationSecret.name=rpa-control-audit
+must_fail 'control: an audit Authorization value as a value' 'control.audit.*(authorization|additional)' "${CONTROL[@]}" --set control.audit.authorization=abc
 must_fail "control: no switch to skip the collector's certificate check" 'control.audit.*(insecureSkipVerify|additional)' "${CONTROL[@]}" \
   --set control.audit.insecureSkipVerify=true
 must_fail 'control: an audit address behind the NetworkPolicy without the collector' 'control.networkPolicy.audit.to is required' "${CONTROL[@]}" \
@@ -213,7 +217,8 @@ helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.y
 echo "ok: control off renders no RPA Control object"
 # Without control.audit.url nothing changes: the render is the same as with no audit values at all.
 helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.url= --set control.audit.hmacKeySecret.name= \
-  --set control.audit.caConfigMap.name= --set control.networkPolicy.audit.to=null >"$WORK/control-noaudit.yaml"
+  --set control.audit.authorizationSecret.name= --set control.audit.caConfigMap.name= --set control.networkPolicy.audit.to=null \
+  >"$WORK/control-noaudit.yaml"
 ! grep -Eq 'RPA_CONTROL_AUDIT_|name: audit-' "$WORK/control-noaudit.yaml" \
   || { echo "render.sh: without control.audit.url nothing of audit delivery may be rendered" >&2; exit 1; }
 # The collector's port comes from the address: 443 when it names none.

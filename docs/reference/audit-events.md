@@ -123,7 +123,9 @@ sends the outbox to that address:
   feed. At most 100 events and 1 MiB per request. `X-RPA-Signature: sha256=<hex>` signs the body
   ([Checking the signature](#checking-the-signature)); `Authorization` carries the value of
   `RPA_CONTROL_AUDIT_AUTHORIZATION_FILE` when it is set (for example `Splunk <token>` for a Splunk HTTP Event
-  Collector, which then needs its raw endpoint). No redirect is followed.
+  Collector, which then needs its raw endpoint). With the chart it is `control.audit.authorizationSecret` (a Secret
+  and key, mounted as that file); with the ECS module, `audit_authorization_secret_arn` (a Secrets Manager secret,
+  written to that file in the task). No redirect is followed.
 - **Accepted** means any `2xx` answer within 30 s. The answer's body is not read.
 - **Retries.** Anything else (another status, no answer, a TLS error) is a failed attempt. The same events are sent
   again after a wait that starts at 1 s and doubles with each failure up to 5 minutes (each wait is between half and all

@@ -107,13 +107,31 @@ ConfigMap and its key, never given, so none enters Terraform state:
 ```
 
 Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
-signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port):
+signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
+wants a token takes its whole `Authorization` value (`Bearer <token>`, with the scheme it names) from `authorization`,
+a Secret and key mounted as a file like the HMAC key (it may be another key of the same Secret):
 
 ```hcl
     audit = {
-      url      = "https://siem.example.com/rpa-audit"
-      hmac_key = { secret_name = "rpa-control-audit" }
-      to       = [{ cidr = "192.0.2.10/32" }]
+      url           = "https://siem.example.com/rpa-audit"
+      hmac_key      = { secret_name = "rpa-control-audit" }
+      authorization = { secret_name = "rpa-control-audit", key = "authorization" }
+      to            = [{ cidr = "192.0.2.10/32" }]
+    }
+```
+
+The admin console with single sign-on is `control.console`, the chart's `control.console` values as they are, with
+the client secret named by its Secret; the chart checks them, and it needs `network_policy_enabled` and `admin_from`
+(your ingress controller's pods). Setting up the identity provider and the Ingress:
+[The RPA Control console with single sign-on](../../../../docs/install/rpa-control-console.md).
+
+```hcl
+    console = {
+      issuer               = "https://login.microsoftonline.com/<tenant id>/v2.0"
+      client_id            = "<application (client) id>"
+      client_secret        = { secret_name = "rpa-console-oidc" }
+      url                  = "https://rpa-admin.example.com"
+      identity_provider_to = [{ cidr = "0.0.0.0/0" }]
     }
 ```
 
