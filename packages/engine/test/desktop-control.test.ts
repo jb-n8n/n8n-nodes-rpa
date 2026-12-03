@@ -1015,7 +1015,7 @@ describe('the worker leg against a scripted RPA Control', () => {
     expect(err).toMatchObject({ action: 'stop', detail: { config: true } });
     expect(err.message).toBe(controlAddressWithoutTls(url, 'ERR_SSL_WRONG_VERSION_NUMBER'));
     expect(err.message).toBe(
-      `RPA Control at ${url}: the address answers without TLS (ERR_SSL_WRONG_VERSION_NUMBER). Put the https:// address of the TLS front in front of RPA Control in the RPA Control credential, not the address of its plain listener.`,
+      `RPA Control at ${url}: the address answers without TLS (ERR_SSL_WRONG_VERSION_NUMBER). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`,
     );
     expect(t.attempts).toBe(1);
     expect(connections).toBe(1);

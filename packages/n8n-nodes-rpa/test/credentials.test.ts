@@ -902,7 +902,7 @@ describe('RPA Control credential test', () => {
     const protocol = await loadControlProtocol();
     const sockets = new Set<Socket>();
     let received = '';
-    // A plain HTTP listener, as RPA Control's own listener is without its TLS front.
+    // A plain HTTP listener behind an https:// address.
     const plain = createServer((socket) => {
       sockets.add(socket);
       socket.on('data', (chunk: Buffer) => { received += chunk.toString('latin1'); socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); });
@@ -912,7 +912,7 @@ describe('RPA Control credential test', () => {
     const key = newKey();
     const [ERR_SSL_WRONG_VERSION_NUMBER, EPROTO] = ['ERR_SSL_WRONG_VERSION_NUMBER', 'EPROTO'];
     const noTls = (at: string, code: string) =>
-      `RPA Control at ${at}: the address answers without TLS (${code}). Put the https:// address of the TLS front in front of RPA Control here, not the address of its plain listener.`;
+      `RPA Control at ${at}: the address answers without TLS (${code}). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`;
     try {
       const r = await rpaControlTestResult({ url, clientKey: boundTo(key, url) }, protocol, { ...quick, resolve: async () => ({ address: '127.0.0.1', family: 4 }) });
       // Node's https names the handshake's failure EPROTO, its tls ERR_SSL_WRONG_VERSION_NUMBER: either says it.

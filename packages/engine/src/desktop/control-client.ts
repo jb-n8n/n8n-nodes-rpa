@@ -156,9 +156,9 @@ export const CONTROL_FIRST_HELLO_MS = 120_000;
 /** The first hello after `ready` got no answer within its wait (CONTROL_FIRST_HELLO_MS, or less of the run's time). */
 export const controlMachineNotReady = (machine: string, seconds: number): string =>
   `Machine "${machine}" did not get ready within ${seconds} s: its desktop runner did not answer through RPA Control. The machine signs its bot user in and starts the runner first; check that it can, on the machine itself.`;
-/** The TLS handshake met an answer that is not TLS: the address is a plain listener (http), not the TLS front. */
+/** The TLS handshake met an answer that is not TLS: the address is a plain http listener or port, not RPA Control's https:// address. */
 export const controlAddressWithoutTls = (shown: string, code: string): string =>
-  `RPA Control at ${shown}: the address answers without TLS (${code}). Put the https:// address of the TLS front in front of RPA Control in the RPA Control credential, not the address of its plain listener.`;
+  `RPA Control at ${shown}: the address answers without TLS (${code}). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`;
 /** A connection error code that says the host name did not resolve (retried: DNS can come back). */
 const NAME_NOT_RESOLVED = new Set(['ENOTFOUND', 'EAI_AGAIN']);
 /** A TLS error code that says the other end does not speak TLS. Not retried. */

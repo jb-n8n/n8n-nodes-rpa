@@ -288,7 +288,7 @@ function unreachable(error: unknown, at: string): string {
   if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return `RPA Control at ${at} has a certificate for another host name (${code}): use the host name its certificate names.`;
   if (code === 'CERT_HAS_EXPIRED' || code === 'CERT_NOT_YET_VALID') return `RPA Control at ${at} has a certificate that is expired or not valid yet (${code}).`;
   if (code === 'ERR_SSL_WRONG_VERSION_NUMBER' || code === 'EPROTO') {
-    return `RPA Control at ${at}: the address answers without TLS (${code}). Put the https:// address of the TLS front in front of RPA Control here, not the address of its plain listener.`;
+    return `RPA Control at ${at}: the address answers without TLS (${code}). Use RPA Control's https:// address: the one its certificate names, not a plain http listener or port.`;
   }
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return `Could not reach RPA Control at ${at}: its host name did not resolve (${code}). Check the address.`;
   return `Could not reach RPA Control at ${at}: is it running, and is the address right?`;
