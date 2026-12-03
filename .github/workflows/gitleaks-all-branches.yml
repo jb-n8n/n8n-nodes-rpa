@@ -28,3 +28,25 @@ jobs:
           persist-credentials: false
       - name: Scan every branch for secrets
         run: .github/scripts/gitleaks-scan.sh all-branches
+
+  # GitHub tells only whoever last edited the cron line when the daily run fails. So when it did not succeed, open the
+  # issue "Daily secret scan of all branches failed", or comment on the open one, with the run's link.
+  daily-failed:
+    needs: [gitleaks-all-branches]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the issue "Daily secret scan of all branches failed"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/scheduled-failure.sh "Daily secret scan of all branches failed" "daily secret scan of all branches"

@@ -1,6 +1,6 @@
 import { NodeConnectionTypes, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
-import type { ControlEndpoint, DesktopRepairInput, DesktopTaskResult, RunnerEndpoint } from 'n8n-rpa-engine';
-import { ConfigError, CREDENTIALS, desktopRunnerConfig, signingKey } from '../config.js';
+import type { ControlEndpoint, DesktopRepairInput, DesktopTaskResult, RepairStopReason, RunnerEndpoint } from 'n8n-rpa-engine';
+import { ConfigError, CREDENTIALS, desktopRunnerConfig } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '../control.js';
 import type { Engine } from '../engine.js';
@@ -14,7 +14,9 @@ import { allowedControl, allowedDirectRunner, executionPolicy } from '../policy-
 import { policyHashOf } from '../policy.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
-import { readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type DesktopConnection, type RunStepsParams } from './runStepsParams.js';
+import {
+  approvalHints, approvalKeys, readDesktopConnection, stepsIdentity, trustInput, withVariableHint, type ApprovalKeys, type DesktopConnection, type RunStepsParams,
+} from './runStepsParams.js';
 
 export const DESKTOP_STEPS_NEED_RUNNER_CREDENTIAL =
   'These are desktop steps (surface "desktop"): they run on a desktop runner. Attach an RPA Desktop Runner credential.';
@@ -63,6 +65,17 @@ export function repairCost(engine: Engine, llmCalls: number, tokens: number, pic
   return { llmCalls, llmTokens: tokens, costLine: engine.costSentence(llmCalls, tokens, pictures) };
 }
 
+/**
+ * Why a desktop repair stopped before the end of the steps, on its Repaired Steps item: a closed `stopReason` (for a
+ * workflow to branch on; the repair's own stop, else the proof's), the `stoppedAtStep` of that stop and one plain
+ * sentence `stopLine` that says what to change. Shown only,
+ * like the cost: neither the digest nor the signature covers them, and Sign Steps reads none of them. Nothing when the
+ * repair did not stop.
+ */
+export function repairStopFields(r: { stopReason: RepairStopReason | null; stoppedAtStep: number | null; stopLine: string }): IDataObject {
+  return r.stopReason === null ? {} : { stopReason: r.stopReason, stoppedAtStep: r.stoppedAtStep, stopLine: r.stopLine };
+}
+
 export const DESKTOP_NO_ROW_CHECKS = 'Row checks (ID Pattern, Stated Total Pattern, Required Fields, Text That Means No Results) do not apply to desktop steps: clear them.';
 
 /**
@@ -89,7 +102,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
 
   let way: { runner: RunnerEndpoint } | { control: ControlEndpoint };
   let connection: DesktopConnection;
-  let key: string | undefined;
+  let keys: ApprovalKeys;
   try {
     connection = readDesktopConnection(ctx, i);
     if (connection.kind === 'direct' && credentialId(ctx, CREDENTIALS.desktopRunner) === undefined) {
@@ -106,7 +119,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     } else {
       way = { control: await controlInput(ctx, i, connection) };
     }
-    if (credentialId(ctx, CREDENTIALS.signing) !== undefined) key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
+    keys = await approvalKeys(ctx, engine, i, p);
   } catch (error) {
     return configError(errorMessage(error));
   }
@@ -133,7 +146,8 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     if (found) held = 'unreadable' in found ? repairUnchecked(found.unreadable) : repairHeld(id.version, false);
   }
 
-  const trust = trustInput(p, key);
+  approvalHints(ctx, engine, p, keys);
+  const trust = trustInput(p, keys);
   const signal = ctx.getExecutionCancelSignal();
   let r: DesktopTaskResult;
   try {
@@ -171,7 +185,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     // used is on the item either way (shown only: outside the digest, and Sign Steps never reads it).
     try {
       const repaired: INodeExecutionData = {
-        json: { ...desktopRepairedStepsJson(engine, r.proposal, undefined, p.secretVars), ...repairCost(engine, r.llmCalls, r.tokens, r.pictures) }, pairedItem: paired,
+        json: { ...desktopRepairedStepsJson(engine, r.proposal, undefined, p.secretVars), ...repairCost(engine, r.llmCalls, r.tokens, r.pictures), ...repairStopFields(r) }, pairedItem: paired,
       };
       if (!r.completed) return { kind: 'ok', repaired };
       const files = r.files;

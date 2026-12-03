@@ -23,7 +23,7 @@ input_of() {
   case "$path" in
     # Every job: the install, the shared compiler settings, this workflow and its scripts, and .gitattributes (it changes
     # how every file below it is checked out, line endings included).
-    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/scripts/* | \
+    package.json | pnpm-lock.yaml | pnpm-workspace.yaml | tsconfig.base.json | .npmrc | .github/workflows/ci.yml | .github/actions/* | .github/scripts/* | \
       .gitattributes | */.gitattributes) return 0 ;;
   esac
   case "$key" in
@@ -31,11 +31,12 @@ input_of() {
     # site, the gate); schema.test.ts and steps-check.test.ts read README.md, docs/samples, the step reference, two
     # guides and the node's templates; versions.test.ts reads the browser server's package.json and Stage.ps1;
     # e2e-sap-ui5 reads a sample-site fixture; control-protocol.test.ts reads RPA Control's protocol fixtures;
+    # runner-text.ts reads the desktop runner's RunnerService.cs (the texts the engine parses out of its refusals);
     # secrets.test.ts reads every .ts file in the repository.
     engine)
       case "$path" in
         packages/engine/* | sandbox/* | images/browser/gate/* | images/browser/server/package.json | \
-          images/control/protocol/fixtures/* | \
+          images/control/protocol/fixtures/* | desktop/runner/src/Rpa.Runner.Core/RunnerService.cs | \
           desktop/installer/build/Stage.ps1 | packages/n8n-nodes-rpa/templates/* | README.md | docs/samples/* | \
           docs/reference/steps.md | docs/guides/move-a-bot.md | docs/onboarding/sap-lookalike.md | *.ts) return 0 ;;
       esac ;;

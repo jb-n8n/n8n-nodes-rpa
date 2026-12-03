@@ -734,7 +734,7 @@ test('the relay passes frames unchanged (fragments, opcodes), answers pings to t
   assert.deepEqual(atWorkerAll[2].opcode, OPCODE.close);
   assert.equal(Buffer.from(atWorkerAll[2].payload, 'latin1').readUInt16BE(0), 1001);
   assert.equal(atWorkerAll[2].payload.length, 2, 'an empty reason');
-  assert.deepEqual(ended, [{ runnerBusy: false }]);
+  assert.deepEqual(ended, [{ runnerBusy: false, by: 'machine' }]);
   workerClient.destroy();
   machineClient.destroy();
 });
@@ -746,7 +746,7 @@ test('a worker closing with 4423 is told to the caller as runner_busy', async ()
   const close = Buffer.from([0x11, 0x47]); // 4423
   workerClient.write(encodeFrame(OPCODE.close, Buffer.concat([close, Buffer.from('runner_busy')]), true));
   await within((async () => { while (ended.length === 0) await sleep(5); })(), 3000, 'the end');
-  assert.deepEqual(ended, [{ runnerBusy: true }]);
+  assert.deepEqual(ended, [{ runnerBusy: true, by: 'worker' }]);
   workerClient.destroy();
   machineClient.destroy();
 });

@@ -56,7 +56,21 @@ export const SETTINGS = Object.freeze({
   RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
   RPA_CONTROL_ADMIN_KEY_FILE: 'a file holding the break-glass admin key (rpa_ak_...) for the admin API; without it the admin key is off',
   RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
+  RPA_CONTROL_AUDIT_URL:
+    'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
+  RPA_CONTROL_AUDIT_URL_FILE: 'a file holding that address, for one with a secret in its path or query; or RPA_CONTROL_AUDIT_URL',
+  RPA_CONTROL_AUDIT_HMAC_KEY_FILE: 'a file holding the key of the X-RPA-Signature HMAC, at least 32 characters; required with an audit address',
+  RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: 'a file holding an Authorization header value sent with every delivery (such as Splunk <token>); optional',
+  RPA_CONTROL_AUDIT_CA_FILE: "a file holding PEM CA certificates the audit address's certificate may also chain to, besides the public ones",
+  RPA_CONTROL_AUDIT_RETENTION_DAYS: 'days a delivered audit event stays in the outbox before it is deleted, 1 to 3650 (default 30)',
 });
+
+/** The settings of audit delivery that only mean something with an audit address. */
+const AUDIT_DEPENDENT = ['RPA_CONTROL_AUDIT_HMAC_KEY_FILE', 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', 'RPA_CONTROL_AUDIT_CA_FILE'];
+/** The shortest HMAC key accepted for audit delivery, in characters. */
+export const MIN_AUDIT_HMAC_KEY_CHARS = 32;
+/** Days a delivered audit event stays in the outbox, unless set. */
+export const DEFAULT_AUDIT_RETENTION_DAYS = 30;
 
 /**
  * The environment variables Kubernetes injects for a Service in the namespace ({NAME}_SERVICE_HOST, {NAME}_SERVICE_PORT,
@@ -364,6 +378,70 @@ function adminKey(env, readFile) {
   return Object.freeze(settings);
 }
 
+/**
+ * Audit delivery: where events go, the HMAC key that signs each batch, an optional Authorization value and CA
+ * certificates. `endpoint` is undefined without RPA_CONTROL_AUDIT_URL (or _FILE): events are then stored and not
+ * delivered. The address (which may hold a secret when it comes from a file), the key and the Authorization value are
+ * properties JSON, logs and util.inspect do not show; `host` is the address's host, safe to show. No message holds a
+ * value or a path.
+ */
+function audit(env, readFile) {
+  const retentionDays = wholeNumber(env, 'RPA_CONTROL_AUDIT_RETENTION_DAYS', DEFAULT_AUDIT_RETENTION_DAYS, 1, 3650);
+  const inline = value(env, 'RPA_CONTROL_AUDIT_URL');
+  const fromFile = value(env, 'RPA_CONTROL_AUDIT_URL_FILE') !== '';
+  if (inline !== '' && fromFile) throw new ConfigError('set RPA_CONTROL_AUDIT_URL or RPA_CONTROL_AUDIT_URL_FILE, not both');
+  if (inline === '' && !fromFile) {
+    const stray = AUDIT_DEPENDENT.find((name) => value(env, name) !== '');
+    if (stray !== undefined) throw new ConfigError(`${stray} is set without RPA_CONTROL_AUDIT_URL: set the audit address too, or neither (events are then stored and not delivered)`);
+    return Object.freeze({ endpoint: undefined, retentionDays });
+  }
+  const name = fromFile ? 'RPA_CONTROL_AUDIT_URL_FILE' : 'RPA_CONTROL_AUDIT_URL';
+  const text = fromFile ? secretFile(env, name, readFile) : inline;
+  let u;
+  try {
+    u = new URL(text);
+  } catch {
+    u = undefined;
+  }
+  if (!u || u.protocol !== 'https:' || u.hostname === '' || u.username !== '' || u.password !== '' || u.hash !== '') {
+    throw new ConfigError(`${name} must be an https:// address with a host, and no user name, password or #fragment (audit events are delivered over HTTPS only)`);
+  }
+  if (!fromFile && u.search !== '') {
+    throw new ConfigError('RPA_CONTROL_AUDIT_URL has a query, which may hold a secret, and secrets are read from files only: put the address in a file and set RPA_CONTROL_AUDIT_URL_FILE');
+  }
+  if (value(env, 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE') === '') {
+    throw new ConfigError(`RPA_CONTROL_AUDIT_HMAC_KEY_FILE is required with ${name}: every delivery is signed (X-RPA-Signature), so the receiver can check it came from RPA Control`);
+  }
+  const hmacKey = secretFile(env, 'RPA_CONTROL_AUDIT_HMAC_KEY_FILE', readFile);
+  if (hmacKey.length < MIN_AUDIT_HMAC_KEY_CHARS) {
+    throw new ConfigError(`RPA_CONTROL_AUDIT_HMAC_KEY_FILE must hold at least ${MIN_AUDIT_HMAC_KEY_CHARS} characters, such as the output of openssl rand -hex 32`);
+  }
+  let authorization;
+  if (value(env, 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE') !== '') {
+    authorization = secretFile(env, 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE', readFile);
+    if (!/^[\x20-\x7e]+$/.test(authorization)) throw new ConfigError('RPA_CONTROL_AUDIT_AUTHORIZATION_FILE must hold one line of printable ASCII: the value of an Authorization header');
+  }
+  let ca;
+  if (value(env, 'RPA_CONTROL_AUDIT_CA_FILE') !== '') {
+    ca = pemFile(env, 'RPA_CONTROL_AUDIT_CA_FILE', readFile, MAX_CERTIFICATE_FILE_BYTES);
+    try {
+      new X509Certificate(ca); // eslint-disable-line no-new
+    } catch (err) {
+      throw new ConfigError(`RPA_CONTROL_AUDIT_CA_FILE must hold PEM CA certificates (${errorCode(err)})`);
+    }
+  }
+  const endpoint = { host: u.host, fromFile };
+  if (ca !== undefined) endpoint.ca = ca;
+  Object.defineProperty(endpoint, 'url', { value: u.href, enumerable: false });
+  Object.defineProperty(endpoint, 'hmacKey', { value: hmacKey, enumerable: false });
+  if (authorization !== undefined) Object.defineProperty(endpoint, 'authorization', { value: authorization, enumerable: false });
+  Object.defineProperty(endpoint, inspect.custom, {
+    value: () => `{ host: ${u.host}, url: [hidden], hmacKey: [hidden]${authorization === undefined ? '' : ', authorization: [hidden]'}${ca === undefined ? '' : ', ca: [PEM]'} }`,
+  });
+  Object.defineProperty(endpoint, 'toString', { value: () => '[audit endpoint]' });
+  return Object.freeze({ endpoint: Object.freeze(endpoint), retentionDays });
+}
+
 const TLS_CERT = 'RPA_CONTROL_TLS_CERT_FILE';
 const TLS_KEY = 'RPA_CONTROL_TLS_KEY_FILE';
 const errorCode = (err) => (typeof err?.code === 'string' ? err.code : 'error');
@@ -498,6 +576,9 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
       throw new ConfigError(`${name} is a secret in the environment, and secrets are read from files only: put the value in a file and set ${name}_FILE to its path`);
     }
     if (Object.hasOwn(SETTINGS, name)) continue;
+    if (Object.hasOwn(SETTINGS, `${name}_FILE`) && (env[name] ?? '') !== '') {
+      throw new ConfigError(`${name} is not a setting: this value is read from a file only. Put it in a file and set ${name}_FILE to its path`);
+    }
     const close = closeSetting(name);
     if (close !== undefined) {
       throw new ConfigError(`${name} is not a setting; did you mean ${close}? A misspelt setting is refused so that it cannot quietly leave its default in place`);
@@ -519,6 +600,7 @@ export function loadConfig(env = process.env, { readFile = readSecretFile } = {}
     requirePolicy: flag(env, 'RPA_CONTROL_REQUIRE_POLICY'),
     approveNewMachines: flag(env, 'RPA_CONTROL_APPROVE_NEW_MACHINES'),
     adminKey: adminKey(env, readFile),
+    audit: audit(env, readFile),
     tls: tls(env, readFile, hosts, warnings),
     warnings: Object.freeze(warnings),
   });

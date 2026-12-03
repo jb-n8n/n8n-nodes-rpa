@@ -17,6 +17,7 @@
     'Read-RpaReachableAddress'
     'Read-RpaYes'
     'Read-RpaEnrollmentTokenFile'
+    'Read-RpaProxyCredentialFile'
     'Read-RpaMsiInput'
     'Get-RpaMsiParameters'
     'Read-RpaInstallFile'

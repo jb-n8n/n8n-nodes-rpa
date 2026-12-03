@@ -189,7 +189,9 @@ public sealed class EnrollmentTests : IDisposable
         Assert.Equal("https://rpa.example.com:8443/", (string?)o["url"]);
         Assert.Equal(MachineId, (string?)o["machineId"]);
         Assert.Equal("rpa-machine-0a1b2c3d", (string?)o["keyName"]);
-        var withExtras = new ConnectionSettings(new Uri("https://rpa.example.com/"), MachineId, "k", "C:\\ca.pem", "http://proxy:3128");
+        // The CA pinned at enrollment (as PEM) and the proxy: ProxySettingsTests has the rest.
+        using var ca = TestCa.Create("CN=RPA test CA");
+        var withExtras = new ConnectionSettings(new Uri("https://rpa.example.com/"), MachineId, "k", ca.Certificate.ExportCertificatePem(), "http://proxy:3128");
         Assert.Equal(withExtras, ConnectionFile.Read(ConnectionFile.Write(withExtras)));
     }
 

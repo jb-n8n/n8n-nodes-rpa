@@ -22,6 +22,80 @@ locals {
     var.autoscaling.prometheus_server != "" ? "keda" : "hpa-cpu"
   )
 
+  # The chart's control section. Null without control; control_values then adds nothing, so a release that runs only the
+  # browser service keeps its values (a for expression, not a conditional: the two branches' types differ).
+  control_chart = var.control == null ? null : {
+    enabled = true
+    image = {
+      repository = var.control.image.repository
+      tag        = var.control.image.tag
+      digest     = var.control.image.digest
+    }
+    replicas       = 1
+    publicHosts    = var.control.public_hosts
+    tls            = { mode = var.control.tls_mode, existingSecret = var.control.tls_secret_name }
+    trustedProxies = var.control.trusted_proxies
+    database = merge(
+      {
+        urlSecret        = { name = var.control.database_url.secret_name, key = var.control.database_url.key }
+        poolMax          = var.control.database_pool_max
+        allowNewerSchema = var.control.allow_newer_schema
+        migrate = {
+          enabled   = var.control.migrate
+          urlSecret = { name = try(var.control.migrate_url.secret_name, ""), key = try(var.control.migrate_url.key, "url") }
+        }
+      },
+      var.control.database_ca == null ? {} : {
+        caConfigMap = { name = var.control.database_ca.config_map_name, key = var.control.database_ca.key }
+      },
+    )
+    adminKey = {
+      existingSecret = try(var.control.admin_key.secret_name, "")
+      key            = try(var.control.admin_key.key, "admin-key")
+      expires        = try(var.control.admin_key.expires, "")
+    }
+    approveNewMachines = var.control.approve_new_machines
+    requirePolicy      = var.control.require_policy
+    service = {
+      type                     = var.control.service_type
+      annotations              = var.control.service_annotations
+      loadBalancerSourceRanges = var.control.load_balancer_source_ranges
+    }
+    ingress = {
+      enabled       = var.control.ingress != null
+      className     = try(var.control.ingress.class_name, "")
+      annotations   = try(var.control.ingress.annotations, {})
+      tlsSecretName = try(var.control.ingress.tls_secret_name, "")
+    }
+    networkPolicy = {
+      service = { from = [
+        for p in var.control.service_from : merge(
+          p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ] }
+      admin = { from = [
+        for p in var.control.admin_from : merge(
+          p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ] }
+      database = { to = [
+        for p in var.control.database_to : merge(
+          p.cidr == null ? {} : { ipBlock = { cidr = p.cidr } },
+          p.pod_selector == null ? {} : { podSelector = { matchLabels = p.pod_selector } },
+          p.namespace_selector == null ? {} : { namespaceSelector = { matchLabels = p.namespace_selector } },
+        )
+      ], port = var.control.database_port }
+    }
+    serviceMonitor = var.control.service_monitor
+  }
+  control_values = { for k, v in { control = local.control_chart } : k => (
+    merge(v, var.control.resources == null ? {} : { resources = var.control.resources })
+  ) if v != null }
+
   chart_values = merge(
     {
       image = {
@@ -82,6 +156,7 @@ locals {
       }
     },
     var.resources == null ? {} : { resources = var.resources },
+    local.control_values,
     var.chart_repository != null ? {} : { global = { rpaChartDigest = local.local_chart_digest } },
   )
 }

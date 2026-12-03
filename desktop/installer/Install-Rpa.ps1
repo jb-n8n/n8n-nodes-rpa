@@ -3,7 +3,9 @@
 # folder this file is in):
 #
 #   .\Install-Rpa.ps1 -ControlUrl <https address> (-EnrollmentTokenFile <file> | -EnrollmentToken <SecureString>)
-#                     [-Name <machine name>] [-User <name>] [-UserPassword <SecureString>] [-IdleSeconds 15] [-Force]
+#                     [-Name <machine name>] [-Proxy <address or PAC URL> [-ProxyCredentialFile <file> |
+#                     -ProxyCredential <PSCredential>]] [-ControlCa <file>] [-User <name>] [-UserPassword <SecureString>]
+#                     [-IdleSeconds 15] [-Force]
 #
 #   .\Install-Rpa.ps1 [-User <name>] [-UserPassword <SecureString>] [-RunnerPort 8765] [-BrowserPort 3000]
 #                     [-AllowFrom <IP address>[,<IP address>...] | -AllowFromAnyAddress [-IncludePublicNetwork] | -NoFirewall]
@@ -37,6 +39,19 @@
 #                  argument: RpaSupervisor.exe reads it on its input.
 #   -Name          With -ControlUrl: the name this machine enrolls under at RPA Control, 1 to 63 of A-Z a-z 0-9 . _ -
 #                  that start with a letter or a digit. Without it, the computer's name.
+#   -Proxy         With -ControlUrl: the proxy this machine reaches RPA Control through, its address
+#                  (http://proxy.example.com:3128) or the URL of its PAC file (https://wpad.example.com/proxy.pac).
+#                  Without it, the machine's WinHTTP proxy (netsh winhttp show proxy), else directly. The check before
+#                  the first step, the enrollment and the RPA Supervisor all go this way.
+#   -ProxyCredentialFile  A file with the proxy's user name on its first line and its password on its second. Or
+#   -ProxyCredential  the same as a PSCredential, for example -ProxyCredential (Get-Credential). Never as text on the
+#                  command line. They are kept under DPAPI (machine scope) in connection.json, and go only to the proxy
+#                  given by its address (in any scheme) or to one a PAC file fetched over https names (never in Basic);
+#                  with a PAC file fetched over http they are refused. Without them, a proxy that asks gets this
+#                  machine's account (NTLM or Negotiate). See docs/install/windows-proxy.md.
+#   -ControlCa     With -ControlUrl: a file with the certificate (PEM or DER) of the root CA of RPA Control's
+#                  certificate. Then only a certificate that chains to it is accepted for RPA Control, the Windows trust
+#                  store is not used, and a proxy that inspects TLS is refused. Without it, the Windows trust store.
 #
 #   -User          The bot user (default rpa-runner). A local user that does not exist is created as a standard user;
 #                  DOMAIN\name must exist already. An existing user's password is never changed, and an existing user
@@ -156,6 +171,10 @@ param(
   [Security.SecureString]$EnrollmentToken,
   [string]$EnrollmentTokenFile,
   [string]$Name,
+  [string]$Proxy,
+  [Management.Automation.PSCredential]$ProxyCredential,
+  [string]$ProxyCredentialFile,
+  [string]$ControlCa,
   [switch]$Force,
   [switch]$FromMsi
 )
@@ -370,6 +389,19 @@ $parameters = @{
   NoBrowser = [bool]$NoBrowser; WithBrowser = [bool]$WithBrowser; NoFirewall = [bool]$NoFirewall; AutoSignIn = [bool]$AutoSignIn; Unattended = [bool]$Unattended
   UnattendedGiven = $unattendedGiven; IdleSeconds = $IdleSeconds; IdleSecondsGiven = $PSBoundParameters.ContainsKey('IdleSeconds'); Force = [bool]$Force
   ControlUrl = $ControlUrl; EnrollmentToken = $EnrollmentToken; EnrollmentTokenFile = $EnrollmentTokenFile; Name = $Name
+  Proxy = $Proxy; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $PSBoundParameters.ContainsKey('ProxyCredential')
+  ProxyCredentialFile = $ProxyCredentialFile; ControlCa = $null
+}
+# The CA file as a full path (a relative one from the current folder), and the proxy's credentials from their file,
+# before the check that RPA Control answers, which uses both as the RPA Supervisor will.
+if ($ControlCa) { $parameters.ControlCa = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ControlCa) }
+if ($ProxyCredentialFile -and -not $ProxyCredential) {
+  try { $parameters.ProxyCredential = Read-RpaProxyCredentialFile $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProxyCredentialFile) }
+  catch {
+    Write-Host ("The proxy's credentials could not be read from {0}: {1}" -f $ProxyCredentialFile, $_.Exception.Message)
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
 }
 $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (Get-RpaMachineFacts -Parameters $parameters -SourceDir $package)
 foreach ($warning in $plan.Warnings) { Write-Warning $warning }

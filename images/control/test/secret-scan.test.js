@@ -36,7 +36,12 @@ function entropy(s) {
   return h;
 }
 
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort();
+// The folders too (resume/: the resumable data channel's cases).
+const files = readdirSync(FIXTURES, { recursive: true }).filter((f) => f.endsWith('.json')).sort();
+
+test('the scan reaches the fixtures in folders', () => {
+  assert.ok(files.includes('resume/frames.json'));
+});
 
 for (const file of files) {
   test(`${file} holds only the synthetic secrets of synthetic-secrets.json`, () => {

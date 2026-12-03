@@ -28,8 +28,8 @@ export interface ControlProtocol {
   parseSecret(kind: 'clientKey', secret: unknown): string;
   /** An error answer's code and message, or throws. */
   parseErrorAnswer(text: unknown): { error: string; message: string };
-  /** The protocol's paths: `connect` is the worker leg. */
-  paths: { readonly connect: string };
+  /** The protocol's paths: `connect` is the worker leg, `machines` the machine list. */
+  paths: { readonly connect: string; readonly machines: string };
   /** The protocol's error codes (CONTROL_ERRORS): the only words of an answer a message shows. */
   errors: ReadonlySet<string>;
 }
@@ -49,7 +49,7 @@ export function loadControlProtocol(dir: string = CONTROL_DIR): Promise<ControlP
       audienceOf: messages.audienceOf,
       parseSecret: messages.parseSecret,
       parseErrorAnswer: messages.parseErrorAnswer,
-      paths: { connect: limits.CONTROL_PATHS.connect },
+      paths: { connect: limits.CONTROL_PATHS.connect, machines: limits.CONTROL_PATHS.machines },
       errors: new Set(Object.keys(limits.CONTROL_ERRORS)),
     }));
     // A failed import is not kept: the next call tries again.
@@ -230,7 +230,7 @@ function pinnedLookup(resolve: NonNullable<RpaControlCheckOptions['resolve']>): 
 }
 
 /** One GET to the endpoint's own address: no proxy, no redirect followed, at most MAX_ANSWER_BYTES of body read. */
-function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number, lookup: LookupFunction): Promise<Answer> {
+function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHeaders, timeoutMs: number, lookup: LookupFunction, maxBytes = MAX_ANSWER_BYTES): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const url = new URL(path, endpoint.origin);
     const tls = url.protocol === 'https:';
@@ -246,7 +246,7 @@ function get(endpoint: RpaControlEndpoint, path: string, headers: OutgoingHttpHe
       const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8') });
       res.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > MAX_ANSWER_BYTES) {
+        if (size > maxBytes) {
           res.destroy();
           return finish();
         }
@@ -293,6 +293,9 @@ function unreachable(error: unknown, at: string): string {
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return `Could not reach RPA Control at ${at}: its host name did not resolve (${code}). Check the address.`;
   return `Could not reach RPA Control at ${at}: is it running, and is the address right?`;
 }
+
+/** What is said of a client key RPA Control refused (the credential test and List Machines say it alike). */
+const controlKeyRefused = (at: string) => `RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`;
 
 /** What is said of an answer that is not one of RPA Control's: never its status or its text. */
 const notRpaControl = (at: string) =>
@@ -357,10 +360,98 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
   if (status === 429 && code === 'rate_limited') {
     return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
   }
-  if (status === 401 && code === 'unauthorized') return fail(`RPA Control at ${at} refused the client key (unauthorized). Check the Client Key: it may be revoked or expired, or made by another RPA Control.`);
+  if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
   if ((status === 429 && code === 'too_many_connections') || (status === 503 && code === 'not_leader')) {
     return fail(`RPA Control at ${at} is busy (${code}): test again in a minute. The client key was not checked.`);
   }
   if (code) return fail(`RPA Control at ${at} answered ${code} instead of checking the client key: test again, and if it stays, RPA Control's log says why.`);
+  return fail(notRpaControl(at));
+}
+
+/** One machine as List Machines shows it. `policyHash` is the one the machine's last heartbeat declared, null when it sent none. */
+export interface ControlMachine {
+  name: string;
+  pool: string;
+  /** pending, active or revoked (released after a release): RPA Control's word. */
+  status: string;
+  online: boolean;
+  /** A run is in progress on the machine, or RPA Control reserved it for one. */
+  busy: boolean;
+  version: string | null;
+  lastSeen: string | null;
+  policyHash: string | null;
+}
+
+/** The fields of an item List Machines outputs, in order (docs/reference/operations.md names the same). */
+export const CONTROL_MACHINE_FIELDS = ['name', 'pool', 'status', 'online', 'busy', 'version', 'lastSeen', 'policyHash'] as const;
+
+export type ControlMachineList = { ok: true; machines: ControlMachine[] } | { ok: false; message: string };
+
+/** The most of the machine list read: a few hundred bytes per machine. */
+export const MAX_MACHINE_LIST_BYTES = 4 * 1024 * 1024;
+
+const NO_MACHINE_LIST = (at: string) =>
+  `RPA Control at ${at} has no machine list (not_found): it is older than this node. Update RPA Control to the version of this node's package.`;
+
+/** A string of an answer, cut and with control characters removed, or undefined when it is not text. */
+const textOf = (v: unknown, max: number): string | undefined => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').slice(0, max) : undefined);
+
+/** The machines of an answer as RPA Control sends them, or undefined when the answer is not that: only these fields are kept. */
+function machinesOf(body: string): ControlMachine[] | undefined {
+  const parsed = attempt(() => JSON.parse(body) as unknown);
+  const list = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as { machines?: unknown }).machines : undefined;
+  if (!Array.isArray(list)) return undefined;
+  const out: ControlMachine[] = [];
+  for (const entry of list) {
+    if (typeof entry !== 'object' || entry === null) return undefined;
+    const m = entry as Record<string, unknown>;
+    const name = textOf(m.name, 63);
+    const pool = textOf(m.pool, 63);
+    const status = textOf(m.status, 32);
+    if (!name || !pool || !status || typeof m.online !== 'boolean' || typeof m.busy !== 'boolean') return undefined;
+    out.push({
+      name, pool, status, online: m.online, busy: m.busy,
+      version: textOf(m.version, 64) ?? null, lastSeen: textOf(m.lastSeen, 40) ?? null, policyHash: textOf(m.policyHash, 64) ?? null,
+    });
+  }
+  return out;
+}
+
+/**
+ * The machines of the pools the client key may use: GET /v1/machines at the endpoint's own address, with the client key
+ * (never an admin key: the node has none). Which pools it sees is RPA Control's decision by the key's scope; nothing is
+ * filtered here. The request is made as the credential test makes its own: no proxy, no redirect, TLS verified, one
+ * resolved address; a replica that does not lead (503 not_leader) is asked again. The failures are the test's own
+ * messages, and none holds the key.
+ */
+export async function listRpaControlMachines(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<ControlMachineList> {
+  const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS, tries = RPA_CONTROL_TEST_TRIES, sleep = realSleep } = options;
+  const lookup = pinnedLookup(options.resolve ?? ((host) => dnsLookup(host)));
+  const at = endpoint.origin;
+  const fail = (message: string): ControlMachineList => ({ ok: false, message: message.split(endpoint.clientKey).join('[client key]') });
+  let answer: Answer | undefined;
+  let code: string | undefined;
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    if (answer) await sleep(retryAfterMs(answer.retryAfter));
+    try {
+      answer = await get(endpoint, protocol.paths.machines, { Authorization: `Bearer ${endpoint.clientKey}` }, timeoutMs, lookup, MAX_MACHINE_LIST_BYTES);
+    } catch (error) {
+      return fail(unreachable(error, at));
+    }
+    code = codeOf(answer.body, protocol);
+    if (!(answer.status === 503 && code === 'not_leader')) break;
+  }
+  const { status, body } = answer as Answer;
+  if (status === 200) {
+    const machines = machinesOf(body);
+    return machines ? { ok: true, machines } : fail(notRpaControl(at));
+  }
+  if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
+  // The listener's own 404 for a path it does not serve ({ error: "not_found" }, not one of the protocol's codes).
+  if (status === 404 && (attempt(() => JSON.parse(body) as { error?: unknown })?.error === 'not_found')) return fail(NO_MACHINE_LIST(at));
+  if ((status === 429 && (code === 'rate_limited' || code === 'too_many_connections')) || (status === 503 && code === 'not_leader')) {
+    return fail(`RPA Control at ${at} is busy (${code}): ask again in a minute.`);
+  }
+  if (code) return fail(`RPA Control at ${at} answered ${code} instead of the machine list: ask again, and if it stays, RPA Control's log says why.`);
   return fail(notRpaControl(at));
 }

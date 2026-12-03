@@ -241,7 +241,8 @@ describe('Import Steps: the description', () => {
     expect((d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation: 'importSteps' }, c, null, d)).map((c) => c.name)).toEqual([
       'playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi',
     ]);
-    expect((OPERATIONS.options as INodePropertyOptions[]).at(-1)).toEqual({
+    // List Machines closes the menu (docs/reference/operations.md): Import Steps is found by its value.
+    expect((OPERATIONS.options as INodePropertyOptions[]).find((o) => o.value === 'importSteps')).toEqual({
       name: 'Import Steps', value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot',
       description: 'Advanced: turn a Chrome Recorder export, Playwright code, a UiPath project, an RPA recording or a step document into steps for approval',
     });
@@ -654,6 +655,22 @@ describe('Import Steps: execution', () => {
     expect((error as NodeOperationError).description).toBe('No step list was replayed. The reasons are in details.drafts.');
   });
 
+  it('the next adoption gets the time of the last sign-in code the one before it typed, and none when it typed none; it is in no output', async () => {
+    const typedAt = Date.now() - 5000;
+    const engine = importEngine((input, call) => (call === 0 ? { ...proved(input), codeTypedAt: typedAt } : proved(input)), uipathResult(3));
+    const [data, repaired] = await run(engine, { params: params({ source: 'uipath', stepsName: 'sap-report' }) });
+    expect(engine.adoptions).toHaveLength(3);
+    expect(engine.adoptions[0]).not.toHaveProperty('freshTotpAfter');
+    expect(engine.adoptions[1].freshTotpAfter).toBe(typedAt);
+    // The second adoption typed no code: the third still waits after the first one's.
+    expect(engine.adoptions[2].freshTotpAfter).toBe(typedAt);
+    expect(repaired).toHaveLength(3);
+    expect(JSON.stringify([data, repaired])).not.toContain('codeTypedAt');
+    const quiet = importEngine((input) => proved(input), uipathResult(2));
+    await run(quiet, { params: params({ source: 'uipath', stepsName: 'sap-report' }) });
+    expect(quiet.adoptions.map((a) => a.freshTotpAfter)).toEqual([undefined, undefined]);
+  });
+
   it('a replay that throws is reported for its draft, and the next draft is still tried', async () => {
     const engine = importEngine((input, call) => {
       if (call === 0) throw new Error('the browser went away');
@@ -663,6 +680,8 @@ describe('Import Steps: execution', () => {
     expect(engine.adoptions).toHaveLength(2);
     expect(repaired).toHaveLength(1);
     expect(drafts(data[0])[0]).toMatchObject({ adopted: false, code: 'incomplete', reason: 'the replay stopped unexpectedly: the browser went away' });
+    // The replay that threw may have typed a sign-in code: the next one counts it as typed when it threw.
+    expect(engine.adoptions[1].freshTotpAfter).toBeGreaterThan(0);
   });
 
   it('replays at most 10 drafts per import; the rest are reported, not tried', async () => {

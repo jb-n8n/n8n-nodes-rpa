@@ -6,7 +6,9 @@
 #      migrations applied as the owner, and a break-glass admin key that expires within hours.
 #   2. A TLS front (deploy/test/tls-front.mjs) on https://<-Public> with a certificate of a test CA made here, and that
 #      CA in the machine's trusted roots: the RPA Supervisor checks RPA Control's certificate against the Windows trust
-#      store. RPA Control's public host is -Public, the name in the certificate and the URL machines enroll with.
+#      store. RPA Control's public host is -Public, the name in the certificate and the URL machines enroll with. The
+#      test CA's certificate is ca.cer under -Work, for a pin (-ControlCa, CONTROL_CA).
+#   3. On request (Start-CiProxy), a forward proxy in front of RPA Control that asks for a user name and password.
 #
 # Secrets (database passwords, the admin key) are files under -Work only the job's account uses; none is put on a
 # command line. Start-CiControl records each process it starts and the test CA in the hashtable New-CiControl made, so
@@ -116,11 +118,28 @@ ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE
   $Control.Headers = @{ Authorization = "Bearer $adminKey" }
 }
 
-# Stops what Start-CiControl started, removes the test CA from the trusted roots and the secret files under -Work.
+# A forward proxy (forward-proxy.mjs) on -Address that asks for the user name rpa-ci-proxy and a new password, as a
+# company's proxy does, and tunnels to RPA Control's public host only; it logs to forward-proxy.log under -Out. Its
+# process joins RPA Control's, so Stop-CiControl stops it. The password is masked in the log and returned; it is in
+# files under -Work only: proxy-users (the proxy's) and proxy-credential (for -ProxyCredentialFile).
+function Start-CiProxy([hashtable]$Control, [string]$Work, [string]$Out, [string]$Workspace, [string]$Address) {
+  $password = New-Secret
+  Write-SecretFile "$Work\proxy-users" "rpa-ci-proxy`n$password`n"
+  Write-SecretFile "$Work\proxy-credential" "rpa-ci-proxy`r`n$password`r`n"
+  [void]$Control.Processes.Add((Start-Process -FilePath node -ArgumentList (Join-Path $Workspace 'desktop\installer\test\forward-proxy.mjs'), '--listen', $Address, '--allow', $Control.Public, '--users', "$Work\proxy-users", '--log', "$Out\forward-proxy.log" `
+        -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Out\forward-proxy-stdout.log" -RedirectStandardError "$Out\forward-proxy-stderr.log"))
+  $listening = $false
+  for ($i = 0; $i -lt 30 -and -not $listening; $i++) { Start-Sleep -Milliseconds 500; $listening = [bool](Select-String -LiteralPath "$Out\forward-proxy.log" -Pattern 'listening' -Quiet -ErrorAction SilentlyContinue) }
+  Assert $listening "the forward proxy listens on $Address and asks for sign-in"
+  $password
+}
+
+# Stops what Start-CiControl and Start-CiProxy started, removes the test CA from the trusted roots and the secret files
+# under -Work.
 function Stop-CiControl([hashtable]$Control, [string]$Work) {
   foreach ($p in @($Control.Processes)) { if ($p) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   if ($Control.CaThumbprint) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$($Control.CaThumbprint)" -ErrorAction SilentlyContinue }
-  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
+  foreach ($name in 'admin-key', 'owner-password', 'app-password', 'control-key.pem', 'enrollment-token', 'proxy-users', 'proxy-credential') { Remove-Item -LiteralPath (Join-Path $Work $name) -ErrorAction SilentlyContinue }
 }
 
 # Waits up to 90 s until RPA Control lists the machine -Name as active and online (the supervisor dialed out and was

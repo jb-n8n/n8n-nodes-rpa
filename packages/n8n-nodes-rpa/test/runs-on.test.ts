@@ -19,7 +19,9 @@ import { runParameters } from './n8n-harness.js';
 
 const playwright = new Playwright();
 const d = playwright.description;
-const OPERATIONS = Object.keys(DISPATCH);
+// List Machines is newer than Runs On: no node saved before it can hold that operation, and it shows only the RPA Control
+// credential (asserted in list-machines.test.ts).
+const OPERATIONS = Object.keys(DISPATCH).filter((o) => o !== 'listMachines');
 const QUICK: QuickOp[] = ['screenshot', 'getPage', 'pdf', 'extract', 'fillForm', 'download'];
 const TYPES = Object.values(CREDENTIALS);
 const CHOICES: RunsOn[] = ['browserAndDesktop', 'browser', 'desktop'];
@@ -78,9 +80,9 @@ describe('Runs On: the field', () => {
     const passOn = (n: string) => `${n} (only passed on to the workflow file)`;
     const table = Object.fromEntries(OPERATIONS.map((operation) => [operation, Object.fromEntries(CHOICES.map((runsOn) => [runsOn, slots({ operation, runsOn })]))]));
     expect(table.runSteps).toEqual({
-      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables'],
-      browser: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Secret Variables'],
-      desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables'],
+      browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification'],
+      browser: ['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Secret Variables', 'RPA Step Verification'],
+      desktop: ['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification'],
     });
     expect(table.importSteps).toEqual({
       browserAndDesktop: ['RPA Browser', 'RPA Site Login', 'RPA Redis', passOn('RPA Step Signing'), passOn('RPA Desktop Runner')],
@@ -223,10 +225,10 @@ describe('the workflows the import generates', () => {
   it('set Runs On on each Run steps: A browser on browser steps, A Windows desktop app on desktop steps', () => {
     expect(w.nodes.find((n) => n.name === 'g-1')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'browser' });
     expect(w.nodes.find((n) => n.name === 'g-2')!.parameters).toMatchObject({ operation: 'runSteps', runsOn: 'desktop' });
-    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(slots(w.nodes.find((n) => n.name === 'g-2')!.parameters as INodeParameters)).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 
-  it('a generated desktop node keeps its three, a generated browser node its four, and RPA Redis with the switch on', () => {
+  it('a generated desktop node keeps its three credentials, a generated browser node its four and shows five slots, and RPA Redis with the switch on', () => {
     // As generated, plus the credentials a person adds there (Secret Variables; Redis on a browser node).
     expect(w.nodes.filter((n) => n.type === RPA_NODE_TYPE).map((n) => n.typeVersion)).toEqual([2, 2]);
     const desk = asNode('g-2', [CREDENTIALS.secretVariables]);
@@ -237,7 +239,7 @@ describe('the workflows the import generates', () => {
     expect(Object.keys(web.credentials!).sort()).toEqual([CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.secretVariables].sort());
     expect(kept(web).sort()).toEqual(Object.keys(web.credentials!).sort());
     for (const t of Object.keys(web.credentials!)) expect(readable(web, t), t).toBe(true);
-    expect(slots(w.nodes.find((n) => n.name === 'g-1')!.parameters as INodeParameters, 2)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables']);
+    expect(slots(w.nodes.find((n) => n.name === 'g-1')!.parameters as INodeParameters, 2)).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Secret Variables', 'RPA Step Verification']);
     // RPA Redis: kept and read only once a person turns on Share Login Breaker Across Workers.
     const off = asNode('g-1', [CREDENTIALS.redis]);
     expect(kept(off)).not.toContain(CREDENTIALS.redis);

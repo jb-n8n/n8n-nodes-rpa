@@ -291,7 +291,9 @@ test('install sends the package URL and hash over SSM and refuses a bad URL or a
   } finally { t.done(); }
 });
 
-test('install-package.ps1 shows no query string and no password of a URL it cannot open', { skip: PWSH ? false : 'PowerShell (pwsh) is not installed' }, () => {
+// With RPA_REQUIRE_PWSH=1 (ci.yml's packages job sets it) a missing pwsh fails this test instead of skipping it.
+test('install-package.ps1 shows no query string and no password of a URL it cannot open', { skip: !PWSH && process.env.RPA_REQUIRE_PWSH !== '1' && 'PowerShell (pwsh) is not installed' }, () => {
+  assert.ok(PWSH, 'RPA_REQUIRE_PWSH=1, but no pwsh was found (RPA_PWSH, pwsh on PATH, or ~/.cache/rpa-tools/pwsh/pwsh)');
   // The script as the VM runs it over SSM (an upgrade), from a folder of its own, where it also keeps its log. These
   // URLs pass the character test and are no URLs: the script stops before it looks at the machine or downloads anything.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'install-package-test-')));

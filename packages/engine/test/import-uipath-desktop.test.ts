@@ -12,7 +12,7 @@ import {
   ctrlControlType, CTRL_ROLE_TO_CONTROL_TYPE, readDesktopSelector, uiaControlType, UIA_ROLE_TO_CONTROL_TYPE,
 } from '../src/import/uipath-desktop-selector.js';
 import {
-  declareWrites, describeDesktopStep, DESKTOP_PROOF_INVALID, desktopProposal, desktopSafetyFlags, parseWriteSteps, signDesktopSteps, type DesktopProposal,
+  declareWrites, describeDesktopStep, DESKTOP_FLAGS_INCOMPLETE, DESKTOP_PROOF_INVALID, DESKTOP_WRITE_RULES_CHANGED, desktopProposal, desktopSafetyFlags, parseWriteSteps, signDesktopSteps, type DesktopProposal,
 } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
 import { parseDesktopScript } from '../src/steps/parse.js';
@@ -444,9 +444,13 @@ describe('approving and signing an imported desktop draft', () => {
     const edited = structuredClone(p);
     (edited.steps.steps[1] as Extract<DesktopStep, { fill: unknown }>).fill.value = 'someone-else';
     expect(reasons(sign(edited))).toEqual(expect.arrayContaining(['the steps do not match the hash that was reviewed', 'the repaired steps changed after they were reviewed']));
-    // Flags that hide a candidate write, with a matching digest: refused.
+    // Flags that hide a candidate write, with a matching digest: refused, as flags made by older write rules are (import
+    // or repair again). Flags that hide anything else are refused as incomplete.
     const hidden = { ...p, safetyFlags: p.safetyFlags.filter((f) => !f.includes('step 16')) };
-    expect(reasons(sign(hidden, [], proposalDigest(hidden)))).toContain('the safety flags do not list the app, the returned files, the clipboard reads, the declared writes and the candidate writes the steps have');
+    expect(reasons(sign(hidden, [], proposalDigest(hidden)))).toContain(DESKTOP_WRITE_RULES_CHANGED);
+    const noApp = { ...p, safetyFlags: p.safetyFlags.filter((f) => !f.startsWith('desktop app:')) };
+    expect(reasons(sign(noApp, [], proposalDigest(noApp)))).toContain(DESKTOP_FLAGS_INCOMPLETE);
+    expect(DESKTOP_FLAGS_INCOMPLETE).toBe('the safety flags do not list the app, the returned files, the clipboard reads, the declared writes and the candidate writes the steps have');
     // The change list must show every step, in order, as added: a missing, reordered, padded or foreign entry is refused.
     const MISMATCH = 'the change list does not show every step of the steps, in order, as added';
     const lists = {

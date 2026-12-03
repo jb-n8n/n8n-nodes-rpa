@@ -19,7 +19,7 @@ import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, re
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
   asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserCredentials, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
-  literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, slotNote, type CommonOptions,
+  literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, siteLoginData, slotNote, type CommonOptions,
 } from './common.js';
 import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
 import { expectedDownload, variablesOption } from './runStepsParams.js';
@@ -29,7 +29,10 @@ import { signingPolicy } from './signSteps.js';
 export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 /** The most drafts one input item adopts, one after another: each can take about twice Max Seconds. */
 export const MAX_ADOPTIONS = 10;
-/** How long the proof may wait for a fresh authenticator code window (engine adopt.ts, freshTotpAfter). */
+/**
+ * How long one wait for a fresh authenticator code window may take (engine adopt.ts, freshTotpAfter). An adoption may
+ * wait twice: before its run (after the previous adoption's code) and before its proof (after its run's code).
+ */
 const TOTP_WAIT_MS = 30_000;
 /**
  * Site Login secrets shorter than this are not searched for inside text, only matched whole (the engine's importers'
@@ -289,7 +292,7 @@ async function importItem(ctx: NodeContext, engine: Engine, i: number, deps: Imp
       // their own checks and a recording runs no browser: Expected File is not used, so neither refuses one.
       refuseCdpDownload(engine, endpoint, !NO_EXPECTED_FILE.includes(source) && expectedDownload(engine, p.expectedFile) !== undefined);
     }
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     if (siteLogin && !redisAttached(node) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(node));
     // With a Site Login or a Start URL the policy is known now; otherwise each draft's first page decides it.
     if (siteLogin || p.startUrl) fixedPolicy = policyOf(p, siteLogin, p.startUrl);
@@ -568,7 +571,7 @@ async function tryItem(ctx: NodeContext, engine: Engine, i: number, deps: Import
   try {
     if (credentialId(ctx, CREDENTIALS.browser) === undefined) return refused('BROWSER_MISSING', `${BROWSER_CREDENTIAL_NEEDED}${slotNote(ctx, CREDENTIALS.browser)}`, FIX.browser, 'person');
     endpoint = browserConfig(await browserCredentials(ctx, i));
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
     if (siteLogin && !redisAttached(ctx.getNode()) && isQueueMode(deps)) throw new ConfigError(queueNeedsRedis(ctx.getNode()));
   } catch (error) {
     return refused('SETTING', errorMessage(error), FIX.setting, 'person');
@@ -756,12 +759,18 @@ async function adoptAll(
   const node = ctx.getNode();
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
   const budgetMs = p.common.maxSeconds * 1000;
-  // An adoption runs the draft and then proves it with its own budget, and may wait for a fresh TOTP window: the lock lasts that long.
-  const guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, 2 * budgetMs + TOTP_WAIT_MS) : undefined;
+  // An adoption runs the draft and then proves it with its own budget, and may wait for a fresh TOTP window before each:
+  // the lock lasts that long.
+  const guardFor = siteLogin && siteLoginId ? siteLoginGuard(siteLogin, siteLoginId, p.breakerResetKey, 2 * budgetMs + 2 * TOTP_WAIT_MS) : undefined;
   const signal = ctx.getExecutionCancelSignal();
   const outcomes: DraftOutcome[] = [];
   /** Set once a step list failed on its one-time code: the item's later step lists sign in no more. */
   let codeFailed: string | undefined;
+  /**
+   * When an adoption of this item last typed (or may have typed) a sign-in code: the next adoption's run waits for the
+   * window after it, so two adoptions in a row never type the same code. Never in an output.
+   */
+  let lastCodeAt: number | undefined;
   for (const [k, draft] of c.drafts.entries()) {
     if (k >= MAX_ADOPTIONS) {
       outcomes.push({ draft, kind: 'failed', reason: NOT_TRIED_LIMIT });
@@ -816,6 +825,7 @@ async function adoptAll(
       saveTrace: p.common.saveTrace,
       ...(signal ? { signal } : {}),
       ...(repair ? { repair } : {}),
+      ...(lastCodeAt !== undefined ? { freshTotpAfter: lastCodeAt } : {}),
     };
     let ran: GuardedResult<AdoptResult | BudgetRefusal>;
     // Options → Sign-Ins Per Hour: an adoption that signs in does so twice (its run and its replay in a fresh browser).
@@ -831,6 +841,8 @@ async function adoptAll(
         typedLogin: (r) => !('budget' in r) && (r.ok ? signIns > 0 || r.lane === 'agent' : typedLogin(engine, r, signIns > 0)),
       });
     } catch (error) {
+      // It may have stopped after a code was typed: the next adoption counts one as typed now.
+      lastCodeAt = Date.now();
       outcomes.push({ draft, kind: 'failed', code: 'incomplete', reason: `the replay stopped unexpectedly: ${errorMessage(error)}` });
       continue;
     }
@@ -843,6 +855,7 @@ async function adoptAll(
       continue;
     }
     const r = ran.result;
+    if (r.codeTypedAt !== undefined) lastCodeAt = Math.max(lastCodeAt ?? r.codeTypedAt, r.codeTypedAt);
     if (repair && r.lane === 'agent' && ((r.llmCalls ?? 0) > 0 || r.ok)) noteRepairRan(ctx);
     if (r.ok) {
       outcomes.push({ draft, kind: 'adopted', proposal: r.proposal, byModel: r.lane === 'agent' });

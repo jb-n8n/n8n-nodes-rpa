@@ -32,8 +32,8 @@ import { ipv6Groups, normalizeIp } from './address.mjs';
 import { TLS_MIN_VERSION } from './config.mjs';
 import { redact } from './log.mjs';
 
-/** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake. */
-const SERVICE_PATHS = ['/v1/machine', '/v1/connect', '/v1/data/', '/v1/enroll', '/v1/queues/', '/v1/items/', '/v1/audit'];
+/** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake, the machine list. */
+const SERVICE_PATHS = ['/v1/machine', '/v1/connect', '/v1/data/', '/v1/enroll', '/v1/queues/', '/v1/items/', '/v1/audit', '/v1/machines'];
 /** Paths of the admin listener that must never be on the service listener. The console's own paths are admin too. */
 const ADMIN_PATHS = ['/v1/admin', '/metrics'];
 /** On both listeners. */

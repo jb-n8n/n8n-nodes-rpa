@@ -149,6 +149,12 @@ services:
       # /opt/rpa-control/entrypoint.sh control token --pool <pool>`): off unless both are set in .env (.env.example).
       RPA_CONTROL_ADMIN_KEY_FILE: ${RPA_CONTROL_ADMIN_KEY_FILE:-}
       RPA_CONTROL_ADMIN_KEY_EXPIRES: ${RPA_CONTROL_ADMIN_KEY_EXPIRES:-}
+      # Audit delivery to a SIEM (docs/reference/audit-events.md): off unless RPA_CONTROL_AUDIT_URL is set in .env; the
+      # key and the optional files are in RPA_CONTROL_SECRETS_DIR. Without it events are kept in RPA Control's database.
+      RPA_CONTROL_AUDIT_URL: ${RPA_CONTROL_AUDIT_URL:-}
+      RPA_CONTROL_AUDIT_HMAC_KEY_FILE: ${RPA_CONTROL_AUDIT_HMAC_KEY_FILE:-}
+      RPA_CONTROL_AUDIT_AUTHORIZATION_FILE: ${RPA_CONTROL_AUDIT_AUTHORIZATION_FILE:-}
+      RPA_CONTROL_AUDIT_CA_FILE: ${RPA_CONTROL_AUDIT_CA_FILE:-}
     volumes:
       - type: bind
         source: ${RPA_CONTROL_SECRETS_DIR:-./control-secrets}

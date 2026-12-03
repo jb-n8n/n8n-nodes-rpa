@@ -279,7 +279,7 @@ variable "resources" {
 }
 
 variable "extra_values" {
-  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, n8n, networkPolicy or egress: those are module inputs, and the endpoint output depends on the names."
+  description = "More chart values as YAML maps, merged after the module's own (for example nodeSelector, tolerations or podDisruptionBudget). They may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress or control: those are module inputs, and the endpoint output depends on the names."
   type        = list(string)
   default     = []
 
@@ -291,10 +291,10 @@ variable "extra_values" {
     condition = alltrue([
       for v in var.extra_values : length(setintersection(
         toset(try(keys(yamldecode(v)), [])),
-        toset(["fullnameOverride", "nameOverride", "token", "n8n", "networkPolicy", "egress"]),
+        toset(["fullnameOverride", "nameOverride", "token", "n8n", "networkPolicy", "egress", "control"]),
       )) == 0
     ])
-    error_message = "extra_values may not set fullnameOverride, nameOverride, token, n8n, networkPolicy or egress: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
+    error_message = "extra_values may not set fullnameOverride, nameOverride, token, n8n, networkPolicy, egress or control: use the module's inputs (the endpoint output and the NetworkPolicy follow them)."
   }
 }
 
@@ -318,5 +318,157 @@ variable "n8n_url" {
   validation {
     condition     = var.n8n_url == null || can(regex("^https?://[^\\s'\"]+$", var.n8n_url))
     error_message = "n8n_url must be an http(s) URL without spaces or quotes."
+  }
+}
+
+variable "control" {
+  description = <<-EOT
+    RPA Control, the service the Windows machines dial out to, installed by the same release (the chart's control
+    section; docs/install/rpa-control-kubernetes.md). Null: not installed. One replica. Every secret is named by an
+    existing Secret (or ConfigMap) and key, never given: the chart mounts it as a file.
+    image: the rpa-control image: tag and/or digest; repository defaults to ghcr.io/jb-n8n/rpa-control.
+    public_hosts: the host names the machines dial; the first is the one address, https://<first>.
+    tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
+    ingress or load balancer in front; ingress renders an Ingress). trusted_proxies: with proxy, the proxy's own
+    addresses and nothing else, never the cluster's pod or node range (n8n's pods could then choose the address they
+    are counted under); empty (the default) trusts none, and the limits count the proxy's addresses.
+    database_url: the Secret holding the runtime role's postgres:// URL. migrate_url: the owner role's, for the migration
+    Job (required while migrate is true). database_ca: a ConfigMap with the database server's CA certificate.
+    admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
+    service_from: who may reach the service listener besides n8n's pods (tls_mode pod: the machines' or the load
+    balancer's ranges; proxy: only the proxy). admin_from: named namespaces and pods (no cidr) that may reach the admin
+    listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
+    service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
+  EOT
+  type = object({
+    image = object({
+      repository = optional(string, "ghcr.io/jb-n8n/rpa-control")
+      tag        = optional(string, "")
+      digest     = optional(string, "")
+    })
+    public_hosts    = list(string)
+    tls_mode        = optional(string, "pod")
+    tls_secret_name = optional(string, "")
+    trusted_proxies = optional(list(string), [])
+    database_url = object({
+      secret_name = string
+      key         = optional(string, "url")
+    })
+    database_ca = optional(object({
+      config_map_name = string
+      key             = optional(string, "ca.crt")
+    }))
+    database_pool_max  = optional(number, 10)
+    allow_newer_schema = optional(bool, false)
+    migrate            = optional(bool, true)
+    migrate_url = optional(object({
+      secret_name = string
+      key         = optional(string, "url")
+    }))
+    admin_key = optional(object({
+      secret_name = string
+      key         = optional(string, "admin-key")
+      expires     = optional(string, "")
+    }))
+    approve_new_machines        = optional(bool, false)
+    require_policy              = optional(bool, false)
+    service_type                = optional(string, "ClusterIP")
+    service_annotations         = optional(map(string), {})
+    load_balancer_source_ranges = optional(list(string), [])
+    ingress = optional(object({
+      class_name      = optional(string, "")
+      annotations     = optional(map(string), {})
+      tls_secret_name = optional(string, "")
+    }))
+    service_from = optional(list(object({
+      pod_selector       = optional(map(string))
+      namespace_selector = optional(map(string))
+      cidr               = optional(string)
+    })), [])
+    admin_from = optional(list(object({
+      pod_selector       = optional(map(string))
+      namespace_selector = optional(map(string))
+      cidr               = optional(string)
+    })), [])
+    database_to = optional(list(object({
+      pod_selector       = optional(map(string))
+      namespace_selector = optional(map(string))
+      cidr               = optional(string)
+    })), [])
+    database_port = optional(number, 5432)
+    service_monitor = optional(object({
+      enabled  = optional(bool, false)
+      interval = optional(string, "30s")
+      labels   = optional(map(string), {})
+    }), {})
+    resources = optional(any)
+  })
+  default = null
+
+  # Terraform 1.11 evaluates both sides of || and &&, so each rule starts with a null check in a conditional.
+  validation {
+    condition = var.control == null ? true : (
+      length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0) &&
+      (var.control.image.digest == "" || can(regex("^sha256:[a-f0-9]{64}$", var.control.image.digest)))
+    )
+    error_message = "control.image needs a repository and a tag or a digest (sha256:<64 hex characters>)."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      length(var.control.public_hosts) > 0 && length(var.control.public_hosts) <= 32 &&
+      alltrue([for h in var.control.public_hosts : can(regex("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$", h))])
+    )
+    error_message = "control.public_hosts needs 1 to 32 lowercase host names, each with an optional :port, no scheme or path (rpa.example.com)."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      var.control.tls_mode == "pod" ? (var.control.tls_secret_name != "" && length(var.control.trusted_proxies) == 0 && var.control.ingress == null) :
+      var.control.tls_mode == "proxy" ? var.control.service_type == "ClusterIP" : false
+    )
+    error_message = "control.tls_mode pod needs tls_secret_name, and takes no trusted_proxies or ingress; proxy needs service_type ClusterIP. No other mode."
+  }
+  validation {
+    condition     = var.control == null ? true : contains(["ClusterIP", "LoadBalancer"], var.control.service_type)
+    error_message = "control.service_type must be ClusterIP or LoadBalancer."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      var.control.database_url.secret_name != "" && (!var.control.migrate || try(var.control.migrate_url.secret_name, "") != "") &&
+      floor(var.control.database_pool_max) == var.control.database_pool_max && var.control.database_pool_max >= 1 && var.control.database_pool_max <= 100
+    )
+    error_message = "control needs database_url.secret_name, migrate_url.secret_name while migrate is true (the owner role, for the migration Job), and database_pool_max from 1 to 100."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      var.control.admin_key == null ? true :
+      can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$", var.control.admin_key.expires))
+    )
+    error_message = "control.admin_key needs expires, an RFC 3339 time when the admin key stops working (2027-01-31T00:00:00Z)."
+  }
+  validation {
+    condition = var.control == null ? true : alltrue([
+      for p in var.control.admin_from : p.cidr == null && (p.pod_selector != null || p.namespace_selector != null) &&
+      (p.pod_selector == null ? true : length(p.pod_selector) > 0) && (p.namespace_selector == null ? true : length(p.namespace_selector) > 0)
+    ])
+    error_message = "control.admin_from admits named namespaces and pods only: no cidr, and no empty selector."
+  }
+  validation {
+    condition = var.control == null ? true : alltrue([
+      for p in concat(var.control.service_from, var.control.database_to) :
+      (p.cidr != null) != (p.pod_selector != null || p.namespace_selector != null) && (p.cidr == null ? true : can(cidrhost(p.cidr, 0)))
+    ])
+    error_message = "Each control.service_from and control.database_to entry is either { cidr } or { pod_selector and/or namespace_selector }."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      !var.network_policy_enabled || (length(var.control.service_from) > 0 && length(var.control.database_to) > 0)
+    )
+    error_message = "control needs service_from (who reaches the service listener) and database_to (where the database is) while network_policy_enabled."
+  }
+  validation {
+    condition = var.control == null ? true : (
+      !var.control.service_monitor.enabled || (var.network_policy_enabled && length(var.control.admin_from) > 0)
+    )
+    error_message = "control.service_monitor needs network_policy_enabled and admin_from (your Prometheus pods): otherwise /metrics is on the loopback or blocked."
   }
 }

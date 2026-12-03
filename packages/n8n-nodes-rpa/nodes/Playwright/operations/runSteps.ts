@@ -1,6 +1,6 @@
 import { NodeConnectionTypes, NodeOperationError, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
 import type { BrowserEndpoint, ErrorCode, PortalPolicy, TaskInput, TaskResult } from 'n8n-rpa-engine';
-import { browserConfig, ConfigError, CREDENTIALS, policyFor, signingKey, siteLoginConfig, UrlPolicyError, type SiteLogin } from '../config.js';
+import { browserConfig, ConfigError, CREDENTIALS, policyFor, siteLoginConfig, UrlPolicyError, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
 import type { Engine } from '../engine.js';
@@ -11,9 +11,11 @@ import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHel
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
-import { browserCredentials, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID } from './common.js';
+import { browserCredentials, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
 import { BROWSER_STEPS_NEED_BROWSER_CREDENTIAL, runDesktopStepsItem } from './runDesktopSteps.js';
-import { expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type RunStepsParams } from './runStepsParams.js';
+import {
+  approvalHints, approvalKeys, expectedDownload, readRunStepsParams, stepsIdentity, trustInput, withSecretVariables, withVariableHint, type ApprovalKeys, type RunStepsParams,
+} from './runStepsParams.js';
 
 export const STEPS_EMPTY_NEEDS_REPAIR = 'Steps is empty. Add steps, or turn on AI Repair to build them from the Goal.';
 
@@ -47,7 +49,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   let p: RunStepsParams;
   let endpoint: BrowserEndpoint;
   let siteLogin: SiteLogin | undefined = undefined;
-  let key: string | undefined = undefined;
+  let keys: ApprovalKeys;
   try {
     // An empty id would key every id-less Site Login together ("site-login:") and bind signatures to nothing.
     if (siteLoginId === '') throw new ConfigError(SITE_LOGIN_NO_ID);
@@ -61,8 +63,8 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     endpoint = browserConfig(await browserCredentials(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL));
     // A CDP connection cannot read downloaded files: stored steps with a download, or a first run asked for an Expected File.
     refuseCdpDownload(engine, endpoint, (p.steps.kind === 'steps' && hasDownloadStep(p.steps.raw)) || (p.steps.kind === 'empty' && p.aiRepair && expectedDownload(engine, p.expectedFile) !== undefined));
-    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await ctx.getCredentials(CREDENTIALS.siteLogin, i));
-    if (credentialId(ctx, CREDENTIALS.signing) !== undefined) key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
+    if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i));
+    keys = await approvalKeys(ctx, engine, i, p);
   } catch (error) {
     return configError(errorMessage(error), safeParam(ctx, i, 'options.name'));
   }
@@ -112,7 +114,8 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   if (p.steps.kind === 'empty' && !p.aiRepair) return configError(STEPS_EMPTY_NEEDS_REPAIR, id.name);
   if (p.steps.kind === 'empty' && !modelConnected) return configError(NO_MODEL, id.name);
 
-  const trust = trustInput(p, key, siteLoginId);
+  approvalHints(ctx, engine, p, keys);
+  const trust = trustInput(p, keys, siteLoginId);
   const download = p.aiRepair ? expectedDownload(engine, p.expectedFile) : undefined;
   const repair: TaskInput['repair'] = p.aiRepair && modelConnected
     ? {

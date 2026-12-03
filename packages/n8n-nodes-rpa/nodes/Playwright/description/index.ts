@@ -71,6 +71,12 @@ export const OPERATION_OPTIONS: INodePropertyOptions[] = [
     action: 'Import steps from a recording, code or a UiPath bot',
     description: 'Advanced: turn a Chrome Recorder export, Playwright code, a UiPath project, an RPA recording or a step document into steps for approval',
   },
+  {
+    name: 'List Machines',
+    value: 'listMachines',
+    action: 'List the Windows machines of RPA Control',
+    description: "List the machines of the pools the RPA Control credential's client key may use: their state, version and when they were last seen",
+  },
 ];
 
 export const OPERATIONS: INodeProperties = {

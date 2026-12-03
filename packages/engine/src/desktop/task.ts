@@ -10,16 +10,16 @@ import { clampAgentBudget, PROVE_RESERVE_MS } from '../lane/agent-lane.js';
 import { stripShownPrefix } from '../classify/classify.js';
 import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/script-lane.js';
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
-import { hasSignature, type TrustInput, type TrustResult } from '../lane/trust.js';
+import { hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
 import {
-  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed, SIGNATURE_INVALID, SIGNATURE_WITHOUT_KEY,
+  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
   UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
 } from '../messages.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { MAX_RENDERED } from '../secrets/render.js';
 import { registerSecretVars } from '../secrets/secret-fills.js';
 import { appFileName, appListed, type SecretTargets } from '../secrets/secret-targets.js';
-import { scriptHash, verifyScript } from '../sign.js';
+import { scriptHash } from '../sign.js';
 import { FILE_CHECK_FAILED_PREFIX } from '../steps/file-check.js';
 import { runBinaryProblem } from '../steps/limits.js';
 import { parseDesktopScript } from '../steps/parse.js';
@@ -41,7 +41,8 @@ import './handlers.js';
 import { unrepairable, type FailedPart } from './repair/patch.js';
 import { proveDesktopRepair, type DesktopProofEvidence } from './repair/prove.js';
 import { desktopRepairProposal, type DesktopRepairProposal } from './repair/proposal.js';
-import { runDesktopRepairSession, type FailureClass } from './repair/session.js';
+import { repairStopReport } from './repair/stop-report.js';
+import { runDesktopRepairSession, type FailureClass, type RepairStopReason } from './repair/session.js';
 
 /** One desktop run. Apart from the abort signal, everything is JSON-serialisable. */
 export interface DesktopTaskInput {
@@ -136,6 +137,19 @@ export interface DesktopRepairSuccess {
   durationMs: number;
   /** What the repair did, one sentence (masked). */
   note: string;
+  /**
+   * Why the repair stopped before the end of the steps (null: nothing stopped), one value of REPAIR_STOP_REASONS: the
+   * repair's own stop when it has one, else the proof's (the repair ran every step and only the proof stopped).
+   */
+  stopReason: RepairStopReason | null;
+  /** The step (1-based) of that same stop, or null. */
+  stoppedAtStep: number | null;
+  /**
+   * One plain sentence that says where and why it stopped and, for no_write_control, what to change (masked). When the
+   * proof stopped at an earlier step, or for another reason at the same step, it says so too, the earlier stop first.
+   * Empty when nothing stopped.
+   */
+  stopLine: string;
   submitted: false;
 }
 /**
@@ -191,14 +205,14 @@ const NO_NETWORK: PortalPolicy = { startUrl: 'about:blank', navHosts: [], subres
 const refuse = (message: string): TrustResult => ({ ok: false, code: 'script_untrusted', message });
 
 /**
- * The trust gate for desktop step sets, in the browser gate's order: a present signature is always verified (no key:
- * SIGNATURE_WITHOUT_KEY; invalid: UNSIGNED_REQUIRED when required, else SIGNATURE_INVALID); absent and required:
- * UNSIGNED_REQUIRED; unsigned write steps without Allow Unsigned Writes: DESKTOP_UNSIGNED_WRITES; signed steps must
- * match Expected Name and Expected Version. The signature binds the app (sign.ts desktopBinding) where a browser
- * signature binds its start host; the hash covers `surface` and `app`, so a desktop signature never verifies a browser
- * document or another app's.
+ * The trust gate for desktop step sets, in the browser gate's order: a present signature is always verified, by the
+ * browser gate's own check (lane/trust.ts verifyApproval: a key-pair approval with the verify credential's keys, an
+ * HMAC approval with its key); absent and required: UNSIGNED_REQUIRED; unsigned write steps without Allow Unsigned
+ * Writes: DESKTOP_UNSIGNED_WRITES; signed steps must match Expected Name and Expected Version. The signature binds the
+ * app (sign.ts desktopBinding) where a browser signature binds its start host; the hash covers `surface` and `app`, so
+ * a desktop signature never verifies a browser document or another app's. `now`: the time approvals are checked at.
  */
-export function checkDesktopTrust(raw: unknown, trust: TrustInput): TrustResult {
+export function checkDesktopTrust(raw: unknown, trust: TrustInput, now?: Date): TrustResult {
   let script: DesktopScript | undefined;
   try {
     script = parseDesktopScript(raw);
@@ -206,11 +220,8 @@ export function checkDesktopTrust(raw: unknown, trust: TrustInput): TrustResult 
     script = undefined;
   }
   if (hasSignature(trust)) {
-    if (!trust.key || trust.key.trim() === '') return refuse(SIGNATURE_WITHOUT_KEY);
-    const valid = verifyScript(raw, trust.key, {
-      approvedBy: trust.approvedBy ?? '', signature: trust.signature as string, ...(trust.expect?.siteLoginId ? { siteLoginId: trust.expect.siteLoginId } : {}),
-    });
-    if (!valid) return refuse(trust.required ? UNSIGNED_REQUIRED : SIGNATURE_INVALID);
+    const approved = verifyApproval(raw, trust, now);
+    if (!approved.ok) return approved;
     if (!script) return { ok: true, signed: true };
     const want = trust.expect ?? {};
     const wantName = typeof want.name === 'string' ? want.name.trim() : '';
@@ -661,13 +672,16 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
       const completed = end.stop === null && proof.evidence.stoppedAt === null;
       const ev = proof.evidence;
       const stopNote = ev.stoppedAt !== null ? `; the proof stopped at step ${ev.stoppedAt} (${ev.stoppedBecause}: found, not run)` : '';
-      const repairNote = end.stop ? `; the repair stopped at step ${end.stop.index + 1}: ${end.stop.why}` : '';
+      const report = repairStopReport(end.stop, ev);
+      const stopLine = pm.mask(report.stopLine);
+      const repairNote = stopLine ? `. ${stopLine}` : '';
       return {
         ok: true, lane: 'agent', surface: 'desktop', name: script.name ?? null, version: version ?? null, hash, completed,
         files: completed ? proof.files : [], outputs: completed ? maskedOutputs(proof.outputs, end.doc, secrets, proof.surface) : [],
         proposal, digest, proof: proof.evidence, agentLog, log: [...repairLog(), ...maskedLog(proof.log, pm)], tokens, llmCalls, transcript: loop.transcript,
         ...pictureExtra,
-        durationMs: Date.now() - t0, note: pm.mask(`repaired ${end.fixes} step${end.fixes === 1 ? '' : 's'} and replayed the steps in a fresh start of the app${stopNote}${repairNote}${loop.pictureNote ? `; ${loop.pictureNote}` : ''}`).slice(0, 500),
+        durationMs: Date.now() - t0, note: pm.mask(`repaired ${end.fixes} step${end.fixes === 1 ? '' : 's'} and replayed the steps in a fresh start of the app${stopNote}${repairNote}${loop.pictureNote ? `; ${loop.pictureNote}` : ''}`).slice(0, 1800),
+        stopReason: report.stopReason, stoppedAtStep: report.stoppedAtStep, stopLine,
         submitted: false,
       };
     }

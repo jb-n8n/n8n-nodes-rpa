@@ -251,3 +251,265 @@ public class KeyChordTests
     public void A_policy_with_an_unparseable_gated_key_does_not_load() =>
         Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => RunnerPolicy.Parse("""{ "gatedKeys": ["Alt+Alt"] }"""));
 }
+
+public class LanguageWordsTests
+{
+    // ---- Words: the write and destructive words are the engine's language-words.json, embedded. ----
+
+    private static string RepoFile(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "packages", "engine", "src", "policy", "language-words.json"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return Path.Combine(parts.Prepend(dir!.FullName).ToArray());
+    }
+
+    private static System.Text.Json.JsonDocument Json(params string[] parts) => System.Text.Json.JsonDocument.Parse(File.ReadAllText(RepoFile(parts)));
+
+    [Fact]
+    public void A_languages_key_is_refused_like_any_unknown_key() =>
+        Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => RunnerPolicy.Parse("""{ "languages": ["de"] }"""));
+
+    [Fact]
+    public void The_word_lists_are_the_engines_file()
+    {
+        // The runner embeds the engine's file at build: a copy that drifts from it fails here.
+        var onDisk = File.ReadAllBytes(RepoFile("packages", "engine", "src", "policy", "language-words.json"));
+        using var embedded = typeof(LanguageWords).Assembly.GetManifestResourceStream(LanguageWords.ResourceName)!;
+        using var bytes = new MemoryStream();
+        embedded.CopyTo(bytes);
+        Assert.Equal(onDisk, bytes.ToArray());
+    }
+
+    [Fact]
+    public void Every_entry_of_every_list_matches_itself()
+    {
+        var wrong = new List<string>();
+        foreach (var (code, l) in LanguageWords.Lists())
+        {
+            foreach (var w in l.Write.Concat(l.WriteWhole)) if (!WriteWords.Has(w)) wrong.Add($"{code} write {w}");
+            foreach (var w in l.Destructive) if (!DestructiveWords.Has(w)) wrong.Add($"{code} destructive {w}");
+        }
+        Assert.Empty(wrong);
+        Assert.Equal(LanguageWords.All, LanguageWords.Lists().Keys.ToList());
+    }
+
+    [Fact]
+    public void Every_word_of_the_pinned_inventory_is_still_in_the_file()
+    {
+        // packages/engine/test/fixtures/language-words-inventory.json: deleting a word needs a deliberate edit there.
+        using var inventory = Json("packages", "engine", "test", "fixtures", "language-words-inventory.json");
+        var have = LanguageWords.Lists();
+        var missing = new List<string>();
+        foreach (var l in inventory.RootElement.GetProperty("languages").EnumerateObject())
+        {
+            var h = have[l.Name];
+            var lists = new Dictionary<string, string[]> { ["write"] = h.Write, ["writeWhole"] = h.WriteWhole, ["destructive"] = h.Destructive, ["destructiveWhole"] = h.DestructiveWhole, ["contextAfter"] = h.ContextAfter };
+            foreach (var list in l.Value.EnumerateObject())
+                foreach (var w in list.Value.EnumerateArray())
+                    if (!lists[list.Name].Contains(w.GetString()!)) missing.Add($"{l.Name}.{list.Name}: {w}");
+        }
+        Assert.Empty(missing);
+    }
+
+    [Fact]
+    public void Words_read_as_the_engine_reads_them_the_shared_cases()
+    {
+        // packages/engine/test/fixtures/language-words.json: the engine's policy test runs the same cases, so a word one
+        // side reads as a write and the other does not fails on both. Every mismatch is listed, not only the first.
+        using var doc = Json("packages", "engine", "test", "fixtures", "language-words.json");
+        var wrong = new List<string>();
+        foreach (var c in doc.RootElement.GetProperty("cases").EnumerateArray())
+        {
+            var text = c.GetProperty("text").GetString()!;
+            var write = WriteWords.Has(text);
+            var destructive = DestructiveWords.Has(text);
+            if (write != c.GetProperty("write").GetBoolean() || destructive != c.GetProperty("destructive").GetBoolean())
+                wrong.Add($"{text}: write {write} (want {c.GetProperty("write")}), destructive {destructive} (want {c.GetProperty("destructive")})");
+        }
+        foreach (var c in doc.RootElement.GetProperty("windowCases").EnumerateArray())
+        {
+            var text = c.GetProperty("text").GetString()!;
+            if (WriteWords.Has(text, running: true) != c.GetProperty("write").GetBoolean()) wrong.Add($"window text {text}: want {c.GetProperty("write")}");
+        }
+        foreach (var t in doc.RootElement.GetProperty("windowKnownMisses").EnumerateArray().Select(e => e.GetString()!))
+            if (WriteWords.Has(t, running: true)) wrong.Add($"known miss {t} is read as a write now: move it to windowCases");
+        Assert.Empty(wrong);
+        var labels = doc.RootElement.GetProperty("japaneseLabels");
+        var all = labels.GetProperty("labels").EnumerateArray().Select(e => e.GetString()!).ToList();
+        Assert.Equal(50, all.Count);
+        Assert.Equal(labels.GetProperty("matchAsName").EnumerateArray().Select(e => e.GetString()), all.Where(t => WriteWords.Has(t)));
+        Assert.Equal(labels.GetProperty("matchInRunningText").EnumerateArray().Select(e => e.GetString()), all.Where(t => WriteWords.Has(t, running: true)));
+    }
+
+    [Fact]
+    public void Speichern_is_a_write_and_a_longer_word_that_contains_a_write_word_is_not()
+    {
+        Assert.True(WriteWords.Has("Speichern"));
+        Assert.True(WriteWords.Has("btnSpeichern"));
+        Assert.True(WriteWords.Has("Loeschen"));
+        Assert.True(WriteWords.Has("ABSCHLIESSEN"));
+        Assert.False(WriteWords.Has("Gespeichert"));
+        Assert.False(WriteWords.Has("Speicherort"));
+        Assert.False(WriteWords.Has("Postfach"));
+        // A letter of another script next to an English word is no boundary breaker (as the old rule read it).
+        Assert.True(WriteWords.Has("OK\u30dc\u30bf\u30f3"));
+        Assert.True(WriteWords.Has("Save\u00df"));
+        // Japanese: a substring, with the voicing marks kept: ホスト (host) is not ポスト (post); はい is the whole text only.
+        Assert.True(WriteWords.Has("\u4e00\u62ec\u524a\u9664"));
+        Assert.True(WriteWords.Has("\uff8e\uff9f\uff7d\uff84"));
+        Assert.False(WriteWords.Has("\u30db\u30b9\u30c8"));
+        Assert.True(WriteWords.Has("\u306f\u3044(Y)"));
+        Assert.False(WriteWords.Has("\u306f\u3044\u308b"));
+    }
+
+    [Fact]
+    public void Names_the_matched_word_and_its_text_cut_to_a_safe_length()
+    {
+        Assert.Equal("(\"buchen\" in \"Beleg buchen\")", LanguageWords.Quote(WriteWords.Find("Beleg buchen")!, "Beleg buchen"));
+        Assert.Equal($"(\"x\" in \"a'b{new string('y', 37)}\u2026\")", LanguageWords.Quote("x", $"a\"b{new string('y', 60)}\u0007"));
+        Assert.Equal("se d\u00e9connecter", DestructiveWords.Find("Se d\u00e9connecter"));
+    }
+
+    [Fact]
+    public void Fails_closed_on_a_character_its_tables_do_not_know()
+    {
+        // U+0378 is unassigned in every Unicode version: the runner reads the text as a write and as destructive. (The engine's
+        // tables are newer, so on a character added after .NET 8's tables the two sides differ in this direction only.)
+        Assert.True(WriteWords.Has("Sa\u0378ve"));
+        Assert.True(DestructiveWords.Has("Next\u0378"));
+        Assert.Equal(LanguageWords.UnknownCharacter, WriteWords.Find("x\u0378"));
+        Assert.False(WriteWords.Has("Next"));
+    }
+
+    [Fact]
+    public void Hidden_characters_mixed_case_and_spaced_letters_do_not_hide_a_word()
+    {
+        foreach (var t in new[] { "Sa\u200eve", "Sa\u202eve", "Sav\u2064e", "S\u180eave", "Sa\u3164ve", "Sav\u2800e", "SaVe", "DeLete", "Subm\u0131t", "Spe\u0131chern", "S a v e", "S.a.v.e", "S-a-v-e", "Sa&ve", "Spei&chern", "\u524a\ufe00\u9664", "\u524a\u0301\u9664", "\u524a\u3000\u9664", "\u4fdd \u5b58" })
+            Assert.True(WriteWords.Has(t) || DestructiveWords.Has(t), t);
+    }
+
+    [Fact]
+    public void A_broken_word_file_is_refused_naming_the_file_and_the_key()
+    {
+        using var good = Json("packages", "engine", "src", "policy", "language-words.json");
+        string Broken(Action<System.Text.Json.Nodes.JsonObject> edit)
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(good.RootElement.GetRawText())!.AsObject();
+            edit(node);
+            using var doc = System.Text.Json.JsonDocument.Parse(node.ToJsonString());
+            try { LanguageWords.BuildForTest(doc.RootElement, "words.json"); }
+            catch (InvalidOperationException e) { return e.Message; }
+            return "no error";
+        }
+        System.Text.Json.Nodes.JsonObject Lang(System.Text.Json.Nodes.JsonObject n, string code) => n["languages"]!.AsObject()[code]!.AsObject();
+        System.Text.Json.Nodes.JsonObject Settings(System.Text.Json.Nodes.JsonObject n) => n["settings"]!.AsObject();
+        Assert.Equal("no error", Broken(_ => { }));
+        Assert.Equal("words.json: languages.ja.match must be \"word\" or \"substring\"", Broken(n => Lang(n, "ja")["match"] = "substrng"));
+        Assert.Equal("words.json: languages.fr is missing", Broken(n => n["languages"]!.AsObject().Remove("fr")));
+        Assert.Equal("words.json: languages.de.write must be a list of strings", Broken(n => Lang(n, "de")["write"] = "speichern"));
+        Assert.Equal("words.json: languages.es.destructive[3] must be a non-empty string without white space at its ends", Broken(n => Lang(n, "es")["destructive"]!.AsArray()[3] = ""));
+        Assert.Equal("words.json: languages.en.write[0] must be a non-empty string without white space at its ends", Broken(n => Lang(n, "en")["write"]!.AsArray()[0] = 7));
+        Assert.Equal("words.json: languages.en.destructiveWhole must be a list of strings", Broken(n => Lang(n, "en").Remove("destructiveWhole")));
+        Assert.StartsWith("words.json: languages.de.write: \"\u0142\u00f3d\u017a\" has a character that does not fold", Broken(n => Lang(n, "de")["write"]!.AsArray().Add("\u0142\u00f3d\u017a")));
+        // Unknown keys: an extra language, a misspelled contextAfter, an extra top-level or setting key.
+        Assert.Equal("words.json: languages.it is not a known language", Broken(n => n["languages"]!.AsObject()["it"] = Lang(n, "fr").DeepClone()));
+        Assert.Equal("words.json: languages.ja.contextAftre is not a known key", Broken(n => { var l = Lang(n, "ja"); l["contextAftre"] = l["contextAfter"]!.DeepClone(); l.Remove("contextAfter"); }));
+        Assert.Equal("words.json: \"languagess\" is not a known key", Broken(n => n["languagess"] = new System.Text.Json.Nodes.JsonObject()));
+        Assert.Equal("words.json: settings.maxNameLenght is not a known key", Broken(n => Settings(n)["maxNameLenght"] = 5));
+        // contextAfter is required for a substring language.
+        Assert.Equal("words.json: languages.ja.contextAfter is required for \"substring\"", Broken(n => Lang(n, "ja").Remove("contextAfter")));
+        // White space at the ends of an entry (U+0085 too), an entry with no letter or digit, an entry that folds to nothing.
+        Assert.Equal("words.json: languages.en.write[0] must be a non-empty string without white space at its ends", Broken(n => Lang(n, "en")["write"]!.AsArray()[0] = "save "));
+        Assert.Equal("words.json: languages.ja.write[1] must be a non-empty string without white space at its ends", Broken(n => Lang(n, "ja")["write"]!.AsArray()[1] = "\u0085"));
+        Assert.Equal("words.json: languages.en.write: \"'\" has no letter or digit", Broken(n => Lang(n, "en")["write"]!.AsArray().Add("'")));
+        Assert.Equal("words.json: languages.ja.write: \"\u30fb\u30fb\" has no letter or digit", Broken(n => Lang(n, "ja")["write"]!.AsArray().Add("\u30fb\u30fb")));
+        Assert.Matches("^words\\.json: languages\\.de\\.write: \".*\" is empty after folding$", Broken(n => Lang(n, "de")["write"]!.AsArray().Add("\u200b")));
+        Assert.Matches("^words\\.json: languages\\.ja\\.contextAfter: \".*\" is empty after folding$", Broken(n => Lang(n, "ja")["contextAfter"]!.AsArray().Add("\u200b")));
+        // The length limits.
+        Assert.Equal("words.json: \"settings\" is missing", Broken(n => n.Remove("settings")));
+        Assert.Equal("words.json: settings.maxNameLength must be a whole number from 1 to 1000000", Broken(n => Settings(n)["maxNameLength"] = 0));
+        Assert.Equal("words.json: settings.maxWindowTextLength must be a whole number from 1 to 1000000", Broken(n => Settings(n)["maxWindowTextLength"] = "big"));
+    }
+
+    [Fact]
+    public void A_policy_loads_the_word_file_at_start() => Assert.Empty(RunnerPolicy.Parse("{}").AllowedApps);
+
+    [Fact]
+    public void A_broken_word_file_stops_the_policy_and_the_message_names_the_word_file()
+    {
+        // RunnerPolicy.Parse reads the word file first: take the call out and this fails.
+        var e = Assert.Throws<RunnerPolicy.InvalidPolicyException>(() =>
+            RunnerPolicy.Parse("{}", "C:\\ProgramData\\policy.json", () => throw new InvalidOperationException("language-words.json: languages.de.write[3] must be a non-empty string")));
+        Assert.Equal("language-words.json: languages.de.write[3] must be a non-empty string", e.Message);
+    }
+
+    [Fact]
+    public void The_length_limits_are_the_files_and_a_text_over_them_reads_as_a_write_and_as_destructive_without_being_read()
+    {
+        var (name, window) = LanguageWords.Limits();
+        Assert.Equal((1024, 16384), (name, window));
+        var atLimit = new string('x', name);
+        Assert.Null(WriteWords.Find(atLimit));
+        Assert.Null(DestructiveWords.Find(atLimit));
+        Assert.Equal(LanguageWords.TooLong, WriteWords.Find(atLimit + "x"));
+        Assert.Equal(LanguageWords.TooLong, DestructiveWords.Find(atLimit + "x"));
+        // A window's title or one static text may be longer.
+        Assert.Null(WriteWords.Find(atLimit + "x", running: true));
+        Assert.Null(WriteWords.Find(new string('x', window), running: true));
+        Assert.Equal(LanguageWords.TooLong, WriteWords.Find(new string('x', window + 1), running: true));
+        // The refusal says so and does not quote the text.
+        Assert.Equal($"(its name is too long to read ({name + 1} characters))", LanguageWords.Quote(LanguageWords.TooLong, atLimit + "x"));
+        // Raw UTF-16 units: an astral character counts as two.
+        Assert.Equal(LanguageWords.TooLong, WriteWords.Find(new string('x', name - 1) + "\U0001F600"));
+    }
+
+    [Fact]
+    public void The_hostile_shapes_at_the_largest_accepted_length_are_read_within_a_CPU_time_ceiling()
+    {
+        var (name, window) = LanguageWords.Limits();
+        foreach (var (n, running, ceilingMs) in new[] { (name, false, 1000), (window, true, 6000) })
+        {
+            var shapes = new Dictionary<string, string>
+            {
+                ["a!..!a"] = "a" + new string('!', n - 2) + "a",
+                ["\u4fdd!..!\u4fdd"] = "\u4fdd" + new string('!', n - 2) + "\u4fdd",
+                ["U+0085 repeated"] = new string('\u0085', n),
+                ["aB repeated"] = string.Concat(Enumerable.Repeat("aB", n / 2)),
+                ["U+FDFA repeated"] = string.Concat(Enumerable.Repeat("\ufdfa", n)).Substring(0, n),
+                ["spaced letters"] = string.Concat(Enumerable.Repeat("a ", n / 2)),
+                ["spaces then (y)"] = new string(' ', n - 3) + "(y)",
+            };
+            foreach (var (shape, text) in shapes)
+            {
+                var t = text.Length > n ? text[..n] : text;
+                var before = System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime;
+                LanguageWords.FindWrite(t, running);
+                LanguageWords.FindDestructive(t);
+                var spent = (System.Diagnostics.Process.GetCurrentProcess().TotalProcessorTime - before).TotalMilliseconds;
+                Assert.True(spent < ceilingMs, $"{shape} at {n}: {spent} ms");
+            }
+        }
+    }
+
+    [Fact]
+    public void A_bidirectional_override_and_an_unassigned_code_point_read_as_a_write_and_as_destructive_but_marks_and_isolates_do_not()
+    {
+        foreach (var t in new[] { "Sa\U000E0080ve", "Sa\u2065ve", "\u202eevas", "x\u202dy", "x\u0378" })
+        {
+            Assert.Equal(LanguageWords.UnknownCharacter, WriteWords.Find(t));
+            Assert.Equal(LanguageWords.UnknownCharacter, DestructiveWords.Find(t));
+        }
+        Assert.Equal("save", WriteWords.Find("Sa\u200eve"));
+        Assert.Equal("save", WriteWords.Find("Sa\u2066ve"));
+    }
+
+    [Fact]
+    public void U_0085_is_white_space()
+    {
+        Assert.Null(WriteWords.Find("Sa\u0085ve"));
+        Assert.Equal("save", WriteWords.Find("Save\u0085"));
+        Assert.Equal("save", WriteWords.Find("\u0085Save\u0085(S)"));
+        Assert.Equal("ja", WriteWords.Find("Ja\u0085"));
+    }
+}

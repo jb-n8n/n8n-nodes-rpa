@@ -36,6 +36,8 @@ const CASES: [unknown, unknown, boolean][] = [
 ];
 /** The expert operations, after the quick ones: Run Steps, Sign Steps, then Import Steps. */
 const EXPERT = ['runSteps', 'signSteps', 'importSteps'];
+/** List Machines closes the menu: it reads RPA Control, opens no browser and has no Options. */
+const LAST = 'listMachines';
 const SPEC_OPERATIONS = [
   { value: 'screenshot', action: 'Take a screenshot of a page' },
   { value: 'getPage', action: 'Get the text, HTML or title of a page' },
@@ -46,6 +48,7 @@ const SPEC_OPERATIONS = [
   { value: 'runSteps', action: 'Run a list of browser or desktop steps' },
   { value: 'signSteps', action: 'Sign a repaired step list' },
   { value: 'importSteps', action: 'Import steps from a recording, code or a UiPath bot' },
+  { value: 'listMachines', action: 'List the Windows machines of RPA Control' },
 ];
 const operationValues = (OPERATIONS.options as INodePropertyOptions[]).map((o) => String(o.value));
 const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
@@ -93,7 +96,7 @@ describe('operations', () => {
     expect(d.properties[0]).toBe(OPERATIONS);
     expect(OPERATIONS).toMatchObject({ displayName: 'Operation', name: 'operation', type: 'options', noDataExpression: true });
     expect(operationValues).toEqual(SPEC_OPERATIONS.map((s) => s.value).filter((v) => operationValues.includes(v)));
-    expect(operationValues.slice(-3)).toEqual(EXPERT);
+    expect(operationValues.slice(-4)).toEqual([...EXPERT, LAST]);
     for (const o of OPERATIONS.options as INodePropertyOptions[]) {
       expect(o.action).toBe(SPEC_OPERATIONS.find((s) => s.value === o.value)?.action);
       if (EXPERT.includes(String(o.value))) expect(o.description).toMatch(/^Advanced: /);
@@ -178,9 +181,14 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(field('steps').placeholder).toBe(STEPS_PLACEHOLDER);
     expect(parseScript(JSON.parse(STEPS_PLACEHOLDER)).steps).toHaveLength(3);
   });
-  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests and Check Only', () => {
+  it('Sign Steps shows Approved (hint "Off records a rejection"), Approver, Approval Form Page, Approved By, Approver Allowlist, Write Steps, Optional Groups, Allowed Requests, AI Repair, Pictures and Check Only', () => {
     const sign = d.properties.filter((p) => p.displayOptions?.show?.operation?.includes('signSteps') && p.name !== 'options').map((p) => p.name);
-    expect(sign).toEqual(['signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'checkOnly']);
+    expect(sign).toEqual([
+      'signInputNotice', 'approved', 'approverFrom', 'approvalFormPage', 'approverId', 'approverAllowlist', 'writeSteps', 'optionalGroups', 'allowedRequests', 'aiRepairAllowed', 'picturesAllowed', 'checkOnly',
+    ]);
+    // The approver's AI choices from the review page, signed in a key-pair approval: AI repair on and pictures off unless chosen.
+    expect(field('aiRepairAllowed')).toMatchObject({ displayName: 'AI Repair', type: 'boolean', default: true, hint: 'Key-pair approvals only' });
+    expect(field('picturesAllowed')).toMatchObject({ displayName: 'Pictures', type: 'boolean', default: false, hint: 'Key-pair approvals only' });
     // Check Only hides nothing: the template sets it with an expression, and n8n drops a field an expression's value hides.
     expect(field('checkOnly')).toMatchObject({ displayName: 'Check Only', type: 'boolean', default: false, hint: 'On signs and records nothing', displayOptions: { show: { operation: ['signSteps'] } } });
     expect(d.properties.filter((p) => p.displayOptions?.show?.checkOnly !== undefined || p.displayOptions?.hide?.checkOnly !== undefined)).toEqual([]);
@@ -398,17 +406,17 @@ describe('Desktop Connection: how desktop steps reach a Windows machine', () => 
   });
 
   it('Direct shows the RPA Desktop Runner slot, Through RPA Control the RPA Control slot', () => {
-    expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables']);
-    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
-    expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables']);
-    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables']);
+    expect(view({ runsOn: 'desktop' }).slots).toEqual(['RPA Step Signing', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'desktop', desktopConnection: 'control' }).slots).toEqual(['RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({ runsOn: 'browserAndDesktop', desktopConnection: 'control' }).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification']);
+    expect(view({}, 1).slots).toEqual(['RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Secret Variables', 'RPA Step Verification']);
   });
 });
 
 describe('credentials', () => {
   const shown = (operation: string) => (d.credentials ?? []).filter((c) => NodeHelpers.displayParameter({ operation }, c, null, d)).map((c) => c.name);
-  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control and Secret Variables only on Run Steps', () => {
-    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi']);
+  it('Browser on every operation except Sign Steps; Site Login on Run, Sign and Import Steps; Step Signing on Run and Sign Steps, and on Import Steps only to pass on; Redis on Run and Import Steps; Desktop Runner on Run Steps, and on Import Steps only to pass on; RPA Control, Secret Variables and Step Verification only on Run Steps', () => {
+    expect(shown('runSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightScriptSigningApi', 'playwrightRedisApi', 'rpaDesktopRunnerApi', 'rpaControlApi', 'rpaSecretVariablesApi', 'rpaStepVerifyApi']);
     expect(shown('signSteps')).toEqual(['playwrightSiteLoginApi', 'playwrightScriptSigningApi']);
     // Step Signing and Desktop Runner only to pass on to the workflow file: Sign Steps signs, and the import never reads them.
     expect(shown('importSteps')).toEqual(['playwrightBrowserApi', 'playwrightSiteLoginApi', 'playwrightRedisApi', 'playwrightScriptSigningApi', 'rpaDesktopRunnerApi']);
@@ -420,12 +428,13 @@ describe('credentials', () => {
       const first = (d.credentials ?? []).find((c) => c.name === type)!;
       expect(NodeHelpers.displayParameter({ operation: 'importSteps' }, first, null, d), type).toBe(false);
     }
+    expect(shown('listMachines')).toEqual(['rpaControlApi']); // it reads RPA Control and runs no browser
     expect(shown('screenshot')).toEqual(['playwrightBrowserApi']); // quick operations take no Site Login
   });
   it('no credential is marked required (runtime checks per operation: Run Steps needs RPA Browser or RPA Desktop Runner by the steps\' surface)', () => {
     expect((d.credentials ?? []).map((c) => [c.name, c.required])).toEqual([
       ['playwrightBrowserApi', false], ['playwrightSiteLoginApi', false], ['playwrightScriptSigningApi', false], ['playwrightRedisApi', false],
-      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['playwrightScriptSigningApi', false], ['rpaDesktopRunnerApi', false],
+      ['rpaDesktopRunnerApi', false], ['rpaControlApi', false], ['rpaSecretVariablesApi', false], ['rpaStepVerifyApi', false], ['playwrightScriptSigningApi', false], ['rpaDesktopRunnerApi', false],
     ]);
   });
 });
@@ -447,7 +456,7 @@ describe('wording and guidance', () => {
       drift_detected: 'A step did not find what it expected; the message says which step, what it looked for and, for a browser control that is not there, what the page shows instead. Correct that step, or record it again, and approve the new version. Browser steps can also repair themselves with AI Repair.',
       not_found: 'The page or the data was not found.',
       incomplete: 'Not every row the page states was read, a capture failed, a limit was hit, the run timed out, or it was cancelled.',
-      script_untrusted: 'Nothing ran: the steps are not signed, or their signature does not fit this node (another Step Signing key, Site Login, name, version or start site), or their row was changed after they were approved. Approve the steps again after reading every step, or set the node up as it was when they were signed.',
+      script_untrusted: 'Nothing ran: the steps are not signed, or their signature does not fit this node (another signing key, Site Login, n8n instance, name, version or start site), or their approval expired or was revoked, or their row was changed after they were approved. The message names the reason. Approve the steps again after reading every step, or set the node up as it was when they were signed.',
       policy_violation: 'The run tried something its rules do not allow and stopped; the message says what was refused. If that was meant, change the rule that refused it where it is kept: in the RPA Site Login, the RPA Secret Variables credential, this node\'s Options, or the desktop runner\'s policy on the Windows machine. For a desktop step that saves or sends, the rule is its mark as a write, set when its steps are approved.',
       locked_out: 'Correct the username, password or TOTP Secret in the RPA Site Login credential, or, when they are expressions, in the data they read, and run again: a changed login gets one try. If the login was right, or the account is unlocked now, type a new value (any text) in Options → Login Breaker Reset Key.',
       busy: 'Another run using this Site Login or desktop runner is in progress. This run was skipped.',
@@ -567,18 +576,18 @@ describe('wording and guidance', () => {
 describe('quick operations', () => {
   const ops = OPERATIONS.options as INodePropertyOptions[];
   const values = ops.map((o) => String(o.value));
-  const quick = values.filter((v) => !EXPERT.includes(v));
+  const quick = values.filter((v) => !EXPERT.includes(v) && v !== LAST);
   const SPEC: [string, string][] = [
     ['screenshot', 'Take a screenshot of a page'], ['getPage', 'Get the text, HTML or title of a page'], ['pdf', 'Save a page as PDF'],
     ['extract', 'Extract a table or list from a page'], ['fillForm', 'Fill in and submit a form'], ['download', 'Download a file from a page'],
     ['runSteps', 'Run a list of browser or desktop steps'], ['signSteps', 'Sign a repaired step list'],
-    ['importSteps', 'Import steps from a recording, code or a UiPath bot'],
+    ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
   ];
 
   it('lists the operations in menu order with their actions; Screenshot is first and the default', () => {
     expect(ops.map((o) => [o.value, o.action])).toEqual(SPEC.filter(([v]) => values.includes(v)));
     expect(values[0]).toBe('screenshot');
-    expect(values.slice(-3)).toEqual(EXPERT);
+    expect(values.slice(-4)).toEqual([...EXPERT, LAST]);
     expect(OPERATIONS.default).toBe('screenshot');
   });
   it('QUICK_OPERATIONS, COMPILERS and DISPATCH cover exactly the operations in the list', () => {
@@ -619,7 +628,9 @@ describe('quick operations', () => {
   });
   it('the Options collection is shown for every operation, and each entry names only operations that exist', () => {
     const collection = properties.find((p) => p.name === 'options');
-    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values));
+    // List Machines only talks to RPA Control: no browser, so none of the Options.
+    expect(collection?.displayOptions?.show?.operation).toEqual(expect.arrayContaining(values.filter((v) => v !== LAST)));
+    expect(collection?.displayOptions?.show?.operation).not.toContain(LAST);
     for (const entry of collection?.options as INodeProperties[]) {
       for (const op of entry.displayOptions?.show?.['/operation'] ?? []) expect(values, `${entry.name} → ${String(op)}`).toContain(op);
     }

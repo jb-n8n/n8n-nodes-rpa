@@ -1,74 +1,53 @@
 import type { PortalPolicy } from '../types.js';
+import { normalizeForDenylist } from './fold.js';
+import { findDestructiveWord } from './language-words.js';
+
+export { fold, INVISIBLE, normalizeForDenylist } from './fold.js';
 
 // The destructive-action denylist. The agent's tools refuse controls that match it (agent/tools.ts), and agent and prove
 // sessions refuse main-frame navigations whose path or query matches it (destructiveNavigation, via checkRequest).
 
+const WORDS = [
+  'delete', 'remove', 'acknowledge', 'ack', 'approve', 'reject', 'cancel', 'archive', 'confirm', 'pay', 'payment', 'send', 'transfer',
+  'deactivate', 'revoke', 'purge', 'destroy', 'refund', 'unsubscribe',
+];
+const PHRASES = ['log out', 'log off', 'sign out', 'cancel order', 'submit order'];
 /**
  * Destructive controls, tested with letter boundaries. Apply it through `isDestructive`, which normalizes first
  * (homoglyphs, zero-width characters, camelCase, `_`/`-`), so `deleteAll`, `delete_all` and `Dеlete` (Cyrillic е) match too.
  * Whole words only: `Cancelled orders`, `Confirmed`, `Sender` and `Payroll` are not destructive.
  */
-export const DENYLIST = new RegExp(
-  '(?<![a-z])((?:delete|remove|acknowledge|ack|approve|reject|cancel|archive|confirm|pay|payment|send|transfer|deactivate|revoke|purge|destroy|refund|unsubscribe)(?: ?all)?'
-  + '|log ?out|log ?off|sign ?out|cancel ?order|submit ?order)(?![a-z])',
-  'i',
-);
-/** Zero-width and soft-hyphen characters: invisible on the page, used to split words past a filter. */
-export const INVISIBLE = /[­​-‍⁠﻿]/;
-/** Cyrillic and Greek letters that render like Latin ones. */
-const HOMOGLYPHS: Record<string, string> = {
-  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', ԝ: 'w', ӏ: 'l', һ: 'h',
-  А: 'A', В: 'B', Е: 'E', Ё: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', У: 'Y', Х: 'X', І: 'I', Ј: 'J', Ѕ: 'S', Ԁ: 'D', Ӏ: 'I',
-  α: 'a', ε: 'e', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ϲ: 'c',
-  Α: 'A', Β: 'B', Ε: 'E', Ζ: 'Z', Η: 'H', Ι: 'I', Κ: 'K', Μ: 'M', Ν: 'N', Ο: 'O', Ρ: 'P', Τ: 'T', Υ: 'Y', Χ: 'X',
-};
-
+export const DENYLIST = new RegExp(`(?<![a-z])((?:${WORDS.join('|')})(?: ?all)?|${PHRASES.map((p) => p.replace(' ', ' ?')).join('|')})(?![a-z])`, 'i');
 /**
- * Folds text for matching: per code point NFKC, diacritics and invisible characters dropped, homoglyphs mapped to Latin.
- * Case is kept. `owner[j]` is the index (in code points of the input) that produced folded character j.
+ * Every text the DENYLIST above matches as a whole after normalization: the words, each with `all` joined or after a
+ * space, and the phrases with and without their space. The word file's English destructive list (en.destructive) is a
+ * superset of it; both test suites check that against test/fixtures/denylist-alternatives.json, which equals this list.
  */
-export function fold(s: string): { chars: string[]; owner: number[] } {
-  const chars: string[] = [];
-  const owner: number[] = [];
-  [...s].forEach((c, i) => {
-    if (INVISIBLE.test(c)) return;
-    for (const f of c.normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '')) {
-      chars.push(HOMOGLYPHS[f] ?? f);
-      owner.push(i);
-    }
-  });
-  return { chars, owner };
-}
-
-/** Text as the denylist sees it: folded, camelCase split, `_` and `-` as spaces, whitespace collapsed, lowercase. */
-export function normalizeForDenylist(s: string): string {
-  return fold(s).chars.join('')
-    .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
-    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
-    .replace(/[_\-‐-―]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
-}
-
+export const DENYLIST_ALTERNATIVES: readonly string[] = [
+  ...WORDS, ...WORDS.map((w) => `${w}all`), ...WORDS.map((w) => `${w} all`), ...PHRASES.flatMap((p) => [p, p.replace(' ', '')]),
+];
 /** True when the text names a destructive action (after normalization). */
 export function isDestructive(s: string): boolean {
   return DENYLIST.test(normalizeForDenylist(s));
 }
 
-/** Desktop dialogs say Discard where web pages say Delete; not in DENYLIST (the browser's list stays as it is). */
-const DISCARD = /(?<![a-z])discard(?: ?all| ?changes)?(?![a-z])/i;
-
 /**
- * A desktop control that reads destructive: DENYLIST or "discard" on its name and on its automation id read as words
- * (btnReject → btn Reject), each normalized first (normalizeForDenylist), so a zero-width character or a homoglyph does
- * not hide the word. The desktop runner's DestructiveWords is the same check (its parity test reads this file's fixtures).
+ * The destructive word a desktop control's name or automation id has (read as words: btnReject is btn Reject), or
+ * undefined: the destructive list of policy/language-words.json, in all five languages (delete, Löschen, Supprimer,
+ * Eliminar, 削除, discard, log out and the like). The desktop runner's DestructiveWords reads the same file; the matching
+ * rules are described in it. The browser's DENYLIST above is a separate English list and stays as it is.
  */
+export function destructiveWordOf(name: string, automationId: string): { word: string; text: string } | undefined {
+  for (const text of [name, automationId]) {
+    const word = findDestructiveWord(text);
+    if (word) return { word, text };
+  }
+  return undefined;
+}
+
+/** True when a desktop control's name or automation id has a destructive word (destructiveWordOf). */
 export function looksDestructive(name: string, automationId: string): boolean {
-  const words = (t: string) => t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.\-]+/g, ' ');
-  return [name, words(automationId)].some((t) => {
-    const n = normalizeForDenylist(t);
-    return DENYLIST.test(n) || DISCARD.test(n);
-  });
+  return destructiveWordOf(name, automationId) !== undefined;
 }
 
 /** One lenient pass: every run of valid `%XX` escapes is decoded (as UTF-8, else byte by byte); malformed `%` is kept. */

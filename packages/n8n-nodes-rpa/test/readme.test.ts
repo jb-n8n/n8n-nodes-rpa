@@ -9,12 +9,14 @@ import {
 } from 'n8n-rpa-engine';
 import { SANDBOX } from 'n8n-rpa-sandbox/testing.js';
 import { RpaControlApi } from '../credentials/RpaControlApi.credentials.js';
+import { CONTROL_MACHINE_FIELDS } from '../nodes/Playwright/control.js';
 import { desktopConnectionProperties } from '../nodes/Playwright/description/runSteps.js';
 import { GUIDANCE } from '../nodes/Playwright/errors.js';
 import { NOT_REPLAYED_EVIDENCE_LINE } from '../nodes/Playwright/format.js';
+import { LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL } from '../nodes/Playwright/operations/listMachines.js';
 import { MISSING_VARIABLE_HINT } from '../nodes/Playwright/operations/runStepsParams.js';
 import { RUN_TABLE_COLUMNS, STEPS_TABLE_COLUMNS } from '../nodes/Playwright/rows.js';
-import { readOptions } from '../setup/options.mjs';
+import { MACHINES_USAGE, readOptions } from '../setup/options.mjs';
 
 const root = new URL('../../../', import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8');
@@ -27,6 +29,7 @@ const PAGES = {
   moveBot: 'docs/guides/move-a-bot.md',
   windows: 'docs/install/windows.md',
   rpaControl: 'docs/install/rpa-control.md',
+  rpaControlKubernetes: 'docs/install/rpa-control-kubernetes.md',
   fleet: 'docs/install/windows-fleet.md',
   operations: 'docs/reference/operations.md',
   steps: 'docs/reference/steps.md',
@@ -98,9 +101,9 @@ describe('the README', () => {
     expect(doc.readme).toContain('[security reference](docs/reference/security.md)');
   });
 
-  it('counts seven credentials', () => {
-    expect(doc.readme).toContain('seven credentials');
-    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(7);
+  it('counts eight credentials', () => {
+    expect(doc.readme).toContain('eight credentials');
+    expect(readdirSync(new URL('packages/n8n-nodes-rpa/credentials/', root)).filter((f) => f.endsWith('.credentials.ts'))).toHaveLength(8);
   });
 
   it('uses no use-case words', () => {
@@ -114,7 +117,7 @@ describe('every page', () => {
     const keep = ['playwright_steps', 'playwright_runs', 'toema/n8n-playwright', 'mcr.microsoft.com/playwright:v', 'npx playwright install chromium', 'npx playwright codegen',
       'npx playwright@1.63.0', 'playwright@1.63.0', 'playwright-core', 'playwright run-server', 'playwrightGuard', 'Playwright code', 'Playwright Code', 'Playwright recorder',
       'Playwright protocol', 'Playwright server', 'Playwright version', 'Playwright 1.63', 'Playwright trace', 'Playwright\'s', 'Recorder or Playwright'];
-    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'windows', 'rpaControl', 'npm'] as const) {
+    for (const name of ['readme', 'browserBot', 'desktopBot', 'recordBot', 'moveBot', 'windows', 'rpaControl', 'rpaControlKubernetes', 'npm'] as const) {
       let rest = doc[name];
       for (const k of keep) rest = rest.replaceAll(k, '');
       expect(rest.match(/^.*playwright.*$/gim) ?? [], name).toEqual([]);
@@ -304,13 +307,23 @@ describe('the fleet guide (the MSI)', () => {
   });
 });
 
+const adminCli = read('images/control/src/admin-cli.mjs');
+/** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke. */
+const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').split('\n').slice(1)
+  .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
+const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
+/** Every `control <command> --option ...` a page runs is one the image has. */
+function expectControlCommands(page: string, atLeast: number) {
+  const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
+  expect(used.length).toBeGreaterThanOrEqual(atLeast);
+  for (const [text, command, options] of used) {
+    expect(commands, text).toContain(command);
+    for (const [, flag] of options.matchAll(/ (--[a-z]+)/g)) expect(flags, text).toContain(flag);
+  }
+}
+
 describe('the RPA Control install page', () => {
   const page = doc.rpaControl;
-  const adminCli = read('images/control/src/admin-cli.mjs');
-  /** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke. */
-  const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').split('\n').slice(1)
-    .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
-  const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
   /** What .env can set and the image reads: the compose files, .env.example and RPA Control's own settings. */
   const settingsText = ['docker-compose.yml', 'docker-compose.queue.yml', '.env.example', 'images/control/src/config.mjs'].map(read).join('\n');
   const compose = read('docker-compose.yml');
@@ -329,12 +342,7 @@ describe('the RPA Control install page', () => {
 
   it('names only control commands and options the image has', () => {
     expect(commands).toEqual(expect.arrayContaining(['token', 'machines', 'release', 'revoke', 'key create', 'key list', 'key revoke']));
-    const used = [...page.matchAll(/(?:entrypoint\.sh |`)control ((?:key |token )?[a-z]+)((?: --[a-z]+ [^ `]+)*)/g)];
-    expect(used.length).toBeGreaterThanOrEqual(8);
-    for (const [text, command, options] of used) {
-      expect(commands, text).toContain(command);
-      for (const [, flag] of options.matchAll(/ (--[a-z]+)/g)) expect(flags, text).toContain(flag);
-    }
+    expectControlCommands(page, 8);
   });
 
   it('names only settings and secret files that exist, and every setting the desktop profile reads from .env', () => {
@@ -374,6 +382,119 @@ describe('the RPA Control install page', () => {
       ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
     const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*\n]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
     for (const b of inline) expect(known, b).toContain(b);
+  });
+});
+
+describe('List Machines and machines migrate in the docs', () => {
+  it('the operations page names the fields the operation outputs, and the install page links the move', () => {
+    const s = section(doc.operations, '## List Machines');
+    const fields = [...s.matchAll(/^\| (`[^|]+`) \|/gm)].flatMap((m) => [...m[1].matchAll(/`([A-Za-z]+)`/g)].map((x) => x[1]));
+    expect(fields).toEqual([...CONTROL_MACHINE_FIELDS]);
+    expect(s).toContain('never the admin key');
+    expect(doc.rpaControl).toContain('(../reference/operations.md#moving-from-a-direct-runner)');
+    expect(doc.rpaControl).toContain('(../reference/operations.md#list-machines)');
+  });
+
+  it('the move names the command and only options it has, and says what it never does', () => {
+    const s = section(doc.operations, '### Moving from a direct runner');
+    expect(s).toContain('npx n8n-nodes-rpa machines migrate');
+    for (const flag of new Set([...s.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)].map((m) => m[0]))) expect(MACHINES_USAGE, flag).toContain(flag);
+    for (const text of ['NOT ENROLLED', 'never replaced by a similar one', '`--apply`', 'published again']) expect(s, text).toContain(text);
+  });
+
+  it('the errors reference has the messages List Machines gives, as the code says them', () => {
+    const s = section(doc.errors, '### List Machines');
+    for (const text of [LIST_MACHINES_NEEDS_CONTROL_CREDENTIAL, 'refused the client key (unauthorized)', 'has no machine list (not_found)', 'did not answer as RPA Control']) expect(s, text).toContain(text);
+  });
+});
+
+describe('the RPA Control page for Kubernetes and Amazon ECS', () => {
+  const page = doc.rpaControlKubernetes;
+  const schema = JSON.parse(read('deploy/helm/rpa-browser/values.schema.json')) as SchemaNode;
+  type SchemaNode = { properties?: Record<string, SchemaNode> };
+  /** A chart value exists: each key is in the schema, down to a map the schema leaves open (labels, annotations). */
+  const chartValue = (path: string[]) => {
+    let node: SchemaNode | undefined = schema;
+    for (const key of path) {
+      if (node.properties === undefined) return true;
+      node = node.properties[key];
+      if (node === undefined) return false;
+    }
+    return true;
+  };
+  /** The value paths a YAML block sets: its keys, except those inside a list item (NetworkPolicy peers). */
+  const yamlPaths = (yaml: string) => {
+    const paths: string[][] = [];
+    const stack: { indent: number; key: string }[] = [];
+    let listAt = Infinity;
+    for (const line of yaml.split('\n')) {
+      const m = /^( *)(- )?([A-Za-z][A-Za-z0-9]*):/.exec(line);
+      if (!m) continue;
+      const indent = m[1].length;
+      if (indent > listAt) continue;
+      listAt = Infinity;
+      while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
+      if (m[2]) {
+        listAt = indent;
+        continue;
+      }
+      stack.push({ indent, key: m[3] });
+      paths.push(stack.map((s) => s.key));
+    }
+    return paths;
+  };
+  const blocks = (lang: string, text = page) => [...text.matchAll(new RegExp(`^\`\`\`${lang}\\n([\\s\\S]*?)^\`\`\``, 'gm'))].map((m) => m[1]);
+
+  it('is linked from the compose install page, the chart and the two Terraform modules', () => {
+    expect(doc.rpaControl).toContain('(rpa-control-kubernetes.md)');
+    expect(read('deploy/helm/rpa-browser/README.md')).toContain('(../../../docs/install/rpa-control-kubernetes.md)');
+    expect(read('deploy/terraform/modules/k8s-browser/README.md')).toContain('(../../../../docs/install/rpa-control-kubernetes.md)');
+    expect(read('deploy/terraform/modules/aws-ecs-control/README.md')).toContain('(../../../../docs/install/rpa-control-kubernetes.md#amazon-ecs)');
+  });
+
+  it('goes in the order an operator works, with the one address rule first and what is missing last', () => {
+    expect(page.match(/^## .+$/gm)).toEqual(['1. What you need', '2. The database', '3. The secrets', '4. The values', '5. Install', '6. Admin commands',
+      '7. Upgrade and roll back', '8. What is not there yet', 'Amazon ECS'].map((h) => `## ${h}`));
+    const top = page.slice(0, page.indexOf('\n## 1. '));
+    for (const text of ['**One address.**', '`-ControlUrl`', '`control.publicHosts`', '**RPA Control URL**']) expect(top, text).toContain(text);
+    for (const text of ['### TLS in the pod', '### TLS at the ingress']) expect(section(page, '## 4. The values'), text).toContain(text);
+    expect(section(page, '## 8. What is not there yet')).toContain('`control.replicas`');
+  });
+
+  it('says that a trusted range holds only the load balancer or the ingress, on Kubernetes and on ECS', () => {
+    expect(section(page, '### TLS at the ingress')).toContain('The trusted ranges must hold only the load balancer or ingress');
+    expect(section(page, '## Amazon ECS')).toContain('The trusted ranges must hold only the load balancer');
+    expect(page).not.toMatch(/^ *- 10\.244\.0\.0\/16$/m);
+  });
+
+  it('makes every secret from a file, never from a value on the command line', () => {
+    expect(page).not.toMatch(/--from-literal|--set[^\n]*(?:password|admin-?key|token)=/i);
+    for (const [, kind] of page.matchAll(/kubectl -n \S+ create (secret \S+|configmap) /g)) expect(['secret generic', 'secret tls', 'configmap']).toContain(kind);
+    expect(page.match(/--from-file=/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+  });
+
+  it('names only chart values that exist', () => {
+    const named = [
+      ...[...page.matchAll(/`(control(?:\.[A-Za-z][A-Za-z0-9]*)+)`/g)].map((m) => m[1].split('.')),
+      ...[...page.matchAll(/--set(?:-file)? '?((?:[A-Za-z][A-Za-z0-9]*\.)*[A-Za-z][A-Za-z0-9]*)=/g)].map((m) => m[1].split('.')),
+      ...blocks('yaml').flatMap(yamlPaths),
+    ];
+    expect(named.length).toBeGreaterThan(30);
+    for (const path of named) expect(chartValue(path), path.join('.')).toBe(true);
+  });
+
+  it('names only settings RPA Control reads and admin commands the image has', () => {
+    const config = read('images/control/src/config.mjs');
+    for (const [name] of page.matchAll(/\bRPA_CONTROL_[A-Z_]+/g)) expect(config, name).toMatch(new RegExp(`\\b${name}\\b`));
+    expectControlCommands(page, 5);
+    expect(section(page, '## 6. Admin commands')).toContain('kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control machines');
+  });
+
+  it('names only inputs the Terraform modules take', () => {
+    const inputs = ['deploy/terraform/modules/k8s-browser/variables.tf', 'deploy/terraform/modules/aws-ecs-control/variables.tf'].map(read).join('\n');
+    const keys = blocks('hcl').flatMap((b) => [...b.matchAll(/^ +([a-z][a-z0-9_]*) += /gm)].map((m) => m[1]));
+    expect(keys.length).toBeGreaterThan(10);
+    for (const key of keys.filter((k) => k !== 'source')) expect(inputs, key).toMatch(new RegExp(`(?:variable "${key}"|^ +${key} += )`, 'm'));
   });
 });
 
@@ -430,13 +551,13 @@ describe('the move-a-bot guide', () => {
 
 describe('the operations reference', () => {
   it('names every operation with its action text, in order', () => {
-    const names = ['Screenshot', 'Get Page', 'Save as PDF', 'Extract Data', 'Fill and Submit Form', 'Download File', 'Run Steps', 'Sign Steps', 'Import Steps'];
+    const names = ['Screenshot', 'Get Page', 'Save as PDF', 'Extract Data', 'Fill and Submit Form', 'Download File', 'Run Steps', 'Sign Steps', 'Import Steps', 'List Machines'];
     const at = names.map((n) => doc.operations.indexOf(`| **${n}** |`));
     expect(at.every((i) => i > -1)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     for (const text of ['Take a screenshot of a page', 'Get the text, HTML or title of a page', 'Save a page as PDF', 'Extract a table or list from a page',
       'Fill in and submit a form', 'Download a file from a page', 'Run a list of browser or desktop steps', 'Sign a repaired step list',
-      'Import steps from a recording, code or a UiPath bot']) expect(doc.operations).toContain(text);
+      'Import steps from a recording, code or a UiPath bot', 'List the Windows machines of RPA Control']) expect(doc.operations).toContain(text);
     for (const n of names) expect(doc.operations, n).toMatch(new RegExp(`^##+ ${n}$`, 'm'));
   });
 

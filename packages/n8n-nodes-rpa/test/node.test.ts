@@ -8,8 +8,10 @@ import { STEPS_EMPTY_NEEDS_REPAIR } from '../nodes/Playwright/operations/runStep
 import type { ICredentialTestFunctions, IExecuteFunctions } from 'n8n-workflow';
 import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
-import { redisTestResult, rpaControlTestResult, scriptSigningResult, siteLoginTestResult } from '../nodes/Playwright/credential-tests.js';
+import { redisTestResult, rpaControlTestResult, scriptSigningResult, siteLoginTestResult, stepVerifyResult } from '../nodes/Playwright/credential-tests.js';
 import { loadControlProtocol, RPA_CONTROL_CREDENTIAL } from '../nodes/Playwright/control.js';
+import { loadEngine } from '../nodes/Playwright/engine.js';
+import { STEP_VERIFY_CREDENTIAL } from '../nodes/Playwright/step-credentials.js';
 import { Playwright } from '../nodes/Playwright/Playwright.node.js';
 import { harness } from './harness.js';
 
@@ -33,13 +35,14 @@ describe('RPA node', () => {
   it('names its credentials with literals equal to CREDENTIALS, each tested by a method the node implements', () => {
     expect(d.credentials?.map((c) => c.name)).toEqual([
       CREDENTIALS.browser, CREDENTIALS.siteLogin, CREDENTIALS.signing, CREDENTIALS.redis, CREDENTIALS.desktopRunner, RPA_CONTROL_CREDENTIAL, CREDENTIALS.secretVariables,
+      STEP_VERIFY_CREDENTIAL,
       // Import Steps' two slots it only passes on to the workflow file: after the entries Run Steps reads through.
       CREDENTIALS.signing, CREDENTIALS.desktopRunner,
     ]);
     expect(d.credentials?.map((c) => [c.name, c.testedBy])).toEqual([
       [CREDENTIALS.browser, 'browserTest'], [CREDENTIALS.siteLogin, 'siteLoginTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.redis, 'guardRedisTest'],
-      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'], [CREDENTIALS.signing, 'scriptSigningTest'],
-      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
+      [CREDENTIALS.desktopRunner, 'desktopRunnerTest'], [RPA_CONTROL_CREDENTIAL, 'rpaControlTest'], [CREDENTIALS.secretVariables, 'secretVariablesTest'],
+      [STEP_VERIFY_CREDENTIAL, 'stepVerifyTest'], [CREDENTIALS.signing, 'scriptSigningTest'], [CREDENTIALS.desktopRunner, 'desktopRunnerTest'],
     ]);
     for (const c of d.credentials ?? []) expect(Object.keys(node.methods.credentialTest)).toContain(c.testedBy);
   });
@@ -68,13 +71,16 @@ describe('RPA node', () => {
     expect(r.message).toMatch(/^The Redis server could not be reached \(.+\)\.$/);
     expect(r.message).not.toContain('no login');
   });
-  it('the Site Login and Step Signing tests return what the credential-test helpers return', async () => {
+  it('the Site Login, Step Signing and Step Verification tests return what the credential-test helpers return', async () => {
     const siteLogin = { loginUrl: 'https://example.com/login', username: 'u', password: 'p' };
     expect(await node.methods.credentialTest.siteLoginTest.call(testContext, { id: 'c1', name: 'Site', type: 'playwrightSiteLoginApi', data: siteLogin }))
       .toEqual(siteLoginTestResult(siteLogin));
     const signing = { secretKey: 'k'.repeat(32) };
     expect(await node.methods.credentialTest.scriptSigningTest.call(testContext, { id: 'c2', name: 'Key', type: 'playwrightScriptSigningApi', data: signing }))
-      .toEqual(scriptSigningResult(signing));
+      .toEqual(scriptSigningResult(signing, await loadEngine()));
+    const verify = { legacySecretKey: 'k'.repeat(32) };
+    expect(await node.methods.credentialTest.stepVerifyTest.call(testContext, { id: 'c4', name: 'Verify', type: STEP_VERIFY_CREDENTIAL, data: verify }))
+      .toEqual(stepVerifyResult(verify, await loadEngine()));
   });
   it("the RPA Control test returns what the credential-test helper returns, with RPA Control's protocol module: a refusal and a pass", async () => {
     const refused = { url: 'http://rpa.example.com', clientKey: 'rpa_ck_x' };
@@ -102,7 +108,7 @@ describe('RPA node', () => {
   it('the RPA Control slot shows on Run Steps Through RPA Control unless Runs On is A browser; the RPA Desktop Runner slot when Direct', () => {
     expect(d.credentials?.find((c) => c.name === RPA_CONTROL_CREDENTIAL)).toEqual({
       name: 'rpaControlApi', displayName: 'RPA Control', required: false, testedBy: 'rpaControlTest',
-      displayOptions: { show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
+      displayOptions: { show: { operation: ['runSteps', 'listMachines'] }, hide: { runsOn: ['browser'], desktopConnection: ['direct'] } },
     });
     expect(d.credentials?.find((c) => c.name === CREDENTIALS.desktopRunner)?.displayOptions).toEqual({ show: { operation: ['runSteps'] }, hide: { runsOn: ['browser'], desktopConnection: ['control'] } });
   });
@@ -153,7 +159,7 @@ describe('RPA node', () => {
 describe('RPA node credential labels', () => {
   it('names every credential slot with its credential type name (the "RPA" prefix)', () => {
     expect(new Playwright().description.credentials?.map((c) => c.displayName)).toEqual([
-      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables',
+      'RPA Browser', 'RPA Site Login', 'RPA Step Signing', 'RPA Redis', 'RPA Desktop Runner', 'RPA Control', 'RPA Secret Variables', 'RPA Step Verification',
       'RPA Step Signing (only passed on to the workflow file)', 'RPA Desktop Runner (only passed on to the workflow file)',
     ]);
   });

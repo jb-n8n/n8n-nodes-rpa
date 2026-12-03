@@ -76,7 +76,7 @@ export async function proveDesktopRepair(input: DesktopProveInput): Promise<Desk
   let stopped = stopAt < doc.steps.length;
   let because: DesktopProofEvidence['stoppedBecause'] = !stopped ? null
     : stopAt === flagged ? (doc.steps[stopAt]!.write === true ? 'declared write' : 'looks like a write')
-    : input.stop!.reason === 'held' ? 'held for approval' : input.stop!.reason === 'write' ? 'declared write' : 'looks like a write';
+    : input.stop!.reason === 'declared_write' ? 'declared write' : input.stop!.reason === 'looks_like_write' ? 'looks like a write' : 'held for approval';
   const changed = new Set([...input.changed, ...input.added]);
   const probed = new Set([...input.marks].filter(([, m]) => m !== 'checkOnly').map(([i]) => i));
   const fail = (code: ErrorCode, reason: string, log: StepLogEntry[] = []): DesktopProof =>

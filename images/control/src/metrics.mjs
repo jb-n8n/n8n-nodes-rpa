@@ -1,11 +1,12 @@
-// GET /metrics on the admin listener: Prometheus text (format 0.0.4), gauges and one counter (opens not answered).
+// GET /metrics on the admin listener: Prometheus text (format 0.0.4), gauges and three counters (opens not answered,
+// audit events delivered, audit deliveries failed).
 //
 // Fixed metric names, two label names (status and queue), counts only. Never a machine name, a pool, a client key's
 // name, a token, a hash, a payload or a reference, and never an error text: a scrape that cannot reach the database
 // shows rpa_control_database_up 0 and leaves the database numbers out rather than show stale ones.
 //
-// Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, the leader
-// flag) come from the parts that hold them,
+// Live numbers (connected machines, open channels, waiting runs, opens a machine did not answer in time, audit
+// deliveries, the leader flag) come from the parts that hold them,
 // through provide(); until a part provides its number it is 0. Database numbers are read with three queries in one
 // read-only transaction whose statement_timeout (SET LOCAL, so it works through a pooler) and per-query driver timeout
 // are timeoutMs; one scrape's read at a time, reused for cacheMs. A read that fails or times out drops its connection.
@@ -27,10 +28,12 @@ const HELP = {
   rpa_control_audit_outbox_pending: 'Audit events not yet delivered.',
   rpa_control_audit_outbox_abandoned: 'Audit events given up after 7 days of failed delivery and kept.',
   rpa_control_audit_outbox_lag_seconds: 'Age of the oldest audit event not yet delivered (0 when none waits).',
+  rpa_control_audit_delivered_total: 'Audit events this replica delivered since it started.',
+  rpa_control_audit_delivery_failures_total: 'Audit deliveries (requests) of this replica that failed since it started.',
 };
 export const METRIC_NAMES = Object.freeze(Object.keys(HELP));
 /** The metrics that only grow (counters, named ..._total); every other one is a gauge. */
-const COUNTERS = new Set(['rpa_control_data_channel_open_timeouts_total']);
+const COUNTERS = new Set(['rpa_control_data_channel_open_timeouts_total', 'rpa_control_audit_delivered_total', 'rpa_control_audit_delivery_failures_total']);
 
 /** The live sources a later part may provide, and the metric each feeds. */
 const SOURCES = {
@@ -38,6 +41,8 @@ const SOURCES = {
   channelsOpen: 'rpa_control_channels_open',
   runsWaiting: 'rpa_control_runs_waiting',
   openTimeouts: 'rpa_control_data_channel_open_timeouts_total',
+  auditDelivered: 'rpa_control_audit_delivered_total',
+  auditFailures: 'rpa_control_audit_delivery_failures_total',
   leader: 'rpa_control_leader',
 };
 
@@ -125,9 +130,9 @@ export function createMetrics({ pool, cacheMs = METRICS_DEFAULTS.cacheMs, timeou
 
   return {
     /**
-     * Gives the function a live number comes from: machinesConnected, channelsOpen, runsWaiting, openTimeouts (counts)
-     * and leader (boolean). A source that throws or gives no number counts 0.
-     * @param {Partial<Record<'machinesConnected' | 'channelsOpen' | 'runsWaiting' | 'openTimeouts' | 'leader', () => number | boolean>>} sources
+     * Gives the function a live number comes from: machinesConnected, channelsOpen, runsWaiting, openTimeouts,
+     * auditDelivered, auditFailures (counts) and leader (boolean). A source that throws or gives no number counts 0.
+     * @param {Partial<Record<keyof typeof SOURCES, () => number | boolean>>} sources
      */
     provide(sources) {
       for (const [k, fn] of Object.entries(sources)) {
