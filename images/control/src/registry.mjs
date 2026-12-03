@@ -8,14 +8,16 @@
 //
 // What other parts use:
 // - findMachine(machineId): the stored row (id, name, pool, publicKey, status) for the machine leg's check;
-// - get(machineId), entries(): the live entries (the worker leg picks machines from them);
+// - get(machineId), entries(), isOnline(entry), subscribe(fn): the live entries and their changes (the worker leg
+//   picks machines from them). An entry's `channel` is the channel the service reserved it for, from its `open` until
+//   the channel closes; `skip` keeps it from being offered until its next heartbeat;
 // - dropMachine(machineId, code): closes a machine's leg; `machine_revoked` first sends `revoked` (on revoke), and
 //   `machine_released` closes with its close code (on release). Resolves to whether there was a leg;
 // - list(): every stored machine with its state: online (a leg whose last heartbeat is within offlineAfterMs), busy (as
 //   its heartbeat says, or holding a channel the service opened), lastSeen (the latest of the stored and the live time);
 // - record(event): an event of the machine leg (machine.duplicate) is logged and handed to onEvent.
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
-import { foldSql } from './names.mjs';
+import { foldName, foldSql } from './names.mjs';
 
 /** A stored machine id: the machines table keys rows by uuid. Anything else is no machine (and is never queried). */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -45,6 +47,16 @@ export function createMachineStore(pool) {
           WHERE m.id = v.id AND (m.last_seen IS NULL OR m.last_seen < v.seen)`,
         [seen.map((s) => s.id), seen.map((s) => s.seenAt.toISOString()), seen.map((s) => s.version ?? null)],
       );
+    },
+    /** The row of a machine name, compared without ASCII case, or undefined: { id, name, pool, status }. */
+    async findMachineByName(name) {
+      const r = await pool.query(`SELECT id::text AS id, name, pool, status FROM machines WHERE ${foldSql('name')} = $1`, [foldName(name)]);
+      return r.rows[0] && { id: r.rows[0].id, name: r.rows[0].name, pool: r.rows[0].pool, status: r.rows[0].status };
+    },
+    /** Whether any machine is enrolled in the pool (compared without ASCII case). */
+    async poolExists(poolName) {
+      const r = await pool.query(`SELECT 1 FROM machines WHERE ${foldSql('pool')} = $1 LIMIT 1`, [foldName(poolName)]);
+      return r.rows.length > 0;
     },
     /** Every stored machine, by name without ASCII case. */
     async listMachines() {
@@ -77,6 +89,17 @@ export function createRegistry({
   const drops = new Map();
   /** machine id -> { id, seenAt, version } not yet written */
   const unwritten = new Map();
+  /** Functions told of every change the worker leg picks machines by: { type: heartbeat | detach | drop, machineId, code? }. */
+  const listeners = new Set();
+  const notify = (change) => {
+    for (const fn of listeners) {
+      try {
+        fn(change);
+      } catch (err) {
+        log.error('a registry listener failed', { error: err });
+      }
+    }
+  };
   let flushing = Promise.resolve();
   let closed = false;
 
@@ -99,6 +122,8 @@ export function createRegistry({
 
   return {
     findMachine: (machineId) => machines.findMachine(machineId),
+    findMachineByName: (name) => machines.findMachineByName(name),
+    poolExists: (pool) => machines.poolExists(pool),
 
     /** Connected machines (authenticated legs) on this replica. */
     get size() {
@@ -107,6 +132,15 @@ export function createRegistry({
 
     get(machineId) {
       return live.get(machineId);
+    },
+
+    /** Whether the entry's last heartbeat is within offlineAfterMs (a welcomed leg without a heartbeat is not). */
+    isOnline: online,
+
+    /** fn is called on every heartbeat, detach and drop; the result removes it. */
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
     },
 
     entries() {
@@ -133,6 +167,8 @@ export function createRegistry({
       entry.heartbeat = undefined;
       entry.lastHeartbeatAt = undefined;
       entry.lastSeenAt = undefined;
+      entry.channel = undefined;
+      entry.skip = false;
       live.set(entry.machineId, entry);
       return entry;
     },
@@ -140,7 +176,10 @@ export function createRegistry({
     /** Removes the entry, if it is still this leg's (a replaced leg does not remove its successor). */
     detach(machineId, leg) {
       const entry = live.get(machineId);
-      if (entry && entry.leg === leg) live.delete(machineId);
+      if (entry && entry.leg === leg) {
+        live.delete(machineId);
+        notify({ type: 'detach', machineId });
+      }
     },
 
     /** A heartbeat arrived for an attached machine: kept as declared; last_seen is written with the next flush. */
@@ -150,7 +189,10 @@ export function createRegistry({
       entry.heartbeat = hb;
       entry.lastHeartbeatAt = now();
       entry.lastSeenAt = wallClock();
+      // A machine skipped (an open it did not answer, a channel that ended) is offered again after its next heartbeat.
+      entry.skip = false;
       unwritten.set(machineId, { id: machineId, seenAt: entry.lastSeenAt, version: hb.version });
+      notify({ type: 'heartbeat', machineId });
     },
 
     /**
@@ -163,10 +205,12 @@ export function createRegistry({
       if (code !== 'machine_revoked' && code !== 'machine_released') throw new TypeError('dropMachine takes machine_revoked or machine_released');
       drops.set(machineId, (drops.get(machineId) ?? 0) + 1);
       const entry = live.get(machineId);
-      if (!entry) return false;
-      live.delete(machineId);
-      entry.leg.end(code);
-      return true;
+      if (entry) {
+        live.delete(machineId);
+        entry.leg.end(code);
+      }
+      notify({ type: 'drop', machineId, code });
+      return entry !== undefined;
     },
 
     /** Every stored machine with its state on this replica: online, busy, lastSeen (RFC 3339 or null). */
