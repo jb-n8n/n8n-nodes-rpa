@@ -21,7 +21,7 @@ for (const top of ['nodes', 'credentials']) {
 }
 const engineDist = join(root, '..', 'engine', 'dist');
 if (!existsSync(join(engineDist, 'index.js'))) throw new Error(`no engine build at ${engineDist}: run \`pnpm --filter n8n-rpa-engine build\` first`);
-for (const file of walk(engineDist).filter((f) => f.endsWith('.js'))) {
+for (const file of walk(engineDist).filter((f) => /\.(js|json)$/.test(f))) {
   const target = join(root, 'dist', 'engine', relative(engineDist, file));
   mkdirSync(dirname(target), { recursive: true });
   cpSync(file, target);

@@ -54,6 +54,14 @@ describe('the published package', () => {
   });
 });
 
+describe('the bundled engine reads its language words', () => {
+  it('loads the word file from dist and finds a write word in each of the five languages', async () => {
+    const words = (await import(new URL('../dist/engine/policy/language-words.js', import.meta.url).href)) as { findWriteWord: (t: string) => string | undefined };
+    for (const text of ['Save', 'Speichern', 'Enregistrer', 'Guardar', '\u4fdd\u5b58']) expect(words.findWriteWord(text), text).toBeDefined();
+    expect(words.findWriteWord('Gespeichert')).toBeUndefined();
+  });
+});
+
 describe('the packed tarball (scripts/pack.mjs, what publish.yml publishes)', () => {
   it('cleans the manifest: no devDependencies or scripts, runtime dependencies untouched', () => {
     const cleaned = publishManifest(pkg);
@@ -87,6 +95,10 @@ describe('the packed tarball (scripts/pack.mjs, what publish.yml publishes)', ()
       for (const doc of ['AGENTS.md', 'skills/rpa-bot-builder/SKILL.md']) {
         expect(execFileSync('tar', ['-xOzf', tgz, `package/${doc}`], { encoding: 'utf8' }), doc).toBe(readFileSync(new URL(`../../../${doc}`, import.meta.url), 'utf8'));
       }
+      // The language word file the engine imports (policy/language-words.ts) is in the tarball, the same words (tsc rewrites the layout).
+      expect(files).toContain('package/dist/engine/policy/language-words.json');
+      expect(JSON.parse(execFileSync('tar', ['-xOzf', tgz, 'package/dist/engine/policy/language-words.json'], { encoding: 'utf8' }))).toEqual(
+        read('../../engine/src/policy/language-words.json'));
       // The setup bundle's third-party code is named with its licence (scripts/build-setup.mjs checks the text).
       expect(files).toContain('package/THIRD-PARTY-NOTICES.md');
       expect(execFileSync('tar', ['-xOzf', tgz, 'package/THIRD-PARTY-NOTICES.md'], { encoding: 'utf8' })).toContain(`\n## fflate ${deps.fflate}\n`);

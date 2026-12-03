@@ -8,6 +8,7 @@ import { unzipSync } from 'fflate';
 import { Ajv } from 'ajv';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runScriptLane, type ScriptLaneInput } from '../src/lane/script-lane.js';
+import { runTask } from '../src/lane/task.js';
 import { changePasswordFormMissing } from '../src/messages.js';
 import { describeStep } from '../src/proposal/describe.js';
 import { totp } from '../src/secrets/totp.js';
@@ -27,10 +28,12 @@ interface SiteState {
   afterChange: 'continue' | 'home';
   /** Test hook: the sign-in page refuses every password once the change went through. */
   refuseAfterChange: boolean;
+  /** Test hook: an expired password is reported after the code, not before it, so the run types a code on each sign-in. */
+  codeFirst: boolean;
   logins: number; changes: number; codes: number; usedWindows: Set<number>;
 }
 const fresh = (): SiteState => ({
-  password: OLD_PW, expired: false, mfa: true, afterChange: 'continue', refuseAfterChange: false, logins: 0, changes: 0, codes: 0, usedWindows: new Set(),
+  password: OLD_PW, expired: false, mfa: true, afterChange: 'continue', refuseAfterChange: false, codeFirst: false, logins: 0, changes: 0, codes: 0, usedWindows: new Set(),
 });
 let site = fresh();
 const sessions = new Map<string, { stage: 'user' | 'password' | 'mfa' | 'in'; user?: string }>();
@@ -73,7 +76,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     site.logins++;
     const pw = (await form(req)).get('password');
     if (pw !== site.password || (site.refuseAfterChange && site.changes > 0)) return serve(req, res, passwordPage('The User ID or password is incorrect.'));
-    if (site.expired) return serve(req, res, passwordPage('Your password has expired. Please modify your password.'));
+    if (site.expired && !(site.codeFirst && site.mfa)) return serve(req, res, passwordPage('Your password has expired. Please modify your password.'));
     s.stage = site.mfa ? 'mfa' : 'in';
     return redirect(res, site.mfa ? '/p/mfa' : '/p/home');
   }
@@ -96,6 +99,10 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (window === undefined || site.usedWindows.has(window)) return redirect(res, '/p/mfa');
     site.usedWindows.add(window);
     site.codes++;
+    if (site.expired) {
+      s.stage = 'password';
+      return serve(req, res, passwordPage('Your password has expired. Please modify your password.'));
+    }
     s.stage = 'in';
     return redirect(res, '/p/home');
   }
@@ -214,6 +221,19 @@ describe('signIn.changePassword behind a link, then a sign-in again', () => {
       expect(text).not.toContain(OLD_PW);
     }
   });
+
+  it('a sign-in that types a code before the change and another after it reports the later code to the run\'s result', async () => {
+    site.expired = true;
+    site.codeFirst = true;
+    const r = await runTask(input(script()));
+    if (!r.ok || r.lane !== 'script') throw new Error(jsonOf(r));
+    expect(r.passwordChanged).toBe(true);
+    expect({ codes: site.codes, logins: site.logins }).toEqual({ codes: 2, logins: 2 });
+    // The second code waited for its own window: the result names that later window.
+    const [first, second] = [...site.usedWindows].sort((a, b) => a - b);
+    expect(second).toBeGreaterThan(first);
+    expect(r.codeTypedAt).toBe(second * 30_000);
+  }, 90_000);
 
   it('on a site that does not ask, the step with via and signInAgain signs in once and changes nothing, though the link is on the page', async () => {
     // Not expired: the password page still offers the Modify password link, and the step must not follow it.

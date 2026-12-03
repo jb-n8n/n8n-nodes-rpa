@@ -564,28 +564,37 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("MenuItem", "Save as...", "", "expand")]
-    [InlineData("MenuItem", "Tools", "mnuApproveAll", "expand")]
-    [InlineData("TabItem", "Approve", "", "click")]
-    [InlineData("ListItem", "OK", "", "click")]
-    public void Repair_mode_never_acts_on_what_reads_like_a_write(string type, string name, string id, string action)
+    [InlineData("MenuItem", "Save as...", "", "expand", "save", "Save as...")]
+    [InlineData("MenuItem", "Tools", "mnuApproveAll", "expand", "approve", "mnuApproveAll")]
+    [InlineData("TabItem", "Approve", "", "click", "approve", "Approve")]
+    [InlineData("ListItem", "OK", "", "click", "ok", "OK")]
+    [InlineData("ListItem", "Speichern", "", "click", "speichern", "Speichern")]
+    [InlineData("TabItem", "Enregistrer sous...", "", "click", "enregistrer", "Enregistrer sous...")]
+    [InlineData("MenuItem", "Guardar", "", "expand", "guardar", "Guardar")]
+    [InlineData("ListItem", "保存(S)", "", "click", "保存", "保存(S)")]
+    [InlineData("TabItem", "", "tabL\u00f6schen", "click", "l\u00f6schen", "tabL\u00f6schen")]
+    public void Repair_mode_never_acts_on_what_reads_like_a_write(string type, string name, string id, string action, string word, string text)
     {
         var w = _h.BeginWithApp();
         w.Child(type, name, id);
         var target = id.Length > 0 ? Harness.T(new { automationId = id }) : Harness.T(new { controlType = type, name });
         var e = _h.Err("act", Act(target, action, new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); repair mode never acts on it",
+        Assert.Equal($"policy_refused: the target's name or automation id reads like a write (\"{word}\" in \"{text}\"); repair mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
 
     [Theory]
-    [InlineData("TabItem", "Archive all", "", "click")]
-    [InlineData("ListItem", "", "lstRejected_reject", "click")]
-    [InlineData("MenuItem", "Sign\u200b out", "", "expand")]
-    [InlineData("MenuItem", "\u0421ancel order", "", "expand")]
-    [InlineData("TreeItem", "Discard changes", "", "click")]
-    public void Repair_mode_never_acts_on_what_reads_destructive(string type, string name, string id, string action)
+    [InlineData("TabItem", "Archive all", "", "click", "archive", "Archive all")]
+    [InlineData("TabItem", "Abbrechen", "", "click", "abbrechen", "Abbrechen")]
+    [InlineData("TabItem", "Annuler tout", "", "click", "annuler", "Annuler tout")]
+    [InlineData("MenuItem", "Cerrar sesi\u00f3n", "", "expand", "cerrar sesi\u00f3n", "Cerrar sesi\u00f3n")]
+    [InlineData("ListItem", "\u30ad\u30e3\u30f3\u30bb\u30eb", "", "click", "\u30ad\u30e3\u30f3\u30bb\u30eb", "\u30ad\u30e3\u30f3\u30bb\u30eb")]
+    [InlineData("ListItem", "", "lstRejected_reject", "click", "reject", "lstRejected_reject")]
+    [InlineData("MenuItem", "Sign\u200b out", "", "expand", "sign out", "Sign out")]
+    [InlineData("MenuItem", "\u0421ancel order", "", "expand", "cancel order", "\u0421ancel order")]
+    [InlineData("TreeItem", "Discard changes", "", "click", "discard changes", "Discard changes")]
+    public void Repair_mode_never_acts_on_what_reads_destructive(string type, string name, string id, string action, string word, string text)
     {
         // A tab, list item or menu named so may act when it is selected or opened (a kept menu or selection replays in
         // repair mode on a control nobody approved yet).
@@ -593,7 +602,7 @@ public sealed class ServiceTests : IDisposable
         w.Child(type, name, id);
         var target = id.Length > 0 ? Harness.T(new { automationId = id }) : Harness.T(new { controlType = type, name });
         var e = _h.Err("act", Act(target, action, new { mode = "repair" }), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out; repair mode never acts on it",
+        Assert.Equal($"policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out (\"{word}\" in \"{text}\"); repair mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
@@ -676,7 +685,7 @@ public sealed class ServiceTests : IDisposable
         w.Add(tabs);
         SwapOnFirstInput(tabs, "tabItem1", new FakeNode("TabItem", "Approve all", "tabItem1"));
         var e = _h.Err("act", Act(Harness.T(new { automationId = "tabItem1" }), "click", new { mode = "repair", timeoutMs = 5000 }), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); repair mode never acts on it",
+        Assert.Equal("policy_refused: the target's name or automation id reads like a write (\"approve\" in \"Approve all\"); repair mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
@@ -725,7 +734,7 @@ public sealed class ServiceTests : IDisposable
         var d = Dialog(main, "Export options", "OptionsForm", ("Button", "Next", "btnNext"));
         SwapOnFirstInput(d, "btnNext", new FakeNode("Button", "Submit", "btnNext"));
         var e = _h.Err("act", Probe(Harness.T(new { automationId = "btnNext" }), "click", new { mode = "probe", timeoutMs = 5000 }), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); probe mode never acts on it",
+        Assert.Equal("policy_refused: the target's name or automation id reads like a write (\"submit\" in \"Submit\"); probe mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
@@ -754,35 +763,39 @@ public sealed class ServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("", "btnReject")]
-    [InlineData("Sign out", "btnAccount")]
-    [InlineData("Discard changes", "btnNext2")]
-    [InlineData("Archive", "")]
-    [InlineData("", "cmdRevokeAll")]
-    public void Probe_mode_refuses_what_reads_destructive_by_name_or_id(string name, string id)
+    [InlineData("", "btnReject", "reject", "btnReject")]
+    [InlineData("Sign out", "btnAccount", "sign out", "Sign out")]
+    [InlineData("Discard changes", "btnNext2", "discard changes", "Discard changes")]
+    [InlineData("Archive", "", "archive", "Archive")]
+    [InlineData("", "cmdRevokeAll", "revoke", "cmdRevokeAll")]
+    [InlineData("Verwerfen", "", "verwerfen", "Verwerfen")]
+    public void Probe_mode_refuses_what_reads_destructive_by_name_or_id(string name, string id, string word, string text)
     {
         // I1: an icon-only button named only by its id (btnReject) is caught too.
         var main = _h.BeginWithApp();
         Dialog(main, "Export options", "OptionsForm", ("Button", name, id));
         var target = id.Length > 0 ? Harness.T(new { automationId = id }) : Harness.T(new { controlType = "Button", name });
         var e = _h.Err("act", Probe(target), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it",
+        Assert.Equal($"policy_refused: the target's name or automation id reads like it deletes, cancels, rejects or signs out (\"{word}\" in \"{text}\"); probe mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
 
     [Fact]
-    public void The_probe_deny_list_is_the_engines_denylist_plus_discard()
+    public void Every_word_of_the_browsers_denylist_is_a_destructive_word_of_the_word_file()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "packages", "engine", "src", "policy", "destructive.ts"))) dir = dir.Parent;
-        Assert.NotNull(dir);
-        var ts = File.ReadAllText(Path.Combine(dir!.FullName, "packages", "engine", "src", "policy", "destructive.ts"));
-        var m = System.Text.RegularExpressions.Regex.Match(ts, @"export const DENYLIST = new RegExp\(\s*'([^']*)'\s*\+\s*'([^']*)',");
-        Assert.True(m.Success);
-        Assert.Equal(Rpa.Runner.Core.Policy.DestructiveWords.EnginePattern, m.Groups[1].Value + m.Groups[2].Value);
-        var withDiscard = Rpa.Runner.Core.Policy.DestructiveWords.EnginePattern.Replace("|submit ?order)", "|submit ?order|discard(?: ?all| ?changes)?)");
-        Assert.Equal(Rpa.Runner.Core.Policy.DestructiveWords.Pattern, withDiscard);
+        // The desktop path reads language-words.json, not DENYLIST (the browser agent's English list): the file's English
+        // destructive list is a superset of it. The engine's test pins this fixture to DENYLIST_ALTERNATIVES.
+        var path = Path.Combine(RepoRoot().FullName, "packages", "engine", "test", "fixtures", "denylist-alternatives.json");
+        var alternatives = System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(path))!;
+        Assert.True(alternatives.Length > 60);
+        var en = Rpa.Runner.Core.Policy.LanguageWords.Lists()["en"].Destructive;
+        foreach (var word in alternatives)
+        {
+            Assert.True(Rpa.Runner.Core.Policy.DestructiveWords.Has(word), word);
+            // "delete all" is read through "delete"; every other alternative is an entry of the file.
+            if (!word.EndsWith(" all", StringComparison.Ordinal)) Assert.Contains(word, en);
+        }
         foreach (var ok in new[] { "Next", "Back", "Continue", "Find", "Export line items...", "btnFind", "Payments overview" })
             Assert.False(Rpa.Runner.Core.Policy.DestructiveWords.Has(ok), ok);
     }
@@ -815,19 +828,25 @@ public sealed class ServiceTests : IDisposable
         foreach (var s in json["writeWords"]!["notWrites"]!.AsArray()) Assert.False(Rpa.Runner.Core.Policy.WriteWords.Has(s!.GetValue<string>()), s.GetValue<string>());
 
         // The homoglyph table and the invisible characters are the engine's, entry for entry.
-        var ts = File.ReadAllText(Path.Combine(root.FullName, "packages", "engine", "src", "policy", "destructive.ts"));
+        var ts = File.ReadAllText(Path.Combine(root.FullName, "packages", "engine", "src", "policy", "fold.ts"));
         var table = System.Text.RegularExpressions.Regex.Match(ts, @"const HOMOGLYPHS: Record<string, string> = \{(.*?)\};", System.Text.RegularExpressions.RegexOptions.Singleline);
         Assert.True(table.Success);
         var entries = System.Text.RegularExpressions.Regex.Matches(table.Groups[1].Value, @"(\S): '(\w)'").ToDictionary(m => m.Groups[1].Value[0], m => m.Groups[2].Value[0]);
         Assert.Equal(entries.OrderBy(e => e.Key), Rpa.Runner.Core.Policy.DestructiveWords.Homoglyphs.OrderBy(e => e.Key));
-        var invisible = System.Text.RegularExpressions.Regex.Match(ts, @"export const INVISIBLE = /\[(.*?)\]/;");
-        Assert.True(invisible.Success);
-        var engineInvisible = new System.Text.RegularExpressions.Regex($"[{invisible.Groups[1].Value}]");
-        for (var c = 0; c <= 0xFFFF; c++)
+        // Every code point the engine's INVISIBLE matches (a pinned fixture): the runner agrees on all it knows. One it
+        // calls unassigned is newer than .NET's tables, and the runner fails closed on it (LanguageWords).
+        var ranges = JsonNode.Parse(File.ReadAllText(Path.Combine(root.FullName, "packages", "engine", "test", "fixtures", "invisible-ranges.json")))!["ranges"]!.AsArray()
+            .Select(r => (First: r![0]!.GetValue<int>(), Last: r[1]!.GetValue<int>())).ToList();
+        var wrong = new List<string>();
+        for (var c = 0; c <= 0x10FFFF; c++)
         {
             if (c is >= 0xD800 and <= 0xDFFF) continue;
-            Assert.Equal(engineInvisible.IsMatch(((char)c).ToString()), Rpa.Runner.Core.Policy.DestructiveWords.IsInvisible(new System.Text.Rune(c)));
+            var rune = new System.Text.Rune(c);
+            if (System.Text.Rune.GetUnicodeCategory(rune) == System.Globalization.UnicodeCategory.OtherNotAssigned) continue;
+            var engine = ranges.Any(r => c >= r.First && c <= r.Last);
+            if (engine != Rpa.Runner.Core.Policy.DestructiveWords.IsInvisible(rune)) wrong.Add($"U+{c:X4}");
         }
+        Assert.Empty(wrong);
     }
 
     [Fact]
@@ -839,23 +858,41 @@ public sealed class ServiceTests : IDisposable
         Dialog(main, "Confirm export", "ConfirmExportForm",
             ("Text", "Export 12 line items to a CSV file?", "lblConfirm"), ("Button", "Continue", "btnConfirmExport"), ("Button", "Cancel", "btnCancelExport"));
         var e = _h.Err("act", Probe(Harness.T(new { automationId = "btnConfirmExport" })), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); probe mode never acts on it",
+        Assert.Equal("policy_refused: the target's name or automation id reads like a write (\"confirm\" in \"btnConfirmExport\"); probe mode never acts on it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
     }
 
     [Theory]
-    [InlineData("Confirm delete", "Are you sure?")]
-    [InlineData("Export", "Send the report to the vendor?")]
-    [InlineData("Export", "Click OK to go on")]
-    public void Probe_mode_clicks_nothing_in_a_window_whose_title_or_text_reads_like_a_write(string title, string text)
+    [InlineData("Confirm delete", "Are you sure?", "confirm", "Confirm delete")]
+    [InlineData("Export", "Send the report to the vendor?", "send", "Send the report to the vendor?")]
+    [InlineData("Export", "Click OK to go on", "ok", "Click OK to go on")]
+    [InlineData("Beleg buchen", "Bitte pr\u00fcfen", "buchen", "Beleg buchen")]
+    [InlineData("Rechnungen", "Rechnung freigeben?", "freigeben", "Rechnung freigeben?")]
+    [InlineData("Facture", "Enregistrer la facture ?", "enregistrer", "Enregistrer la facture ?")]
+    [InlineData("Pedido", "\u00bfDesea guardar los cambios?", "guardar", "\u00bfDesea guardar los cambios?")]
+    [InlineData("\u4f1d\u7968", "\u4f1d\u7968\u3092\u767b\u9332\u3057\u307e\u3059\u304b\uff1f", "\u767b\u9332", "\u4f1d\u7968\u3092\u767b\u9332\u3057\u307e\u3059\u304b\uff1f")]
+    [InlineData("\u53d7\u6ce8\u4e00\u89a7", "\u524a\u9664\u3057\u3066\u3082\u3088\u308d\u3057\u3044\u3067\u3059\u304b\uff1f", "\u524a\u9664", "\u524a\u9664\u3057\u3066\u3082\u3088\u308d\u3057\u3044\u3067\u3059\u304b\uff1f")]
+    public void Probe_mode_clicks_nothing_in_a_window_whose_title_or_text_reads_like_a_write(string title, string text, string word, string shown)
     {
+        // In English, German, French, Spanish and Japanese; the window is not a dialog, so only its words hold the click back.
         var main = _h.BeginWithApp();
         Dialog(main, title, "AskForm", ("Text", text, "lblAsk"), ("Button", "Continue", "btnNext"));
         var e = _h.Err("act", Probe(Harness.T(new { automationId = "btnNext" })), RpcErrors.PolicyRefusedCode);
-        Assert.Equal("policy_refused: the window's title or text reads like a write (save, post, submit, confirm, ok and the like), so probe mode clicks nothing in it",
+        Assert.Equal($"policy_refused: the window's title or text reads like a write (\"{word}\" in \"{shown}\"), so probe mode clicks nothing in it",
             e["message"]!.GetValue<string>());
         Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Probe_mode_clicks_in_an_ordinary_japanese_window_whose_labels_only_contain_a_write_word()
+    {
+        // 登録日, 更新日時, 作成者 and the like name fields, not actions: in running text a Japanese word counts only used as
+        // an action (the word file's about text), so the window is not held back.
+        var main = _h.BeginWithApp();
+        Dialog(main, "\u53d7\u6ce8\u4e00\u89a7", "OrderList", ("Text", "\u767b\u9332\u65e5", "lbl1"), ("Text", "\u66f4\u65b0\u65e5\u6642", "lbl2"), ("Text", "\u4f5c\u6210\u8005", "lbl3"), ("Button", "Weiter", "btnNext"));
+        _h.Ok("act", Probe(Harness.T(new { automationId = "btnNext" })));
+        Assert.Single(_h.Desktop.Performed);
     }
 
     [Theory]
@@ -966,7 +1003,8 @@ public sealed class ServiceTests : IDisposable
     public void Probe_mode_in_a_dialog_still_clicks_what_selects_or_opens_something(string type, string name, string id, bool expandable)
     {
         var main = _h.BeginWithApp();
-        var d = Dialog(main, "Beleg buchen?", "AskForm");
+        // A neutral title: "Beleg buchen?" reads as a write (buchen), and probe mode clicks nothing in such a window.
+        var d = Dialog(main, "Beleg pr\u00fcfen?", "AskForm");
         d.Owner = main;
         d.Child(type, name, id, n => n.Expandable = expandable);
         _h.Ok("act", Probe(Id(id)));
@@ -1050,7 +1088,7 @@ public sealed class ServiceTests : IDisposable
     public void A_re_resolved_element_gets_the_structural_probe_checks()
     {
         var main = _h.BeginWithApp();
-        var d = Dialog(main, "Beleg buchen?", "AskForm", ("Button", "Optionen", "btnWeiter"));
+        var d = Dialog(main, "R\u00fcckfrage", "AskForm", ("Button", "Optionen", "btnWeiter"));
         d.Owner = main;
         ((FakeNode)d.GetChildren().Single()).Expandable = true;
         SwapOnFirstInput(d, "btnWeiter", new FakeNode("Button", "Weiter", "btnWeiter"));

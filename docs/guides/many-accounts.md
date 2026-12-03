@@ -269,8 +269,11 @@ The RPA node masks them in its outputs, errors, logs, traces and screenshots, no
 - Do not save execution data for this workflow. In its **Settings**, set **Save failed production executions** and
   **Save successful production executions** to **Do not save**, and turn off **Save manual executions**.
 - Keep the passwords in a secrets store or a database that few people can read, not in a sheet that many people
-  open. On n8n Enterprise, external secrets may let the Password expression read each account's secret by name, so
-  that no password sits in an item. We have not tried this.
+  open. On n8n Enterprise, external secrets let the Password expression read each account's secret by name, so that no
+  password sits in an item. Give the expression a fixed prefix, `{{ $secrets.vault['portal_' + $json.account] }}`, and keep these logins in
+  a store that holds nothing else: with `$secrets.vault[$json.account]` whoever writes the items chooses which secret
+  of the store is typed into the portal. n8n's project rules for a store are the only boundary
+  ([Secrets from an external secrets store](../reference/security.md#secrets-from-an-external-secrets-store)).
 - Keep the workflow, the Site Login and the account data in a project that only the bot's owners can open.
 - Send alerts with the fields you need, never the whole failed item: it carries the password.
 

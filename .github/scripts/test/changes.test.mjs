@@ -23,7 +23,7 @@ test('prints one key=true|false line per class, in a fixed order', () => {
   for (const line of out.trim().split('\n')) assert.match(line, /^[a-z0-9_]+=(true|false)$/);
 });
 
-// What runs for which change: the table in the pull request that introduced the filter.
+// What runs for which change: one row per kind of change, with every class it makes true.
 const CASES = [
   ['a guide only', ['docs/guides/browser-bot.md'], only('packages')],
   ['the changelog only', ['CHANGELOG.md'], only('packages')],
@@ -38,7 +38,8 @@ const CASES = [
   ["the node package's templates (the engine checks their steps)", ['packages/n8n-nodes-rpa/templates/approve-by-email.json'], only('engine', 'acceptance', 'packages', 'n8n_image', 'control_e2e')],
   ['the eval package (it is not part of the node: no end-to-end run)', ['packages/eval/src/run.ts'], only('engine', 'acceptance', 'packages', 'n8n_image')],
   ['the sample site', ['sandbox/portal/erp.js'], only('engine', 'acceptance', 'packages', 'n8n_image')],
-  ['the desktop runner', ['desktop/runner/src/Rpa.Runner.Core/RunnerService.cs'], only('packages')],
+  ['the desktop runner', ['desktop/runner/src/Rpa.Runner.Core/RunnerHost.cs'], only('packages')],
+  ["the desktop runner's service (the engine's tests read its refusal texts)", ['desktop/runner/src/Rpa.Runner.Core/RunnerService.cs'], only('packages', 'engine')],
   ['Stage.ps1 (the engine pins its Node and browser versions)', ['desktop/installer/build/Stage.ps1'], only('engine', 'packages')],
   ["the installer (the desktop runner module's Terraform test reads it)", ['desktop/installer/Install-Rpa.ps1'], only('packages', 'deploy')],
   ['the Helm chart', ['deploy/helm/rpa-browser/values.yaml'], only('packages', 'deploy')],

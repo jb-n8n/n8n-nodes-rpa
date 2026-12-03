@@ -17,6 +17,14 @@ internal static class Program
     {
         // Per-monitor DPI awareness, in both modes: the hooks' points and UI Automation's are then the same pixels.
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        // The word lists are read now, so a broken word file stops the recorder at start and not at the first click.
+        try { Rpa.Runner.Core.Policy.LanguageWords.EnsureLoaded(); }
+        catch (InvalidOperationException e)
+        {
+            Console.Error.WriteLine(e.Message);
+            MessageBox.Show(e.Message, BarText.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 2;
+        }
         if (HeadlessOptions.IsHeadless(args))
         {
 #if RECORDER_SCENARIO

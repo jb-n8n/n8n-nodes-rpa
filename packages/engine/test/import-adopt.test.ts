@@ -7,6 +7,7 @@ import { runTask, type TaskInput, type TaskResult } from '../src/lane/task.js';
 import { checkTrust } from '../src/lane/trust.js';
 import { buildProposal, filesEvidenceText, proposalDigest, UNVERIFIED_COUNT_FLAG } from '../src/proposal/proposal.js';
 import { createMasker } from '../src/secrets/mask.js';
+import { msUntilNextWindow } from '../src/secrets/totp.js';
 import { scriptHash } from '../src/sign.js';
 import { CANCELLED } from '../src/lane/script-lane.js';
 import { IMPORT_EMPTY, IMPORT_NOT_ADOPTABLE, IMPORT_ROWS_NEED_ID, importCannotProve, ROWS_WITHHELD, IMPORT_PROOF_FAILED, IMPORT_REFUSES_WRITES, REPAIR_NEEDS_ID_AND_EXTRACT, UNSIGNED_REQUIRED, UNSIGNED_WRITES } from '../src/messages.js';
@@ -19,8 +20,11 @@ const { sessions, lane, prove, task } = vi.hoisted(() => ({
   sessions: [] as unknown[],
   /** One-shot: the next runTask (draft mode's inner run) returns this result instead of running. */
   task: { next: undefined as unknown },
-  /** One-shot: the next startScriptLane returns this run instead of running. Every call's input is recorded. */
-  lane: { next: undefined as ScriptRun | undefined, seen: [] as ScriptLaneInput[] },
+  /**
+   * One-shot: the next startScriptLane returns this run instead of running (or the run this function gives, called with
+   * the lane's input). Every call's input is recorded.
+   */
+  lane: { next: undefined as ScriptRun | ((input: ScriptLaneInput) => Promise<ScriptRun>) | undefined, seen: [] as ScriptLaneInput[] },
   /** The next proveScript result (default: a passing file proof). Every call's input is recorded. */
   prove: { next: undefined as ProveResult | undefined, seen: [] as ProveInput[] },
 }));
@@ -44,6 +48,7 @@ vi.mock('../src/lane/script-lane.js', async (importOriginal) => {
       lane.seen.push({ ...structuredClone({ ...rest, signal: undefined }), ...(codeProvider ? { codeProvider } : {}) });
       const next = lane.next;
       lane.next = undefined;
+      if (typeof next === 'function') return { run: await next(input) };
       return next ? { run: next } : mod.startScriptLane(input, opts);
     },
   };
@@ -369,20 +374,133 @@ describe('the adoption flow', () => {
     expect(r.proposal.version).toBe(1);
   });
 
-  it('a sign-in that takes its code from a workflow: the draft run and the proof both get the code provider, and the proof waits for a fresh code window', async () => {
-    const provider: CodeProvider = async () => '123456';
+  it('a sign-in that takes its code from a workflow: the run and the proof ask it through the adoption, and a code it gave makes the proof wait from its own start', async () => {
+    let answeredAt = 0;
+    const provider: CodeProvider = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      answeredAt = Date.now();
+      return '123456';
+    };
     const totp = { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' }, source: 'workflow' as const };
     const draft = fileDraft();
     draft.steps = draft.steps.map((s) => ('signIn' in s ? { ...s, signIn: { ...s.signIn, totp } } : s));
     const { totpSecret: _seed, ...noSeed } = SECRETS;
-    lane.next = laneSuccess();
-    const before = Date.now();
+    let runEnd = 0;
+    lane.next = async (input) => {
+      // The run asks the code provider the adoption gave it: the workflow's own answer.
+      expect(await input.codeProvider?.({ requestedAt: new Date().toISOString() })).toBe('123456');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      runEnd = Date.now();
+      return laneSuccess();
+    };
     const r = await adoptDraft(adoptInput(draft, { secrets: noSeed, codeProvider: provider, codeTimeoutMs: 45_000 }));
     if (!r.ok) throw new Error(JSON.stringify(r));
-    expect(lane.seen[0]).toMatchObject({ codeProvider: provider, codeTimeoutMs: 45_000 });
-    expect(prove.seen[0]).toMatchObject({ codeProvider: provider, codeTimeoutMs: 45_000 });
-    expect(prove.seen[0].freshTotpAfter).toBeGreaterThanOrEqual(before);
+    expect(lane.seen[0]).toMatchObject({ codeTimeoutMs: 45_000 });
+    expect(prove.seen[0]).toMatchObject({ codeTimeoutMs: 45_000 });
+    // Counted from the proof's start, after the run: later than the answer, and later still than the question.
+    expect(answeredAt).toBeGreaterThan(0);
+    expect(prove.seen[0].freshTotpAfter).toBeGreaterThanOrEqual(runEnd);
+    // The adoption's own code time, for the next adoption, is no earlier than that.
+    expect(r.codeTypedAt).toBeGreaterThanOrEqual(prove.seen[0].freshTotpAfter ?? Infinity);
+    expect(await prove.seen[0].codeProvider?.({ requestedAt: new Date().toISOString() })).toBe('123456');
     expect(r.proposal.steps.steps.find((s) => 'signIn' in s)).toMatchObject({ signIn: { totp: { source: 'workflow' } } });
+    // A run the site asked no code: the provider was never asked, the proof does not wait, and no code is reported.
+    lane.next = laneSuccess();
+    const quiet = await adoptDraft(adoptInput(draft, { secrets: noSeed, codeProvider: provider }));
+    expect(quiet.ok).toBe(true);
+    expect(prove.seen[1].freshTotpAfter).toBeUndefined();
+    expect(quiet).not.toHaveProperty('codeTypedAt');
+  });
+
+  describe('sign-in codes from the TOTP Secret: the proof never types the run\'s, the next adoption never types the adoption\'s', () => {
+    const codeDraft = (): Script => {
+      const draft = fileDraft();
+      const totp = { field: { label: 'Authentication code' }, submit: { role: 'button', name: 'Verify' } };
+      draft.steps = draft.steps.map((s) => ('signIn' in s ? { ...s, signIn: { ...s.signIn, totp } } : s));
+      return draft;
+    };
+    const ranClean = (over: { codeTypedAt?: unknown } = {}): TaskResult => ({ ...(laneSuccess().result as Extract<TaskResult, { lane: 'script'; ok: true }>), ...over } as TaskResult);
+    const proofTyped = (codeTypedAt: number | null): ProveResult => ({ ...passingFileProof(), codeTypedAt });
+
+    it('a run that typed a code: the proof waits for the window after that code; steps without a code step never wait', async () => {
+      const typedAt = Date.now() - 4000;
+      task.next = ranClean({ codeTypedAt: typedAt });
+      expect((await adoptDraft(adoptInput(codeDraft()))).ok).toBe(true);
+      expect(prove.seen[0].freshTotpAfter).toBe(typedAt);
+      task.next = ranClean({ codeTypedAt: typedAt });
+      expect((await adoptDraft(adoptInput(fileDraft()))).ok).toBe(true);
+      expect(prove.seen[1].freshTotpAfter).toBeUndefined();
+    });
+
+    it('a run the site asked no code: the proof does not wait', async () => {
+      task.next = ranClean({ codeTypedAt: null });
+      expect((await adoptDraft(adoptInput(codeDraft()))).ok).toBe(true);
+      expect(prove.seen[0].freshTotpAfter).toBeUndefined();
+    });
+
+    it('a run that does not say whether it typed a code counts as having typed one just now', async () => {
+      const before = Date.now();
+      task.next = ranClean();
+      expect((await adoptDraft(adoptInput(codeDraft()))).ok).toBe(true);
+      expect(prove.seen[0].freshTotpAfter).toBeGreaterThanOrEqual(before);
+      // Without a TOTP Secret no code can come from it.
+      const { totpSecret: _seed, ...noSeed } = SECRETS;
+      task.next = ranClean();
+      expect((await adoptDraft(adoptInput(codeDraft(), { secrets: noSeed }))).ok).toBe(true);
+      expect(prove.seen[1].freshTotpAfter).toBeUndefined();
+    });
+
+    it.each([['NaN', NaN], ['a string', String(Date.now() - 4000)], ['0', 0], ['a negative time', -1], ['a future time', Date.now() + 3_600_000]])(
+      'a reported code time that is %s counts as not known: the proof waits from now',
+      async (_label, codeTypedAt) => {
+        const before = Date.now();
+        task.next = ranClean({ codeTypedAt });
+        expect((await adoptDraft(adoptInput(codeDraft()))).ok).toBe(true);
+        expect(prove.seen[0].freshTotpAfter).toBeGreaterThanOrEqual(before);
+        expect(prove.seen[0].freshTotpAfter).toBeLessThanOrEqual(Date.now());
+      },
+    );
+
+    it('the adoption reports the later of its run\'s and its proof\'s codes, none when neither typed one, and now after a run that failed', async () => {
+      const runCode = Date.now() - 40_000;
+      const proofCode = Date.now() - 1000;
+      task.next = ranClean({ codeTypedAt: runCode });
+      prove.next = proofTyped(proofCode);
+      expect(await adoptDraft(adoptInput(codeDraft()))).toMatchObject({ ok: true, codeTypedAt: proofCode });
+      task.next = ranClean({ codeTypedAt: null });
+      prove.next = proofTyped(null);
+      expect(await adoptDraft(adoptInput(codeDraft()))).not.toHaveProperty('codeTypedAt');
+      // A run refused before its browser opened typed nothing; any other failed run may have typed a code.
+      task.next = { ok: false, code: 'policy_violation', message: 'refused', configError: true, lane: 'script', violations: [], log: [], blockedRequests: [], durationMs: 1 } satisfies TaskResult;
+      expect(await adoptDraft(adoptInput(codeDraft()))).not.toHaveProperty('codeTypedAt');
+      const before = Date.now();
+      lane.next = laneFailureRun('drift_detected', 'Click Export: no element');
+      const failed = await adoptDraft(adoptInput(codeDraft()));
+      expect(failed).toMatchObject({ ok: false, code: 'drift_detected' });
+      expect(failed.codeTypedAt).toBeGreaterThanOrEqual(before);
+    });
+
+    it('after an earlier code on the same Site Login, the run waits for the next window: a cancel ends that wait before the run starts', async () => {
+      // Far enough from the end of a window that the wait outlasts the cancel below.
+      if (msUntilNextWindow(Date.now()) < 1000) await new Promise((resolve) => setTimeout(resolve, msUntilNextWindow(Date.now()) + 100));
+      for (const earlier of [Date.now(), NaN]) {
+        const ac = new AbortController();
+        setTimeout(() => ac.abort(), 30);
+        const t0 = Date.now();
+        lane.next = laneSuccess();
+        expect(await adoptDraft(adoptInput(codeDraft(), { freshTotpAfter: earlier, signal: ac.signal }))).toMatchObject({ ok: false, code: 'incomplete', message: CANCELLED });
+        expect(Date.now() - t0).toBeLessThan(1000);
+        expect(lane.seen).toEqual([]);
+      }
+      // A code from an earlier window, or steps without a code step: the run starts at once.
+      const t0 = Date.now();
+      lane.next = laneSuccess();
+      expect((await adoptDraft(adoptInput(codeDraft(), { freshTotpAfter: Date.now() - 60_000 }))).ok).toBe(true);
+      lane.next = laneSuccess();
+      expect((await adoptDraft(adoptInput(fileDraft(), { freshTotpAfter: Date.now() }))).ok).toBe(true);
+      expect(lane.seen).toHaveLength(2);
+      expect(Date.now() - t0).toBeLessThan(1000);
+    });
   });
 
   it('a failed proof reports its reason and gives no proposal', async () => {

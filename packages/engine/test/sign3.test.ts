@@ -958,7 +958,7 @@ describe('portableHash', () => {
     const X = 'https://erp-test.example.com';
     const XI = 'http://10.0.0.5:8080';
     const X6 = 'http://[::1]:8080';
-    const XN = 'https://bücher.example';
+    const XN = 'https://xn--bcher-kva.example';
     const XD = 'https://erp-test.example.com.';
     const Y = 'https://erp.example.com';
     const YH = 'http://erp.example.com';
@@ -1246,15 +1246,18 @@ describe('portableHash', () => {
       else expect(() => new URL(`https://${spelling}/`)).toThrow();
     });
 
-    it('binds every document whose start host holds a token stop (a quote), which the token rule could never see whole', () => {
+    it('refuses a start URL whose host holds a token stop (a quote), as its startUrl and as its first goto', () => {
+      const REFUSED =
+        'Write its start URL plainly, as https://host/…: no space or control character at either end, no tab or line break ' +
+        'anywhere, no backslash before its query, no invisible character (such as a soft hyphen or a zero-width space) ' +
+        'before its path, and a host of ASCII letters, digits, dots and hyphens or a bracketed IPv6 address. Write a name ' +
+        'with other letters in its xn-- form.';
       for (const start of ["http://o'brien.example", 'http://o"brien.example', 'http://o`brien.example']) {
         expect(new URL(start).hostname, start).toContain(start.charAt(8));
-        const plain = { name: 'orders', version: 1, startUrl: `${start}/login`, steps: [{ intent: 'Open', goto: `${start}/orders` }] };
-        expect(portableHash(plain), start).toBe(sha256(`pw-steps/3 portable\n${canonicalize(['u', new URL(start).origin, portableForm(plain)])}`));
-        // A soft hyphen inside the name, which the word rule misses: bound in any case.
-        const hidden = { ...plain, steps: [...plain.steps, { intent: 'Admin', goto: `//o${start.charAt(8)}bri­en.example/admin` }] };
-        const moved = { ...hidden, startUrl: 'http://erp.example.com/login', steps: [{ intent: 'Open', goto: 'http://erp.example.com/orders' }, hidden.steps[1]] };
-        expect(portableHash(moved), start).not.toBe(portableHash(hidden));
+        const own = { name: 'orders', version: 1, startUrl: `${start}/login`, steps: [{ intent: 'Open', goto: `${start}/orders` }] };
+        const first = { name: 'orders', version: 1, steps: [{ intent: 'Open', goto: `${start}/orders` }] };
+        expect(() => portableHash(own), start).toThrow(new Error(REFUSED));
+        expect(() => portableHash(first), start).toThrow(new Error(REFUSED));
       }
     });
 

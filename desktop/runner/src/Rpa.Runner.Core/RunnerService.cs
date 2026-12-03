@@ -389,12 +389,12 @@ public sealed class RunnerService
             if (action is ActionKind.Click or ActionKind.Expand)
             {
                 // G4: nothing that reads like a write is expanded or selected in repair mode, declared or not.
-                if (ReadsLikeWrite(element))
-                    throw RpcErrors.PolicyRefused("the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); repair mode never acts on it");
+                if (WriteHit(element) is { } writeHit)
+                    throw RpcErrors.PolicyRefused($"the target's name or automation id reads like a write {writeHit}; repair mode never acts on it");
                 // Nor anything on the destructive deny list: a tab, list item or menu named so may act when it is
                 // selected or opened.
-                if (ReadsDestructive(element))
-                    throw RpcErrors.PolicyRefused("the target's name or automation id reads like it deletes, cancels, rejects or signs out; repair mode never acts on it");
+                if (DestructiveHit(element) is { } destructive)
+                    throw RpcErrors.PolicyRefused($"the target's name or automation id reads like it deletes, cancels, rejects or signs out {destructive}; repair mode never acts on it");
                 // G2: choosing an item of a combo box changes a form value.
                 if (action == ActionKind.Click && InComboBox(element, window))
                     throw RpcErrors.PolicyRefused("repair mode never chooses an item of a combo box: that changes a form value");
@@ -412,11 +412,18 @@ public sealed class RunnerService
             throw RpcErrors.PolicyRefused("in repair mode Escape could press a cancel button of this window, so it is allowed only while a menu is open");
     }
 
-    /// <summary>Whether the element's name or automation id has a write word (<see cref="WriteWords"/>).</summary>
-    private static bool ReadsLikeWrite(IUiNode element) => WriteWords.Has(element.Name) || WriteWords.Has(element.AutomationId);
+    /// <summary>The write word the element's name or automation id has, with its text (<see cref="LanguageWords.Quote"/>), or null (<see cref="WriteWords"/>).</summary>
+    private static string? WriteHit(IUiNode element) => Hit(element, t => LanguageWords.FindWrite(t));
 
-    /// <summary>Whether the element's name or automation id is on the destructive deny list (<see cref="DestructiveWords"/>).</summary>
-    private static bool ReadsDestructive(IUiNode element) => DestructiveWords.Has(element.Name) || DestructiveWords.Has(element.AutomationId);
+    /// <summary>The destructive word the element's name or automation id has, with its text, or null (<see cref="DestructiveWords"/>).</summary>
+    private static string? DestructiveHit(IUiNode element) => Hit(element, t => LanguageWords.FindDestructive(t));
+
+    private static string? Hit(IUiNode element, Func<string?, string?> find)
+    {
+        foreach (var text in new[] { element.Name, element.AutomationId })
+            if (text is not null && find(text) is { } word) return LanguageWords.Quote(word, text);
+        return null;
+    }
 
     /// <summary>Whether the element is an item of a combo box: a ComboBox above it in its window, a Win32 combo list
     /// (class ComboLBox) above it, or the window itself is such a list. Fails closed: an element that goes away counts.</summary>
@@ -446,7 +453,8 @@ public sealed class RunnerService
     /// A click must be on a button, menu item, link, tab, list item or tree item, never on a combo box item. Then the
     /// structure, in any language (M4): never a control that runs a command (<see cref="RunsCommand"/>) in a dialog
     /// (<see cref="InDialog"/>), whose buttons answer whatever it asks, nor anywhere while the policy lists no write
-    /// control of the app. Then the words, which are English: the target's name and automation id must have no write
+    /// control of the app. Then the words, in English, German, French, Spanish and Japanese (language-words.json; any other
+    /// language has only the structure and the policy's writeControls): the target's name and automation id must have no write
     /// word (G4) and nothing destructive, and the window's title and static text no write word: a dialog's default
     /// button runs whatever the dialog says, so the dialog's words count (DR3).
     /// </summary>
@@ -461,14 +469,16 @@ public sealed class RunnerService
         if (command && InDialog(element, window))
             throw RpcErrors.PolicyRefused("the target runs a command in a dialog, whose buttons answer whatever it asks in any language; probe mode clicks there only tabs, list and tree items, and what opens a menu or ends in an ellipsis (...)");
         var exe = _scope.ExeOf(element.ProcessId);
+        // The engine parses this refusal's text (packages/engine/src/desktop/repair/session.ts, NO_WRITE_CONTROL_REFUSAL) to
+        // say why an AI repair stopped, and a test reads this line: change the words and that regex together.
         if (command && !_policy.ListsWriteControlsOf(exe))
             throw RpcErrors.PolicyRefused($"the policy lists no write control of {exe ?? "this app"}, so probe mode clicks only tabs, list and tree items, menu items that open a submenu, and buttons and menu items whose label ends in an ellipsis (...); list the app's write controls in the policy");
-        if (ReadsLikeWrite(element))
-            throw RpcErrors.PolicyRefused("the target's name or automation id reads like a write (save, post, submit, confirm, ok and the like); probe mode never acts on it");
-        if (ReadsDestructive(element))
-            throw RpcErrors.PolicyRefused("the target's name or automation id reads like it deletes, cancels, rejects or signs out; probe mode never acts on it");
-        if (WindowReadsLikeWrite(window))
-            throw RpcErrors.PolicyRefused("the window's title or text reads like a write (save, post, submit, confirm, ok and the like), so probe mode clicks nothing in it");
+        if (WriteHit(element) is { } write)
+            throw RpcErrors.PolicyRefused($"the target's name or automation id reads like a write {write}; probe mode never acts on it");
+        if (DestructiveHit(element) is { } destructive)
+            throw RpcErrors.PolicyRefused($"the target's name or automation id reads like it deletes, cancels, rejects or signs out {destructive}; probe mode never acts on it");
+        if (WindowWriteHit(window) is { } inWindow)
+            throw RpcErrors.PolicyRefused($"the window's title or text reads like a write {inWindow}, so probe mode clicks nothing in it");
     }
 
     /// <summary>
@@ -528,16 +538,20 @@ public sealed class RunnerService
         string.Equals(node.ControlType, "Window", StringComparison.OrdinalIgnoreCase)
         && (node.ClassName == "#32770" || _desktop.GetOwnerWindow(node) is not null);
 
-    /// <summary>Whether a window's title or any of its static texts has a write word. Fails closed: an unreadable window counts.</summary>
-    private static bool WindowReadsLikeWrite(IUiNode window)
+    /// <summary>The write word in a window's title or in any of its static texts, with its text, or null. A Japanese word
+    /// counts there only used as an action (running text: <see cref="LanguageWords.FindWrite"/>). Fails closed: an unreadable
+    /// window counts.</summary>
+    private static string? WindowWriteHit(IUiNode window)
     {
         try
         {
-            return WriteWords.Has(window.Name) || window.FindDescendants(new Cond("Text", null, null, null, null)).Any(t => WriteWords.Has(t.Name));
+            foreach (var text in window.FindDescendants(new Cond("Text", null, null, null, null)).Select(t => t.Name).Prepend(window.Name))
+                if (text is not null && LanguageWords.FindWrite(text, running: true) is { } word) return LanguageWords.Quote(word, text);
+            return null;
         }
         catch (ElementGoneException)
         {
-            return true;
+            return "(the window could not be read)";
         }
     }
 

@@ -182,7 +182,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [AGENTS.md](AGENTS.md) | For coding agents: the rules, the agent entry, the `n8n-nodes-rpa` command, the recipe |
 | [Windows guide](docs/install/windows.md) | For the administrator: install, sign-in modes, the `rpa` command, allowing apps, upgrades |
 | [Desktop bots through RPA Control](docs/install/rpa-control.md) | RPA Control with the compose stack, from nothing to a run on a pool of machines |
-| [Operations](docs/reference/operations.md) | The node's operations and their fields: seven credentials, nine operations |
+| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, nine operations |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |
@@ -211,6 +211,8 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 - **A remote browser looks names up itself**: limit the browser's network
   ([Names a remote browser looks up](docs/reference/security.md#names-a-remote-browser-looks-up)).
 - **Queue mode:** run the setup command the API key way.
+- **External secrets** (a `$secrets` reference in the RPA Site Login's Username, Password and TOTP Secret) needs n8n's Enterprise
+  plan; the first use on a worker is a manual check ([Security](docs/reference/security.md#secrets-from-an-external-secrets-store)).
 
 ## Security
 
@@ -220,8 +222,9 @@ describes. Third-party software and its licences: [THIRD-PARTY-NOTICES.md](THIRD
 
 ## Contributing
 
-You need Node.js 22.12 or later (22.18 or later to build the workflow patterns), pnpm 10.32.1, Docker with Compose,
-and a local Chromium for the engine tests (`npx playwright@1.63.0 install chromium`).
+You need Node.js 22.12 or later (22.18 or later to build the workflow patterns; the tests of n8n's vm expression engine
+need 24 or later and are skipped below it), pnpm 10.32.1, Docker with Compose, and a local Chromium for the engine tests
+(`npx playwright@1.63.0 install chromium`).
 
 ```bash
 pnpm install
