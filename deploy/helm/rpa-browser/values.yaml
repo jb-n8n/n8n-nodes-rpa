@@ -292,8 +292,10 @@ control:
       key: ca.crt
     # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
     # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
-    # The chart cuts the metadata and link-local ranges (networkPolicy above) out of each ipBlock as except; private
-    # ranges stay in, for a provider inside your network. A range inside a metadata range is refused.
+    # 0.0.0.0/0 reaches public addresses only: the chart cuts the private ranges (10.0.0.0/8, 172.16.0.0/12,
+    # 192.168.0.0/16, 100.64.0.0/10, fc00::/7), the link-local and the metadata ranges (networkPolicy above) out of
+    # each ipBlock as except. For a provider inside your network give its own range (10.20.0.0/24): a block inside a
+    # private range keeps it. A block inside a metadata range is refused.
     identityProviderTo: []
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false

@@ -254,14 +254,29 @@ helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.network
 cmp -s "$WORK/control-from-given.yaml" "$WORK/control-from-derived.yaml" \
   || { echo "render.sh: an empty service.from must render as the load balancer's source ranges given as service.from" >&2; exit 1; }
 echo "ok: control.networkPolicy.service.from defaults to the load balancer's source ranges where they are one rule"
-# The identity provider's egress: 0.0.0.0/0 keeps working with the metadata and link-local ranges cut out of it (never
-# the private ranges); a narrow range that overlaps none renders as given (assert.mjs checks the control-pod set's).
-helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=0.0.0.0/0' \
-  >"$WORK/control-idp-wide.yaml"
-grep -A12 "The console's identity provider" "$WORK/control-idp-wide.yaml" | tr -d ' ' | tr '\n' ' ' \
-  | grep -q -- '-ipBlock: cidr:0.0.0.0/0 except: -169.254.0.0/16 -100.100.100.200/32 -168.63.129.16/32 ports:' \
-  || { echo "render.sh: identityProviderTo 0.0.0.0/0 must render with the IPv4 metadata ranges as except, and nothing else" >&2; exit 1; }
-echo "ok: control.console.identityProviderTo 0.0.0.0/0 renders with the metadata ranges cut out"
+# The identity provider's egress: 0.0.0.0/0 and ::/0 reach public addresses only (the metadata, link-local and private
+# ranges cut out); a block inside a private range or outside them all renders as given (assert.mjs checks the
+# control-pod set's 203.0.113.0/24); a wide block gets the private ranges it holds cut out; an except given is kept.
+idp() { # idp <description> <expected rendered peers, spaces removed> <--set-json value>
+  helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set-json "control.console.identityProviderTo=$3" >"$WORK/control-idp.yaml"
+  got="$(grep -A40 "The console's identity provider" "$WORK/control-idp.yaml" | sed -n '/- to:/,/ports:/p' | tr -d ' ' | tr '\n' ' ')"
+  [ "$got" = "$2" ] || { echo "render.sh: identityProviderTo $1: got $got" >&2; exit 1; }
+  echo "ok: control.console.identityProviderTo $1"
+}
+idp '0.0.0.0/0 is public addresses only' \
+  '-to: -ipBlock: cidr:0.0.0.0/0 except: -169.254.0.0/16 -100.100.100.200/32 -168.63.129.16/32 -10.0.0.0/8 -172.16.0.0/12 -192.168.0.0/16 -100.64.0.0/10 ports: ' \
+  '[{"ipBlock":{"cidr":"0.0.0.0/0"}}]'
+idp '::/0 is public addresses only' \
+  '-to: -ipBlock: cidr:::/0 except: -fe80::/10 -fd00:ec2::/32 -fd20:ce::254/128 -fc00::/7 ports: ' \
+  '[{"ipBlock":{"cidr":"::/0"}}]'
+idp 'inside a private range renders as given' '-to: -ipBlock: cidr:10.20.0.0/24 ports: ' '[{"ipBlock":{"cidr":"10.20.0.0/24"}}]'
+idp 'a public range renders as given' '-to: -ipBlock: cidr:203.0.113.0/24 ports: ' '[{"ipBlock":{"cidr":"203.0.113.0/24"}}]'
+idp 'wider than a private range gets it cut out' '-to: -ipBlock: cidr:10.0.0.0/7 except: -10.0.0.0/8 ports: ' '[{"ipBlock":{"cidr":"10.0.0.0/7"}}]'
+idp "keeps the operator's own except" \
+  '-to: -ipBlock: cidr:198.18.0.0/15 except: -198.18.0.0/24 ports: ' '[{"ipBlock":{"cidr":"198.18.0.0/15","except":["198.18.0.0/24"]}}]'
+idp "merges the operator's except with the cut-outs" \
+  '-to: -ipBlock: cidr:0.0.0.0/0 except: -169.254.0.0/16 -100.100.100.200/32 -168.63.129.16/32 -10.0.0.0/8 -172.16.0.0/12 -192.168.0.0/16 -100.64.0.0/10 -198.18.0.0/15 ports: ' \
+  '[{"ipBlock":{"cidr":"0.0.0.0/0","except":["198.18.0.0/15"]}}]'
 
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"
