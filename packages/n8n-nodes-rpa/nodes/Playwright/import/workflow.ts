@@ -10,8 +10,9 @@
 // notes and stickies as text. The RPA credentials the import was given are attached by id and name (opts.credentials),
 // so the file needs nothing picked; without them the desktop runner is named by name only. A Run steps whose steps type a
 // secret variable names the RPA Secret Variables credential by name only (SECRET_VARIABLES_BY_NAME). No secret is ever written.
-import type { DesktopDraft, Draft, FlowNode, UiPathFlow } from 'n8n-rpa-engine';
+import type { DesktopDraft, Draft, FlowNode, QueueFlowNode, UiPathFlow } from 'n8n-rpa-engine';
 import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
+import { COMPLETE_EVERY_ITEM, PAYLOAD_HINT } from '../description/queues.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
 import { APPROVED_STEPS_WORKFLOW, approvedStepsCall, RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS } from '../rows.js';
 import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
@@ -446,6 +447,10 @@ class Builder {
   readonly s3Nodes: string[] = [];
   readonly emailNodes: string[] = [];
   readonly httpNodes: string[] = [];
+  /** The work queue nodes: each needs the RPA Control credential picked. */
+  readonly queueNodes: string[] = [];
+  /** The last Get Next Queue Item drawn: Complete and Defer after it find its item. */
+  private lastClaim: string | undefined;
   readonly draftNames: string[] = [];
   readonly desktopRunNodes: string[] = [];
   readonly desktopDraftNames: string[] = [];
@@ -1046,11 +1051,60 @@ class Builder {
         return this.inline(tails, x, y, `Credential: ${line(n.asset, 80) || 'UiPath'}`,
           `### UiPath credential (green)\nUiPath credential ${code(n.asset, 120)}: the RPA Site Login on the Run steps node(s) holds that login. n8n never copies a UiPath credential.${pickOne}`, COLOUR.green);
       }
+      case 'queue':
+        return this.queueStep(n, tails, x, y);
       case 'untranslated':
         return this.untranslatedSticky(tails, x, y, n.displayName, n.activity, n.note);
     }
   }
+
+  /**
+   * A queue activity as the RPA node's work queue operation, wired in the flow with its RPA Control credential left to
+   * pick (Set once lists it). Complete and Defer find the item the last Get Next Queue Item before them claimed, else
+   * the node's default, the RPA Queue Trigger's item. Nothing but literals is taken: the node's note says what to set.
+   */
+  private queueStep(n: QueueFlowNode, tails: Tail[], x: number, y: number): Walked {
+    this.lastFile = undefined;
+    const name = this.nodeName(n.displayName, QUEUE_NODE_NAME[n.operation]);
+    this.queueNodes.push(name);
+    const notes: string[] = [`UiPath ${line(n.activity, 80)}.`, n.note ? `${line(n.note, 1500)}.` : ''];
+    const queue = literal(n.queue);
+    if (n.queue !== undefined && !queue) notes.push(missing('Queue', n.queue));
+    const held = this.lastClaim
+      ? { queueItemId: `={{ $(${jsName(this.lastClaim)}).first().json.id }}`, lockToken: `={{ $(${jsName(this.lastClaim)}).first().json.lockToken }}` }
+      : {};
+    if ((n.operation === 'complete' || n.operation === 'defer') && !this.lastClaim) notes.push('Item ID and Lock Token: the RPA Queue Trigger\'s item as they come; map them from the item this workflow claimed otherwise.');
+    let parameters: Record<string, unknown>;
+    if (n.operation === 'add') {
+      const reference = literal(n.reference);
+      if (n.reference !== undefined && !reference) notes.push(missing('Reference', n.reference));
+      const deferUntil = literal(n.deferUntil);
+      const options = { ...(n.priority !== undefined ? { priority: n.priority } : {}), ...(deferUntil ? { deferUntil } : {}) };
+      const fields = n.payload ?? [];
+      const toMap = fields.filter((f) => f.literal === undefined).map((f) => `${line(f.name, 100)}${f.expr ? ` (UiPath: ${line(f.expr, 120)})` : ''}`);
+      if (toMap.length) notes.push(`Payload: write the value of ${toMap.join(', ')} for each item.`);
+      notes.push(PAYLOAD_HINT);
+      parameters = {
+        operation: 'addQueueItems', queue: queue ?? '', reference: reference ?? '',
+        payload: JSON.stringify(Object.fromEntries(fields.map((f) => [f.name, f.literal ?? ''])), null, 2),
+        ...(Object.keys(options).length ? { queueOptions: options } : {}),
+      };
+    } else if (n.operation === 'getNext') {
+      parameters = { operation: 'getNextQueueItem', queue: queue ?? '' };
+      notes.push(`${COMPLETE_EVERY_ITEM} An empty queue gives no item, and the nodes after this one do not run.`);
+      this.lastClaim = name;
+    } else if (n.operation === 'complete') {
+      const errorText = n.outcome !== 'done' ? literal(n.errorText) : undefined;
+      parameters = { operation: 'completeQueueItem', ...held, outcome: n.outcome ?? 'system', ...(errorText ? { errorText } : {}), ...(n.submitted ? { submitted: true } : {}) };
+    } else {
+      parameters = { operation: 'deferQueueItem', ...held, deferUntil: literal(n.deferUntil) ?? '' };
+    }
+    return this.step(tails, x, y, T.rpa, name, parameters, { notes: notes.filter(Boolean).join(' ') });
+  }
 }
+
+/** A queue node's name when UiPath's display name cannot be one. */
+const QUEUE_NODE_NAME: Record<QueueFlowNode['operation'], string> = { add: 'Add queue items', getNext: 'Get next queue item', complete: 'Complete queue item', defer: 'Defer queue item' };
 
 /**
  * A note's size for its text, so that nothing is cut off on the canvas: about 7 px per character at the note's width,
@@ -1151,6 +1205,7 @@ export function buildWorkflow(flow: UiPathFlow, drafts: Draft[], opts: BuildWork
     b.s3Nodes.length ? `- **AWS**: ${listed(b.s3Nodes)}` : '',
     b.emailNodes.length ? `- **SMTP**: ${listed(b.emailNodes)}` : '',
     b.httpNodes.length ? `- HTTP authentication, if the endpoint needs it: ${listed(b.httpNodes)}` : '',
+    b.queueNodes.length ? `- **RPA Control**, its client key naming the queue: ${listed(b.queueNodes)}` : '',
   ].filter(Boolean);
   const onNodes = b.allRuns.length === 1 ? 'the RPA node' : 'the RPA nodes';
   const setOnce = [

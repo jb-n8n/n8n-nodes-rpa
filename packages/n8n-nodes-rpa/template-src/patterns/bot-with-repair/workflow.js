@@ -18,7 +18,7 @@
 
 const BOT = '__BOT_NAME__';
 
-// [shared: triggers, tables and active steps]
+// [shared: triggers]
 const runNow = trigger({ type: 'n8n-nodes-base.manualTrigger', version: 1, config: { name: 'Run the bot' } });
 const onASchedule = trigger({
   type: 'n8n-nodes-base.scheduleTrigger',
@@ -29,7 +29,9 @@ const onASchedule = trigger({
     notes: 'Every day at 6:00. Set the time the bot should run, then publish the workflow.',
   },
 });
+// [end shared: triggers]
 
+// [shared: run log table]
 // The run log's table, made when missing, before anything writes it (as the RPA workflows do). The bot never reads or
 // writes playwright_steps: RPA: Approved steps returns its approved version.
 const createRunLogTable = node({
@@ -50,7 +52,9 @@ const createRunLogTable = node({
     notes: 'Creates the run log playwright_runs when it is missing.',
   },
 });
+// [end shared: run log table]
 
+// [shared: active steps]
 // The inputs of RPA: Approved steps (the workflow the setup command made, picked by its id): the bot's name and want.
 const APPROVED_STEPS_INPUTS = [
   { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, canBeUsedToMatch: true, type: 'string', removed: false },
@@ -77,7 +81,7 @@ const getActiveSteps = node({
     notes: 'The newest approved version of the bot from RPA: Approved steps, or one empty item until a person approves one.',
   },
 });
-// [end shared: triggers, tables and active steps]
+// [end shared: active steps]
 
 // Repaired versions waiting for a person's decision: while one has not expired, AI Repair is off on Run steps.
 const getPending = node({
