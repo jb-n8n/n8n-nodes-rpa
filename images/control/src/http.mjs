@@ -16,7 +16,8 @@
 // Limits (DEFAULT_LIMITS): the request head within 10 s, the whole request within 30 s, an idle keep-alive connection
 // closed after 5 s, all checked every second; a head of at most 16 KiB and 100 header fields (more: 431, closed). The
 // service listener holds at most a configured number of connections (RPA_CONTROL_SERVICE_MAX_CONNECTIONS); past it
-// a new connection is closed at once. Per-address limits are the legs' own.
+// a new connection is closed at once. Per-address limits are the legs' own. An upgraded connection has TCP keep-alive
+// on (UPGRADED_KEEPALIVE_MS).
 //
 // The stop has two parts, so that the legs can close their upgraded sockets in between (server.mjs): drain(graceMs)
 // takes no new connections and lets requests in progress finish, then closes the HTTP connections left; after the legs'
@@ -51,6 +52,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxHeaderSize: 16 * 1024,
   maxHeaders: 100,
 });
+/**
+ * TCP keep-alive on every upgraded connection (machine legs, worker legs, data channels), after this long idle. A peer
+ * whose host vanished without closing (a crash, a lost network) is then noticed by the operating system's probes and
+ * its connection closes, which ends what it held: a waiting place, or a data channel and the machine it reserved. A
+ * joined data channel carries no pings of RPA Control, so this is what bounds it. A choice of RPA Control, not a value
+ * of the protocol.
+ */
+export const UPGRADED_KEEPALIVE_MS = 15_000;
 /** Statuses answered before the request body is read: the connection is closed instead of reading the body. */
 const CLOSING_STATUSES = new Set([404, 405, 413, 431]);
 
@@ -339,6 +348,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   server.on('upgrade', (req, socket, head) => {
     httpSockets.delete(socket);
     socket.on('error', () => {});
+    socket.setKeepAlive(true, UPGRADED_KEEPALIVE_MS);
     const path = targetPath(req.url);
     if (tooManyHeaders(req)) {
       log.info('upgrade refused', { listener: kind, path: loggedPath(path), status: 431 });

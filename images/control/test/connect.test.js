@@ -12,7 +12,7 @@ import { connect, createServer } from 'node:net';
 import { Duplex } from 'node:stream';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { dataAuthorization, dataPath, encodeRunMetadata, newSecret, publicKeyObject, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
-import { encodeFrame, OPCODE, openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
+import { encodeFrame, FrameReader, OPCODE, openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { FakeMachine } from '../protocol/fake-machine.mjs';
 import { joinChannel, MAX_PONG_BACKLOG_BYTES, relayFrames } from '../src/channels.mjs';
 import { migrate } from '../src/db.mjs';
@@ -27,6 +27,8 @@ import { fakePool, LOOPBACK, memoryLog, testConfig } from './service-helpers.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (promise, ms, what) => Promise.race([promise, sleep(ms).then(() => { throw new Error(`${what}: not within ${ms} ms`); })]);
+/** Resolves once cond() holds, checked every 5 ms; fails after ms. */
+const until = (cond, ms, what) => within((async () => { while (!cond()) await sleep(5); })(), ms, what);
 const RUN = encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) });
 const POLICY_HASH = 'b'.repeat(64);
 
@@ -264,12 +266,55 @@ test('no_free_machine: at once as 409 with waitMs=0, and as close 4503 when the 
   const row = machine();
   await withService(async ({ worker, online }) => {
     await online(row, { busy: true });
-    const now = await worker(KEY, 'pool=finance&waitMs=0');
-    assert.deepEqual([now.status, now.error], [409, 'no_free_machine']);
+    for (const query of ['pool=finance&waitMs=0', 'machine=win-01&waitMs=0']) {
+      const now = await worker(KEY, query);
+      assert.deepEqual([now.status, now.error], [409, 'no_free_machine'], query);
+    }
     const w = await worker(KEY, 'pool=finance&waitMs=200');
     const closed = await within(w.closed, 3000, 'the close');
     assert.deepEqual([closed.code, closed.reason], [4503, 'no_free_machine']);
   }, { rows: [row], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('waitMs=0 with a free machine: the worker gets that machine, its open has its own time, and the machine is not skipped', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, port }) => {
+    const m = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance&waitMs=0');
+    assert.equal(w.status, undefined, 'answered 101');
+    const open = await m.opened();
+    await sleep(50); // the wait of 0 ms is long over when the machine dials
+    const conn = await m.dataChannel(open);
+    assert.ok(!(conn instanceof Error), 'the data channel is accepted');
+    assert.equal((await w.ready()).machine, 'win-01');
+    assert.equal(registry.get(a.id).skip, false, 'the machine is not skipped');
+    conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('a wait that runs out while its open is pending: the open decides, within its own time', async () => {
+  const a = machine();
+  const b = machine({ name: 'win-02' });
+  await withService(async ({ worker, registry, port }) => {
+    const ma = standIn(registry, a, port);
+    const w = await worker(KEY, 'machine=win-01&waitMs=100');
+    const open = await ma.opened();
+    await sleep(250);
+    assert.equal(w.conn.closed, false, 'not ended while its open is pending');
+    const conn = await ma.dataChannel(open);
+    assert.ok(!(conn instanceof Error), 'the data channel is accepted');
+    assert.equal((await w.ready()).machine, 'win-01');
+    conn.destroy();
+    // An open that is never answered: the wait, over by then, ends with no_free_machine when the open's time ends.
+    const mb = standIn(registry, b, port);
+    const wb = await worker(KEY, 'machine=win-02&waitMs=100');
+    await mb.opened();
+    await sleep(250);
+    assert.equal(wb.conn.closed, false, 'still waiting for the open');
+    const closed = await within(wb.closed, 3000, 'the close');
+    assert.deepEqual([closed.code, closed.reason], [4503, 'no_free_machine']);
+    assert.equal(mb.opens.length, 1, 'no second open');
+  }, { rows: [a, b], keys: { [KEY]: { pools: ['finance'] } }, limits: { openTimeoutMs: 1000 } });
 });
 
 test('machine_revoked: 410 for a revoked machine by name, and close 4410 for a waiter when its machine is revoked', async () => {
@@ -286,6 +331,34 @@ test('machine_revoked: 410 for a revoked machine by name, and close 4410 for a w
     const closed = await within(w.closed, 3000, 'the close');
     assert.deepEqual([closed.code, closed.reason], [4410, 'machine_revoked']);
   }, { rows: [revoked, row], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('machine_released: a waiter for a released machine ends with close 4404, and a new connect for it is closed the same way', async () => {
+  const row = machine();
+  const b = machine({ name: 'win-02' });
+  await withService(async ({ worker, online, registry, workerLeg, port }) => {
+    await online(row, { busy: true });
+    const w = await worker(KEY, 'machine=win-01');
+    await until(() => workerLeg.waiting === 1, 3000, 'the wait');
+    row.status = 'released';
+    await registry.dropMachine(row.id, 'machine_released');
+    const closed = await within(w.closed, 3000, 'the close');
+    assert.deepEqual([closed.code, closed.reason], [4404, 'machine_released']);
+    const again = await worker(KEY, 'machine=win-01');
+    assert.equal(again.status, undefined, 'answered 101');
+    const closedAgain = await within(again.closed, 3000, 'the close of a new connect');
+    assert.deepEqual([closedAgain.code, closedAgain.reason], [4404, 'machine_released']);
+    assert.deepEqual(again.texts, []);
+    assert.equal(workerLeg.waiting, 0);
+    // A waiter whose open is pending when its machine is released ends the same way.
+    const mb = standIn(registry, b, port);
+    const wb = await worker(KEY, 'machine=win-02');
+    await mb.opened();
+    b.status = 'released';
+    await registry.dropMachine(b.id, 'machine_released');
+    const closedB = await within(wb.closed, 3000, 'the close');
+    assert.deepEqual([closedB.code, closedB.reason], [4404, 'machine_released']);
+  }, { rows: [row, b], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
 test('a waiter that closed is never sent an open', async () => {
@@ -321,6 +394,40 @@ test('an open the machine does not answer puts the waiter back at the head; that
     await sleep(150);
     assert.equal(second.texts.length, 0, 'the dead machine is not offered again before its next heartbeat');
   }, { rows: [dead, live], keys: { [KEY]: { pools: ['finance'] } }, limits: { openTimeoutMs: 300 } });
+});
+
+test('each open a machine does not answer in time leaves a log line naming the machine, and is counted', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, workerLeg, port, memory }) => {
+    const m = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance');
+    await m.opened();
+    const said = () => memory.entries().filter((e) => e.msg === 'machine did not open its data channel' && e.machineId === a.id).length;
+    await until(() => said() === 1, 3000, 'the first log line');
+    assert.equal(workerLeg.openTimeouts, 1);
+    registry.heartbeat(a.id, { version: '0.3.0', busy: false });
+    await until(() => m.opens.length === 2, 3000, 'the second open');
+    await until(() => said() === 2, 3000, 'the second log line');
+    assert.equal(workerLeg.openTimeouts, 2);
+    w.conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, limits: { openTimeoutMs: 100 } });
+});
+
+test('the channel ids a machine leg remembers are bounded by rememberedChannelIds; a heartbeat naming the newest counts', async () => {
+  const row = machine();
+  await withService(async ({ worker, online, registry }) => {
+    await online(row, { minHeartbeatGapMs: 50 });
+    const ids = registry.get(row.id).openedChannels;
+    const old = Array.from({ length: 2000 }, () => randomBytes(16).toString('hex'));
+    for (const id of old) ids.add(id);
+    const w = await worker(KEY, 'pool=finance');
+    const { channel } = await w.ready();
+    assert.equal(ids.size, CONTROL_LIMITS.rememberedChannelIds);
+    assert.ok(ids.has(channel), 'the newest is kept');
+    assert.ok(!ids.has(old[0]), 'the oldest are let go');
+    assert.ok(ids.has(old.at(-1)));
+    await until(() => registry.get(row.id)?.heartbeat?.channel === channel, 3000, 'a heartbeat naming the channel');
+  }, { rows: [row], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
 test('a worker closing with runner_busy: that machine is not offered again until its next heartbeat', async () => {
@@ -475,6 +582,72 @@ test('after a channel ends, its machine is not offered again until a heartbeat t
   }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
 });
 
+test('a data channel is joined once, and only by the machine the open went to, with its signature and its id', async () => {
+  const a = machine();
+  const b = machine({ name: 'win-02' });
+  await withService(async ({ worker, registry, port }) => {
+    const ma = standIn(registry, a, port);
+    standIn(registry, b, port);
+    const w = await worker(KEY, 'machine=win-01');
+    const open = await ma.opened();
+    const sign = (row, machineId) => signText(row.privateKey, signedText('data', { audience: `127.0.0.1:${port}`, machineId, channel: open.channel, nonce: open.nonce }));
+    const dial = async (machineId, signature) => {
+      const r = await openWebSocket(`http://127.0.0.1:${port}${dataPath(open.channel)}`, { headers: { Authorization: dataAuthorization(machineId, signature) } }).catch((e) => e);
+      if (!(r instanceof UpgradeRefusedError)) r.conn?.destroy();
+      return r instanceof UpgradeRefusedError ? [r.status, JSON.parse(r.body).error] : 'accepted';
+    };
+    // While the open is pending: another machine as itself, another machine's key under the id asked, and the
+    // signature of the machine asked under another machine's id.
+    assert.deepEqual(await dial(b.id, sign(b, b.id)), [401, 'unauthorized'], 'another machine');
+    assert.deepEqual(await dial(a.id, sign(b, a.id)), [401, 'unauthorized'], 'another machine\'s key');
+    assert.deepEqual(await dial(b.id, sign(a, a.id)), [401, 'unauthorized'], 'the signature asked for, under another id');
+    assert.deepEqual(w.texts, []);
+    const conn = await ma.dataChannel(open);
+    assert.ok(!(conn instanceof Error), 'the machine asked joins');
+    assert.equal((await w.ready()).machine, 'win-01');
+    assert.deepEqual(await dial(a.id, sign(a, a.id)), [401, 'unauthorized'], 'the same signature again');
+    conn.destroy();
+  }, { rows: [a, b], keys: { [KEY]: { pools: ['finance'] } } });
+});
+
+test('a data channel opened after the time of its open is refused, and the waiter is not joined to it', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, port }) => {
+    const m = standIn(registry, a, port);
+    const w = await worker(KEY, 'pool=finance');
+    const open = await m.opened();
+    await sleep(300);
+    const late = await m.dataChannel(open);
+    assert.ok(late instanceof UpgradeRefusedError, 'refused');
+    assert.equal(late.status, 401);
+    await sleep(50);
+    assert.deepEqual(w.texts, []);
+    assert.equal(w.conn.closed, false, 'the worker still waits');
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, limits: { openTimeoutMs: 100 } });
+});
+
+test('a worker that closes frees its waiting place and, once joined, its channel: the key\'s caps count it no more', async () => {
+  const a = machine();
+  await withService(async ({ worker, registry, workerLeg, port }) => {
+    const first = await worker(KEY, 'pool=finance');
+    await until(() => workerLeg.waiting === 1, 3000, 'the wait');
+    first.conn.close(1000, '');
+    await within(first.closed, 3000, 'the close');
+    await until(() => workerLeg.waiting === 0, 3000, 'the waiting place freed');
+    const m = standIn(registry, a, port);
+    const second = await worker(KEY, 'pool=finance');
+    assert.equal(second.status, undefined, 'a new connect of that key is not over its cap on waiting');
+    const conn = await m.dataChannel(await m.opened());
+    await second.ready();
+    assert.equal(workerLeg.channelsOpen, 1);
+    second.conn.destroy();
+    await until(() => workerLeg.channelsOpen === 0, 3000, 'the channel freed');
+    const third = await worker(KEY, 'pool=finance');
+    assert.equal(third.status, undefined, 'a new connect of that key is not over its cap on channels');
+    conn.destroy();
+  }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } }, limits: { maxWaitingPerKey: 1, maxChannelsPerKey: 1 } });
+});
+
 test('the service listener serves the worker leg and the data channels', async () => {
   const control = createControl({ config: testConfig(), pool: fakePool(), log: memoryLog().log });
   await control.listen(LOOPBACK);
@@ -574,6 +747,76 @@ test('a worker closing with 4423 is told to the caller as runner_busy', async ()
   workerClient.write(encodeFrame(OPCODE.close, Buffer.concat([close, Buffer.from('runner_busy')]), true));
   await within((async () => { while (ended.length === 0) await sleep(5); })(), 3000, 'the end');
   assert.deepEqual(ended, [{ runnerBusy: true }]);
+  workerClient.destroy();
+  machineClient.destroy();
+});
+
+/** The head of a masked binary frame of `size` bytes, with the 8-byte length. */
+function bigFrameHead(size, key) {
+  const head = Buffer.alloc(14);
+  head[0] = 0x82;
+  head[1] = 0x80 | 127;
+  head.writeBigUInt64BE(BigInt(size), 2);
+  key.copy(head, 10);
+  return head;
+}
+const masked = (plain, key) => Buffer.from(plain.map((byte, i) => byte ^ key[i & 3]));
+
+test('a ping answered while a large frame streams to the same socket: the pong goes after that frame, and every frame parses', async () => {
+  const [[workerClient, workerEnd], [machineClient, machineEnd]] = await socketPairs(2);
+  joinChannel({ worker: workerEnd, machine: machineEnd, ready: '{"type":"ready"}', onEnd: () => {} });
+  const reader = new FrameReader(false, CONTROL_LIMITS.maxDataMessageBytes);
+  const got = [];
+  let received = 0;
+  let broken;
+  workerClient.on('data', (chunk) => {
+    received += chunk.length;
+    try {
+      got.push(...reader.push(chunk));
+    } catch (err) {
+      broken = err;
+    }
+  });
+  const size = 1024 * 1024;
+  const plain = randomBytes(size);
+  const key = randomBytes(4);
+  const body = masked(plain, key);
+  machineClient.write(bigFrameHead(size, key));
+  const piece = CONTROL_LIMITS.minFragmentBytes;
+  for (let at = 0; at < size / 2; at += piece) machineClient.write(body.subarray(at, at + piece));
+  await until(() => received >= 2 + 16 + 10 + size / 2, 3000, 'half the frame at the worker');
+  workerClient.write(encodeFrame(OPCODE.ping, Buffer.from('p1'), true));
+  await sleep(50); // the ping is read while the frame is still being written to the worker
+  for (let at = size / 2; at < size; at += piece) machineClient.write(body.subarray(at, at + piece));
+  await until(() => got.length >= 3 || broken !== undefined, 5000, 'three frames');
+  assert.equal(broken, undefined);
+  assert.deepEqual(got.map((f) => f.opcode), [OPCODE.text, OPCODE.binary, OPCODE.pong]);
+  assert.ok(got[1].payload.equals(plain), 'the frame unchanged');
+  assert.equal(got[2].payload.toString(), 'p1');
+  workerClient.destroy();
+  machineClient.destroy();
+});
+
+test('a channel ended while a frame streams to a side: no close frame lands inside that frame, the connection just ends', async () => {
+  const [[workerClient, workerEnd], [machineClient, machineEnd]] = await socketPairs(2);
+  const handle = joinChannel({ worker: workerEnd, machine: machineEnd, ready: '{"type":"ready"}', onEnd: () => {} });
+  const atWorker = [];
+  workerClient.on('data', (chunk) => atWorker.push(chunk));
+  const workerEnded = once(workerClient, 'end');
+  const atMachine = frames(machineClient);
+  const key = randomBytes(4);
+  const part = randomBytes(100 * 1024);
+  machineClient.write(bigFrameHead(1024 * 1024, key));
+  machineClient.write(masked(part, key));
+  const expected = 2 + 16 + 10 + part.length;
+  await until(() => Buffer.concat(atWorker).length >= expected, 3000, 'part of the frame at the worker');
+  handle.close(4401, { reason: 'unauthorized', machineCode: 1001 });
+  await within(workerEnded, 3000, 'the end of the worker connection');
+  assert.equal(Buffer.concat(atWorker).length, expected, 'nothing written after the part of the frame');
+  // The machine, toward which no frame was open, gets its close frame.
+  const [closeFrame] = await atMachine.all(4);
+  assert.equal(closeFrame.opcode, OPCODE.close);
+  assert.equal(Buffer.from(closeFrame.payload, 'latin1').readUInt16BE(0), 1001);
   workerClient.destroy();
   machineClient.destroy();
 });

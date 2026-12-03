@@ -198,7 +198,7 @@ export function createControl({
   service.upgrade('/v1/connect', workerLeg.connect);
   adminRoutes(admin, { pool, config, log, registry, workerLeg });
   service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
-  metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting });
+  metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting, openTimeouts: () => workerLeg.openTimeouts });
   closers.push(() => workerLeg.close());
   const servers = { service: service.server, admin: admin.server };
   let closing;

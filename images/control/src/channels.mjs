@@ -7,7 +7,9 @@
 // the other side (RPA Control is the server of both), with back pressure: when the other side's socket is full, reading
 // stops until it drains. No message and no data frame is ever held whole. Frames pass unchanged: the same opcode, the
 // same fin bit, the same payload. Pings are answered to their sender; pongs are dropped; a close is never forwarded:
-// the closing side gets its close answered with 1000, the other side gets 1001 and an empty reason.
+// the closing side gets its close answered with 1000, the other side gets 1001 and an empty reason. The service's own
+// frames go between the relayed ones: a pong waits for the end of a data frame being written to that side, and a side
+// whose data frame is cut short by the channel's end gets no close frame (its connection ends).
 //
 // A data channel is accepted once, within openTimeoutMs of its open, from the machine the open was sent to, with that
 // machine's signature over the data text (audience, machine id, channel id, the open's nonce) for one of the public
@@ -96,8 +98,9 @@ function readHeader(buf, maxMessageBytes, messageBytes) {
 /**
  * Relays the frames a client sends on `from` to `to`, unmasked, one by one and as a stream. onControl(opcode, payload)
  * gets every close, ping and pong (not relayed); onBreach(closeCode) a breach of the frame rules, after which nothing
- * more is read. `head`: bytes already read from `from`. Returns { stop(), stats: { peakBuffered } }: peakBuffered is the
- * most bytes `to` held unsent after a write of the relay.
+ * more is read. `head`: bytes already read from `from`. Returns { stop(), stats: { peakBuffered }, midFrame, pong(payload) }:
+ * peakBuffered is the most bytes `to` held unsent after a write of the relay; midFrame and pong let the service's own
+ * frames toward `to` go between the relayed frames.
  */
 export function relayFrames(from, to, {
   head,
@@ -117,6 +120,8 @@ export function relayFrames(from, to, {
   let fragments = 0;
   let stopped = false;
   let waiting = false;
+  /** The payload of a pong to write to `to` once the data frame being written to it ends (only the latest). */
+  let pongDue;
 
   const resume = () => {
     waiting = false;
@@ -152,6 +157,11 @@ export function relayFrames(from, to, {
       fragments = 0;
     }
     data = undefined;
+    if (pongDue !== undefined) {
+      const payload = pongDue;
+      pongDue = undefined;
+      answerPing(to, payload);
+    }
   }
 
   function consume(chunk) {
@@ -218,7 +228,19 @@ export function relayFrames(from, to, {
   from.on('data', onData);
   if (head?.length) onData(head);
   from.resume();
-  return { stop, stats };
+  return {
+    stop,
+    stats,
+    /** Whether a data frame's header went to `to` and not yet all of its payload: no other frame may go there now. */
+    get midFrame() {
+      return data !== undefined;
+    },
+    /** Answers a ping of `to`'s peer: at once between frames, else when the data frame being written to `to` ends. */
+    pong(payload) {
+      if (data === undefined) answerPing(to, payload);
+      else pongDue = payload;
+    },
+  };
 }
 
 /** Sends a close frame (unmasked: RPA Control is the server) and ends the socket; destroyed after 1 s at most. */
@@ -229,6 +251,14 @@ export function writeClose(socket, code, reason = '') {
   payload.writeUInt16BE(code, 0);
   r.copy(payload, 2);
   socket.end(Buffer.concat([frameHeader(true, OPCODE.close, payload.length), payload]));
+  const timer = setTimeout(() => socket.destroy(), CONTROL_LIMITS.closeHandshakeTimeoutMs);
+  timer.unref?.();
+}
+
+/** Ends the socket without a close frame (one cannot follow a frame cut short); destroyed after 1 s at most. */
+function endWithoutClose(socket) {
+  if (socket.destroyed) return;
+  socket.end();
   const timer = setTimeout(() => socket.destroy(), CONTROL_LIMITS.closeHandshakeTimeoutMs);
   timer.unref?.();
 }
@@ -255,18 +285,29 @@ export function answerPing(socket, payload) {
  */
 export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMessageBytes = CONTROL_LIMITS.maxDataMessageBytes }) {
   let ended = false;
-  const relays = [];
+  /** socket -> the relay that writes to it: the service's own frames to a socket go between that relay's frames. */
+  const into = new Map();
+  // A close frame goes between frames. When a data frame toward that side is cut short, no frame can follow it: the
+  // connection is ended without one, and the peer sees it end abnormally instead of a close inside the frame.
+  const closeSide = (socket, code, reason) => {
+    if (into.get(socket)?.midFrame) endWithoutClose(socket);
+    else writeClose(socket, code, reason);
+  };
   const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false }) => {
     if (ended) return;
     ended = true;
-    for (const r of relays) r.stop();
-    writeClose(worker, workerClose, workerReason);
-    writeClose(machine, machineClose);
+    for (const r of into.values()) r.stop();
+    closeSide(worker, workerClose, workerReason);
+    closeSide(machine, machineClose);
     onEnd({ runnerBusy });
   };
   const side = (self, other, isWorker, head) => {
     const onControl = (opcode, payload) => {
-      if (opcode === OPCODE.ping) answerPing(self, payload);
+      if (opcode === OPCODE.ping) {
+        const toSelf = into.get(self);
+        if (toSelf) toSelf.pong(payload);
+        else answerPing(self, payload);
+      }
       if (opcode !== OPCODE.close) return;
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
       const runnerBusy = isWorker && code === CONTROL_ERRORS.runner_busy.close;
@@ -275,7 +316,7 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
         : { workerClose: CLOSE.goingAway, machineClose: CLOSE.normal });
     };
     const onBreach = (closeCode) => end(isWorker ? { workerClose: closeCode, machineClose: CLOSE.goingAway } : { workerClose: CLOSE.goingAway, machineClose: closeCode });
-    relays.push(relayFrames(self, other, { head, maxMessageBytes, onControl, onBreach }));
+    into.set(other, relayFrames(self, other, { head, maxMessageBytes, onControl, onBreach }));
     self.on('error', () => {});
     // An upgraded socket of the HTTP server allows half-open: the peer's end of its side is the end of the channel.
     const gone = () => end({ workerClose: CLOSE.goingAway, machineClose: CLOSE.goingAway });

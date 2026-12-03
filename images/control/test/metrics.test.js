@@ -52,7 +52,7 @@ function parse(text) {
       const m = /^# (HELP|TYPE) ([a-z_]+) (.+)$/.exec(line);
       assert.ok(m, `comment line ${line}`);
       assert.ok(METRIC_NAMES.includes(m[2]), `known name in ${line}`);
-      if (m[1] === 'TYPE') assert.equal(m[3], 'gauge');
+      if (m[1] === 'TYPE') assert.equal(m[3], m[2].endsWith('_total') ? 'counter' : 'gauge', line);
       continue;
     }
     const m = /^([a-z_]+)(?:\{(.*)\})? (-?[0-9.e+]+)$/.exec(line);
@@ -71,12 +71,14 @@ test('the live numbers come from what later parts provide; until then they are 0
   assert.equal(value(s, 'rpa_control_channels_open'), 0);
   assert.equal(value(s, 'rpa_control_runs_waiting'), 0);
   assert.equal(value(s, 'rpa_control_leader'), 0);
-  metrics.provide({ machinesConnected: () => 3, channelsOpen: () => 2, runsWaiting: () => 5, leader: () => true });
+  assert.equal(value(s, 'rpa_control_data_channel_open_timeouts_total'), 0);
+  metrics.provide({ machinesConnected: () => 3, channelsOpen: () => 2, runsWaiting: () => 5, leader: () => true, openTimeouts: () => 7 });
   s = parse(await metrics.render());
   assert.equal(value(s, 'rpa_control_machines_connected'), 3);
   assert.equal(value(s, 'rpa_control_channels_open'), 2);
   assert.equal(value(s, 'rpa_control_runs_waiting'), 5);
   assert.equal(value(s, 'rpa_control_leader'), 1);
+  assert.equal(value(s, 'rpa_control_data_channel_open_timeouts_total'), 7, 'a counter');
   assert.throws(() => metrics.provide({ clientKeys: () => 1 }), /not a metric source/);
   metrics.provide({ runsWaiting: () => 'x' });
   s = parse(await metrics.render());

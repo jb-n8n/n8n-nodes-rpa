@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
+import { UPGRADED_KEEPALIVE_MS } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { fakePool, get, LOOPBACK, memoryLog, raw, testConfig, upgradeRequest } from './service-helpers.js';
 
@@ -92,6 +93,24 @@ test('upgrades: an unknown path is 404, a method other than GET is 405, both clo
     const post = await raw(service, upgradeRequest('/v1/machine', '', 'POST'));
     assert.match(post.data, /^HTTP\/1\.1 405 [^]*\r\nAllow: GET\r\n[^]*"error":"method_not_allowed"/);
     assert.equal(post.closedBy, 'server');
+  });
+});
+
+test('every upgraded connection has TCP keep-alive on, so a peer that vanished without a word is noticed', async () => {
+  await withControl(async ({ control, service }) => {
+    const calls = [];
+    control.service.server.prependListener('connection', (socket) => {
+      const set = socket.setKeepAlive.bind(socket);
+      socket.setKeepAlive = (...args) => {
+        calls.push(args);
+        return set(...args);
+      };
+    });
+    for (const path of ['/v1/machine', '/v1/connect?pool=finance', `/v1/data/${'0'.repeat(32)}`]) {
+      calls.length = 0;
+      await raw(service, upgradeRequest(path), { waitMs: 300 });
+      assert.deepEqual(calls, [[true, UPGRADED_KEEPALIVE_MS]], path);
+    }
   });
 });
 
