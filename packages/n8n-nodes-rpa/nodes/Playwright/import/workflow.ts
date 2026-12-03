@@ -15,6 +15,7 @@ import { CREDENTIALS, NODE_VERSION, normalizeHost } from '../config.js';
 import { RPA_NODE_TYPE } from '../node-type.js';
 import { RUN_TABLE, RUN_TABLE_COLUMNS, RUN_TABLE_FIRST_COLUMNS, STEPS_TABLE, STEPS_TABLE_COLUMNS } from '../rows.js';
 import { SHIPPED_WORKFLOWS } from '../shipped-workflows.js';
+import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 
 /**
  * The Run steps note's how-to for self-repair (repair stays off as generated: a chat model must be connected and a Goal
@@ -75,7 +76,8 @@ export interface BuildWorkflowOptions {
   source?: ImportedFrom;
   /**
    * The RPA credentials the import was given (Import Steps' own slots), by id and name: browser Run steps get the
-   * Browser, the Site Login and the Step Signing; desktop Run steps get the Desktop Runner and the Step Signing.
+   * Browser, the Site Login and the Step Verification; desktop Run steps get the Desktop Runner and the Step Verification.
+   * Never the Step Signing: a workflow that runs bots checks their approvals and cannot make one.
    */
   credentials?: PassedOn;
   /**
@@ -97,7 +99,7 @@ export interface BuildWorkflowOptions {
   accounts?: boolean;
 }
 /** The credentials an import passes on to the workflow file. */
-export interface PassedOn { browser?: CredentialRef; siteLogin?: CredentialRef; signing?: CredentialRef; desktopRunner?: CredentialRef }
+export interface PassedOn { browser?: CredentialRef; siteLogin?: CredentialRef; verify?: CredentialRef; desktopRunner?: CredentialRef }
 export type ImportedFrom = 'uipath' | 'recording' | 'chrome' | 'playwright' | 'steps';
 /** How the generated texts name where the steps came from. */
 const FROM = {
@@ -128,11 +130,13 @@ export function importFormText(form: BuildWorkflowOptions['importForm']): string
 }
 
 /** The display name of each RPA credential a Run steps uses, as the node shows it. */
-const LABEL = { browser: 'RPA Browser', siteLogin: 'RPA Site Login', signing: 'RPA Step Signing', desktopRunner: 'RPA Desktop Runner' } as const;
+const LABEL = { browser: 'RPA Browser', siteLogin: 'RPA Site Login', verify: 'RPA Step Verification', desktopRunner: 'RPA Desktop Runner' } as const;
 type Slot = keyof typeof LABEL;
+/** Each slot's credential type. RPA Step Verification, never RPA Step Signing: the workflow that runs checks, it cannot sign. */
+const SLOT_TYPE: Record<Slot, string> = { browser: CREDENTIALS.browser, siteLogin: CREDENTIALS.siteLogin, verify: STEP_VERIFY_CREDENTIAL, desktopRunner: CREDENTIALS.desktopRunner };
 /** The slots a browser Run steps uses, and a desktop one. */
-const BROWSER_SLOTS: Slot[] = ['browser', 'siteLogin', 'signing'];
-const DESKTOP_SLOTS: Slot[] = ['desktopRunner', 'signing'];
+const BROWSER_SLOTS: Slot[] = ['browser', 'siteLogin', 'verify'];
+const DESKTOP_SLOTS: Slot[] = ['desktopRunner', 'verify'];
 /** Without the import's own, a desktop Run steps names the RPA Desktop Runner by name: n8n selects it when one has that name. */
 const DESKTOP_RUNNER_BY_NAME = { id: null, name: LABEL.desktopRunner } as const;
 /**
@@ -501,10 +505,10 @@ class Builder {
     for (const slot of which) {
       const ref = cleanRef(this.passedOn[slot]);
       if (ref) {
-        credentials[CREDENTIALS[slot]] = ref;
+        credentials[SLOT_TYPE[slot]] = ref;
         picked.push(LABEL[slot]);
       } else {
-        if (slot === 'desktopRunner') credentials[CREDENTIALS[slot]] = { ...DESKTOP_RUNNER_BY_NAME };
+        if (slot === 'desktopRunner') credentials[SLOT_TYPE[slot]] = { ...DESKTOP_RUNNER_BY_NAME };
         missing.push(LABEL[slot]);
       }
     }

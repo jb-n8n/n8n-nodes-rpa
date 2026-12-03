@@ -2,21 +2,24 @@
 // `docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool finance`. It runs next to the
 // service, so it reaches the admin listener on the container's own loopback (RPA_CONTROL_ADMIN_LISTEN, default
 // 127.0.0.1:8081) and reads the admin key from RPA_CONTROL_ADMIN_KEY_FILE, the service's own settings: nothing secret
-// is typed, and a key or token on the command line is refused. A token or client key is printed once, on stdout.
+// is typed, and a key or token on the command line is refused. A token or client key is printed once, on stdout. While
+// the admin key is changed the file holds two keys: the command sends the first, and the second when the first is
+// refused as unauthorized (the replica that leads may not have been restarted with the new file yet).
 //   token --pool <pool> [--uses <1-500>] [--hours <1-168>]
 //   token list | token revoke <id>
 //   machines
 //   approve | release | revoke <machine name>
 //   key create [--pools <a,b>] [--queues <a,b>] [--name <name>] [--expires <RFC 3339 time>]
 //   key list
-//   key revoke <id>
+//   key rotate <id> [--expires <RFC 3339 time>]
+//   key revoke <id> [--value <value id>]
 //   audit
 // --json prints RPA Control's answer as it came. Exit codes (as npx n8n-nodes-rpa control): 0 done, 1 usage, 2 refused
 // or unreachable.
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { adminKeyText, ConfigError, loadConfig } from './config.mjs';
+import { adminKeyTexts, ConfigError, loadConfig } from './config.mjs';
 
 export const USAGE = `usage: entrypoint.sh control <command> [--json]
   token --pool <pool> [--uses <1-500>] [--hours <1-168>]   make an enrollment token (shown once)
@@ -26,13 +29,16 @@ export const USAGE = `usage: entrypoint.sh control <command> [--json]
   key create --pools <a,b> --queues <a,b> [--name <name>] [--expires <time>]   (at least one of the two)
                                                            make a client key for n8n (shown once)
   key list                                                 list the client keys (id, name, scope, state; never a key)
-  key revoke <id>                                          turn a client key off at once and end its connections
+  key rotate <id> [--expires <time>]                       make a second value of a client key (shown once); both
+                                                           work until you revoke the old one
+  key revoke <id> [--value <value id>]                     turn a client key off at once and end its connections; with
+                                                           --value, end only that value (as key rotate and key list show it)
   audit                                                    the audit outbox: where events go, the backlog, the last error
 The admin key is read from RPA_CONTROL_ADMIN_KEY_FILE; the admin listener from RPA_CONTROL_ADMIN_LISTEN.`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECRET_LIKE = /rpa_(?:ak|ck|et|cs|ch)_/;
-const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires']);
+const FLAGS = new Set(['--pool', '--uses', '--hours', '--pools', '--queues', '--name', '--expires', '--value']);
 const EXIT = Object.freeze({ ok: 0, usage: 1, refused: 2 });
 const TIMEOUT_MS = 30_000;
 
@@ -115,11 +121,29 @@ function request({ words, flags }) {
     return ['POST', '/v1/admin/client-keys', body];
   }
   if (command === 'key' && rest.length === 1 && rest[0] === 'list') return ['GET', '/v1/admin/client-keys'];
+  if (command === 'key' && rest.length === 2 && rest[0] === 'rotate') {
+    if (!UUID.test(rest[1])) throw new UsageError('a client key id is a UUID, as `key list` shows it');
+    const body = {};
+    if (flags.expires !== undefined) {
+      body.expiresAt = expiry(flags.expires);
+      if (!body.expiresAt) throw new UsageError('--expires needs an RFC 3339 time (2027-06-30T00:00:00Z) or a date (2027-06-30)');
+    }
+    return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/rotate`, body];
+  }
   if (command === 'key' && rest.length === 2 && rest[0] === 'revoke') {
     if (!UUID.test(rest[1])) throw new UsageError('a client key id is a UUID, as `key list` shows it');
-    return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/revoke`];
+    if (flags.value === undefined) return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/revoke`];
+    if (!UUID.test(flags.value)) throw new UsageError('--value needs the id of a value, a UUID, as `key rotate` and `key list` show it');
+    return ['POST', `/v1/admin/client-keys/${rest[1].toLowerCase()}/values/${flags.value.toLowerCase()}/revoke`];
   }
   throw new UsageError(USAGE);
+}
+
+/** A value of a client key as `key list` shows it (a key with two values): which, its id, its times, its connections. */
+function valueLine(v, which) {
+  const state = v.expired ? `expired ${v.expiresAt}` : v.expiresAt ? `expires ${v.expiresAt}` : 'no expiry';
+  const n = Number(v.connections ?? 0);
+  return `  ${which} value ${v.id}  made ${v.createdAt}  ${state}  ${n} open ${n === 1 ? 'connection' : 'connections'}`;
 }
 
 /** What `audit` prints: where events go (the host), the backlog and its oldest event, the abandoned ones, the last delivery and error. */
@@ -152,8 +176,23 @@ function text(method, path, json) {
   if (method === 'GET' && path === '/v1/admin/client-keys') {
     if (json.clientKeys.length === 0) return 'No client key has been made yet.';
     return json.clientKeys
-      .map((k) => [k.id, k.name, `pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  '))
+      .map((k) => {
+        const line = [k.id, k.name, `pools ${k.pools.join(',') || '-'}`, `queues ${k.queues.join(',') || '-'}`, k.revokedAt ? `revoked ${k.revokedAt}` : k.expiresAt ? `expires ${k.expiresAt}` : 'active'].join('  ');
+        const values = Array.isArray(k.values) && k.values.length === 2 && !k.revokedAt ? [valueLine(k.values[0], 'old'), valueLine(k.values[1], 'new')] : [];
+        return [line, ...values].join('\n');
+      })
       .join('\n');
+  }
+  if (path.endsWith('/rotate')) {
+    return [
+      `New value of client key ${json.name} (${json.id}), ${json.value.expiresAt ? `valid until ${json.value.expiresAt}` : 'with no expiry'}. Shown this once; paste it into the RPA Control credential in n8n:`,
+      json.clientKey,
+      `Both values work until you end the old one. Once n8n uses the new value (control key list shows 0 open connections for the old one), end the old one:`,
+      `  control key revoke ${json.id} --value ${json.oldValue.id}`,
+    ].join('\n');
+  }
+  if (path.includes('/values/')) {
+    return `Value ${json.value.id} of client key ${json.name} (${json.id}) is revoked since ${json.value.revokedAt}; the connections it opened were ended. The key works with its other value.`;
   }
   if (path.endsWith('/revoke') && path.startsWith('/v1/admin/client-keys/')) return `Client key ${json.name} (${json.id}) is revoked since ${json.revokedAt}; its connections here were ended.`;
   if (path === '/v1/admin/client-keys') {
@@ -186,11 +225,11 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
     return EXIT.usage;
   }
   let origin;
-  let key;
+  let keys;
   try {
     const config = loadConfig(env, readFile ? { readFile } : {});
-    key = adminKeyText(env, readFile ? { readFile } : {});
-    if (config.adminKey === undefined || key === undefined) {
+    keys = adminKeyTexts(env, readFile ? { readFile } : {});
+    if (config.adminKey === undefined || keys === undefined) {
       err('The admin key is off: set RPA_CONTROL_ADMIN_KEY_FILE and RPA_CONTROL_ADMIN_KEY_EXPIRES for RPA Control.');
       return EXIT.refused;
     }
@@ -208,14 +247,19 @@ export async function runAdminCli(argv, { env = process.env, readFile, out = (s)
   let res;
   let answer;
   try {
-    res = await fetchImpl(`${origin}${path}`, {
-      method,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    answer = await res.json().catch(() => undefined);
+    // The keys of the file in its order; the next one only when the one before was refused as unauthorized (a refused
+    // request changes nothing, so trying again cannot do anything twice).
+    for (const key of keys) {
+      res = await fetchImpl(`${origin}${path}`, {
+        method,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        headers: { Authorization: `Bearer ${key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      answer = await res.json().catch(() => undefined);
+      if (res.status !== 401) break;
+    }
   } catch {
     err(`RPA Control's admin listener does not answer at ${origin}.`);
     return EXIT.refused;

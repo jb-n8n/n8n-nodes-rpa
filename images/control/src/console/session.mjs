@@ -43,6 +43,8 @@ export const CONSOLE_RIGHTS = Object.freeze({
   'tokens.revoke': 'admin',
   'client-keys.create': 'admin',
   'client-keys.revoke': 'admin',
+  'client-keys.rotate': 'admin',
+  'client-keys.revoke-value': 'admin',
   'queues.create': 'admin',
   'sessions.end': 'admin',
 });

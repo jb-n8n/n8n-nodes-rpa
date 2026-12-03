@@ -153,7 +153,7 @@ run "every_secret_is_a_file_and_never_in_the_service_environment" {
   assert {
     condition = (
       strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "umask 077") &&
-      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY") &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "unset RPA_ECS_DATABASE_URL RPA_ECS_DATABASE_PASSWORD RPA_ECS_DATABASE_CA RPA_ECS_TLS_CERT RPA_ECS_TLS_KEY RPA_ECS_ADMIN_KEY RPA_ECS_AUDIT_HMAC_KEY RPA_ECS_AUDIT_CA") &&
       strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "exec /opt/rpa-control/entrypoint.sh \"$@\"") &&
       !strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "echo")
     )
@@ -390,6 +390,108 @@ run "the_admin_listener_for_admin_hosts_only" {
     )
     error_message = "The admin key is a file from its secret, with its expiry."
   }
+}
+
+run "audit_delivery_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : startswith(e.name, "RPA_CONTROL_AUDIT_") || e.name == "RPA_ECS_AUDIT_CA"]) &&
+      !anytrue([for s in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets : s.name == "RPA_ECS_AUDIT_HMAC_KEY"]) &&
+      length(aws_vpc_security_group_egress_rule.task_audit) == 0
+    )
+    error_message = "Without audit_url nothing of audit delivery is in the task or its security group: events stay in the database."
+  }
+}
+
+run "audit_delivery_with_its_key_from_secrets_manager" {
+  command = plan
+
+  variables {
+    audit_url                 = "https://siem.example.com:8443/rpa-audit"
+    audit_hmac_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf"
+    audit_ca_pem              = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+    audit_cidrs               = ["192.0.2.10/32"]
+  }
+
+  assert {
+    condition = (
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_AUDIT_URL", value = "https://siem.example.com:8443/rpa-audit" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_AUDIT_HMAC_KEY_FILE", value = "/tmp/rpa-secrets/audit_hmac_key" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment, { name = "RPA_CONTROL_AUDIT_CA_FILE", value = "/tmp/rpa-secrets/audit_ca.pem" }) &&
+      contains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets, { name = "RPA_ECS_AUDIT_HMAC_KEY", valueFrom = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf" }) &&
+      strcontains(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].entryPoint[2], "put audit_hmac_key")
+    )
+    error_message = "The audit key is a file the entry shell writes from its secret; the address and the CA file are settings."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_iam_role_policy.execution.policy).Statement[0].Resource, var.audit_hmac_key_secret_arn)
+    error_message = "The execution role reads the audit key's secret."
+  }
+  assert {
+    condition = (
+      length(aws_vpc_security_group_egress_rule.task_audit) == 1 &&
+      aws_vpc_security_group_egress_rule.task_audit["192.0.2.10/32"].cidr_ipv4 == "192.0.2.10/32" &&
+      aws_vpc_security_group_egress_rule.task_audit["192.0.2.10/32"].from_port == 8443 &&
+      aws_vpc_security_group_egress_rule.task_audit["192.0.2.10/32"].to_port == 8443
+    )
+    error_message = "The task reaches the collector's ranges on the address's port, nothing more."
+  }
+}
+
+run "audit_delivery_on_443_when_the_address_names_no_port" {
+  command = plan
+
+  variables {
+    audit_url                 = "https://siem.example.com/rpa-audit"
+    audit_hmac_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf"
+    audit_cidrs               = ["192.0.2.10/32"]
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.task_audit["192.0.2.10/32"].from_port == 443 &&
+      !anytrue([for e in jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment : e.name == "RPA_CONTROL_AUDIT_CA_FILE"])
+    )
+    error_message = "Without a port the collector is reached on 443; without audit_ca_pem only the public CAs are trusted."
+  }
+}
+
+run "refuses_an_audit_address_without_its_key" {
+  command = plan
+  variables {
+    audit_url   = "https://siem.example.com/rpa-audit"
+    audit_cidrs = ["192.0.2.10/32"]
+  }
+  expect_failures = [var.audit_hmac_key_secret_arn]
+}
+
+run "refuses_an_audit_address_over_plain_http" {
+  command = plan
+  variables {
+    audit_url                 = "http://siem.example.com/rpa-audit"
+    audit_hmac_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf"
+    audit_cidrs               = ["192.0.2.10/32"]
+  }
+  expect_failures = [var.audit_url]
+}
+
+run "refuses_an_audit_address_without_the_collector_ranges" {
+  command = plan
+  variables {
+    audit_url                 = "https://siem.example.com/rpa-audit"
+    audit_hmac_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf"
+  }
+  expect_failures = [var.audit_cidrs]
+}
+
+run "refuses_an_audit_key_without_the_address" {
+  command = plan
+  variables {
+    audit_hmac_key_secret_arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:rpa-control-audit-AbCdEf"
+  }
+  expect_failures = [var.audit_hmac_key_secret_arn]
 }
 
 run "no_variable_takes_a_secret_value" {

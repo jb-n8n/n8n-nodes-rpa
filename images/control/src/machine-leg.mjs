@@ -16,9 +16,12 @@
 //
 // After the welcome: control messages up to maxControlMessageBytes, at most maxMachineMessages in any
 // machineMessageWindowMs (more: rate_limited); a ping every pingIntervalMs; no heartbeat for offlineAfterMs on the
-// service's clock closes the leg. A heartbeat's `channel` is a claim: one the service never opened for this machine on
-// this leg closes it with invalid_message. A type this version does not know is ignored. Every close uses the
-// protocol's close code and the error code as its reason.
+// service's clock closes the leg. A heartbeat's `channel` is a claim: it counts when the service opened that channel
+// for this machine on this leg, or keeps a record of it as a resumable channel of this machine (channel-records.mjs:
+// the machine holds it for a resume on any of its legs, and the records are read from the database at its sign-in, so
+// a replica that leads after a failover knows them). Any other channel, one of another machine's records included,
+// closes the leg with invalid_message. A type this version does not know is ignored. Every close uses the protocol's
+// close code and the error code as its reason.
 import { randomBytes } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_LIMITS } from '../protocol/limits.mjs';
@@ -53,11 +56,13 @@ export const audienceOfHost = (host) => (/:[0-9]+$/.test(host) ? host : `${host}
 
 /**
  * @param {{ registry: ReturnType<import('./registry.mjs').createRegistry>, log: ReturnType<import('./log.mjs').createLogger>,
- *   publicHosts: readonly string[], limits?: Partial<typeof MACHINE_LEG_LIMITS>, now?: () => number }} options
- *   publicHosts: config.publicHosts, read at each auth; now: the monotonic clock in ms
+ *   publicHosts: readonly string[], limits?: Partial<typeof MACHINE_LEG_LIMITS>, now?: () => number,
+ *   records?: ReturnType<import('./channel-records.mjs').createChannelRecords> }} options
+ *   publicHosts: config.publicHosts, read at each auth; now: the monotonic clock in ms; records: the records of
+ *   resumable channels (without them only the channels opened on the leg count)
  * @returns {{ upgrade: Function, close: () => Promise<void>, readonly unauthenticated: number }}
  */
-export function createMachineLeg({ registry, log, publicHosts, limits = {}, now = () => performance.now() }) {
+export function createMachineLeg({ registry, log, publicHosts, limits = {}, now = () => performance.now(), records }) {
   const L = { ...MACHINE_LEG_LIMITS, ...limits };
   /** Unauthenticated connections by address bucket, and in all. */
   const perAddress = new Map();
@@ -213,6 +218,16 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
           existing.leg.end('machine_duplicate');
         }
       }
+      if (records) {
+        // The machine's resumable channels, so a heartbeat naming one it holds for a resume counts on this leg.
+        try {
+          await records.loadMachine(row.id);
+        } catch (err) {
+          log.error('could not read the records of a machine\'s resumable channels', { machineId: row.id, error: err });
+          return end('internal_error');
+        }
+        if (state !== 'checking') return undefined;
+      }
       return welcome(row, dropCount, key);
     }
 
@@ -268,7 +283,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
         return refuse(err);
       }
       // A heartbeat (the only known type after the welcome). Its channel is a claim, checked against our record.
-      if (m.channel !== undefined && !entry.openedChannels.has(m.channel)) return end('invalid_message');
+      if (m.channel !== undefined && !entry.openedChannels.has(m.channel) && !records?.holds(entry.machineId, m.channel)) return end('invalid_message');
       registry.heartbeat(entry.machineId, m);
       armOffline();
       return undefined;

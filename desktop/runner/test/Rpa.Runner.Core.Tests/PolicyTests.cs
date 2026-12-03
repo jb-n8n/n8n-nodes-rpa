@@ -166,31 +166,120 @@ public class PolicyTests
         foreach (var json in invalid)
             Assert.Throws<RunnerPolicy.InvalidPolicyException>(() => RunnerPolicy.Parse(json));
     }
+
+    [Fact]
+    public void A_helper_pattern_in_a_folder_someone_other_than_an_administrator_can_change_is_refused()
+    {
+        var p = RunnerPolicy.Parse(HelperPolicy("msedgewebview2.exe", HelperPattern));
+        Assert.Equal(WebViewDir, Assert.Single(p.HelperProcesses).Folder);
+
+        // The fixed folder (the one holding the * folder) is what the check is asked about.
+        var asked = new List<string>();
+        p.CheckHelperFolders(path => { asked.Add(path); return null; }, "policy.json");
+        Assert.Equal([WebViewDir], asked);
+
+        const string why = "BUILTIN\\Users can create files or folders in \"x\"";
+        var e = Assert.Throws<RunnerPolicy.InvalidPolicyException>(() =>
+            p.CheckHelperFolders(path => string.Equals(path, WebViewDir, StringComparison.Ordinal) ? why : null, "policy.json"));
+        Assert.Equal(
+            $"policy.json: the helper process pattern \"{HelperPattern}\" is refused because {why}; install the helper where " +
+            "only administrators can change files (for WebView2, the machine-wide runtime under Program Files) or remove the pattern",
+            e.Message);
+
+        // Without helper processes nothing is asked.
+        asked.Clear();
+        RunnerPolicy.Parse(Example).CheckHelperFolders(path => { asked.Add(path); return "never"; }, "policy.json");
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public void The_fixed_folder_of_a_pattern_at_the_top_of_a_drive_is_the_drive_itself()
+    {
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        var p = RunnerPolicy.Parse(HelperPolicy("msedgewebview2.exe", Path.Combine(root, "*", "msedgewebview2.exe")));
+        Assert.Equal(root, Assert.Single(p.HelperProcesses).Folder);
+    }
+
+    [Fact]
+    public void The_places_of_a_helper_program_are_its_folders_from_the_star_down_then_the_program()
+    {
+        var p = RunnerPolicy.Parse(HelperPolicy("msedgewebview2.exe", Path.Combine(WebViewDir, "*", "sub", "msedgewebview2.exe")));
+        var exe = Path.Combine(WebViewDir, "156.0", "sub", "msedgewebview2.exe");
+        Assert.Equal([Path.Combine(WebViewDir, "156.0"), Path.Combine(WebViewDir, "156.0", "sub"), exe], p.HelperPlacesOf(exe));
+        var simple = RunnerPolicy.Parse(HelperPolicy("msedgewebview2.exe", HelperPattern));
+        exe = Path.Combine(WebViewDir, "156.0", "msedgewebview2.exe");
+        Assert.Equal([Path.Combine(WebViewDir, "156.0"), exe], simple.HelperPlacesOf(exe));
+        // A path no pattern matches has no places.
+        Assert.Empty(simple.HelperPlacesOf(Path.Combine(WebViewDir, "msedgewebview2.exe")));
+    }
 }
 
 public class ProcessAncestryTests
 {
+    private static readonly DateTime T0 = new(2026, 10, 29, 10, 0, 0, DateTimeKind.Utc);
+
     private sealed class Scripted : Rpa.Runner.Core.Ui.SystemProcessHost
     {
         public Dictionary<int, (int Parent, DateTime Start)> Table { get; } = [];
         public override int? GetParentPid(int pid) => Table.TryGetValue(pid, out var t) ? t.Parent : null;
         protected override DateTime? GetStartTime(int pid) => Table.TryGetValue(pid, out var t) ? t.Start : null;
+
+        /// <summary>What Start does right after it started the process.</summary>
+        public void Launched(int pid) => NoteStarted(pid);
     }
 
     [Fact]
     public void A_parent_link_counts_only_when_the_parent_started_first()
     {
-        var t0 = new DateTime(2026, 10, 29, 10, 0, 0, DateTimeKind.Utc);
         var h = new Scripted();
-        h.Table[100] = (1, t0);                        // launched
-        h.Table[200] = (100, t0.AddSeconds(5));        // its real child
-        h.Table[300] = (200, t0.AddSeconds(6));        // grandchild
-        h.Table[400] = (500, t0.AddSeconds(1));        // claims parent 500 ...
-        h.Table[500] = (100, t0.AddSeconds(9));        // ... which is a reused id that started later
+        h.Table[100] = (1, T0);                        // launched
+        h.Launched(100);
+        h.Table[200] = (100, T0.AddSeconds(5));        // its real child
+        h.Table[300] = (200, T0.AddSeconds(6));        // grandchild
+        h.Table[400] = (500, T0.AddSeconds(1));        // claims parent 500 ...
+        h.Table[500] = (100, T0.AddSeconds(9));        // ... which is a reused id that started later
         Assert.True(h.IsDescendantOf(200, [100]));
         Assert.True(h.IsDescendantOf(300, [100]));
         Assert.False(h.IsDescendantOf(400, [100]));
         Assert.False(h.IsDescendantOf(100, [200]));
+    }
+
+    [Fact]
+    public void A_launched_id_that_another_process_got_after_the_launched_process_ended_is_not_the_runs()
+    {
+        var h = new Scripted();
+        h.Table[100] = (1, T0);                        // the run launched it
+        h.Launched(100);
+        h.Table[200] = (100, T0.AddSeconds(2));        // its helper
+        Assert.True(h.IsLaunched(100));
+        Assert.True(h.IsDescendantOf(200, [100]));
+
+        // The app ends, another program gets id 100 and starts a process of its own: that process started after its
+        // parent, so the parent link alone would let it pass.
+        h.Table[100] = (7, T0.AddMinutes(5));
+        h.Table[300] = (100, T0.AddMinutes(6));
+        Assert.False(h.IsLaunched(100));
+        Assert.False(h.IsDescendantOf(300, [100]));
+        // The old helper's parent link points at the newer process now (which started after it): not the run's either.
+        Assert.False(h.IsDescendantOf(200, [100]));
+
+        // Nothing holds the id (its start cannot be read): never the run's.
+        h.Table.Remove(100);
+        Assert.False(h.IsLaunched(100));
+        Assert.False(h.IsDescendantOf(300, [100]));
+    }
+
+    [Fact]
+    public void A_process_this_host_did_not_start_is_never_a_root()
+    {
+        var h = new Scripted();
+        h.Table[100] = (1, T0);
+        h.Table[200] = (100, T0.AddSeconds(5));
+        Assert.False(h.IsLaunched(100));
+        Assert.False(h.IsDescendantOf(200, [100]));
+        // A process whose start cannot be read when it is started is not recorded (fail closed).
+        h.Launched(999);
+        Assert.False(h.IsLaunched(999));
     }
 
     [Fact]
@@ -200,8 +289,32 @@ public class ProcessAncestryTests
         var h = new Rpa.Runner.Core.Ui.SystemProcessHost();
         var me = Environment.ProcessId;
         var parent = h.GetParentPid(me)!.Value;
-        Assert.True(h.IsDescendantOf(me, [parent]));
-        Assert.False(h.IsDescendantOf(parent, [me]));
+        // Not started by this host: never a root.
+        Assert.False(h.IsLaunched(parent));
+        Assert.False(h.IsDescendantOf(me, [parent]));
+
+        var shell = h.Start("/bin/sh", ["-c", "sleep 30 & wait"]);
+        try
+        {
+            Assert.True(h.IsLaunched(shell));
+            var child = 0;
+            for (var i = 0; i < 100 && child == 0; i++)
+            {
+                child = Directory.GetDirectories("/proc")
+                    .Select(d => int.TryParse(Path.GetFileName(d), out var n) ? n : 0)
+                    .FirstOrDefault(n => n > 0 && h.GetParentPid(n) == shell);
+                if (child == 0) Thread.Sleep(50);
+            }
+            Assert.NotEqual(0, child);
+            Assert.True(h.IsDescendantOf(child, [shell]));
+            Assert.False(h.IsDescendantOf(shell, [child]));
+        }
+        finally
+        {
+            h.KillTree(shell);
+        }
+        // Stopped: its id is no longer the run's, whoever gets it next.
+        Assert.False(h.IsLaunched(shell));
     }
 }
 

@@ -5,7 +5,7 @@
 // Database roles).
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { loadConfig } from './config.mjs';
+import { ConfigError, loadConfig } from './config.mjs';
 import { migrate } from './db.mjs';
 import { createLogger } from './log.mjs';
 import { createPool } from './server.mjs';
@@ -24,7 +24,9 @@ export async function runMigrate({ env = process.env, log = createLogger(), proc
     log.info('migrated', { applied: result.applied.length, current: result.current });
     code = 0;
   } catch (err) {
-    log.error('cannot migrate', { error: err });
+    // A refused setting is said in its own sentence, as the service says it: it is not a migration that failed.
+    if (err instanceof ConfigError) log.error(err.message);
+    else log.error('cannot migrate', { error: err });
   }
   await pool?.end();
   proc.exitCode = code;

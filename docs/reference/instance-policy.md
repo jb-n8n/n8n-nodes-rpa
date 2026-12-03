@@ -6,7 +6,8 @@ use. Workflow editors cannot change it, and it only makes the RPA node stricter.
 **Contents:** [What it does](#what-it-does) · [Where it goes](#where-it-goes) · [An example](#an-example) ·
 [The keys](#the-keys) · [How the node reads it](#how-the-node-reads-it) · [The policy hash](#the-policy-hash) ·
 [When the policy is not valid](#when-the-policy-is-not-valid) · [Refusals](#refusals) ·
-[Secrets that require a policy](#secrets-that-require-a-policy) · [Services that require a policy](#services-that-require-a-policy)
+[Secrets that require a policy](#secrets-that-require-a-policy) · [Services that require a policy](#services-that-require-a-policy) ·
+[Audit events](#audit-events)
 
 ## What it does
 
@@ -18,12 +19,14 @@ policy closes these doors for the whole n8n instance:
 - **Trusted keys**: only approvals signed with these keys run.
 - **Allowed services**: the node connects only to the browsers and RPA Control services listed here.
 - **Direct desktop runners**: you can turn them off.
+- **Audit events**: approvals, imports, runs and refusals go to your SIEM, and approvals or runs can require them.
 
 Two switches outside the file make a policy a condition: a secret credential can refuse to be used, and the browser
 service and RPA Control can refuse a caller, on an n8n process that runs without one (see
 [Secrets that require a policy](#secrets-that-require-a-policy) and [Services that require a policy](#services-that-require-a-policy)).
 
-The policy holds no secret: key fingerprints, public keys and addresses only. Never put a password or token in it.
+The policy holds no secret: key fingerprints, public keys, addresses and file paths only. Never put a password or token
+in it.
 
 ## Where it goes
 
@@ -103,6 +106,9 @@ runs looser on an older node.
 | `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
+| `audit.url` | An `https://` address with a host, and maybe a port and a path; no user name, password, `?` query or `#`. | Where the node sends its [audit events](#audit-events). Required with `audit`. |
+| `audit.hmacKeyFile` | The absolute path of a file. | The key that signs each delivery (`X-RPA-Signature`): at least 32 characters, such as the output of `openssl rand -hex 32`. Required with `audit`. |
+| `audit.required` | `"approvals"`, `"runs"` or `"all"` | What does not happen unless its event was accepted within 5 s. Left out, nothing waits. |
 
 **A trusted key** is either:
 
@@ -274,3 +280,35 @@ authentication. The browser token and the RPA Control client key decide who may 
 way; the switch only keeps a well-behaved n8n process that lost its policy file from carrying on without it. The
 services do not log the hash next to a token or key: the gate logs neither, and RPA Control keeps a worker's hash only in
 the run's audit record, as declared, next to the id and name of the client key (never the key).
+
+## Audit events
+
+With the `audit` key, the node sends an event for every approval, rejection, import, run and policy refusal to an
+HTTPS receiver, signed like RPA Control's own ([Events of the RPA node](audit-events.md#events-of-the-rpa-node) lists
+them, with the fields, the delivery and how to check the signature). Three keys, and nothing else to set:
+
+```jsonc
+{
+  "version": 1,
+  "audit": {
+    "url": "https://siem.example.com/rpa",
+    "hmacKeyFile": "/run/secrets/rpa-audit-key",
+    "required": "approvals"
+  }
+}
+```
+
+- The node reads the key file each time it reads the policy. A key file that is missing, unreadable, empty or shorter
+  than 32 characters makes the policy not valid (`audit.hmacKeyFile: …`), so no RPA operation runs until it is fixed:
+  a policy that asks for events never runs without them by mistake. The messages name the key, never its content.
+- Give the key file the same care as the policy: readable by n8n, writable only by an administrator. Whoever holds the
+  key can make events the receiver accepts.
+- `required` makes Sign Steps (`approvals`), Run Steps (`runs`) or both (`all`) wait up to 5 s for the receiver to
+  accept the action's event. An approval that is not accepted is not stored, and a run that is not accepted does not
+  start; the message names the receiver's host and what to check. Without `required`, an event that cannot be delivered
+  never fails an action: it is counted, and the receiver sees the count.
+- What `required` costs: `approvals` adds one request to the receiver per decision, waited for (up to 5 s). `runs` adds
+  two per Run Steps item, one before it starts and one after it ends, each waited for (up to 5 s), so a run of many
+  items takes that much longer, item by item.
+- Events wait in the memory of the n8n process that made them, so events still waiting when that process stops are lost,
+  unless `required` covers that action.

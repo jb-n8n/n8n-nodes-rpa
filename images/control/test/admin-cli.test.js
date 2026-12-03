@@ -186,6 +186,96 @@ test('an admin key that has expired is said plainly, with the time, before anyth
   assert.ok(!(r.out + r.err).includes(ADMIN_KEY));
 });
 
+const OLD_VALUE = '55555555-5555-4555-8555-555555555555';
+const NEW_VALUE = '66666666-6666-4666-8666-666666666666';
+
+test('key rotate: makes the second value, prints it once with the command that ends the old one; --expires as for key create', async () => {
+  const bound = `${CLIENT_KEY}@rpa.example.com`;
+  const answer = (q) => ({ status: 201, body: {
+    id: KEY_ID, name: 'n8n-prod', pools: ['finance'], queues: [], clientKey: bound,
+    value: { id: NEW_VALUE, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: q.body.expiresAt ?? null, expired: false },
+    oldValue: { id: OLD_VALUE, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, expired: false },
+  } });
+  const r = await cli(['key', 'rotate', KEY_ID.toUpperCase()], { answer });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent.map((q) => [q.method, q.url, q.body]), [['POST', `http://127.0.0.1:8081/v1/admin/client-keys/${KEY_ID}/rotate`, {}]]);
+  assert.equal(count(r.out, CLIENT_KEY), 1);
+  assert.match(r.out, /with no expiry/);
+  assert.match(r.out, new RegExp(`control key revoke ${KEY_ID} --value ${OLD_VALUE}`));
+  const dated = await cli(['key', 'rotate', KEY_ID, '--expires', '2027-06-30'], { answer });
+  assert.deepEqual(dated.sent[0].body, { expiresAt: '2027-06-30T00:00:00.000Z' });
+  assert.match(dated.out, /valid until 2027-06-30T00:00:00.000Z/);
+  const json = await cli(['key', 'rotate', KEY_ID, '--json'], { answer });
+  assert.equal(JSON.parse(json.out).clientKey, bound);
+  for (const argv of [['key', 'rotate'], ['key', 'rotate', 'n8n-prod'], ['key', 'rotate', KEY_ID, KEY_ID], ['key', 'rotate', KEY_ID, '--expires', 'tomorrow'], ['key', 'rotate', CLIENT_KEY]]) {
+    const bad = await cli(argv, { answer });
+    assert.equal(bad.code, 1, argv.join(' '));
+    assert.deepEqual(bad.sent, []);
+  }
+  const two = await cli(['key', 'rotate', KEY_ID], { answer: () => ({ status: 409, body: { error: 'two_values', message: 'The client key has two values already.' } }) });
+  assert.equal(two.code, 2);
+  assert.match(two.err, /two_values/);
+});
+
+test('key revoke --value ends one value by its id; a malformed value id is refused before anything is sent', async () => {
+  const r = await cli(['key', 'revoke', KEY_ID, '--value', OLD_VALUE.toUpperCase()], {
+    answer: () => ({ status: 200, body: { id: KEY_ID, name: 'n8n-prod', value: { id: OLD_VALUE, revokedAt: '2026-12-03T01:00:00.000Z' } } }),
+  });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.sent.map((q) => [q.method, q.url]), [['POST', `http://127.0.0.1:8081/v1/admin/client-keys/${KEY_ID}/values/${OLD_VALUE}/revoke`]]);
+  assert.match(r.out, new RegExp(`Value ${OLD_VALUE} of client key n8n-prod \\(${KEY_ID}\\) is revoked since 2026-12-03T01:00:00.000Z`));
+  for (const argv of [['key', 'revoke', KEY_ID, '--value'], ['key', 'revoke', KEY_ID, '--value', 'old'], ['key', 'revoke', KEY_ID, '--value', CLIENT_KEY]]) {
+    const bad = await cli(argv);
+    assert.equal(bad.code, 1, argv.join(' '));
+    assert.deepEqual(bad.sent, []);
+    assert.ok(!(bad.out + bad.err).includes(CLIENT_KEY));
+  }
+  const last = await cli(['key', 'revoke', KEY_ID, '--value', NEW_VALUE], { answer: () => ({ status: 409, body: { error: 'last_value', message: 'This is the only value of the client key.' } }) });
+  assert.equal(last.code, 2);
+  assert.match(last.err, /last_value/);
+});
+
+test('key list shows the old and the new value of a key that has two, with their open connections', async () => {
+  const listed = await cli(['key', 'list'], {
+    answer: () => ({ status: 200, body: { clientKeys: [
+      { id: KEY_ID, name: 'n8n-prod', pools: ['finance'], queues: [], createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, revokedAt: null, createdBy: 'admin-key', values: [
+        { id: OLD_VALUE, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, expired: false, connections: 0 },
+        { id: NEW_VALUE, createdAt: '2026-12-03T00:00:00.000Z', expiresAt: '2027-06-30T00:00:00.000Z', expired: false, connections: 1 },
+      ] },
+    ] } }),
+  });
+  assert.equal(listed.code, 0);
+  assert.match(listed.out, new RegExp(`^${KEY_ID}  n8n-prod  pools finance  queues -  active$`, 'm'));
+  assert.match(listed.out, new RegExp(`^  old value ${OLD_VALUE}  made 2026-12-01T00:00:00.000Z  no expiry  0 open connections$`, 'm'));
+  assert.match(listed.out, new RegExp(`^  new value ${NEW_VALUE}  made 2026-12-03T00:00:00.000Z  expires 2027-06-30T00:00:00.000Z  1 open connection$`, 'm'));
+});
+
+test('with two admin keys in the file (the key being changed), the first is sent, and the second only when the first is refused', async () => {
+  const NEXT = issueSecret('adminKey').secret;
+  const files = { ...FILES, '/run/secrets/admin-key': `${ADMIN_KEY}\n${NEXT}\n` };
+  const run = async (accepted) => {
+    const sent = [];
+    let out = '';
+    let err = '';
+    const fetchImpl = async (url, init) => {
+      sent.push(init.headers.Authorization);
+      const ok = accepted.includes(init.headers.Authorization);
+      return new Response(JSON.stringify(ok ? { machines: [] } : { error: 'unauthorized', message: 'no' }), { status: ok ? 200 : 401, headers: { 'Content-Type': 'application/json' } });
+    };
+    const code = await runAdminCli(['machines'], { env: ENV, readFile: (p) => files[p], out: (s) => (out += s), err: (s) => (err += s), fetchImpl });
+    return { code, sent, shown: out + err };
+  };
+  const first = await run([`Bearer ${ADMIN_KEY}`, `Bearer ${NEXT}`]);
+  assert.deepEqual([first.code, first.sent], [0, [`Bearer ${ADMIN_KEY}`]]);
+  const second = await run([`Bearer ${NEXT}`]);
+  assert.deepEqual([second.code, second.sent], [0, [`Bearer ${ADMIN_KEY}`, `Bearer ${NEXT}`]]);
+  const neither = await run([]);
+  assert.equal(neither.code, 2);
+  assert.equal(neither.sent.length, 2);
+  assert.match(neither.shown, /unauthorized/);
+  for (const r of [first, second, neither]) for (const s of [ADMIN_KEY, NEXT]) assert.ok(!r.shown.includes(s));
+});
+
 const TOKEN_ID = '33333333-3333-4333-8333-333333333333';
 
 test('token list and token revoke: the admin API paths; a token id, never a token or a hash, is shown', async () => {

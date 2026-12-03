@@ -3,6 +3,7 @@ import type { BrowserEndpoint, ErrorCode, PortalPolicy, TaskInput, TaskResult } 
 import { ConfigError, CREDENTIALS, policyFor, siteLoginConfig, UrlPolicyError, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import { nodeOutputs } from '../description/io.js';
+import { RunTrail, verifiedKeyFingerprint } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
 import { noteRepairRan, repairAlreadyRan, runOne, siteLoginGuard, type GuardSpec, type RunOneResult } from '../execute.js';
@@ -31,7 +32,26 @@ export type ItemOutcome =
 /** Test seam for the guard store: the Redis factory and how the n8n execution mode is read. */
 export type RunStepsDeps = GuardStoreDeps;
 
-async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps): Promise<ItemOutcome> {
+/** The bot's name for an item refused before its steps were read: the steps' own name, else Options → Name. */
+function stepsNameOf(ctx: NodeContext, i: number): string | null {
+  try {
+    const raw = ctx.getNodeParameter('steps', i, null);
+    const doc = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+    const name = doc !== null && typeof doc === 'object' ? (doc as { name?: unknown }).name : undefined;
+    if (typeof name === 'string' && name.trim()) return name;
+  } catch {
+    // Steps that do not parse: Options → Name.
+  }
+  return safeParam(ctx, i, 'options.name');
+}
+
+/** The key-pair fingerprint a run's start event names: of the key whose approval verifies, when one does. */
+export function fingerprintOf(engine: Engine, raw: unknown, trust: TaskInput['trust']): { keyFingerprint?: string } {
+  const fp = verifiedKeyFingerprint(engine, raw, trust);
+  return fp ? { keyFingerprint: fp } : {};
+}
+
+async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: RunStepsDeps, trail?: RunTrail): Promise<ItemOutcome> {
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   /** A configuration error item; `submitted` when the engine refused after a write had already left the browser. */
@@ -58,7 +78,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     return configError(errorMessage(error), safeParam(ctx, i, 'options.name'));
   }
   // Routed by the steps' own (signed) surface: desktop steps run on the desktop runner, never in a browser.
-  if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps);
+  if (p.steps.kind === 'steps' && engine.isDesktopDocument(p.steps.raw)) return await runDesktopStepsItem(ctx, engine, i, p, deps, trail);
   try {
     endpoint = await browserEndpoint(ctx, i, BROWSER_STEPS_NEED_BROWSER_CREDENTIAL);
     // A CDP connection cannot read downloaded files: stored steps with a download, or a first run asked for an Expected File.
@@ -161,6 +181,15 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     ...(runRepair ? { repair: runRepair } : {}),
   });
 
+  // The audit event of the start, after every check of the item and before the engine: under audit.required runs, a
+  // start the receiver did not accept is a refusal and nothing runs.
+  if (trail) {
+    const secrets = [siteLogin?.secrets.password, siteLogin?.secrets.totpSecret, keys.key, ...p.secretVars.map((n) => p.vars[n])];
+    const bot = { ...id, ...(p.steps.kind === 'steps' ? fingerprintOf(engine, p.steps.raw, trust) : {}) };
+    const refused = await trail.start({ bot, surface: 'browser', secrets });
+    if (refused) return configError(refused, id.name);
+  }
+
   let ran: RunOneResult;
   try {
     // One store per item: runOne closes it. Opened last, after every other configuration check, so none leaks a connection.
@@ -220,8 +249,10 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
   const repaired: INodeExecutionData[] = [];
   for (let i = 0; i < items.length; i++) {
     let outcome: ItemOutcome;
+    // The item's audit events (audit/event.ts): its start inside, its end or refusal here, whatever the outcome.
+    const trail = new RunTrail(ctx);
     try {
-      outcome = await runStepsItem(ctx, engine, i, deps);
+      outcome = await runStepsItem(ctx, engine, i, deps, trail);
     } catch (error) {
       // runStepsItem turns every expected problem into an outcome. Anything else (an output builder or n8n helper that
       // throws) becomes a configuration error item, as in executeQuickOp: never a throw under continue-on-fail, where n8n
@@ -230,6 +261,8 @@ export async function executeRunSteps(ctx: NodeContext, engine: Engine, deps: Ru
       const thrown = error instanceof NodeOperationError ? error : configNodeError(ctx.getNode(), message, i);
       outcome = { kind: 'error', item: configErrorItem(message, safeParam(ctx, i, 'options.name'), [{ item: i }]), error: thrown };
     }
+    // Before the item's output exists and before an error stops the execution: Continue On Fail changes nothing here.
+    await trail.end(outcome.kind === 'error' ? { ok: false, item: outcome.item } : { ok: true, ...(outcome.data ? { data: outcome.data } : {}) }, stepsNameOf(ctx, i));
     if (outcome.kind === 'error') {
       if (!ctx.continueOnFail()) throw outcome.error;
       data.push(outcome.item);

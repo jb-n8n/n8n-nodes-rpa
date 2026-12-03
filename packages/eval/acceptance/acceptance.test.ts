@@ -69,6 +69,9 @@ function byName(t: Template, name: string): TemplateNode {
 interface Scope { now: number; settings: IDataObject; pending: IDataObject[]; active: IDataObject; repaired: IDataObject; approval: IDataObject; json: IDataObject; inUse?: IDataObject[] }
 const emptyScope = (now = Date.now()): Scope => ({ now, settings: {}, pending: [], active: {}, repaired: {}, approval: {}, json: {} });
 const AI_REPAIR = "={{ $('Get pending').all().filter(i => i.json.hash && (i.json.status === 'failed' ? !(Number(i.json.version) <= Number($('Get active steps').item.json.version ?? 0)) : DateTime.fromISO(i.json.expiresAt) > $now)).length === 0 }}";
+// The approval forms' AI Repair and Pictures boxes: ticked, the approver allows it.
+const AI_REPAIR_OPTION = 'Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them';
+const PICTURES_OPTION = 'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
 const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Settings').item.json.name }}": (s) => s.settings.name,
   "={{ $('Settings').item.json.approvalTimeoutHours }}": (s) => s.settings.approvalTimeoutHours,
@@ -89,9 +92,12 @@ const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Repaired steps received').item.json.hash }}": (s) => s.repaired.hash,
   "={{ $now.plus({ hours: $('Settings').item.json.approvalTimeoutHours }).toISO() }}": (s) => new Date(s.now + Number(s.settings.approvalTimeoutHours) * 3_600_000).toISOString(),
   "={{ $now.toISO() }}": (s) => new Date(s.now).toISOString(),
-  // Timed out? passes the approval's answer through: Ask for approval's (browser steps) or Desktop answer's (desktop steps).
+  // Timed out? passes the approval's answer through: Answer's, from either form.
   "={{ $('Timed out?').item.json.data.approved }}": (s) => (s.approval.data as IDataObject | undefined)?.approved,
   "={{ $('Timed out?').item.json.data.writeSteps ?? '' }}": (s) => (s.approval.data as IDataObject | undefined)?.writeSteps ?? '',
+  // Sign steps signs the AI choices the approver made on the form.
+  "={{ $('Timed out?').item.json.data.aiRepair === true }}": (s) => (s.approval.data as IDataObject | undefined)?.aiRepair === true,
+  "={{ $('Timed out?').item.json.data.pictures === true }}": (s) => (s.approval.data as IDataObject | undefined)?.pictures === true,
   // Approved, not signed?: a Sign steps error after Approve is a failure, not a rejection.
   "={{ $('Timed out?').item.json.data.approved === true }}": (s) => (s.approval.data as IDataObject | undefined)?.approved === true,
   // Still higher than the version in use?: an approved repair is signed only above every active version (Versions in use now).
@@ -114,13 +120,19 @@ const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   // Supersede older versions: an approved first version (an import) supersedes every other active row of its name.
   "={{ $('Repaired steps received').item.json.baseVersion === null ? 2147483647 : $('Repaired steps received').item.json.version }}": (s) =>
     (s.repaired.baseVersion === null ? 2147483647 : s.repaired.version),
-  // Desktop answer: the form's Decision, and the step numbers of the ticked boxes ("Step 16: Click Save") and the typed field.
-  "={{ $json.data === undefined ? {} : { data: { approved: $json.data['Decision'] === 'Approve and sign', writeSteps: [].concat($json.data['Steps that save, send or submit'] ?? []).map((l) => (/^Step (\\d+):/.exec(String(l)) ?? [])[1]).filter((n) => n).concat(String($json.data['Any other step that saves, sends or submits (its number)'] ?? '')).join(' ').trim() } } }}": (s) => {
+  // Answer: the form's Decision, the step numbers of the ticked boxes ("Step 16: Click Save") and the typed field (desktop
+  // steps only), and the AI Repair and Pictures boxes.
+  "={{ $json.data === undefined ? {} : { data: { approved: $json.data['Decision'] === 'Approve and sign', writeSteps: [].concat($json.data['Steps that save, send or submit'] ?? []).map((l) => (/^Step (\\d+):/.exec(String(l)) ?? [])[1]).filter((n) => n).concat(String($json.data['Any other step that saves, sends or submits (its number)'] ?? '')).join(' ').trim(), aiRepair: [].concat($json.data['AI Repair'] ?? []).includes('Allowed. When a step no longer finds what it needs a chat model may propose changed steps; they run only after a person approves them'), pictures: [].concat($json.data['Pictures'] ?? []).includes('Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any') } } }}": (s) => {
     const data = s.json.data as IDataObject | undefined;
     if (data === undefined) return {};
     const ticked = ([] as unknown[]).concat(data['Steps that save, send or submit'] ?? []).map((l) => /^Step (\d+):/.exec(String(l))?.[1]).filter((n): n is string => Boolean(n));
     const typed = String(data['Any other step that saves, sends or submits (its number)'] ?? '');
-    return { data: { approved: data.Decision === 'Approve and sign', writeSteps: [...ticked, typed].join(' ').trim() } };
+    return {
+      data: {
+        approved: data.Decision === 'Approve and sign', writeSteps: [...ticked, typed].join(' ').trim(),
+        aiRepair: ([] as unknown[]).concat(data['AI Repair'] ?? []).includes(AI_REPAIR_OPTION), pictures: ([] as unknown[]).concat(data.Pictures ?? []).includes(PICTURES_OPTION),
+      },
+    };
   },
 };
 function resolve(value: unknown, s: Scope): unknown {
@@ -316,6 +328,7 @@ async function approvalRun(
     /** Desktop steps: the boxes the approver ticks on the form ("Step 16: Click Save"). */ ticked?: string[];
     /** Desktop steps: the numbers typed in the form's field for any other step. */ writeSteps?: string;
     /** Settings → approver, as when it was changed and Sign steps → Approver Allowlist was not. */ approver?: string;
+    /** The form's AI Repair and Pictures boxes; by default as the form shows them (AI Repair ticked, Pictures not). */ ai?: { aiRepair: boolean; pictures: boolean };
   } = {},
 ) {
   const t = APPROVE;
@@ -326,9 +339,16 @@ async function approvalRun(
   if (o.approver !== undefined) s.settings = { ...s.settings, approver: o.approver };
   const [pendingRow] = tableNode(t, 'Mark pending', table, s);
   if (decision === 'pending') return { outcome: 'pending' as const };
-  // Send-and-wait resumes with its input item when the time limit passes, and with { data: { approved } } on an answer.
-  // Desktop steps get the form (Decision, the candidate writes as tick boxes, a field for any other step), which Desktop
-  // answer turns into { data: { approved, writeSteps } }.
+  // Send-and-wait resumes with its input item when the time limit passes, and with the form's answer otherwise: the
+  // Decision and the AI Repair and Pictures boxes, and for desktop steps the candidate writes as tick boxes and a field
+  // for any other step. Answer turns it into { data: { approved, writeSteps, aiRepair, pictures } }.
+  const ai = o.ai ?? { aiRepair: true, pictures: false };
+  const answered = (more: IDataObject) => ({
+    data: {
+      Decision: decision === 'approve' ? 'Approve and sign' : 'Reject', ...more,
+      'AI Repair': ai.aiRepair ? [AI_REPAIR_OPTION] : [], Pictures: ai.pictures ? [PICTURES_OPTION] : [], respondedAt: new Date(s.now).toISOString(),
+    },
+  });
   if (ifNode(t, 'Desktop steps?', s)) {
     // The active version (the first branch, before Desktop steps? in n8n's order), then the version check.
     s.inUse = tableNode(t, 'The active version', table, s);
@@ -336,16 +356,13 @@ async function approvalRun(
       tableNode(t, 'Record refusal', table, s);
       return { outcome: 'not higher' as const };
     }
-    s.json = decision === 'timeout' ? { ...pendingRow } : {
-      data: {
-        Decision: decision === 'approve' ? 'Approve and sign' : 'Reject', 'Steps that save, send or submit': o.ticked ?? [],
-        'Any other step that saves, sends or submits (its number)': o.writeSteps ?? '', respondedAt: new Date(s.now).toISOString(),
-      },
-    };
-    s.approval = setNode(t, 'Desktop answer', s);
+    s.json = decision === 'timeout' ? { ...pendingRow } : answered({
+      'Steps that save, send or submit': o.ticked ?? [], 'Any other step that saves, sends or submits (its number)': o.writeSteps ?? '',
+    });
   } else {
-    s.approval = decision === 'timeout' ? { ...pendingRow } : { data: { approved: decision === 'approve', respondedAt: new Date(s.now).toISOString() } };
+    s.json = decision === 'timeout' ? { ...pendingRow } : answered({});
   }
+  s.approval = setNode(t, 'Answer', s);
   s.json = s.approval;
   if (ifNode(t, 'Timed out?', s)) {
     tableNode(t, 'Record expiry', table, s);

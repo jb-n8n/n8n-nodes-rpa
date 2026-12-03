@@ -97,7 +97,7 @@ Control's certificate (your own authority in its trusted roots, or pinned): [pro
    In n8n, run its desktop steps with **Desktop Connection** set to **Through RPA Control** ([section 6](#6-connect-n8n)).
 
 The install is unattended (section 4), has no browser, and is refused on a machine that has RPA installed already:
-there, `rpa enroll` ([section 5](#5-the-rpa-command)) switches the install to dial out.
+there, `rpa enroll` ([section 5](#5-the-rpa-command)) switches the install to dial out. Many machines: [the MSI](windows-fleet.md).
 
 ### Directly
 
@@ -359,8 +359,8 @@ window that holds such a button is open, only when it was marked as a write on a
 changes data, clicked or not: repair may click any unlisted one. For an app the policy allowed already, the question says that its
 bots approved earlier stop there unless that step was ticked: sign each such bot again on the import form with the step ticked.
 
-**A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper
-process and clipboard reads:
+**A web view app with a Copy button** (such as an authenticator app) also needs its web view runtime as a helper process
+and clipboard reads, from the machine-wide runtime (the runner and the installer refuse a per-user one under `AppData`):
 
 ```json
 {

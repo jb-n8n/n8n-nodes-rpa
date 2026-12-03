@@ -12,7 +12,9 @@ import { ConfigError, loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { adminRoutes } from '../src/admin.mjs';
+import { ClientKeyError, revokeClientKeyValue, rotateClientKey } from '../src/client-keys.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
+import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { LOOPBACK, memoryLog, raw, TEST_PASSWORD } from './service-helpers.js';
@@ -163,7 +165,7 @@ test('the admin API is on the admin listener only', async () => {
 test('the admin key setting: a file with an expiry, holding an admin key; only its hash is kept, and never shown', () => {
   const c = adminConfig({ key: ADMIN_KEY });
   assert.equal(c.adminKey.expiresAt, '2999-01-01T00:00:00.000Z');
-  assert.equal(c.adminKey.hash, secretHash(ADMIN_KEY));
+  assert.deepEqual(c.adminKey.hashes, [secretHash(ADMIN_KEY)]);
   for (const shown of [JSON.stringify(c), inspect(c, { depth: 5 })]) {
     assert.ok(!shown.includes(ADMIN_KEY) && !shown.includes(secretHash(ADMIN_KEY)), shown);
   }
@@ -176,6 +178,57 @@ test('the admin key setting: a file with an expiry, holding an admin key; only i
   for (const wrong of [issueSecret('clientKey').secret, 'rpa_ak_short']) {
     assert.throws(() => adminConfig({ key: wrong }), (e) => /must hold an admin key/.test(e.message) && !e.message.includes(wrong));
   }
+});
+
+// ---- the admin key changed with two replicas: two keys in the file
+
+const NEXT_ADMIN_KEY = issueSecret('adminKey').secret;
+
+test('the admin key file may hold two keys, one per line, while the key is changed; three, or a line that is not a key, are refused without being shown', () => {
+  for (const text of [`${ADMIN_KEY}\n${NEXT_ADMIN_KEY}\n`, `${ADMIN_KEY}\r\n\r\n  ${NEXT_ADMIN_KEY}  \r\n`]) {
+    const c = adminConfig({ key: text });
+    assert.deepEqual(c.adminKey.hashes, [secretHash(ADMIN_KEY), secretHash(NEXT_ADMIN_KEY)]);
+    for (const shown of [JSON.stringify(c), inspect(c, { depth: 5 })]) {
+      for (const s of [ADMIN_KEY, NEXT_ADMIN_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)), shown);
+    }
+  }
+  const third = issueSecret('adminKey').secret;
+  const client = issueSecret('clientKey').secret;
+  for (const text of [`${ADMIN_KEY}\n${NEXT_ADMIN_KEY}\n${third}`, `${ADMIN_KEY}\n${client}`, `${ADMIN_KEY} ${NEXT_ADMIN_KEY}`]) {
+    assert.throws(
+      () => adminConfig({ key: text }),
+      (e) => e instanceof ConfigError && /must hold an admin key/.test(e.message) && ![ADMIN_KEY, NEXT_ADMIN_KEY, third, client].some((s) => e.message.includes(s)),
+      JSON.stringify(text.length),
+    );
+  }
+});
+
+test('with two keys in the file both are accepted, each use is a key.use event, and any other key is still refused', async () => {
+  const mem = memoryLog();
+  const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
+  const written = [];
+  // Only the key.use events reach the database here: the machine list comes from the registry stand-in.
+  const pool = {
+    query: async (text, values) => {
+      assert.match(text, /INSERT INTO audit_outbox/);
+      written.push(JSON.parse(values[2]));
+      return { rows: [{ source_seq: String(written.length - 1) }] };
+    },
+    connect: () => assert.fail('no transaction is needed'),
+  };
+  adminRoutes(listener, { pool, config: adminConfig({ key: `${ADMIN_KEY}\n${NEXT_ADMIN_KEY}\n` }), log: mem.log, registry: { list: async () => [] }, workerLeg: {} });
+  listener.server.listen(0, '127.0.0.1');
+  await once(listener.server, 'listening');
+  const base = `http://127.0.0.1:${listener.server.address().port}`;
+  try {
+    for (const key of [ADMIN_KEY, NEXT_ADMIN_KEY]) assert.equal((await call(base, 'GET', '/v1/admin/machines', { key })).status, 200);
+    for (const key of [issueSecret('adminKey').secret, `${NEXT_ADMIN_KEY}x`]) assert.equal((await call(base, 'GET', '/v1/admin/machines', { key })).status, 401);
+  } finally {
+    await listener.drain(100);
+    await listener.closeRemaining(100);
+  }
+  assert.deepEqual(written.map((e) => [e.event, e.action, e.outcome]), [['key.use', 'machines.list', 'ok'], ['key.use', 'machines.list', 'ok']]);
+  for (const shown of [JSON.stringify(written), mem.text()]) for (const s of [ADMIN_KEY, NEXT_ADMIN_KEY]) assert.ok(!shown.includes(s) && !shown.includes(secretHash(s)));
 });
 
 // ---- with a database
@@ -324,7 +377,8 @@ test('a client key is handed out once, bound to the public host name; only the b
       const m = /^(rpa_ck_[A-Za-z0-9_-]{43})@(.+)$/.exec(made.json.clientKey);
       assert.ok(m, 'rpa_ck_…@host');
       assert.equal(m[2], bound);
-      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'] });
+      assert.deepEqual(await lookupClientKey(pool, m[1]), { id: made.json.id, name: 'n8n-prod', pools: ['Finance'], queues: ['invoices'], valueId: made.json.valueId, expiresAt: null });
+      assert.equal((await pool.query('SELECT hash FROM client_keys')).rows[0].hash, secretHash(m[1]), 'stored as its hash');
       assert.equal(await lookupClientKey(pool, made.json.clientKey), undefined, 'the bound form is not a key');
       const list = await call(admin, 'GET', '/v1/admin/client-keys', { key: ADMIN_KEY });
       assert.ok(!JSON.stringify(list.json).includes(m[1]) && !JSON.stringify(list.json).includes(secretHash(m[1])));
@@ -421,5 +475,202 @@ test('a second revoke of a client key answers the same and changes nothing; an u
       assert.deepEqual([r.status, r.json.error], [404, 'not_found'], id);
     }
     assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${leaked.id}/other`, { key: ADMIN_KEY })).status, 404);
+  });
+});
+
+// ---- key rotation: two values of a client key
+
+/** A client key made through the admin API: its id, its first value's id and the bare key. */
+async function madeKey(admin, body = { name: 'n8n-prod', pools: ['Finance'] }) {
+  const r = await call(admin, 'POST', '/v1/admin/client-keys', { key: ADMIN_KEY, body });
+  assert.equal(r.status, 201);
+  return { id: r.json.id, valueId: r.json.valueId, secret: r.json.clientKey.split('@')[0] };
+}
+const rotate = (admin, id, body = {}) => call(admin, 'POST', `/v1/admin/client-keys/${id}/rotate`, { key: ADMIN_KEY, body });
+const revokeValue = (admin, id, valueId) => call(admin, 'POST', `/v1/admin/client-keys/${id}/values/${valueId}/revoke`, { key: ADMIN_KEY });
+const listKeys = async (admin) => (await call(admin, 'GET', '/v1/admin/client-keys', { key: ADMIN_KEY })).json.clientKeys;
+const eventsOf = async (pool, kind) => (await pool.query("SELECT event FROM audit_outbox WHERE event->>'event' = $1 ORDER BY seq", [kind])).rows.map((r) => r.event);
+const bare = (bound) => bound.split('@')[0];
+
+test('key rotation: the new value is shown once and stored hashed; old and new both work until the old is revoked, then the new one alone', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool, mem }) => {
+    const k = await madeKey(admin);
+    const r = await rotate(admin, k.id, { expiresAt: '2999-06-30T00:00:00.000Z' });
+    assert.equal(r.status, 201);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.match(r.json.clientKey, /^rpa_ck_[A-Za-z0-9_-]{43}@rpa\.example\.com$/);
+    const next = bare(r.json.clientKey);
+    assert.notEqual(next, k.secret);
+    assert.deepEqual(Object.keys(r.json).sort(), ['clientKey', 'id', 'name', 'oldValue', 'pools', 'queues', 'value']);
+    assert.equal(r.json.oldValue.id, k.valueId);
+    assert.notEqual(r.json.value.id, k.valueId);
+    assert.equal(r.json.value.expiresAt, '2999-06-30T00:00:00.000Z');
+
+    // Both values work, each known by its id; the row holds their hashes only.
+    assert.deepEqual(await lookupClientKey(pool, k.secret), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], valueId: k.valueId, expiresAt: null });
+    assert.deepEqual(await lookupClientKey(pool, next), { id: k.id, name: 'n8n-prod', pools: ['Finance'], queues: [], valueId: r.json.value.id, expiresAt: '2999-06-30T00:00:00.000Z' });
+    const row = (await pool.query('SELECT hash, next_hash, to_jsonb(client_keys)::text AS everything FROM client_keys')).rows[0];
+    assert.deepEqual([row.hash, row.next_hash], [secretHash(k.secret), secretHash(next)]);
+    assert.ok(!row.everything.includes(next) && !row.everything.includes(k.secret), 'no value in the row');
+    const listed = await listKeys(admin);
+    assert.deepEqual(listed[0].values.map((v) => [v.id, v.expiresAt, v.expired, v.connections]), [[k.valueId, null, false, 0], [r.json.value.id, '2999-06-30T00:00:00.000Z', false, 0]]);
+    for (const s of [k.secret, next]) assert.ok(!JSON.stringify(listed).includes(s) && !JSON.stringify(listed).includes(secretHash(s)));
+
+    // The old value revoked: refused like an unknown key, its hash gone from the row; the new one takes its place.
+    const ended = await revokeValue(admin, k.id, k.valueId);
+    assert.equal(ended.status, 200);
+    assert.deepEqual(Object.keys(ended.json).sort(), ['id', 'name', 'value']);
+    assert.equal(ended.json.value.id, k.valueId);
+    assert.match(ended.json.value.revokedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    assert.equal(await lookupClientKey(pool, k.secret), undefined);
+    assert.equal((await lookupClientKey(pool, next)).valueId, r.json.value.id);
+    assert.deepEqual((await pool.query('SELECT hash, next_hash FROM client_keys')).rows[0], { hash: secretHash(next), next_hash: null });
+    const after = (await listKeys(admin))[0];
+    assert.deepEqual(after.values.map((v) => v.id), [r.json.value.id]);
+    assert.equal(after.expiresAt, '2999-06-30T00:00:00.000Z', "the key's expiry is its first value's");
+
+    // A second revoke of that value finds nothing; the only value cannot be revoked on its own; the slot is free again.
+    const again = await revokeValue(admin, k.id, k.valueId);
+    assert.deepEqual([again.status, again.json.error], [404, 'not_found']);
+    const last = await revokeValue(admin, k.id, r.json.value.id);
+    assert.deepEqual([last.status, last.json.error], [409, 'last_value']);
+    assert.ok(await lookupClientKey(pool, next), 'a refused request changes nothing');
+    const third = await rotate(admin, k.id);
+    assert.equal(third.status, 201, 'a later rotation');
+
+    // Every change is an event and every use a key.use event; no event or log line holds a value or its hash.
+    const rotations = await eventsOf(pool, 'client-key.rotate');
+    assert.equal(rotations.length, 2);
+    assert.deepEqual([rotations[0].actor, rotations[0].clientKey, rotations[0].value, rotations[0].oldValue], [
+      'admin-key', { id: k.id, name: 'n8n-prod' }, { id: r.json.value.id, expiresAt: '2999-06-30T00:00:00.000Z' }, { id: k.valueId },
+    ]);
+    assert.deepEqual((await eventsOf(pool, 'client-key.revoke-value')).map((e) => [e.clientKey.id, e.value]), [[k.id, { id: k.valueId }]]);
+    assert.deepEqual((await eventsOf(pool, 'client-key.create')).map((e) => e.value), [{ id: k.valueId }]);
+    assert.deepEqual((await eventsOf(pool, 'key.use')).map((e) => e.action).filter((a) => a.startsWith('client-keys.')), [
+      'client-keys.create', 'client-keys.rotate', 'client-keys.list', 'client-keys.revoke-value', 'client-keys.list',
+      'client-keys.revoke-value', 'client-keys.revoke-value', 'client-keys.rotate',
+    ]);
+    const everything = JSON.stringify((await pool.query('SELECT event FROM audit_outbox')).rows) + mem.text();
+    for (const s of [k.secret, next, bare(third.json.clientKey)]) assert.ok(!everything.includes(s) && !everything.includes(secretHash(s)));
+  });
+});
+
+test('two rotations at once, through the API or the function the console calls: one value is made and the rest refused; never three values, none lost', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const k = await madeKey(admin);
+    const both = await Promise.all([rotate(admin, k.id), rotate(admin, k.id)]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
+    const made = both.find((r) => r.status === 201);
+    assert.equal(both.find((r) => r.status === 409).json.error, 'two_values');
+    assert.equal(both.find((r) => r.status === 409).json.clientKey, undefined, 'the refused one shows no value');
+    assert.ok(await lookupClientKey(pool, k.secret), 'the old value still works');
+    assert.equal((await lookupClientKey(pool, bare(made.json.clientKey))).valueId, made.json.value.id, 'the value shown works');
+    assert.equal((await rotate(admin, k.id)).status, 409, 'a third is refused while there are two');
+
+    const k2 = await madeKey(admin, { name: 'n8n-two', pools: ['Finance'] });
+    const many = await Promise.allSettled(Array.from({ length: 5 }, () => rotateClientKey(pool, k2.id, { actor: 'admin-key' })));
+    const won = many.filter((s) => s.status === 'fulfilled');
+    assert.equal(won.length, 1);
+    for (const s of many.filter((x) => x.status === 'rejected')) assert.ok(s.reason instanceof ClientKeyError && s.reason.code === 'two_values', String(s.reason));
+    assert.equal((await pool.query('SELECT next_hash FROM client_keys WHERE id = $1', [k2.id])).rows[0].next_hash, secretHash(won[0].value.secret));
+    assert.equal((await eventsOf(pool, 'client-key.rotate')).length, 2, 'a refused rotation leaves no event');
+
+    // Two revokes of the old value at once: one ends it, the other finds nothing; the new value stays.
+    const ends = await Promise.all([revokeValue(admin, k.id, k.valueId), revokeValue(admin, k.id, k.valueId)]);
+    assert.deepEqual(ends.map((r) => r.status).sort(), [200, 404]);
+    assert.ok(await lookupClientKey(pool, bare(made.json.clientKey)));
+    assert.equal(await lookupClientKey(pool, k.secret), undefined);
+  });
+});
+
+test("revoking a value ends the connections it opened with 4401 unauthorized, and no others; the list counts each value's open connections", { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, service, pool }) => {
+    await addMachine(pool, 'PC-01');
+    const k = await madeKey(admin);
+    const r = await rotate(admin, k.id);
+    const next = bare(r.json.clientKey);
+    const onOld = await workerConnect(service, k.secret);
+    const onNew = await workerConnect(service, next);
+    assert.ok(onOld.conn && onNew.conn, 'both values connect');
+    assert.deepEqual((await listKeys(admin))[0].values.map((v) => v.connections), [1, 1]);
+    assert.equal((await revokeValue(admin, k.id, k.valueId)).status, 200);
+    const closed = await onOld.closed;
+    assert.deepEqual([closed.code, closed.reason], [4401, 'unauthorized']);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(onNew.conn.closed, false, "the new value's connection stays");
+    const refused = await workerConnect(service, k.secret);
+    assert.deepEqual([refused.status, refused.error], [401, 'unauthorized']);
+    assert.deepEqual((await listKeys(admin))[0].values.map((v) => [v.id, v.connections]), [[r.json.value.id, 1]]);
+    onNew.conn.destroy();
+  });
+});
+
+test('a value past its expiry is refused exactly like an unknown one, and the connections it opened end; the other value goes on', { skip: dbSkip, timeout: 30_000 }, async () => {
+  await withDatabaseControl(async ({ admin, service, pool }) => {
+    await addMachine(pool, 'PC-01');
+    const soon = new Date(Date.now() + 3000).toISOString();
+    const k = await madeKey(admin, { name: 'n8n-prod', pools: ['Finance'], expiresAt: soon });
+    const r = await rotate(admin, k.id);
+    const next = bare(r.json.clientKey);
+    const onOld = await workerConnect(service, k.secret);
+    const onNew = await workerConnect(service, next);
+    assert.ok(onOld.conn && onNew.conn);
+    const closed = await Promise.race([onOld.closed, new Promise((resolve) => setTimeout(() => resolve({ code: 'still open' }), 10_000))]);
+    assert.deepEqual([closed.code, closed.reason], [4401, 'unauthorized']);
+    assert.ok(Date.now() >= Date.parse(soon), 'not before its expiry');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(onNew.conn.closed, false, "the other value's connection stays");
+    const expired = await workerConnect(service, k.secret);
+    const unknown = await workerConnect(service, issueSecret('clientKey').secret);
+    assert.deepEqual([expired.status, expired.error], [401, 'unauthorized']);
+    assert.deepEqual([expired.status, expired.error], [unknown.status, unknown.error], 'the same answer as an unknown key');
+    assert.equal(await lookupClientKey(pool, k.secret), undefined);
+    assert.ok(await lookupClientKey(pool, next));
+    assert.deepEqual((await listKeys(admin))[0].values.map((v) => [v.id, v.expired]), [[k.valueId, true], [r.json.value.id, false]]);
+    onNew.conn.destroy();
+  });
+});
+
+test('rotate and the end of a value need the admin key and a known key; a revoked key cannot be rotated; a past expiry is refused; a refusal changes nothing', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const k = await madeKey(admin);
+    for (const key of [undefined, issueSecret('adminKey').secret, k.secret]) {
+      assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/rotate`, { key, body: {} })).status, 401);
+      assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/values/${k.valueId}/revoke`, { key })).status, 401);
+    }
+    const past = await rotate(admin, k.id, { expiresAt: '2020-01-01T00:00:00.000Z' });
+    assert.deepEqual([past.status, past.json.error], [400, 'invalid_message']);
+    const unknownId = '22222222-2222-4222-8222-222222222222';
+    for (const path of [`${unknownId}/rotate`, 'not-an-id/rotate', `${k.id}/values/${unknownId}/revoke`, `${k.id}/values/not-an-id/revoke`, `${unknownId}/values/${k.valueId}/revoke`, `${k.id}/values/${k.valueId}/other`]) {
+      const r = await call(admin, 'POST', `/v1/admin/client-keys/${path}`, { key: ADMIN_KEY, body: {} });
+      assert.deepEqual([r.status, r.json.error], [404, 'not_found'], path);
+    }
+    assert.equal((await pool.query('SELECT next_hash FROM client_keys')).rows[0].next_hash, null, 'nothing changed');
+    assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/revoke`, { key: ADMIN_KEY })).status, 200);
+    const late = await rotate(admin, k.id);
+    assert.deepEqual([late.status, late.json.error], [409, 'key_revoked']);
+    assert.equal((await eventsOf(pool, 'client-key.rotate')).length, 0);
+  });
+});
+
+test('a rotation and the end of a value are leader writes: a replica that lost the lead changes nothing and records nothing', { skip: dbSkip }, async () => {
+  await withDatabaseControl(async ({ admin, pool }) => {
+    const k = await madeKey(admin);
+    const r = await rotate(admin, k.id);
+    const a = createLeader({ pool, log: memoryLog().log, holder: 'replica-a' });
+    try {
+      await a.tick();
+      assert.equal(a.isLeader(), true);
+      // The other replica takes the lease over; a has not noticed yet.
+      await pool.query("UPDATE leader SET epoch = epoch + 1, holder = 'replica-b', renewed_at = now() WHERE id");
+      await assert.rejects(revokeClientKeyValue(a.fenced, k.id, k.valueId, { actor: 'admin-key' }), NotLeaderError);
+      await assert.rejects(rotateClientKey(a.fenced, k.id, { actor: 'admin-key' }), NotLeaderError);
+    } finally {
+      a.close();
+    }
+    const row = (await pool.query('SELECT value_id, next_value_id FROM client_keys')).rows[0];
+    assert.deepEqual(row, { value_id: k.valueId, next_value_id: r.json.value.id });
+    assert.equal((await eventsOf(pool, 'client-key.revoke-value')).length, 0);
+    assert.equal((await eventsOf(pool, 'client-key.rotate')).length, 1);
   });
 });

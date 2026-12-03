@@ -5,6 +5,7 @@ import type {
 } from 'n8n-rpa-engine';
 import { ConfigError, CREDENTIALS, namedHosts, policyFor, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
+import { emitAudit, isPolicyRefusal, workflowActor } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { CHECKED_NOT_RUN, configNodeError, decisionFor, errorJson, failedOnCode, guidanceFor, shownMessage } from '../errors.js';
 import { PACKAGE_VERSION } from '../guidance.js';
@@ -16,9 +17,10 @@ import { isQueueMode, openGuardStore, queueNeedsRedis, redisAttached, type Guard
 import { nonSecretStart, passwordChangeVariables, secretTypedInto, stepVariables, workflowFile, type CredentialRef, type PassedOn } from '../import/workflow.js';
 import { lazyChatModel } from '../model.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
+import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
 import {
-  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserEndpoint, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, literalBoolean, literalRaw,
+  asBoolean, asString, BROWSER_CREDENTIAL_NEEDED, browserEndpoint, checkMaxItems, credentialId, errorMessage, field, hasDownloadStep, hiddenByRunsOn, isObject, literalBoolean, literalRaw,
   literalString, NO_MODEL, readCommonOptions, refuseCdpDownload, regexOption, safeParam, SITE_LOGIN_NO_ID, siteLoginData, slotNote, type CommonOptions,
 } from './common.js';
 import { DEFAULT_SIGN_INS_PER_HOUR, SIGN_IN_BUDGET_FIX, withSignIns, type BudgetRefusal } from '../sign-in-budget.js';
@@ -705,7 +707,7 @@ function checkedCaptures(engine: Engine, r: { screenshot?: Buffer; trace?: Buffe
 
 /**
  * The RPA credentials on this node, by id and name only, for the workflow file: the RPA Browser and RPA Site Login the
- * import used, and the RPA Step Signing and RPA Desktop Runner slots it never reads (no getCredentials). A credential's
+ * import used, and the RPA Step Verification and RPA Desktop Runner slots it never reads (no getCredentials). A credential's
  * values never leave n8n's store here. A slot Runs On hides passes nothing on.
  */
 function passedOn(node: { credentials?: Record<string, { id: string | null; name: string }> }, hidden: (type: string) => boolean): PassedOn {
@@ -714,7 +716,7 @@ function passedOn(node: { credentials?: Record<string, { id: string | null; name
     return c && typeof c.id === 'string' && c.id !== '' && typeof c.name === 'string' ? { id: c.id, name: c.name } : undefined;
   };
   const out: PassedOn = {};
-  const pairs = [['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['signing', CREDENTIALS.signing], ['desktopRunner', CREDENTIALS.desktopRunner]] as const;
+  const pairs = [['browser', CREDENTIALS.browser], ['siteLogin', CREDENTIALS.siteLogin], ['verify', STEP_VERIFY_CREDENTIAL], ['desktopRunner', CREDENTIALS.desktopRunner]] as const;
   for (const [slot, type] of pairs) {
     const r = ref(type);
     if (r) out[slot] = r;
@@ -891,6 +893,32 @@ function typedLogin(engine: Engine, r: Extract<AdoptResult, { ok: false }>, sign
  * workflow file as binary `workflow`. A configuration error, nothing imported, or every draft failed is an
  * error item in Data (n8n's error output), as in Run Steps.
  */
+/**
+ * The audit event of one import (bot.import): its name, how many step lists came out and how many went to approval, and
+ * its outcome. An item the instance policy refused is policy.refuse instead (auditPolicyRefusals). Never a step, a
+ * report line or a value of the source.
+ */
+async function auditImport(ctx: NodeContext, i: number, outcome: ItemOutcome): Promise<void> {
+  const name = safeParam(ctx, i, 'stepsName');
+  const actor = workflowActor(ctx);
+  if (outcome.kind === 'error') {
+    if (isPolicyRefusal(outcome.item.json.message)) return;
+    const d = (outcome.item.json.details ?? {}) as IDataObject;
+    const code = typeof d.code === 'string' && d.code ? d.code : d.configError === true ? 'config_error' : null;
+    await emitAudit(ctx, 'bot.import', { actor, outcome: d.configError === true ? 'refused' : 'failed', ...(code ? { code } : {}), bot: { name } });
+    return;
+  }
+  const json = outcome.data.json;
+  if (isObject(json.refused) || isObject(json.try)) {
+    // Try Only: one try of a step document, which ran in a browser unless it was refused.
+    const refused = isObject(json.refused) ? json.refused : undefined;
+    await emitAudit(ctx, 'bot.import', { actor, tryOnly: true, outcome: refused ? 'refused' : 'ok', ...(refused && typeof refused.code === 'string' ? { code: refused.code } : {}), bot: { name } });
+    return;
+  }
+  const drafts = Array.isArray(json.drafts) ? json.drafts.length : 0;
+  await emitAudit(ctx, 'bot.import', { actor, outcome: 'ok', bot: { name }, drafts, forApproval: outcome.repaired.length });
+}
+
 export async function executeImportSteps(ctx: NodeContext, engine: Engine, deps: ImportStepsDeps = {}): Promise<INodeExecutionData[][]> {
   const items = ctx.getInputData();
   const refused = checkMaxItems(ctx, items);
@@ -908,6 +936,8 @@ export async function executeImportSteps(ctx: NodeContext, engine: Engine, deps:
       const thrown = error instanceof NodeOperationError ? error : configNodeError(ctx.getNode(), message, i);
       outcome = { kind: 'error', item: configErrorItem(message, safeParam(ctx, i, 'stepsName'), [{ item: i }]), error: thrown };
     }
+    // Before the item's output exists and before an error stops the execution.
+    await auditImport(ctx, i, outcome);
     if (outcome.kind === 'error') {
       if (!ctx.continueOnFail()) throw outcome.error;
       data.push(outcome.item);

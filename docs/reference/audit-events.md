@@ -5,8 +5,15 @@ and the use of the admin key. Each record is an **audit event**, a JSON object. 
 database (the audit outbox) and, when you configure an address, delivered to your SIEM over HTTPS as signed JSON lines.
 
 This page is for the people who run the SIEM or answer an auditor: what each event means, its fields, how delivery
-works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up, see
+works and what it promises, and how to check that a delivery came from RPA Control. To set delivery up: with compose,
+[the install page](../install/rpa-control.md#11-afterwards) (one setting in `.env`); with the Helm chart,
+[Audit delivery](../install/rpa-control-kubernetes.md#audit-delivery); on Amazon ECS,
+[the module's audit inputs](../install/rpa-control-kubernetes.md#amazon-ecs). The settings themselves:
 [Audit delivery](../../images/control/README.md#audit-delivery) in the RPA Control README.
+
+The RPA node in n8n sends its own events in the same format, with the same signature, to the same kind of receiver:
+approvals, rejections, imports, runs and what the instance policy refused. See
+[Events of the RPA node](#events-of-the-rpa-node).
 
 ## Event format
 
@@ -33,7 +40,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 
 | Event | When | Fields of its kind |
 |---|---|---|
-| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`), `run`, `policyHash`, `address`; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
+| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. A resumable data channel has them for each connection: one pair when it opens and one more for each resume, marked `resumed`, with the same `channel`. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`, and `value`: the id of the key's value the worker authenticated with), `run`, `policyHash`, `address`; `resumed: true` on the pair of a resume; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
 | `machine.enroll` | A machine enrolled, also a repeat of the same enrollment and a move to a new key. An alert. | `token` (`id`, `pool`: the token whose use it spent), `outcome` (`new`, `repeat`, `new_key`, `released_name`), `machine`, `alert: true` |
 | `machine.approve` | An admin approved a pending machine. | `from` (the status before), `machine` |
 | `machine.release` | An admin released a machine: its name can enroll again. | `from`, `machine` |
@@ -43,8 +50,10 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `machine.duplicate` | A second connection for a machine that is connected and answering was refused: two computers hold the same machine key (a cloned disk). An alert. | `machine`, `alert: true` |
 | `token.create` | An admin made an enrollment token. | `token` (`id`, `pool`, `uses`, `expiresAt`) |
 | `token.revoke` | An admin ended an enrollment token. | `token` (`id`, `pool`) |
-| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `expiresAt`) |
-| `client-key.revoke` | An admin revoked a client key. | `clientKey` (`id`, `name`) |
+| `client-key.create` | An admin made a client key for n8n. | `clientKey` (`id`, `name`, `pools`, `queues`, `expiresAt`), `value` (`id`: its first value) |
+| `client-key.rotate` | An admin made the second value of a client key: both values are accepted until one is revoked or expires. | `clientKey` (`id`, `name`), `value` (`id`, `expiresAt`: the new value), `oldValue` (`id`: the value it is to replace) |
+| `client-key.revoke-value` | An admin ended one value of a client key: it is refused from then on, and the connections it opened were ended. The key goes on with its other value. | `clientKey` (`id`, `name`), `value` (`id`) |
+| `client-key.revoke` | An admin revoked a client key, with all its values. | `clientKey` (`id`, `name`) |
 | `control.failover` | An RPA Control replica took the lead: the replica that led gave the lease up (`reason: "released"`: a planned stop, or a replica's first start) or stopped renewing it for 10 s (`reason: "expired"`: it was lost, cut off, or lost the database and stopped leading; an alert, also when the same replica takes its lease back). Written in the transaction that takes the lease. | `reason`, `from` and `to` (each `epoch` and `holder`, the replica that held the lease, `null` when none did), and `alert: true` when expired |
 | `key.use` | A request to the admin API with the admin key (`outcome: "ok"`), written before the request is carried out; or requests refused for want of a valid admin key (`outcome: "refused"`), counted and written as one event per minute. | ok: `key: "admin"`, `action` (such as `tokens.create`, `machines.revoke`, `audit.status`), `outcome`. refused: `key: "admin"`, `outcome`, `code: "unauthorized"`, `count`, `addresses` (at most 10; the callers', also of requests the other replica passed on), `firstAt`, `lastAt` |
 | `console.sign-in` | A user signed in to the console with single sign-on and got a session. | `user` (`subject`, `name`, `role`), `address` |
@@ -74,14 +83,15 @@ opened: the worker is refused with `internal_error`, so no run goes through RPA 
 (`workflowId`, `executionId`, `mode`, and when given `bot`, `version`, `hash`, `keyFingerprint`; see
 [the protocol](rpa-control-protocol.md)) and `policyHash` what it declared in `X-RPA-Policy-Hash`, as they were sent.
 Fields RPA Control does not know are not kept. `clientKey` is the key the worker authenticated with, which RPA Control
-checked: it, not the run metadata, says who ran the bot. `address` is the worker's network address as RPA Control
+checked: it, not the run metadata, says who ran the bot. While a key is rotated it has two values, and `clientKey.value`
+says which one a run used (the ids `control key list` shows; never the value itself). `address` is the worker's network address as RPA Control
 counts it (with `RPA_CONTROL_TRUSTED_PROXIES`, the one the proxy reports).
 
 An example, the two records of one run:
 
 ```json
-{"v":1,"id":"5b0f…","time":"2026-12-02T09:14:03.120Z","source":"rpa-control","instance":"0d9e…","seq":41,"event":"bot.run","actor":"client-key:7c1a…","phase":"start","channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
-{"v":1,"id":"a8e3…","time":"2026-12-02T09:14:41.877Z","source":"rpa-control","instance":"0d9e…","seq":42,"event":"bot.run","actor":"client-key:7c1a…","phase":"end","endedBy":"worker","durationMs":38757,"channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
+{"v":1,"id":"5b0f…","time":"2026-12-02T09:14:03.120Z","source":"rpa-control","instance":"0d9e…","seq":41,"event":"bot.run","actor":"client-key:7c1a…","phase":"start","channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod","value":"3e5d…"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
+{"v":1,"id":"a8e3…","time":"2026-12-02T09:14:41.877Z","source":"rpa-control","instance":"0d9e…","seq":42,"event":"bot.run","actor":"client-key:7c1a…","phase":"end","endedBy":"worker","durationMs":38757,"channel":"9f2c…","machine":{"id":"e4b2…","name":"PC-01","pool":"finance"},"clientKey":{"id":"7c1a…","name":"n8n-prod","value":"3e5d…"},"run":{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4711","mode":"run","bot":"Invoice export","version":3,"hash":"c0ff…"},"policyHash":"b1d4…","address":"10.0.4.17"}
 ```
 
 The order of the fields in a delivered line is not fixed: read them by name.
@@ -137,8 +147,8 @@ runtime role, for example `SELECT event FROM audit_outbox WHERE created_at > now
 Events stored before an address is set are delivered once it is, oldest first.
 
 **Watching it.** `control audit` (in the image: `entrypoint.sh control audit`; from another computer:
-`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when, how
-many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
+`npx n8n-nodes-rpa control audit`) shows where events go (the address's host only), how many wait and since when (not
+counting the `key.use` of that request itself, so an idle system shows none), how many were abandoned, and the last delivery and the last delivery error (a status such as `HTTP 503`, or a code such as
 `ECONNREFUSED` or `ETIMEDOUT`; never the address, the answer or a key). The metrics on the admin listener:
 `rpa_control_audit_outbox_pending` (the backlog), `rpa_control_audit_outbox_lag_seconds` (the age of the oldest
 undelivered event), `rpa_control_audit_outbox_abandoned`, and per replica `rpa_control_audit_delivered_total` and
@@ -179,3 +189,90 @@ def verify(key: bytes, body: bytes, header: str) -> bool:
 ```
 
 Make the key once, into a file only RPA Control and the receiver can read: `openssl rand -hex 32 > audit_hmac_key`.
+
+## Events of the RPA node
+
+The RPA node in n8n records what Sign Steps approved and rejected, what Import Steps imported, every run of Run Steps
+(browser and desktop steps), and what the instance policy refused. It sends these events straight from each n8n
+process to an HTTPS receiver, in the format above and signed the same way, so one SIEM rule set reads both sources.
+
+The settings are in the [instance policy](instance-policy.md#audit-events), which workflow editors cannot change: no
+node parameter, credential or expression turns an event off, and neither do **Continue On Fail** or an error branch,
+since the node sends the event before its output exists. To turn them on:
+
+1. Make a key and give the same key to the receiver: `openssl rand -hex 32 > rpa-audit-key`. Mount the file
+   read-only into every n8n process that runs workflows (the main instance, each worker and each webhook processor),
+   readable by the user n8n runs as and not writable by it.
+2. Add the `audit` key to the instance policy, with the receiver's address, the key file's path and, if you want it,
+   what is required:
+   `"audit": { "url": "https://siem.example.com/rpa", "hmacKeyFile": "/run/secrets/rpa-audit-key", "required": "approvals" }`.
+3. Approve or run a bot, and check that the receiver got its events and that their `X-RPA-Signature` checks
+   ([Checking the signature](#checking-the-signature)).
+
+**Fields.** Every event has `v`, `id`, `time`, `event` as above, and:
+
+| Field | Value |
+|---|---|
+| `source` | `rpa-node`. |
+| `instance` | A random UUID that each n8n process makes when it starts. |
+| `seq` | The event's number within its `instance`: 0, 1, 2, … in the order the events were made. A gap is an event that was dropped (see `dropped`). |
+| `actor` | `approver:<address>` for an approval or a rejection that was recorded (the approver Sign Steps checked against its allowlist), otherwise `workflow:<workflow id>`. |
+| `workflowId`, `executionId` | The n8n workflow and execution. |
+| `mode` | How the execution started, as n8n names it: `webhook`, `trigger`, `manual` (a test run in the editor), and so on. |
+| `node` | The name of the RPA node in the workflow. |
+| `policyHash` | The [policy hash](instance-policy.md#the-policy-hash) the node ran under. |
+| `outcome` | `ok`, `refused` or `failed`. |
+| `code` | Why, when the outcome is not `ok`: a code of [the errors reference](errors.md), or `config_error` (a configuration error), `sign_refused` (Sign Steps refused the item), `audit_not_accepted` (see `required` below). |
+| `bot` | `name`, and when known `version`, `hash` (the steps' hash) and `keyFingerprint` (the key pair that signed an approval, or whose approval a run verified; an HMAC approval has none). |
+| `dropped` | Only on the first event sent after events were dropped: how many. |
+
+| Event | When | Fields of its kind |
+|---|---|---|
+| `bot.approve` | Sign Steps signed an approval (`outcome: "ok"`), or refused to sign (`refused`). | `bot`; on a refusal `code` |
+| `bot.reject` | Sign Steps recorded a rejection (`ok`), or refused to (`refused`). | `bot`; on a refusal `code` |
+| `bot.import` | Import Steps imported steps (`ok`), or could not (`failed`, or `refused` for a configuration error); one per input item. | `bot` (the name given to the import), `drafts` (step lists found), `forApproval` (items sent on for approval); `tryOnly: true` for the agent entry's Try Only |
+| `bot.run` | Run Steps started a run (`phase: "start"`, just before the browser or the desktop runner is reached) and the run ended (`phase: "end"`). | `phase`, `surface` (`browser` or `desktop`), `bot`; at the end `outcome` (`refused` for `script_untrusted`, `policy_violation`, `locked_out` and `busy`), `code`, `submitted` (whether a write left), `durationMs`, and through RPA Control `machine` and `channel` |
+| `bot.refuse` | Run Steps refused an item before its run started (a configuration error, or `audit_not_accepted`). | `bot`, `code`; `about` (the id of the start event that was not accepted) |
+| `policy.refuse` | The instance policy refused a credential, in any operation. | `operation`, `code` (`policy_violation`), `rule` (such as `services.browser`), `bot` when known |
+
+An example, an approval and the run of the version it approved:
+
+```json
+{"workflowId":"Kd8fQ2xLm0aB7cZp","executionId":"4702","mode":"webhook","node":"Sign the steps","policyHash":"b1d4…","actor":"approver:lead@example.com","outcome":"ok","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"0c7d…","time":"2026-12-02T08:51:10.004Z","source":"rpa-node","instance":"77a1…","seq":12,"event":"bot.approve"}
+{"workflowId":"Pq2rS4tUv6wX8yZa","executionId":"4711","mode":"trigger","node":"Run the bot","policyHash":"b1d4…","actor":"workflow:Pq2rS4tUv6wX8yZa","phase":"start","outcome":"ok","surface":"desktop","bot":{"name":"Invoice export","version":3,"hash":"c0ff…","keyFingerprint":"5e0b…"},"v":1,"id":"9a41…","time":"2026-12-02T09:14:02.871Z","source":"rpa-node","instance":"3f6e…","seq":40,"event":"bot.run"}
+```
+
+**No event holds a secret**: no credential value, key, password, token, run variable, step value or signature. Names
+that a workflow editor writes (a bot's name, a node's name) are cut to 256 characters, and an address in them loses its
+user name, password, query and fragment.
+
+**`required`.** With `"required": "approvals"`, Sign Steps waits up to 5 s for the receiver to accept the event of
+each approval and rejection. If it does not, the decision is not stored: the item is refused with a message that names
+the receiver's host and what to check, and a second event (outcome `refused`, code `audit_not_accepted`, `about` the
+first) tells the receiver that the decision was not stored, in case the first arrives late. With `"runs"`, Run Steps
+does the same with the start of each run, which then does not start; the end of a run is waited for too but never fails
+it, since the run has happened. `"all"` is both. Without `required`, sending an event never fails or slows an action:
+an event that cannot be delivered is counted in `dropped`.
+
+**The receiver's certificate.** The node checks it as every HTTPS request of the n8n process is checked: it must chain
+to a CA the process trusts and name the address's host. A receiver whose certificate comes from a private CA is trusted
+through n8n's own `NODE_EXTRA_CA_CERTS` (the path of a PEM file with that CA, set on every n8n process before it
+starts), which the process usually needs already for other internal services. There is no setting that skips the check.
+
+**Delivery.** `POST` over HTTPS to the address (TLS 1.2 or later, the certificate checked as above),
+`Content-Type: application/x-ndjson`, one event per line, at
+most 100 events and 1 MiB per request, signed with `X-RPA-Signature` as above. No `Authorization` header is sent: the
+signature is what proves the sender, so a SIEM that wants a token of its own needs a collector in front of it. Any
+`2xx` answer within 5 s accepts the request; the answer's body is not read, and no redirect is followed. Anything else
+is a failed attempt, tried again after 1 s, then 2, 4, 8 and 16 s, until 60 s after the event was made; then the event
+is dropped. An event that `required` waits for is tried at once, not after that wait (with the events before it). A `413` answer halves the batch and sends it again at once. At most 1,000 events wait; past that the oldest
+are dropped. Every drop is counted, and the count rides on the next event sent as `dropped`, so a gap in `seq` is
+explained.
+
+**In memory only.** Events wait in the memory of the n8n process that made them: events still waiting when that process
+stops (a restart, a worker scaled down) are lost, unless `required` covers that action, which then did not happen
+without its event accepted.
+
+**What sends no event.** Check Only and the operations that need no approval (Screenshot, Get Page, PDF, Extract,
+Fill Form, Download); an n8n process whose policy is not valid (it runs nothing) or that has no policy (put the same
+policy on every process: a process without it carries no `policyHash` on its Run Steps items).

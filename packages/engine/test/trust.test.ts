@@ -6,8 +6,10 @@ import {
   approvalRefused, hmacDeprecated, hmacNoLongerAccepted, nameMismatch, PW3_WITHOUT_VERIFY, SIGNATURE_INVALID, SIGNATURE_WITHOUT_KEY, startSiteMismatch,
   UNSIGNED_REQUIRED, UNSIGNED_WRITES, versionMismatch, versionRevoked,
 } from '../src/messages.js';
-import { signScript } from '../src/sign.js';
-import { signStatement, statementFor, type StatementFields } from '../src/sign3.js';
+import { signApproval } from '../src/proposal/proposal.js';
+import { scriptHash, signScript } from '../src/sign.js';
+import { signStatement, statementFor, verifySignedSteps, type StatementFields } from '../src/sign3.js';
+import { parseStepPrivateKey } from '../src/step-keys.js';
 import type { Script, Step } from '../src/types.js';
 import { APPROVER, baselineScript, policyFor, TEST_KEY } from './helpers.js';
 
@@ -309,6 +311,20 @@ describe('key-pair approvals (pw-steps/3)', () => {
     const doc = readOnly({ name: 'prices', version: 3 });
     expect(checkTrust(doc, pw3Trust(doc, { expect: { name: 'stock' } }), RUN)).toEqual(refused(nameMismatch('prices', 'stock')));
     expect(checkTrust(doc, pw3Trust(doc, { expect: { version: 4 } }), RUN)).toEqual(refused(versionMismatch(3, 4)));
+  });
+  it('a 0.2 approval re-signed with a key pair says migratedFrom pw-steps/2 and runs as any key-pair approval; an HMAC key cannot carry it', () => {
+    const doc = readOnly();
+    const key = parseStepPrivateKey(A.privateKey.export({ format: 'pem', type: 'pkcs8' }), 'Private Key');
+    const signer = { kid: 'approvals-2026', key, instance: INSTANCE, days: 30, ai: { repair: true, pictures: false } };
+    const { hash, signature } = signApproval(doc, signer, { approvedBy: APPROVER, at: NOW, migratedFrom: 'pw-steps/2' });
+    expect(hash).toBe(scriptHash(doc));
+    const checked = verifySignedSteps(doc, signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
+    expect(checked.ok && checked.statement).toMatchObject({ migratedFrom: 'pw-steps/2', by: APPROVER, at: seconds(NOW) });
+    expect(checkTrust(doc, pw3Trust(doc, {}, signature), RUN)).toEqual({ ok: true, signed: true });
+    // Without it, no migratedFrom in the statement.
+    const plain = verifySignedSteps(doc, signApproval(doc, signer, { approvedBy: APPROVER, at: NOW }).signature, { keys: [A.pem], trusted: 'any-candidate', siteLogin: '', instance: INSTANCE, now: NOW });
+    expect(plain.ok && plain.statement).not.toHaveProperty('migratedFrom');
+    expect(() => signApproval(doc, TEST_KEY, { approvedBy: APPROVER, at: NOW, migratedFrom: 'pw-steps/2' })).toThrow('Only a key pair re-signs an HMAC (pw-steps/2) approval.');
   });
 });
 

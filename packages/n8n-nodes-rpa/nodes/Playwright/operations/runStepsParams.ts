@@ -291,13 +291,20 @@ export function trustedSet(policy: PolicyState): string[] | 'any-candidate' {
  * With the verify credential and a signed bot, its Revoked Versions floor for the bot's name (plainBotName).
  */
 export async function approvalKeys(ctx: NodeContext, engine: Engine, i: number, p: RunStepsParams): Promise<ApprovalKeys> {
+  return approvalKeysFor(ctx, engine, i, p.signature, p.signature.trim() !== '' && p.steps.kind === 'steps' ? p.steps.raw : undefined);
+}
+
+/**
+ * approvalKeys for a signature and the steps it signs (undefined for no steps): also what Sign Steps' Check Only checks
+ * a stored approval with when its node has the verify credential, so that it says what a run would.
+ */
+export async function approvalKeysFor(ctx: NodeContext, engine: Engine, i: number, signature: string, raw: unknown): Promise<ApprovalKeys> {
   const policy = await executionPolicy(ctx);
-  const raw = p.signature.trim() !== '' && p.steps.kind === 'steps' ? p.steps.raw : undefined;
   const verify = raw !== undefined && credentialId(ctx, STEP_VERIFY_CREDENTIAL) !== undefined ? stepVerifyConfig(await ctx.getCredentials(STEP_VERIFY_CREDENTIAL, i), engine) : undefined;
   const nv = verify ? engine.nameAndVersion(raw) : null;
   const below = nv ? verify?.revokedBelow.get(plainBotName(nv.name, engine)) : undefined;
   const floor = below !== undefined ? { revokedBelow: below } : {};
-  if (engine.isKeyPairSignature(p.signature)) {
+  if (engine.isKeyPairSignature(signature)) {
     const trusted = trustedSet(policy);
     return {
       ...floor,

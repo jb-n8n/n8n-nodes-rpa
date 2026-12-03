@@ -6,7 +6,7 @@ import { CREDENTIALS } from '../nodes/Playwright/config.js';
 import { SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 import { clean } from './n8n-api.mjs';
 import { Stop } from './io.mjs';
-import { BROWSER, type Options, RUNNER, SIGNING, WORKFLOW_NAME } from './options.mjs';
+import { BROWSER, type Options, RUNNER, SIGNING, VERIFY, WORKFLOW_NAME } from './options.mjs';
 import { ownerProject, type Ref } from './ownership.mjs';
 import { TEMPLATE_010 } from './template-010.mjs';
 
@@ -136,20 +136,22 @@ export function templateNodes(approver: string, formLogin: Options['formLogin'],
 }
 
 /**
- * The nodes with this run's credentials set on the nodes that use them. Import steps also gets the signing key and the
- * desktop runner in its two "only passed on to the workflow file" slots: it never reads them, it copies their id and
- * name into the workflow file the form hands over, so that file needs nothing picked. The Site Login (--site-login) goes
- * on Import steps and Sign steps, which both use it.
+ * The nodes with this run's credentials set on the nodes that use them. RPA Step Signing goes on Sign steps only, with
+ * RPA Step Verification beside it (Check Only checks a stored approval with it, as a run does). Import steps gets the
+ * verify credential and the desktop runner in its two "only passed on to the workflow file" slots: it never reads them,
+ * it copies their id and name into the workflow file the form hands over, so that file needs nothing picked and its Run
+ * steps holds no key that can approve. The Site Login (--site-login) goes on Import steps and Sign steps, which both use it.
  */
-export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: Ref; browser?: Ref; runner?: Ref; siteLogin?: Ref }) {
+export function wire(nodes: Record<string, any>[], refs: { form?: Ref; signing: Ref; verify?: Ref; browser?: Ref; runner?: Ref; siteLogin?: Ref }) {
   const site = refs.siteLogin ? { [CREDENTIALS.siteLogin]: refs.siteLogin } : {};
+  const verify = refs.verify ? { [VERIFY.type]: refs.verify } : {};
   return nodes.map((node) => {
     const n = { ...node };
     if (n.name === NODE.form && refs.form) n.credentials = { httpBasicAuth: refs.form };
-    if (n.name === NODE.signSteps) n.credentials = { [SIGNING.type]: refs.signing, ...site };
+    if (n.name === NODE.signSteps) n.credentials = { [SIGNING.type]: refs.signing, ...site, ...verify };
     if (n.name === NODE.importSteps) {
       n.credentials = {
-        ...(refs.browser ? { [BROWSER.type]: refs.browser } : {}), ...site, [SIGNING.type]: refs.signing, ...(refs.runner ? { [RUNNER.type]: refs.runner } : {}),
+        ...(refs.browser ? { [BROWSER.type]: refs.browser } : {}), ...site, ...verify, ...(refs.runner ? { [RUNNER.type]: refs.runner } : {}),
       };
     }
     return n;
@@ -362,10 +364,11 @@ export function handChanges010(workflow: any): Changes | undefined {
 /**
  * A form 0.1.0 made, brought up to date (updatedNodes): its new Sign steps signs with this run's key, for the Site
  * Login picked on Import steps (0.1.0's guide had people pick the same one on Sign steps in the approval-by-email
- * workflow, which bots were signed with), with the approver on its Approver Allowlist; Import steps passes the key on
- * to the workflow file. With toN8nSignIn its form moves from Basic Auth to n8n's sign-in, as the run sets up.
+ * workflow, which bots were signed with), with the approver on its Approver Allowlist; Import steps passes the verify
+ * credential on to the workflow file, never the key. With toN8nSignIn its form moves from Basic Auth to n8n's sign-in,
+ * as the run sets up.
  */
-export function wire010(nodes: Record<string, any>[], signing: Ref, approver: string, toN8nSignIn: boolean, login?: Ref): Record<string, any>[] {
+export function wire010(nodes: Record<string, any>[], signing: Ref, verify: Ref | undefined, approver: string, toN8nSignIn: boolean, login?: Ref): Record<string, any>[] {
   const site = nodes.find((n) => n.name === NODE.importSteps)?.credentials?.[CREDENTIALS.siteLogin];
   const form = loadTemplate().nodes.find((n: any) => n.name === NODE.form);
   return nodes.map((node) => {
@@ -380,9 +383,15 @@ export function wire010(nodes: Record<string, any>[], signing: Ref, approver: st
     // Basic Auth kept: its login stays; one without a login gets this run's.
     if (node.name === NODE.form && login && !node.credentials?.httpBasicAuth) return { ...node, credentials: { ...node.credentials, httpBasicAuth: login } };
     if (node.name === NODE.signSteps) {
-      return { ...node, parameters: { ...node.parameters, approverAllowlist: approver }, credentials: { [SIGNING.type]: signing, ...(site ? { [CREDENTIALS.siteLogin]: site } : {}) } };
+      return {
+        ...node, parameters: { ...node.parameters, approverAllowlist: approver },
+        credentials: { [SIGNING.type]: signing, ...(site ? { [CREDENTIALS.siteLogin]: site } : {}), ...(verify ? { [VERIFY.type]: verify } : {}) },
+      };
     }
-    if (node.name === NODE.importSteps) return { ...node, credentials: { ...node.credentials, [SIGNING.type]: signing } };
+    if (node.name === NODE.importSteps) {
+      const { [SIGNING.type]: _signing, ...kept } = node.credentials ?? {};
+      return { ...node, credentials: { ...kept, ...(verify ? { [VERIFY.type]: verify } : {}) } };
+    }
     return node;
   });
 }

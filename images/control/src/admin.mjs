@@ -6,8 +6,12 @@
 //   POST /v1/admin/machines/<name>/approve         pending -> active
 //   POST /v1/admin/machines/<name>/release         -> released (the name can be enrolled again), connection dropped
 //   POST /v1/admin/machines/<name>/revoke          -> revoked (its key is never accepted again), connection dropped
-//   GET  /v1/admin/client-keys                     the client keys (never a key or hash)
+//   GET  /v1/admin/client-keys                     the client keys with their values and each value's open connections
+//                                                  here (never a key or hash)
 //   POST /v1/admin/client-keys                     { name, pools, queues, expiresAt? } -> 201, the key shown this once
+//   POST /v1/admin/client-keys/<id>/rotate         { expiresAt? } -> 201, the key's second value shown this once
+//   POST /v1/admin/client-keys/<id>/values/<value id>/revoke
+//                                                  ends one value at once and the connections it opened here
 //   POST /v1/admin/client-keys/<id>/revoke        sets revoked_at once; ends the key's waiting connects and open channels here
 //   GET  /v1/admin/queues, POST /v1/admin/queues   the work queues; { name } makes one
 //   GET  /v1/admin/audit                           the audit outbox: where events go (host only), the backlog, the
@@ -15,13 +19,17 @@
 //
 // Authentication: `Authorization: Bearer rpa_ak_…`, the break-glass admin key. It is off unless
 // RPA_CONTROL_ADMIN_KEY_FILE is set, always has an expiry (RPA_CONTROL_ADMIN_KEY_EXPIRES), is compared by its hash in
-// constant time, and every use is an audit event key.use, written before the action runs. Without a valid key every
-// admin route answers 401 before it reads anything else of the request, and asks nothing of the database: the refusal is
-// counted, and the count is written as one key.use event (outcome refused) per minute (audit.mjs).
+// constant time, and every use is an audit event key.use, written before the action runs. The file may hold two keys,
+// one per line, and both are accepted, so the admin key can be changed on two replicas one after the other without a
+// moment where a command is refused (config.mjs). Without a valid key every admin route answers 401 before it reads
+// anything else of the request, and asks nothing of the database: the refusal is counted, and the count is written as
+// one key.use event (outcome refused) per minute (audit.mjs).
 //
 // Every change is recorded in the transaction that makes it, as its last statement (audit.mjs recordEvent): a token or
-// client key made (token.create, client-key.create), ended or revoked, a machine approved, released or revoked. A
-// refused change (not found, wrong state) rolls back and leaves no event.
+// client key made (token.create, client-key.create), a client key rotated (client-key.rotate), a value of one ended
+// (client-key.revoke-value), a token ended or a client key revoked, a machine approved, released or revoked. A refused
+// change (not found, wrong state) rolls back and leaves no event. The client key logic is client-keys.mjs, which the
+// console calls as well.
 //
 // Revoke and release mark the row (and, for revoke, list the key in revoked_keys) and commit first; then they ask the
 // machine registry to drop the machine's connection (revoke sends `revoked` first; release closes with its code). They promise nothing about the machine's own state: nothing RPA
@@ -29,21 +37,25 @@
 //
 // Revoking a client key sets revoked_at (once: a second call answers the same and changes nothing) and commits; then the
 // worker leg ends that key's waiting connects and open channels on this replica with the close code and reason of
-// `unauthorized`. The lookup ignores a revoked key, so the next connect is refused as for an unknown key.
+// `unauthorized`. The lookup ignores a revoked key, so the next connect is refused as for an unknown key. Revoking one
+// value of a key does the same for the connections that value opened; those of the other value stay. Both run on the
+// replica that leads (the other passes admin requests on to it), which holds every connection.
 //
 // A client key is handed out bound to the address it belongs to: rpa_ck_…@<host>[:<port>] (no port: 443), from the
 // first configured public host name, as the RPA Control credential in n8n takes it. Only the bare key's hash is stored.
-import { matchesFormat, nameKey, secretHash } from '../protocol/messages.mjs';
+import { matchesFormat, secretHash } from '../protocol/messages.mjs';
 import { readBody, utf8 } from './enroll.mjs';
 import { auditStatus, recordEvent } from './audit.mjs';
+import {
+  boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, listClientKeys, revokeClientKey, revokeClientKeyValue, rotateClientKey,
+} from './client-keys.mjs';
 import { foldName, foldSql } from './names.mjs';
-import { issueSecret, isSecret, sameHash } from './secrets.mjs';
+import { isSecret, sameHash } from './secrets.mjs';
 import { createToken, endToken, listTokens, TokenRequestError } from './tokens.mjs';
 
 /** The largest admin request body. */
 export const MAX_ADMIN_BODY_BYTES = 64 * 1024;
-/** Pools and queues a client key may name at most, each. */
-export const MAX_KEY_SCOPE = 64;
+export { MAX_KEY_SCOPE } from './client-keys.mjs';
 
 export const ADMIN_MESSAGES = Object.freeze({
   unauthorized: 'The admin API needs a valid admin key: Authorization: Bearer rpa_ak_…. The key is off unless RPA Control is configured with one, and it expires.',
@@ -63,10 +75,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (d) => (d === null || d === undefined ? null : d.toISOString());
 
 /** A request whose body or path is wrong: 400 invalid_message naming the field. */
-export class BadRequest extends Error {
+class BadRequest extends Error {
   constructor(field, message) {
     super(message);
-    this.name = 'BadRequest';
     this.field = field;
   }
 }
@@ -84,16 +95,6 @@ async function jsonBody(req) {
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new BadRequest('$', 'The body must be a JSON object.');
   return value;
-}
-
-/** A list of names (pools or queues): each in the name format, none twice without regard to ASCII case. */
-function names(body, field) {
-  const v = body[field] ?? [];
-  if (!Array.isArray(v) || v.length > MAX_KEY_SCOPE || !v.every((n) => matchesFormat('name', n))) {
-    throw new BadRequest(field, `${field} must be a list of at most ${MAX_KEY_SCOPE} names (1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit).`);
-  }
-  if (new Set(v.map(nameKey)).size !== v.length) throw new BadRequest(field, `${field} names one name twice.`);
-  return v;
 }
 
 /** Runs fn(client) in a transaction; a result with `error` rolls back. */
@@ -131,7 +132,8 @@ function authorization(req) {
 // ---- The actions: one implementation for the admin API (and so the `control` command line, which calls it) and the
 // console's pages. Each takes the database handle and the parts it needs, writes its change and its audit event in one
 // transaction, does what follows the commit (a dropped connection, ended channels), and returns plain objects: an
-// { error } (not_found, invalid_state) for a refused change, which rolled back and left no event.
+// { error } (not_found, invalid_state) for a refused change, which rolled back and left no event. The client key
+// actions are client-keys.mjs; endClientKeyConnections below is what follows their commit.
 
 /** Who makes a change: the audit event's fields that name them, and the created_by value of what they make. */
 export const ADMIN_KEY_ACTOR = Object.freeze({ fields: Object.freeze({ actor: 'admin-key' }), createdBy: 'admin-key' });
@@ -220,68 +222,18 @@ export async function changeMachine({ db, registry, log }, name, action, by) {
 }
 
 /**
- * Makes a client key: the name, its pools and queues (at least one, MAX_KEY_SCOPE each) and an optional expiry in the
- * future, checked here (BadRequest names the field); records client-key.create. The key, bound to the first public
- * host (rpa_ck_…@host), is the result's non-enumerable `clientKey`, for the caller to show once.
- * @param {{ db: any, config: { publicHosts: readonly string[] }, log: any, now?: () => number }} deps
- * @param {{ name?: unknown, pools?: unknown, queues?: unknown, expiresAt?: unknown }} request
- * @param {{ guard?: Guard }} [options]
+ * After a client key or one value of it was revoked (client-keys.mjs, committed): ends its connections on this
+ * replica, the one that leads (workerLeg.endKey). Resolves to how many ended; a failure is logged, never thrown.
+ * @param {{ workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number }, log: any }} deps
  */
-export async function makeClientKey({ db, config, log, now = Date.now }, request, by, { guard } = {}) {
-  if (!matchesFormat('name', request.name)) throw new BadRequest('name', 'name must be 1 to 63 of A-Z a-z 0-9 . _ -, starting with a letter or digit.');
-  const pools = names(request, 'pools');
-  const queues = names(request, 'queues');
-  if (pools.length + queues.length === 0) throw new BadRequest('pools', 'A client key reaches at least one pool or queue: give pools, queues or both.');
-  let expiresAt = null;
-  if (request.expiresAt !== undefined) {
-    if (!matchesFormat('time', request.expiresAt) || Date.parse(request.expiresAt) <= now()) {
-      throw new BadRequest('expiresAt', 'expiresAt must be a time in the future, such as 2027-01-31T00:00:00.000Z.');
-    }
-    expiresAt = request.expiresAt;
-  }
-  const { secret, hash } = issueSecret('clientKey');
-  const made = await inTransaction(db, async (client) => {
-    const refused = await guard?.(client);
-    if (refused) return { error: refused };
-    const r = await client.query(
-      'INSERT INTO client_keys (hash, name, pools, queues, expires_at, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, expires_at',
-      [hash, request.name, pools, queues, expiresAt, by.createdBy],
-    );
-    const key = { id: r.rows[0].id, name: request.name, pools, queues, expiresAt: iso(r.rows[0].expires_at) };
-    await recordEvent(client, 'client-key.create', { ...by.fields, clientKey: key });
-    return key;
-  });
-  if (made.error) return made;
-  log.info('client key made', { clientKeyId: made.id, pools: pools.length, queues: queues.length });
-  return Object.defineProperty(made, 'clientKey', { value: `${secret}@${config.publicHosts[0]}`, enumerable: false });
-}
-
-/**
- * Revokes a client key (once: a repeat answers the same and changes nothing), then ends its waiting connects and open
- * channels on this replica. { error: not_found } or { key: { id, name, revokedAt }, ended }.
- * @param {{ db: any, workerLeg: { endKey: (keyId: string) => number }, log: any }} deps
- */
-export async function revokeClientKey({ db, workerLeg, log }, id, by) {
-  if (!UUID.test(id)) return { error: 'not_found' };
-  const result = await inTransaction(db, async (client) => {
-    const found = await client.query('SELECT id, name, revoked_at FROM client_keys WHERE id = $1 FOR UPDATE', [id]);
-    const row = found.rows[0];
-    if (row === undefined) return { error: 'not_found' };
-    if (row.revoked_at !== null) return { key: { id: row.id, name: row.name, revokedAt: iso(row.revoked_at) } };
-    const done = await client.query('UPDATE client_keys SET revoked_at = now() WHERE id = $1 RETURNING revoked_at', [row.id]);
-    await recordEvent(client, 'client-key.revoke', { ...by.fields, clientKey: { id: row.id, name: row.name } });
-    return { key: { id: row.id, name: row.name, revokedAt: iso(done.rows[0].revoked_at) } };
-  });
-  if (result.error) return result;
-  // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
+export function endClientKeyConnections({ workerLeg, log }, keyId, valueId) {
   let ended = 0;
   try {
-    ended = workerLeg.endKey(result.key.id);
+    ended = workerLeg.endKey(keyId, valueId === undefined ? {} : { valueId });
   } catch (err) {
-    log.warn('could not end the connections of a client key', { clientKeyId: result.key.id, error: err });
+    log.warn('could not end the connections of a client key', { clientKeyId: keyId, error: err });
   }
-  log.info('client key revoked', { clientKeyId: result.key.id, ended });
-  return { key: result.key, ended };
+  return ended;
 }
 
 const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
@@ -289,11 +241,12 @@ const ERROR_STATUS = Object.freeze({ not_found: 404, invalid_state: 409 });
 /**
  * Registers the admin API on the admin listener.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
- * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hash: string, expiresAt: string } },
+ * @param {{ pool: any, config: { publicHosts: readonly string[], adminKey?: { hashes: readonly string[], expiresAt: string } },
  *   log: { warn: Function, info: Function }, registry: ReturnType<typeof import('./registry.mjs').createRegistry>,
- *   workerLeg: { endKey: (keyId: string) => number }, audit?: { refusedAdmin: (address: string) => void },
- *   now?: () => number }} options registry: the machine leg's registry, which lists machines and drops their legs;
- *   workerLeg: ends a revoked client key's connections; audit: counts refused requests (createAudit)
+ *   workerLeg: { endKey: (keyId: string, options?: { valueId?: string }) => number, valueConnections: (valueId: string) => number },
+ *   audit?: { refusedAdmin: (address: string) => void }, now?: () => number }} options registry: the machine leg's
+ *   registry, which lists machines and drops their legs; workerLeg: ends the connections of a revoked client key or
+ *   value, and counts a value's; audit: counts refused requests (createAudit)
  */
 export function adminRoutes(admin, { pool, config, log, registry, workerLeg, audit, now = Date.now }) {
   const keyConfig = config.adminKey;
@@ -305,26 +258,30 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
     if (keyConfig === undefined) return false;
     const m = /^Bearer ([^ ]+)$/.exec(authorization(req) ?? '');
     if (!m || !isSecret('adminKey', m[1])) return false;
-    if (!sameHash(secretHash(m[1]), keyConfig.hash)) return false;
+    const presented = secretHash(m[1]);
+    // Compared with every configured value, each in constant time, whichever matches.
+    const matches = keyConfig.hashes.map((h) => sameHash(presented, h));
+    if (!matches.includes(true)) return false;
     return now() < Date.parse(keyConfig.expiresAt);
   }
 
   /**
    * The route behind the admin key: 401 first; then a key.use event naming the action (a string, or a function of the
-   * path); then the handler, its errors as answers.
+   * path); then the handler, its errors as answers. The handler gets that event ({ id, seq }) as its fourth argument.
    */
   const guarded = (action, handler) => async (req, res, ctx) => {
     if (!authorized(req)) {
       audit?.refusedAdmin(ctx.address);
       return ctx.error(401, 'unauthorized', ADMIN_MESSAGES.unauthorized, { 'WWW-Authenticate': 'Bearer' });
     }
-    await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
+    const used = await recordEvent(pool, 'key.use', { actor: 'admin-key', key: 'admin', action: typeof action === 'function' ? action(ctx) : action, outcome: 'ok' });
     try {
-      return await handler(req, res, ctx);
+      return await handler(req, res, ctx, used);
     } catch (err) {
-      if (err instanceof BadRequest || err instanceof TokenRequestError) {
+      if (err instanceof BadRequest || err instanceof TokenRequestError || err instanceof ClientKeyRequestError) {
         return ctx.error(400, 'invalid_message', err.message);
       }
+      if (err instanceof ClientKeyError) return ctx.error(err.status, err.code, err.message);
       throw err;
     }
   };
@@ -372,32 +329,63 @@ export function adminRoutes(admin, { pool, config, log, registry, workerLeg, aud
 
   // ---- client keys
   admin.route('GET', '/v1/admin/client-keys', guarded('client-keys.list', async (req, res, ctx) => {
-    const { rows } = await pool.query('SELECT id, name, pools, queues, created_at, expires_at, revoked_at, created_by FROM client_keys ORDER BY created_at DESC, id');
-    return ctx.json(200, {
-      clientKeys: rows.map((r) => ({
-        id: r.id, name: r.name, pools: r.pools, queues: r.queues, createdAt: iso(r.created_at), expiresAt: iso(r.expires_at), revokedAt: iso(r.revoked_at), createdBy: r.created_by,
-      })),
-    });
+    const keys = await listClientKeys(pool);
+    // Open connections per value, as this replica (the one that leads) holds them: 0 for the old value says n8n has
+    // moved to the new one.
+    for (const k of keys) for (const v of k.values) v.connections = workerLeg.valueConnections(v.id);
+    return ctx.json(200, { clientKeys: keys });
   }));
   admin.route(
     'POST',
     '/v1/admin/client-keys',
     guarded('client-keys.create', withBody(async (body, ctx) => {
-      const made = await makeClientKey({ db: pool, config, log, now }, body, ADMIN_KEY_ACTOR);
-      return ctx.json(201, { ...made, clientKey: made.clientKey });
+      const made = await createClientKey(pool, { name: body.name, pools: body.pools, queues: body.queues, expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
+      log.info('client key made', { clientKeyId: made.id, pools: made.pools.length, queues: made.queues.length });
+      return ctx.json(201, {
+        id: made.id, name: made.name, pools: made.pools, queues: made.queues, expiresAt: made.expiresAt, valueId: made.values[0].id,
+        clientKey: boundClientKey(made.secret, config.publicHosts[0]),
+      });
     })),
   );
 
-  const KEY_REVOKE = /^([^/]+)\/revoke$/;
-  admin.route('POST', { prefix: '/v1/admin/client-keys/' }, guarded('client-keys.revoke', async (req, res, ctx) => {
-    const m = KEY_REVOKE.exec(ctx.path.slice('/v1/admin/client-keys/'.length));
-    const result = m ? await revokeClientKey({ db: pool, workerLeg, log }, m[1], ADMIN_KEY_ACTOR) : { error: 'not_found' };
-    if (result.error) return ctx.error(ERROR_STATUS[result.error], result.error, ADMIN_MESSAGES[result.error]);
-    return ctx.json(200, result.key);
+  const endConnections = (keyId, valueId) => endClientKeyConnections({ workerLeg, log }, keyId, valueId);
+
+  const KEY_PATH = /^([^/]+)\/(?:(revoke|rotate)|values\/([^/]+)\/revoke)$/;
+  const keyPath = (ctx) => {
+    const m = KEY_PATH.exec(ctx.path.slice('/v1/admin/client-keys/'.length));
+    if (!m) return undefined;
+    return { id: m[1], valueId: m[3], action: m[3] !== undefined ? 'revoke-value' : m[2] };
+  };
+  admin.route('POST', { prefix: '/v1/admin/client-keys/' }, guarded((ctx) => `client-keys.${keyPath(ctx)?.action ?? 'unknown'}`, async (req, res, ctx) => {
+    const p = keyPath(ctx);
+    if (!p || !UUID.test(p.id) || (p.valueId !== undefined && !UUID.test(p.valueId))) return ctx.error(404, 'not_found', ADMIN_MESSAGES.not_found);
+    if (p.action === 'rotate') {
+      return withBody(async (body) => {
+        const rotated = await rotateClientKey(pool, p.id, { expiresAt: body.expiresAt, by: ADMIN_KEY_ACTOR, now: now() });
+        log.info('client key rotated', { clientKeyId: rotated.id, valueId: rotated.value.id });
+        return ctx.json(201, {
+          id: rotated.id, name: rotated.name, pools: rotated.pools, queues: rotated.queues, value: rotated.value, oldValue: rotated.oldValue,
+          clientKey: boundClientKey(rotated.secret, config.publicHosts[0]),
+        });
+      })(req, res, ctx);
+    }
+    if (p.action === 'revoke-value') {
+      const done = await revokeClientKeyValue(pool, p.id, p.valueId, { by: ADMIN_KEY_ACTOR });
+      // Committed first; then the connections that value opened on this replica end.
+      const ended = endConnections(done.id, done.value.id);
+      log.info('client key value revoked', { clientKeyId: done.id, valueId: done.value.id, ended });
+      return ctx.json(200, done);
+    }
+    const key = await revokeClientKey(pool, p.id, { by: ADMIN_KEY_ACTOR });
+    // Committed first; then the connections of this key on this replica end (a repeat ends any that are left).
+    const ended = endConnections(key.id);
+    log.info('client key revoked', { clientKeyId: key.id, ended });
+    return ctx.json(200, key);
   }));
 
   // ---- audit
-  admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx) => ctx.json(200, await auditStatus(pool, config.audit))));
+  // The key.use this request just wrote is left out of the backlog: an idle system shows none, not its own request.
+  admin.route('GET', '/v1/admin/audit', guarded('audit.status', async (req, res, ctx, used) => ctx.json(200, await auditStatus(pool, config.audit, { except: used.id }))));
 
   // ---- queues
   admin.route('GET', '/v1/admin/queues', guarded('queues.list', async (req, res, ctx) => {

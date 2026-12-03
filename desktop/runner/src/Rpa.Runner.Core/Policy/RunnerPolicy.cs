@@ -42,11 +42,28 @@ public sealed class RunnerPolicy
     /// A process an allowed app starts to host its UI (a WebView2 app's <c>msedgewebview2.exe</c>). It counts as the
     /// run's only while it descends from a process the run launched, and app.launch never starts it. <c>pathPattern</c>
     /// is an absolute local path ending in <c>exe</c> with exactly one segment that is <c>*</c>, which matches any one
-    /// folder name (the runtime's version folder, which changes on every update).
+    /// folder name (the runtime's version folder, which changes on every update). Only administrators may be able to
+    /// change the pattern's fixed folder (<see cref="CheckHelperFolders"/>) and the folders and program a match finds
+    /// (<see cref="HelperPlacesOf"/>).
     /// </summary>
     public sealed record HelperProcess(string Exe, string PathPattern)
     {
         internal string[] Segments { get; } = SplitPath(PathPattern);
+
+        private int Star => Array.IndexOf(Segments, "*");
+
+        /// <summary>The pattern's fixed folder: the one that holds the folder written as <c>*</c>.</summary>
+        public string Folder => JoinPath(Segments, Star);
+
+        /// <summary>Where a program this pattern matches comes from: each folder from the one in place of <c>*</c> down
+        /// to the program's own, then the program. Empty when the pattern does not match the path.</summary>
+        internal IEnumerable<string> PlacesOf(string fullPath)
+        {
+            if (!Matches(fullPath)) yield break;
+            var parts = SplitPath(fullPath);
+            for (var end = Star + 1; end < parts.Length; end++) yield return JoinPath(parts, end);
+            yield return fullPath;
+        }
 
         public bool Matches(string fullPath)
         {
@@ -66,6 +83,14 @@ public sealed class RunnerPolicy
 
     private static string[] SplitPath(string path) =>
         path.Split([System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar]);
+
+    /// <summary>The folder made of the first <paramref name="count"/> segments; the root itself when that is one segment
+    /// ("C:" is "C:\", and on Linux "" is "/").</summary>
+    private static string JoinPath(string[] segments, int count)
+    {
+        var folder = string.Join(System.IO.Path.DirectorySeparatorChar, segments[..count]);
+        return count == 1 ? folder + System.IO.Path.DirectorySeparatorChar : folder;
+    }
 
     private sealed class FileShape
     {
@@ -204,6 +229,35 @@ public sealed class RunnerPolicy
         var full = System.IO.Path.GetFullPath(fullPath);
         var name = System.IO.Path.GetFileName(full);
         return HelperProcesses.Any(h => string.Equals(h.Exe, name, StringComparison.OrdinalIgnoreCase) && h.Matches(full));
+    }
+
+    /// <summary>Every place the helper program at the full path comes from, for each helperProcesses entry it matches:
+    /// the folders from the one in place of <c>*</c> down to its own, then the program. Only administrators may be able
+    /// to change any of them.</summary>
+    public IReadOnlyList<string> HelperPlacesOf(string fullPath)
+    {
+        var full = System.IO.Path.GetFullPath(fullPath);
+        var name = System.IO.Path.GetFileName(full);
+        return HelperProcesses.Where(h => string.Equals(h.Exe, name, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(h => h.PlacesOf(full)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Refuses a helper process pattern whose fixed folder someone other than an administrator can change: they could
+    /// put their own program in a folder the <c>*</c> matches, and it would count as the run's. Run at start, before
+    /// the runner accepts a connection.
+    /// </summary>
+    /// <param name="nonAdminWriteAccess">Why someone other than an administrator can change a folder (or the folders
+    /// above it), or null when only administrators can (IPathSecurity.NonAdminWriteAccess).</param>
+    public void CheckHelperFolders(Func<string, string?> nonAdminWriteAccess, string source = "policy")
+    {
+        foreach (var h in HelperProcesses)
+        {
+            if (nonAdminWriteAccess(h.Folder) is { } why)
+                throw new InvalidPolicyException(
+                    $"{source}: the helper process pattern \"{h.PathPattern}\" is refused because {why}; install the helper where " +
+                    "only administrators can change files (for WebView2, the machine-wide runtime under Program Files) or remove the pattern");
+        }
     }
 
     public bool IsAllowedExe(string? exeName) =>
