@@ -80,6 +80,7 @@ export const AUDIT_EVENTS = Object.freeze({
   'console.sign-in-refused': 'a sign-in to the console was refused (no role, the identity provider refused it, or it was not one this browser started), with the reason',
   'console.sign-out': 'a user signed out of the console',
   'console.refused': "a console request was refused for the user's role or for a missing or wrong CSRF token",
+  'console.sessions-end': "an admin ended every console session of a person (they are signed out at their next request)",
 });
 
 /** How delivery works: the numbers the page documents. */
