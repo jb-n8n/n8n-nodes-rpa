@@ -91,7 +91,7 @@ Made "RPA Step Signing", "RPA Step Verification", "RPA Desktop Runner" and the f
 The import form is ready.
   Sign-in:    your n8n login. The first time, n8n asks whether the form may use it: choose Allow access.
   Approvers:  you@example.com. Only the n8n users on "Sign steps" → Approver Allowlist may approve: add others there in n8n.
-  Signing key: a key pair made by this run, Key ID approvals-<date>, fingerprint …. Its private key is in "RPA Step Signing" (id …), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id …), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust --policy-file <the policy file> --fingerprint …
+  Signing key: a key pair made by this run, Key ID approvals-<date>, fingerprint …. Its private key is in "RPA Step Signing" (id …), on "Sign steps" only; n8n never shows it. Its public key is in "RPA Step Verification" (id …), which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing). If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust … --policy-file <the policy file>
 The Windows machine is connected. The test said: Connected to the desktop runner (its Windows session is ready for a run).
   Agent entry: "RPA: Coding agent access" (id …), for a coding agent through the n8n MCP (the only RPA workflow it sees).
 Next: open the address below. Upload a bot file (an RPA recording, a UiPath project, a Chrome Recorder export, Playwright code or a step document), name the steps and submit. Then review the steps and approve them.

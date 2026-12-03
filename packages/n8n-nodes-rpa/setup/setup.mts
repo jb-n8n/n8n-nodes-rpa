@@ -551,7 +551,7 @@ function closingLines(inputs: Inputs, closing: Closing) {
   // One line in the usual case, so the closing stays short.
   if (madeKey) {
     const publicIn = verifyRef && !addPublicKey ? ` Its public key is in ${nameAndId(verifyRef)}, which the workflows the form hands over check approvals with (Run steps never holds RPA Step Signing).` : '';
-    const trust = ` If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust --policy-file <the policy file> --fingerprint ${madeKey.fingerprint}`;
+    const trust = ` If your instance policy lists trusted keys (signing.trustedKeys), add this one: npx n8n-nodes-rpa keys trust ${madeKey.fingerprint} --policy-file <the policy file>`;
     say(`  Signing key: a key pair made by this run, Key ID ${madeKey.keyId}, fingerprint ${madeKey.fingerprint}. Its private key is in ${nameAndId(signingRef)}, on "${NODE.signSteps}" only; n8n never shows it.${publicIn}${trust}`);
     if (addPublicKey && verifyRef) say(`  Public key: add it to ${nameAndId(verifyRef)} → Public Keys in n8n (Key ID ${madeKey.keyId}, Use This Instance), as this run never changes the public keys there. Until you do, Run steps refuse what this key signs:`);
     else if (showKey) say('  Public key:');
