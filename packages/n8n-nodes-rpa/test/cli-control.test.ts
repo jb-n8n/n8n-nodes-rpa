@@ -160,6 +160,43 @@ describe('npx n8n-nodes-rpa control', () => {
     expect((await control('key', 'revoke', '11111111-1111-4111-8111-111111111111', ...auth())).code).toBe(EXIT.problems);
   });
 
+  it('token list and token revoke: the admin API by token id; a token or hash is never printed', async () => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    answer = (q) => q.method === 'GET'
+      ? { status: 200, body: { tokens: [
+        { id, pool: 'finance', usesLeft: 1, createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-02T00:00:00.000Z', ended: false, createdBy: 'admin-key', hash: CLIENT_HASH },
+        { id: '44444444-4444-4444-8444-444444444444', pool: 'hr', usesLeft: 0, createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2026-11-02T00:00:00.000Z', ended: true, createdBy: 'admin-key' },
+      ] } }
+      : { status: 200, body: { id, pool: 'finance', ended: true } };
+    const list = await control('token', 'list', ...auth());
+    expect(list.code).toBe(EXIT.ok);
+    expect(list.out).toMatch(/33333333-3333-4333-8333-333333333333\s+finance\s+1 use left\s+expires 2026-12-02T00:00:00.000Z\s+active/);
+    expect(list.out).toMatch(/hr\s+0 uses left .* ended/);
+    const json = await control('token', 'list', '--json', ...auth());
+    expect(JSON.parse(json.out)).toMatchObject({ ok: true, command: 'control token list' });
+    const ended = await control('token', 'revoke', id.toUpperCase(), ...auth());
+    expect(ended.code).toBe(EXIT.ok);
+    expect(seen.map((s) => `${s.method} ${s.path}`)).toEqual(['GET /v1/admin/tokens', 'GET /v1/admin/tokens', `POST /v1/admin/tokens/${id}/revoke`]);
+    for (const shown of [list.out + list.err, json.out + json.err, ended.out + ended.err]) {
+      for (const s of [ADMIN_KEY, TOKEN, CLIENT_HASH]) expect(shown).not.toContain(s);
+    }
+    for (const args of [['token', 'revoke'], ['token', 'revoke', 'finance'], ['token', 'revoke', id, 'x'], ['token', 'list', 'x']]) {
+      expect((await control(...args, ...auth())).code, args.join(' ')).toBe(EXIT.usage);
+    }
+    expect(seen).toHaveLength(3);
+  });
+
+  it('key create takes --queues alone and a date or a time without milliseconds; a usage mistake is exit 1, a refusal exit 2', async () => {
+    answer = () => ({ status: 201, body: { id: 'k-1', name: 'n8n', pools: [], queues: ['invoices'], expiresAt: null, clientKey: `${CLIENT_KEY}@rpa.example.com` } });
+    for (const given of ['2027-06-30', '2027-06-30T00:00:00Z']) {
+      expect((await control('key', 'create', '--queues', 'invoices', '--expires', given, ...auth())).code).toBe(EXIT.ok);
+      expect(seen.at(-1)?.body).toEqual({ name: 'n8n', pools: [], queues: ['invoices'], expiresAt: '2027-06-30T00:00:00.000Z' });
+    }
+    expect((await control('key', 'create', '--pools', 'finance', '--expires', 'tomorrow', ...auth())).code).toBe(EXIT.usage);
+    answer = () => ({ status: 401, body: { error: 'unauthorized', message: 'no' } });
+    expect((await control('machines', ...auth())).code).toBe(EXIT.problems);
+  });
+
   it('sends the admin key over https, or http to this computer only; follows no redirect', async () => {
     const r = await control('machines', '--admin-url', 'http://rpa.example.com:8081', '--admin-key-file', KEY_FILE);
     expect(r.code).toBe(EXIT.usage);

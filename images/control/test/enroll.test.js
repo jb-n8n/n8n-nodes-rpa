@@ -11,7 +11,7 @@ import { CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { matchesFormat, publicKeyText, secretHash, signedText, signText } from '../protocol/messages.mjs';
 import { migrate } from '../src/db.mjs';
 import { audiences, newMachineUuid } from '../src/enroll.mjs';
-import { createToken, tokenRequest } from '../src/tokens.mjs';
+import { createToken, endToken, tokenRequest } from '../src/tokens.mjs';
 import { issueSecret, lookupClientKey } from '../src/secrets.mjs';
 import { createControl } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
@@ -206,16 +206,26 @@ test('an unknown, expired or used-up token is one answer, token_invalid, and cha
   });
 });
 
-test('two enrollments racing for the last use of a token: one wins', { skip: dbSkip }, async () => {
+test('five enrollments racing for a token of three uses: exactly three win', { skip: dbSkip }, async () => {
   await withControl(async ({ pool, base }) => {
-    const token = await newToken(pool);
-    const [a, b] = await Promise.all([
-      post(base, enrollBody({ token, name: 'pc-a', key: machineKey() })),
-      post(base, enrollBody({ token, name: 'pc-b', key: machineKey() })),
-    ]);
-    assert.deepEqual([a.status, b.status].sort(), [200, 403]);
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM machines')).rows[0].n, 1);
+    const token = await newToken(pool, { uses: 3 });
+    const answers = await Promise.all(['pc-a', 'pc-b', 'pc-c', 'pc-d', 'pc-e'].map((name) => post(base, enrollBody({ token, name, key: machineKey() }))));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [200, 200, 200, 403, 403]);
+    assert.deepEqual([...new Set(answers.filter((r) => r.status === 403).map((r) => r.json.error))], ['token_invalid']);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM machines')).rows[0].n, 3);
     assert.equal(await usesLeft(pool, token), 0);
+  });
+});
+
+test('a token an admin ended is refused like an unknown one and enrolls nothing', { skip: dbSkip }, async () => {
+  await withControl(async ({ pool, base }) => {
+    const made = await createToken(pool, { pool: 'finance', uses: 5, createdBy: 'test' });
+    assert.deepEqual(await endToken(pool, made.id), { id: made.id, pool: 'finance', changed: true });
+    assert.deepEqual(await endToken(pool, made.id), { id: made.id, pool: 'finance', changed: false });
+    const r = await post(base, enrollBody({ token: made.token, name: 'pc-01', key: machineKey() }));
+    assert.deepEqual([r.status, r.json.error], [403, 'token_invalid']);
+    assert.equal(await machineRow(pool, 'pc-01'), undefined);
+    assert.equal(await endToken(pool, '22222222-2222-4222-8222-222222222222'), undefined);
   });
 });
 
