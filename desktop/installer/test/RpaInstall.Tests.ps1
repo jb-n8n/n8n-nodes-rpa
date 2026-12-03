@@ -1900,6 +1900,53 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps[-1] | Should -BeExactly 'enroll this machine with RPA Control'
     }
 
+    # The enrollment step hands the proxy to Invoke-RpaEnrollment as a parameter, which PowerShell's module logging can
+    # record; the proxy's user name and password travel apart, as a PSCredential and on RpaSupervisor.exe's input. An
+    # address with a user name or a password in it never gets that far: the plan refuses it before the first step, from
+    # Install-Rpa.ps1's -Proxy and from the MSI's hidden PROXY alike (Get-RpaMsiParameters hands its text on unchanged),
+    # and Invoke-RpaInstallPlan runs no step of a plan with a refusal.
+    It 'never hands the enrollment a proxy address with a user name or password in it: <Text>' -ForEach @(
+      @{ Text = 'http://bot:s3cr3tq@proxy.example.com:3128' }
+      @{ Text = 'http://bot@proxy.example.com:3128' }
+      @{ Text = 'bot:s3cr3tq@proxy.example.com:3128' }
+      @{ Text = 'http://CORP%5Cbot:s3cr3tq@proxy.example.com:3128' }
+      @{ Text = 'https://bot:s3cr3tq@wpad.example.com/proxy.pac' }
+      @{ Text = ' http://bot:s3cr3tq@proxy.example.com:3128 ' }
+    ) {
+      Mock -ModuleName RpaInstall Invoke-RpaEnrollment { throw 'not expected' }
+      $refusal = "-Proxy takes the proxy's address, such as http://proxy.example.com:3128, or the URL of its PAC file, without a user name, password or space in it: give the credentials with -ProxyCredentialFile or -ProxyCredential."
+      $secure = New-Object Security.SecureString
+      foreach ($char in $Text.ToCharArray()) { $secure.AppendChar($char) }
+      $msi = Get-RpaMsiParameters -Properties @{ CONTROL_URL = $script:ControlUrl; ENROLLMENT_TOKEN = (New-TestPassword); PROXY = $secure } -Install $null
+      $msi.Parameters.Proxy | Should -BeExactly $Text.Trim()
+      foreach ($proxy in $Text, $msi.Parameters.Proxy) {
+        $parameters = New-OutboundParameters @{ Proxy = $proxy }
+        $plan = Get-RpaInstallPlan -Parameters $parameters -Facts (New-TestFacts)
+        $plan.Refusals | Should -BeExactly @($refusal)
+        $plan.Steps.Count | Should -Be 0
+        { Invoke-RpaInstallPlan -Plan $plan -Parameters $parameters -SourceDir $TestDrive } | Should -Throw 'The plan has refusals; nothing was changed.'
+      }
+      Should -Invoke -ModuleName RpaInstall Invoke-RpaEnrollment -Times 0 -Exactly
+    }
+
+    It 'takes as a proxy only text in which a URL holds no user name or password: <Text>' -ForEach @(
+      @{ Text = 'http://proxy.example.com:3128' }
+      @{ Text = 'proxy.example.com:3128' }
+      @{ Text = 'https://wpad.example.com/proxy.pac' }
+      @{ Text = 'https://wpad.example.com/proxy.pac?site=7' }
+      @{ Text = 'http://bot%40proxy.example.com:3128' }
+      @{ Text = 'http://bot:s3cr3tq%40proxy.example.com:3128' }
+    ) {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ Proxy = $Text }) -Facts (New-TestFacts)
+      if (@($plan.Refusals).Count -eq 0) {
+        $url = $Text
+        if ($url -notmatch '://') { $url = 'http://' + $url }
+        $uri = $null
+        if ([Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri)) { $uri.UserInfo | Should -BeNullOrEmpty }
+        $Text | Should -Not -Match '@'
+      }
+    }
+
     It 'refuses an address that did not answer through -Proxy or with -ControlCa, and says what to check' {
       $problem = "The proxy proxy.example.com:3128 given at enrollment asks for a user name and password (HTTP 407), and did not take this machine's account."
       $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ Proxy = 'http://proxy.example.com:3128'; ControlCa = 'C:\ca.pem' }) -Facts (New-TestFacts @{ ControlProblem = $problem })
@@ -3693,6 +3740,124 @@ Describe 'A failed install' {
       $run.CreatedUser = $false; $run.FromMsi = $true; $run.DataDirBefore = $false
       $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
       $env:RPA_TEST_ORDER | Should -BeNullOrEmpty
+    }
+  }
+
+  # Each enrollment makes a machine key of its own in the Windows key store, and RpaSupervisor.exe enroll names it once
+  # it is made (Invoke-RpaEnrollment keeps that name in the run as EnrollmentKey). The undo of a failed first install
+  # removes that key, and no other: never on an upgrade, never a key no failed enrollment of this run named.
+  Context 'the machine key of a failed enrollment' {
+    BeforeEach {
+      $env:RPA_TEST_NOT_PUT_BACK = $null; $env:RPA_TEST_KEY_STUCK = $null
+      Mock -ModuleName RpaInstall Restore-RpaSignInChanges { if ($env:RPA_TEST_NOT_PUT_BACK) { @(@{ Text = 'the registry value B'; Change = $null }) } else { @() } }
+      Mock -ModuleName RpaInstall Stop-RpaRunUser { }
+      Mock -ModuleName RpaInstall Remove-RpaUser { }
+      Mock -ModuleName RpaInstall Stop-RpaServices { }
+      Mock -ModuleName RpaInstall Remove-RpaTasks { }
+      Mock -ModuleName RpaInstall Remove-RpaProgramFiles { }
+      Mock -ModuleName RpaInstall Remove-RpaRunUserData { }
+      Mock -ModuleName RpaInstall Remove-RpaMachineKey { if ($env:RPA_TEST_KEY_STUCK) { throw 'Access is denied.' } }
+    }
+    AfterEach { $env:RPA_TEST_NOT_PUT_BACK = $null; $env:RPA_TEST_KEY_STUCK = $null }
+
+    It 'a first install removes the key its enrollment made, and that key only (from the MSI: <FromMsi>)' -ForEach @(
+      @{ FromMsi = $true }
+      @{ FromMsi = $false }
+    ) {
+      $run = New-FailedRun (Join-Path $TestDrive "key-first-$FromMsi.json")
+      $run.FromMsi = $FromMsi; $run.DataDirBefore = $false; $run.EnrollmentKey = 'rpa-machine-0a1b2c3d'
+      $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      @($result.Left).Count | Should -Be 0
+      Should -Invoke -ModuleName RpaInstall Remove-RpaMachineKey -Times 1 -Exactly
+      Should -Invoke -ModuleName RpaInstall Remove-RpaMachineKey -Times 1 -Exactly -ParameterFilter { $Name -ceq 'rpa-machine-0a1b2c3d' }
+    }
+
+    It 'removes no key on an upgrade, which keeps the machine''s key' {
+      $run = New-FailedRun (Join-Path $TestDrive 'key-upgrade.json')
+      $run.FromMsi = $true; $run.Upgrade = $true; $run.CreatedUser = $false; $run.DataDirBefore = $true; $run.EnrollmentKey = 'rpa-machine-0a1b2c3d'
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      Should -Invoke -ModuleName RpaInstall Remove-RpaMachineKey -Times 0 -Exactly
+    }
+
+    It 'removes no key when no enrollment of this run named one (another step failed, or the program made none)' {
+      $run = New-FailedRun (Join-Path $TestDrive 'key-none.json')
+      $run.FromMsi = $true; $run.DataDirBefore = $false
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      Should -Invoke -ModuleName RpaInstall Remove-RpaMachineKey -Times 0 -Exactly
+    }
+
+    It 'removes nothing more, the key included, when a setting could not be put back' {
+      $env:RPA_TEST_NOT_PUT_BACK = '1'
+      $run = New-FailedRun (Join-Path $TestDrive 'key-not-put-back.json')
+      $run.FromMsi = $true; $run.DataDirBefore = $false; $run.EnrollmentKey = 'rpa-machine-0a1b2c3d'
+      $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+      Should -Invoke -ModuleName RpaInstall Remove-RpaMachineKey -Times 0 -Exactly
+    }
+
+    It 'goes on when the key cannot be removed, says so, and does not name it as left (the next run does not refuse it)' {
+      $env:RPA_TEST_KEY_STUCK = '1'
+      $run = New-FailedRun (Join-Path $TestDrive 'key-stuck.json')
+      $run.FromMsi = $false; $run.DataDirBefore = $false; $run.EnrollmentKey = 'rpa-machine-0a1b2c3d'
+      $said = @(InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run } 6>&1)
+      $result = @($said | Where-Object { $_ -is [hashtable] })[0]
+      @($result.Left).Count | Should -Be 0
+      $lines = @($said | Where-Object { $_ -isnot [hashtable] } | ForEach-Object { "$_" })
+      $lines | Should -Contain '  undo: remove the machine key rpa-machine-0a1b2c3d, which this run made'
+      $lines | Should -Contain '    could not remove it (Access is denied); it stays in the Windows key store, unused'
+      Should -Invoke -ModuleName RpaInstall Remove-RpaUser -Times 1 -Exactly
+    }
+
+    It 'takes the key''s name from the line RpaSupervisor.exe enroll prints once the key is made' {
+      $said = "[enroll]`r`nMade the machine key rpa-machine-0a1b2c3d in the Windows key store.`r`nRPA Control's certificate chains to the Windows trust store.`r`n"
+      InModuleScope RpaInstall -Parameters @{ Said = $said } { Get-RpaEnrollmentKeyName $Said } | Should -BeExactly 'rpa-machine-0a1b2c3d'
+    }
+
+    It 'takes no name from <Why>' -ForEach @(
+      @{ Why = 'output without the line (the key was not made)'; Said = "[enroll]`nThe enrollment did not go through: A machine key named rpa-machine-0a1b2c3d is in the machine key store already." }
+      @{ Why = 'a name of another form'; Said = 'Made the machine key my-own-key in the Windows key store.' }
+      @{ Why = 'a name in capitals'; Said = 'Made the machine key rpa-machine-0A1B2C3D in the Windows key store.' }
+      @{ Why = 'a name of other length'; Said = 'Made the machine key rpa-machine-0a1b2c3d4 in the Windows key store.' }
+      @{ Why = 'the words inside another line'; Said = 'RPA Control refused Made the machine key rpa-machine-0a1b2c3d in the Windows key store.' }
+      @{ Why = 'two lines with two names'; Said = "Made the machine key rpa-machine-0a1b2c3d in the Windows key store.`nMade the machine key rpa-machine-11111111 in the Windows key store." }
+      @{ Why = 'nothing'; Said = '' }
+    ) {
+      InModuleScope RpaInstall -Parameters @{ Said = $Said } { Get-RpaEnrollmentKeyName $Said } | Should -BeNullOrEmpty
+    }
+
+    # The removal itself, against this machine's key store: a key made here for the test, which this account may use
+    # (the RPA Supervisor's keys are for SYSTEM alone, as which the MSI runs the installer).
+    It 'removes a machine key of that name from the Windows key store, and does nothing when there is none' -Skip:($env:OS -ne 'Windows_NT') {
+      Add-Type -AssemblyName System.Core
+      $name = 'rpa-machine-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+      $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+      $machine = [Security.Cryptography.CngKeyOpenOptions]::MachineKey
+      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor ('O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{0})' -f $me)
+      $binary = New-Object byte[] $descriptor.BinaryLength
+      $descriptor.GetBinaryForm($binary, 0)
+      $parameters = New-Object Security.Cryptography.CngKeyCreationParameters
+      $parameters.Provider = $provider
+      $parameters.KeyCreationOptions = [Security.Cryptography.CngKeyCreationOptions]::MachineKey
+      # Who owns the key and who may use it (OWNER_SECURITY_INFORMATION and DACL_SECURITY_INFORMATION), as MachineKey.cs sets it.
+      $options = [Enum]::ToObject([Security.Cryptography.CngPropertyOptions], 5)
+      $parameters.Parameters.Add((New-Object Security.Cryptography.CngProperty ('Security Descr', $binary, $options)))
+      ([Security.Cryptography.CngKey]::Create([Security.Cryptography.CngAlgorithm]::ECDsaP256, $name, $parameters)).Dispose()
+      try {
+        [Security.Cryptography.CngKey]::Exists($name, $provider, $machine) | Should -BeTrue
+        InModuleScope RpaInstall -Parameters @{ Name = $name } { Remove-RpaMachineKey $Name }
+        [Security.Cryptography.CngKey]::Exists($name, $provider, $machine) | Should -BeFalse
+        { InModuleScope RpaInstall -Parameters @{ Name = $name } { Remove-RpaMachineKey $Name } } | Should -Not -Throw
+      } finally {
+        if ([Security.Cryptography.CngKey]::Exists($name, $provider, $machine)) { [Security.Cryptography.CngKey]::Open($name, $provider, $machine).Delete() }
+      }
+    }
+
+    It 'refuses to remove a key whose name is not one RpaSupervisor.exe enroll makes, before it opens the key store' {
+      Mock -ModuleName RpaInstall Add-Type { throw 'not expected' }
+      foreach ($name in 'my-own-key', 'rpa-machine-0A1B2C3D', 'rpa-machine-0a1b2c3d ', '') {
+        { InModuleScope RpaInstall -Parameters @{ Name = $name } { Remove-RpaMachineKey $Name } } | Should -Throw '*is not the name of a key RpaSupervisor.exe enroll makes.'
+      }
+      Should -Invoke -ModuleName RpaInstall Add-Type -Times 0 -Exactly
     }
   }
 
@@ -5896,8 +6061,9 @@ Describe 'The enrollment with RPA Control' {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:EnrollExe) | Out-Null
     # A stand-in for RpaSupervisor.exe enroll: prints each argument in brackets and whether its input was the token
     # (never the token itself). For an address with "echo" in it, it repeats its input in its error output and fails,
-    # as a program would that put what it was given into a message; for one with "expired" in it, it fails with the
-    # program's words for RPA Control's token_invalid.
+    # as a program would that put what it was given into a message; for one with "expired" in it, it says the machine
+    # key it made and fails with the program's words for RPA Control's token_invalid; for one with "keyed" in it, it
+    # says the key it made and succeeds.
     if ($env:OS -eq 'Windows_NT') {
       Add-Type -OutputType ConsoleApplication -OutputAssembly $script:EnrollExe -TypeDefinition (@'
 public static class Program {
@@ -5905,6 +6071,7 @@ public static class Program {
     foreach (string arg in args) System.Console.WriteLine("[" + arg + "]");
     string input = System.Console.In.ReadLine();
     foreach (string arg in args) if (arg.Contains("echo")) { System.Console.Error.WriteLine("The enrollment did not go through: RPA Control refused " + input + "."); return 1; }
+    foreach (string arg in args) if (arg.Contains("expired") || arg.Contains("keyed")) System.Console.WriteLine("Made the machine key rpa-machine-0a1b2c3d in the Windows key store.");
     foreach (string arg in args) if (arg.Contains("expired")) { System.Console.Error.WriteLine("The enrollment did not go through: RPA Control at expired.example.com:443 refused the enrollment as BOTPC-01: HTTP 403 token_invalid."); return 1; }
     System.Console.WriteLine(input == "TOKEN" ? "token on the input" : "no token on the input");
     return 0;
@@ -6140,6 +6307,26 @@ public static class Program {
       try { Invoke-RpaEnrollment $Run 'https://expired.example.com' $Token 'BOTPC-01'; $null } catch { $_.Exception.Message }
     }
     $failure | Should -BeExactly "The enrollment did not go through: RPA Control at expired.example.com:443 refused the enrollment as BOTPC-01: HTTP 403 token_invalid. The enrollment token is unknown, expired or used up. Make a new one on RPA Control's side (control token --pool <pool>) and enroll again with it."
+  }
+
+  # The undo of a failed first install removes that key (Undo-RpaFailedRun); a key of an enrollment that went through
+  # is never kept for it.
+  It 'keeps the name of the machine key a failed enrollment made, for the undo, and none of one that went through' -Skip:($env:OS -ne 'Windows_NT') {
+    Mock -ModuleName RpaInstall Restart-Service { }
+    $failed = @{ Layout = @{ InstallDir = $script:EnrollRoot } }
+    $null = InModuleScope RpaInstall -Parameters @{ Run = $failed; Token = $script:EnrollToken.Secure } {
+      try { Invoke-RpaEnrollment $Run 'https://expired.example.com' $Token 'BOTPC-01' 6>$null } catch { }
+    }
+    $failed.EnrollmentKey | Should -BeExactly 'rpa-machine-0a1b2c3d'
+    $refused = @{ Layout = @{ InstallDir = $script:EnrollRoot } }
+    $null = InModuleScope RpaInstall -Parameters @{ Run = $refused; Token = $script:EnrollToken.Secure } {
+      try { Invoke-RpaEnrollment $Run 'https://echo.example.com' $Token 6>$null } catch { }
+    }
+    $refused.EnrollmentKey | Should -BeNullOrEmpty
+    $enrolled = @{ Layout = @{ InstallDir = $script:EnrollRoot } }
+    InModuleScope RpaInstall -Parameters @{ Run = $enrolled; Token = $script:EnrollToken.Secure } { Invoke-RpaEnrollment $Run 'https://keyed.example.com' $Token 6>$null }
+    $enrolled.EnrollmentKey | Should -BeNullOrEmpty
+    Should -Invoke -ModuleName RpaInstall Restart-Service -Times 1 -Exactly
   }
 
   It 'says what to do for <Code>' -ForEach @(

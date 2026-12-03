@@ -539,8 +539,8 @@ builds of the runner and the demo app (no .NET install needed).
 
 ## Releasing the Windows package
 
-The maintainers release the Windows package, `rpa-windows-x64.zip` and the browser package `rpa-browser-windows-x64.zip`,
-from the `Desktop release` workflow
+The maintainers release the Windows package, `rpa-windows-x64.zip`, the browser package `rpa-browser-windows-x64.zip`
+and the MSI `rpa-windows-x64.msi` from the `Desktop release` workflow
 (`.github/workflows/desktop-release.yml`). Pushing a tag `desktop-v<version>`, where `<version>` is the `<Version>` in
 `desktop/Directory.Build.props` (for example `desktop-v0.2.0`), starts it. For a pre-release the `<Version>` is
 `<major>.<minor>.0-beta.<N>` (for example `0.3.0-beta.1`; `<N>` is a number from 1 to 999 without leading zeros) and
@@ -558,19 +558,26 @@ tags too.
    the release notes. The node's release of the same version number uses the same section. If any check fails,
    nothing is built. The notes are uploaded as an artifact, and their SHA-256 and the artifact's id are kept for
    step 4.
-2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it.
+2. It runs the `desktop` workflow, which builds the package, tests it, installs it on `windows-latest` and drives it,
+   then builds the MSI from that package, installs it and runs this workflow's checks of the MSI on it. When any of
+   its jobs fails, nothing is released.
 3. It checks the package it built. It downloads the package by the artifact id the `desktop` workflow reports, not by
    the artifact's name, so an artifact of the same name uploaded by another job of the run is not taken; the download
    fails if the archive differs from the digest GitHub recorded for that artifact (when it recorded one). It compares
    each zip's SHA-256 with the hash the `desktop` workflow computed when it staged the zip (not with the `.sha256` file
    in the artifact), checks that each `.sha256` file holds that same hash, that the `VERSION` file in the package's zip
    and `browser/VERSION` in the browser's zip are the tag's version, and that `Get-Rpa.ps1` names the version and both
-   hashes.
+   hashes. It downloads the MSI the same way, by its artifact id, compares its SHA-256 with the hash the `desktop`
+   workflow computed, and reads the MSI's tables: its version must be the tag's version as an MSI version (section 1
+   of `docs/install/windows-fleet.md`), its name `RPA Runner <version>`, its upgrade code the one of every RPA MSI, and
+   its files the package's zip, file by file. Its custom action must report the tag's version. The MSI is never built
+   again here.
 4. It waits until a required reviewer of the `desktop-release` environment approves the release (see "Before the
    first release" for what that approval covers). Then it downloads and checks the package again in the same way,
    downloads the notes by the id from step 1 (not by name) and compares them with the SHA-256 from step 1, checks
-   that the tag still names the commit it built, records a build attestation of both zips and `Get-Rpa.ps1`, and
-   creates the GitHub Release `desktop-v<version>` with the two zips, their `.sha256` files and `Get-Rpa.ps1`. It stops if a release
+   that the tag still names the commit it built, checks the MSI again in the same way, records a build attestation of
+   both zips, the MSI, `Get-Rpa.ps1` and the SBOMs, and creates the GitHub Release `desktop-v<version>` with the two
+   zips, the MSI, their `.sha256` files, their SBOMs (`.cdx.json`) and `Get-Rpa.ps1`. It stops if a release
    for that tag exists already, a draft included; it does not replace one. The release is not marked as the
    repository's latest release, which stays the node's (a beta tag's release is marked a prerelease). `gh release create` makes it a draft, uploads the files and
    only then publishes it, so it works with immutable releases (below).
@@ -596,9 +603,9 @@ Then run the dry run once on `main`.
 
 The package is not code-signed: the zips have no signature, and neither have the runner, the policy tool, the ERP
 Demo or the PowerShell scripts in them (the files the browser package ships from other projects, such as `node.exe`
-and Chromium, are as those projects publish them). What a release has instead is each zip's SHA-256 and a build
+and Chromium, are as those projects publish them). What a release has instead is each file's SHA-256 and a build
 attestation. Check both before you unpack a download, with the release's version in place of `<version>` (and the
-same commands for `rpa-browser-windows-x64.zip`):
+same commands for `rpa-browser-windows-x64.zip` and `rpa-windows-x64.msi`):
 
 ```sh
 gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \

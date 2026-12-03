@@ -1,14 +1,17 @@
 # Publishes the Windows package (rpa-windows-x64.zip, the browser package rpa-browser-windows-x64.zip, their SHA-256
-# and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) as the GitHub Release desktop-v<version> when a
-# desktop-v<version> tag is pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
+# and Get-Rpa.ps1, which downloads, checks, unpacks and installs them) and the MSI for fleet installs
+# (rpa-windows-x64.msi and its SHA-256) as the GitHub Release desktop-v<version> when a desktop-v<version> tag is
+# pushed and a reviewer of the desktop-release environment approves it. <version> is the whole
 # <Version> of desktop/Directory.Build.props: major.minor.patch (major and minor at most 255, patch below 9000), or
 # major.minor.0-beta.<N> (N from 1 to 999) for a pre-release, which the release is marked as: the versions the MSI can
 # carry, with no leading zeros; no other suffix is accepted, and the
-# package, its VERSION files, Get-Rpa.ps1, the SBOMs and the CHANGELOG.md section all carry that whole version. The
-# package is the one the desktop workflow builds, installs and drives: this workflow calls desktop.yml and publishes the artifact it
-# uploads. The package is not code-signed; the release carries the zip's SHA-256 and a build attestation, which shows
+# package, its VERSION files, Get-Rpa.ps1, the MSI's product name, the SBOMs and the CHANGELOG.md section all carry
+# that whole version (the MSI's numeric version is the one RpaMsi.Version.ps1 maps it to). The package and the MSI are
+# the ones the desktop workflow builds, installs and drives (the MSI through RPA Control, in its msi job): this
+# workflow calls desktop.yml and publishes the artifacts it uploads, and builds nothing itself. Neither is code-signed;
+# the release carries each file's SHA-256 and a build attestation, which shows
 # which workflow, ref and commit of this repository attested the file (not that the commit was reviewed, nor that the
-# zip is what the source code would build elsewhere); the same command checks each zip:
+# file is what the source code would build elsewhere); the same command checks each zip and the MSI:
 #   gh attestation verify rpa-windows-x64.zip --repo jb-n8n/n8n-nodes-rpa \
 #     --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml \
 #     --source-ref refs/tags/desktop-v<version>   (or desktop-v<version>-beta.<N>)
@@ -19,28 +22,35 @@
 #   the <Version> of desktop/Directory.Build.props, on a commit that is on main; the rule is
 #   .github/scripts/desktop-release-tag.mjs. It cuts the version's section out of
 #   CHANGELOG.md for the release notes and uploads them; a missing section fails here, before anything is built. Its
-#   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it.
+#   outputs are the notes artifact's id and the notes file's SHA-256, as this job computed it, and the NuGet packages
+#   of the MSI's custom action from its lock file, for the MSI's SBOM.
 # - desktop (needs environment-check and check; contents: read): the reusable desktop workflow, which builds, tests,
-#   stages, installs and drives the package and uploads it as an artifact. Its outputs are the artifact's name and id,
-#   and package-sha256 and browser-package-sha256, each zip's SHA-256 as its stage step computed it.
+#   stages, installs and drives the package and the MSI and uploads them as artifacts. Its outputs are each artifact's
+#   name and id, and package-sha256, browser-package-sha256 and msi-sha256, each file's SHA-256 as the step that made
+#   it computed it. A failed job of it (the MSI's install, upgrade and uninstall included) stops this workflow there.
 # - verify (needs check and desktop; no permissions, no environment): checks the outputs' shape, then downloads the
 #   package by the artifact id, not by name: another job of this run could upload an artifact of the same name, with a
 #   .sha256 file that matches its own zip. The download action compares the archive with the digest GitHub recorded
 #   for that artifact at upload, when there is one, and fails the step on a difference. Then it checks the package:
 #   exactly the five files, each zip's SHA-256 equal to its output (not to the .sha256 file in the artifact), each
 #   .sha256 file exactly '<sha-256>  <zip name>', the version in each zip (VERSION, browser/VERSION) equal to the tag's,
-#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. Then it writes a CycloneDX
-#   SBOM of each zip (rpa-windows-x64.cdx.json, rpa-browser-windows-x64.cdx.json) with syft, pinned by version and
-#   SHA-256, over the unpacked files, and uploads the two as an artifact with each file's SHA-256 as an output.
+#   and Get-Rpa.ps1 naming that version, package-sha256 and browser-package-sha256 once each. It downloads the MSI the
+#   same way and checks it: the one file, its SHA-256 equal to msi-sha256, its product version the tag's version as an
+#   MSI carries it, its product name the whole version, its upgrade code; and that it installs exactly the files of
+#   rpa-windows-x64.zip, and holds the custom action of this version. It reads the MSI with Python's standard library
+#   (no MSI tool is installed). Then it writes a CycloneDX SBOM of each zip and of the MSI (rpa-windows-x64.cdx.json,
+#   rpa-browser-windows-x64.cdx.json, rpa-windows-x64.msi.cdx.json) with syft, pinned by version and SHA-256, over the
+#   unpacked files, the MSI's with its custom action, and uploads the three as an artifact with each file's SHA-256 as
+#   an output.
 # - release (needs all four; only for a pushed desktop-v tag; environment desktop-release, so it waits for a reviewer;
 #   contents/id-token/attestations write): no checkout, no repository code, nothing run from the artifact. It downloads
-#   the package by the same id and the notes by the id the check job reports (not by name), checks the package again
-#   as verify does and the notes against the check job's notes-sha256, checks that the tag still names this
-#   run's commit and has no release (a draft included), checks the two SBOMs against the verify job's hashes, attests
-#   the zips, Get-Rpa.ps1 and the SBOMs and creates the release
+#   the package and the MSI by the same ids and the notes by the id the check job reports (not by name), checks the
+#   package and the MSI again as verify does and the notes against the check job's notes-sha256, checks that the tag
+#   still names this run's commit and has no release (a draft included), checks the three SBOMs against the verify
+#   job's hashes, attests the zips, the MSI, Get-Rpa.ps1 and the SBOMs and creates the release
 #   desktop-v<version>, not a draft, a prerelease only when the version has -beta.<N>, and never marked latest (the
 #   repository's latest release stays the npm package's). It re-checks the tag with its own copy of the pattern: it has no checkout and runs no code of
-#   the tagged commit. Both zips and Get-Rpa.ps1 are attested. gh release create makes the release a draft, uploads
+#   the tagged commit. gh release create makes the release a draft, uploads
 #   the assets and then publishes it, so this works with GitHub's immutable releases turned on.
 # Dry run: a manual run (Run workflow, on main) never publishes. Its check uses the version of
 # desktop/Directory.Build.props in place of a tag; the environment check, the build and verify run as for a tag, and
@@ -97,6 +107,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       notes-artifact-id: ${{ steps.notes-upload.outputs.artifact-id }}
       notes-sha256: ${{ steps.notes.outputs.sha256 }}
+      msi-action-packages: ${{ steps.msi-action.outputs.packages }}
     steps:
       # Full history, so the main-ancestry check below can see origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,6 +160,19 @@ jobs:
           path: ${{ runner.temp }}/notes/release-notes.md
           if-no-files-found: error
           retention-days: 7
+      # The NuGet packages of the MSI's custom action, for the MSI's SBOM: the lock file its build restored from in
+      # locked mode, as compact JSON, without the .NET Framework reference assemblies (the compiler reads them; they are
+      # not in the MSI). The verify job checks them against the custom action the MSI holds.
+      - name: The packages of the MSI's custom action
+        id: msi-action
+        run: |
+          set -euo pipefail
+          packages="$(jq -c '[.dependencies[".NETFramework,Version=v4.7.2"] // {} | to_entries[]
+            | select(.key | startswith("Microsoft.NETFramework.ReferenceAssemblies") | not) | { name: .key, version: .value.resolved }] | sort_by(.name)' \
+            desktop/installer/msi/actions/packages.lock.json)"
+          jq -e 'length > 0 and all(.[]; (.name | type == "string") and (.version | type == "string"))' <<<"$packages" >/dev/null \
+            || { echo "::error::desktop/installer/msi/actions/packages.lock.json names no package of the custom action for .NET Framework 4.7.2"; exit 1; }
+          echo "packages=${packages}" | tee -a "$GITHUB_OUTPUT"
 
   # No secrets are passed: desktop.yml uses none.
   desktop:
@@ -166,6 +190,7 @@ jobs:
       sbom-artifact-id: ${{ steps.sbom-upload.outputs.artifact-id }}
       sbom-sha256: ${{ steps.sbom.outputs.sha256 }}
       browser-sbom-sha256: ${{ steps.sbom.outputs.browser-sha256 }}
+      msi-sbom-sha256: ${{ steps.sbom.outputs.msi-sha256 }}
     env:
       # The linux_amd64 entry of the release's published syft_<version>_checksums.txt.
       SYFT_VERSION: 1.57.2
@@ -231,15 +256,296 @@ jobs:
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$PackageSha256 = '${PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the zip's SHA-256 ${PACKAGE_SHA256} once"; exit 1; }
           test "$(tr -d '\r' < Get-Rpa.ps1 | grep -cxF "\$BrowserPackageSha256 = '${BROWSER_PACKAGE_SHA256}'")" -eq 1 || { echo "::error::Get-Rpa.ps1 does not name the browser zip's SHA-256 ${BROWSER_PACKAGE_SHA256} once"; exit 1; }
           echo "rpa-windows-x64.zip and rpa-browser-windows-x64.zip ${VERSION}, SHA-256 ${PACKAGE_SHA256} and ${BROWSER_PACKAGE_SHA256}"
+      # Before the download, as for the package: with an empty artifact-ids input the download action would take every
+      # artifact of the run. Keep identical to the other job's step of the same name.
+      - name: The outputs name the MSI
+        env:
+          MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
+          MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
+          [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${MSI_ARTIFACT} (id ${MSI_ARTIFACT_ID}), rpa-windows-x64.msi SHA-256 ${MSI_SHA256} (msi-sha256)"
+      # By id from this run, as the package; the file is compared with msi-sha256 in the next steps.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.desktop.outputs.msi-artifact-id }}
+          path: ${{ runner.temp }}/msi
+          digest-mismatch: error
+      # The MSI reader of the next steps, written out here because this job runs no code of a checkout. Keep identical
+      # to the other job's step of the same name (a guard test compares them); the desktop workflow's msi job runs it,
+      # and the checks below, on every MSI it builds.
+      - name: Write the MSI reader
+        run: |
+          cat > "$RUNNER_TEMP/rpa-msi.py" <<'PY'
+          # rpa-windows-x64.msi, read with Python's standard library only (no msitools; nothing from the artifact runs): the
+          # compound file, its string pool and its tables. `read <msi>` prints ProductName, ProductVersion, UpgradeCode and
+          # Manufacturer of the Property table, one NAME=value line each. `payload <msi> <zip>` compares the files the MSI
+          # installs under its package folder (the Directory RpaPackageDir) with the files of rpa-windows-x64/ in the zip, by
+          # path and size, allows other files only under RpaMsiLicenses, and prints the custom action (the Binary table's one
+          # entry, RpaMsiActions): its SHA-256, the files of its cabinet, and the product and version of each version resource.
+          import hashlib, struct, sys, zipfile
+
+          def fail(text):
+              print('::error::' + text)
+              sys.exit(1)
+
+          class Msi:
+              def __init__(self, path):
+                  self.f = open(path, 'rb')
+                  h = self.at(0, 512)
+                  if h[:8] != bytes.fromhex('d0cf11e0a1b11ae1'): fail(path + ' is not a compound file (an MSI)')
+                  self.size = 1 << struct.unpack_from('<H', h, 30)[0]
+                  self.mini = 1 << struct.unpack_from('<H', h, 32)[0]
+                  nfat, first_dir = struct.unpack_from('<II', h, 44)
+                  self.cutoff, first_mini, _, difat_next, ndifat = struct.unpack_from('<IIIII', h, 56)
+                  difat = list(struct.unpack_from('<109I', h, 76))
+                  for _ in range(ndifat):
+                      s = self.sector(difat_next)
+                      k = self.size // 4 - 1
+                      difat += struct.unpack_from('<%dI' % k, s)
+                      difat_next = struct.unpack_from('<I', s, k * 4)[0]
+                  self.fat = []
+                  for n in difat[:nfat]: self.fat += struct.unpack_from('<%dI' % (self.size // 4), self.sector(n))
+                  entries = b''.join(self.sector(n) for n in self.chain(first_dir, self.fat))
+                  self.minifat = []
+                  for n in self.chain(first_mini, self.fat): self.minifat += struct.unpack_from('<%dI' % (self.size // 4), self.sector(n))
+                  self.root = entries[:128]
+                  self.ministream = None
+                  self.streams = {}
+                  for i in range(0, len(entries) - 127, 128):
+                      e = entries[i:i + 128]
+                      if e[66] == 2:
+                          length = struct.unpack_from('<H', e, 64)[0]
+                          self.streams[decode(e[:max(length - 2, 0)].decode('utf-16-le', 'surrogatepass'))] = e
+                  pool, data = self.stream('!_StringPool'), self.stream('!_StringData')
+                  self.ref = 3 if struct.unpack_from('<I', pool)[0] & 0x80000000 else 2
+                  self.strings, at, i = [None], 0, 4
+                  while i + 4 <= len(pool):
+                      length, count = struct.unpack_from('<HH', pool, i)
+                      i += 4
+                      if length == 0 and count != 0:
+                          low, _ = struct.unpack_from('<HH', pool, i)
+                          length, i = (count << 16) | low, i + 4
+                      self.strings.append(data[at:at + length].decode('cp1252'))
+                      at += length
+                  if at != len(data): fail('the string pool of the MSI does not match its string data')
+                  self.columns = {}
+                  for table, number, name, kind in self.rows('_Columns', [(1, 's'), (2, 'i2'), (3, 's'), (4, 'i2')]):
+                      self.columns.setdefault(table, []).append((number, name, kind))
+
+              def at(self, offset, n):
+                  self.f.seek(offset)
+                  b = self.f.read(n)
+                  if len(b) != n: fail('the MSI is cut short')
+                  return b
+
+              def sector(self, n):
+                  return self.at((n + 1) * self.size, self.size)
+
+              def chain(self, start, table):
+                  out = []
+                  while start < 0xFFFFFFFA:
+                      if start >= len(table) or len(out) > len(table): fail('the MSI has a broken sector chain')
+                      out.append(start)
+                      start = table[start]
+                  return out
+
+              def stream(self, name):
+                  if name not in self.streams: fail('the MSI has no stream ' + name)
+                  e = self.streams[name]
+                  start, length = struct.unpack_from('<IQ', e, 116)
+                  if self.size == 512: length &= 0xFFFFFFFF
+                  if length < self.cutoff:
+                      if self.ministream is None:
+                          self.ministream = b''.join(self.sector(n) for n in self.chain(struct.unpack_from('<I', self.root, 116)[0], self.fat))
+                      data = b''.join(self.ministream[n * self.mini:(n + 1) * self.mini] for n in self.chain(start, self.minifat))
+                  else:
+                      data = b''.join(self.sector(n) for n in self.chain(start, self.fat))
+                  if len(data) < length: fail('the stream %s of the MSI is cut short' % name)
+                  return data[:length]
+
+              # The rows of a table as tuples, its columns in order. A cell is a string (a string column), an int, or None.
+              def rows(self, table, kinds=None):
+                  if kinds is None:
+                      if table not in self.columns: fail('the MSI has no table ' + table)
+                      kinds = [(n, 's' if k & 0x0800 else ('i2' if k & 0xff <= 2 else 'i4')) for n, _, k in sorted(self.columns[table])]
+                  widths = [self.ref if k == 's' else int(k[1]) for _, k in kinds]
+                  data = self.stream('!' + table)
+                  if len(data) % sum(widths): fail('the table %s of the MSI has a size that is not a number of rows' % table)
+                  count, out, at = len(data) // sum(widths), [], 0
+                  columns = []
+                  for (_, kind), width in zip(kinds, widths):
+                      cells = []
+                      for r in range(count):
+                          raw = int.from_bytes(data[at + r * width:at + (r + 1) * width], 'little')
+                          if kind == 's': cells.append(self.strings[raw] if raw else None)
+                          else: cells.append(None if raw == 0 else raw ^ (0x8000 if width == 2 else 0x80000000))
+                      columns.append(cells)
+                      at += width * count
+                  return list(zip(*columns))
+
+          def decode(name):
+              alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._'
+              out = ''
+              for ch in name:
+                  c = ord(ch)
+                  if 0x3800 <= c < 0x4800: out += alphabet[(c - 0x3800) & 0x3f] + alphabet[((c - 0x3800) >> 6) & 0x3f]
+                  elif 0x4800 <= c < 0x4840: out += alphabet[c - 0x4800]
+                  elif c == 0x4840: out += '!'
+                  else: out += ch
+              return out
+
+          def long_name(text):
+              return text.split('|')[-1]
+
+          msi = Msi(sys.argv[2])
+          if sys.argv[1] == 'read':
+              properties = dict(msi.rows('Property'))
+              for name in ('ProductName', 'ProductVersion', 'UpgradeCode', 'Manufacturer'):
+                  value = properties.get(name) or ''
+                  if not value or not all(' ' <= c <= '~' for c in value): fail('the MSI has no %s, or one with a character other than printable ASCII' % name)
+                  print('%s=%s' % (name, value))
+          elif sys.argv[1] == 'payload':
+              directories = {d: (parent, long_name(default.split(':')[0])) for d, parent, default in msi.rows('Directory')}
+              components = {c: directory for c, _, directory, *_ in msi.rows('Component')}
+              def place(directory):
+                  parts = []
+                  while directory not in ('RpaPackageDir', 'RpaMsiLicenses'):
+                      if directory not in directories or len(parts) > 64: return None, None
+                      parent, name = directories[directory]
+                      if name != '.': parts.insert(0, name)
+                      directory = parent
+                  return directory, parts
+              package, licenses = [], []
+              for _, component, name, size, *_ in msi.rows('File'):
+                  root, parts = place(components.get(component))
+                  if root is None: fail('the MSI installs %s outside its package and licence folders' % long_name(name))
+                  (package if root == 'RpaPackageDir' else licenses).append(('/'.join(parts + [long_name(name)]), size))
+              with zipfile.ZipFile(sys.argv[3]) as z:
+                  names = [(i.filename.replace('\\', '/'), i.file_size) for i in z.infolist() if not i.filename.replace('\\', '/').endswith('/')]
+              outside = [n for n, _ in names if not n.startswith('rpa-windows-x64/')]
+              if outside: fail('the zip holds files outside rpa-windows-x64/: %s' % outside[:5])
+              zipped = [(n[len('rpa-windows-x64/'):], size) for n, size in names]
+              if sorted(package) != sorted(zipped):
+                  fail('the MSI does not install the files of the zip: %d and %d files; only in the MSI %s, only in the zip %s'
+                       % (len(package), len(zipped), sorted(set(package) - set(zipped))[:5], sorted(set(zipped) - set(package))[:5]))
+              binaries = [row[0] for row in msi.rows('Binary')]
+              if binaries != ['RpaMsiActions']: fail('the Binary table of the MSI holds %s, not RpaMsiActions alone' % binaries)
+              action = msi.stream('Binary.RpaMsiActions')
+              cab = action.find(b'MSCF\0\0\0\0')
+              if action[:2] != b'MZ' or cab < 0 or action.find(b'MSCF\0\0\0\0', cab + 1) >= 0: fail('the custom action is not a program with one cabinet in it')
+              files, at = [], cab + struct.unpack_from('<I', action, cab + 16)[0]
+              for _ in range(struct.unpack_from('<H', action, cab + 28)[0]):
+                  end = action.index(b'\0', at + 16)
+                  files.append(action[at + 16:end].decode('ascii'))
+                  at = end + 1
+              # The strings of the version resources before the cabinet: the host's (SfxCA of the WiX Toolset) and the one
+              # copied from RpaMsiActions.dll. Each ProductVersion goes with the ProductName before it.
+              def strings(key):
+                  key, found, at = key.encode('utf-16-le') + b'\0\0', [], 0
+                  while True:
+                      at = action.find(key, at, cab)
+                      if at < 0: return found
+                      start = at + len(key)
+                      while action[start:start + 2] == b'\0\0': start += 2
+                      end = start
+                      while action[end:end + 2] != b'\0\0' and end < cab: end += 2
+                      found.append((at, action[start:end].decode('utf-16-le')))
+                      at += 2
+              products = strings('ProductName')
+              versions = []
+              for at, version in strings('ProductVersion'):
+                  named = [name for where, name in products if where < at]
+                  if not named: fail('the custom action has a ProductVersion without a ProductName')
+                  versions.append('%s %s' % (named[-1], version.split('+')[0]))
+              print('package-files=%d' % len(package))
+              print('licence-files=%s' % ','.join(sorted(p for p, _ in licenses)))
+              print('custom-action-sha256=%s' % hashlib.sha256(action).hexdigest())
+              print('custom-action-files=%s' % ','.join(sorted(files)))
+              for version in sorted(versions): print('custom-action-version=%s' % version)
+          else:
+              fail('read or payload')
+          PY
+      # Only reads the file: its SHA-256, compared with msi-sha256, the hash desktop.yml computed when it built the MSI,
+      # and the Property table through the reader above. The MSI's version is the tag's version as an MSI carries it
+      # (desktop/installer/msi/RpaMsi.Version.ps1, ConvertTo-RpaMsiVersion: a release X.Y.Z is X.Y.Z, a beta
+      # X.Y.0-beta.N is X.(Y-1).(9000+N), and X.0.0-beta.N is (X-1).255.(9000+N)), its product name carries the whole
+      # version, and its upgrade code is the one every build keeps (desktop/installer/msi/Rpa.wxs), so that it upgrades
+      # what an earlier release installed. Keep identical to the other job's step of the same name.
+      - name: Check the MSI
+        id: msi
+        working-directory: ${{ runner.temp }}/msi
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          msi_version() {
+            if [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]})).$((10#${BASH_REMATCH[3]}))"
+            elif [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.0-beta\.([0-9]+)$ ]]; then
+              local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) beta=$((10#${BASH_REMATCH[3]}))
+              if [ "$minor" -gt 0 ]; then echo "${major}.$((minor - 1)).$((9000 + beta))"
+              elif [ "$major" -gt 0 ]; then echo "$((major - 1)).255.$((9000 + beta))"
+              else return 1; fi
+            else return 1; fi
+          }
+          files=(*)
+          test "${#files[@]}" -eq 1 || { echo "::error::expected one file in the MSI artifact, found ${#files[@]}"; exit 1; }
+          [ -f rpa-windows-x64.msi ] && [ ! -L rpa-windows-x64.msi ] || { echo "::error::the MSI artifact holds no regular file rpa-windows-x64.msi"; exit 1; }
+          actual="$(sha256sum rpa-windows-x64.msi | cut -d' ' -f1)"
+          test "$actual" = "$MSI_SHA256" || { echo "::error::rpa-windows-x64.msi has the SHA-256 $actual, not $MSI_SHA256, the hash desktop.yml computed (msi-sha256)"; exit 1; }
+          expected="$(msi_version "$VERSION")" || { echo "::error::${VERSION} is not a version an MSI carries"; exit 1; }
+          said="$(python3 -I "$RUNNER_TEMP/rpa-msi.py" read rpa-windows-x64.msi | tr -d '\r')" || { echo "$said"; exit 1; }
+          for line in "ProductVersion=${expected}" "ProductName=RPA Runner ${VERSION}" 'UpgradeCode={5A0A1DC9-5EC5-4D19-88D1-2286361522A2}'; do
+            test "$(grep -cxF "$line" <<<"$said")" -eq 1 || { echo "::error::rpa-windows-x64.msi does not carry ${line}; it says: ${said//$'\n'/, }"; exit 1; }
+          done
+          echo "rpa-windows-x64.msi: RPA Runner ${VERSION}, MSI version ${expected}, SHA-256 ${MSI_SHA256}"
+          echo "version=${expected}" >> "$GITHUB_OUTPUT"
+      # The MSI copies the package to the machine and runs its installer: its files under the package folder must be
+      # the files of rpa-windows-x64.zip, by path and size, so that the zip's components are the MSI's. Besides them it
+      # installs the licence of the WiX code in its custom action, and holds the custom action itself (its Binary table's
+      # RpaMsiActions): RpaMsiActions.dll, built from desktop/installer/msi/actions at this commit with the package's
+      # version, WixToolset.Dtf.WindowsInstaller.dll and its config, in the custom action host of the WiX Toolset. Its
+      # SHA-256 and the host's version go to the SBOM step. Only reads the files, through the reader above.
+      - name: The MSI holds the package and its custom action
+        id: msi-payload
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          said="$(python3 -I "$RUNNER_TEMP/rpa-msi.py" payload "$RUNNER_TEMP/msi/rpa-windows-x64.msi" "$RUNNER_TEMP/package/rpa-windows-x64.zip" | tr -d '\r')" || { echo "$said"; exit 1; }
+          echo "$said"
+          value() { grep -E "^$1=" <<<"$said" | cut -d= -f2-; }
+          test "$(value custom-action-files)" = 'CustomAction.config,RpaMsiActions.dll,WixToolset.Dtf.WindowsInstaller.dll' || { echo "::error::the custom action holds other files than RpaMsiActions.dll, WixToolset.Dtf.WindowsInstaller.dll and CustomAction.config: update this step and the SBOM step"; exit 1; }
+          versions="$(value custom-action-version)"
+          test "$(grep -cxF "RpaMsiActions ${VERSION}" <<<"$versions")" -eq 1 || { echo "::error::the custom action is not RpaMsiActions ${VERSION}: ${versions//$'\n'/, }"; exit 1; }
+          test "$(grep -c . <<<"$versions")" -eq 2 && wix="$(grep -xE 'WiX Toolset [0-9]+\.[0-9]+\.[0-9]+' <<<"$versions")" || { echo "::error::the custom action's host is not one of the WiX Toolset: ${versions//$'\n'/, }"; exit 1; }
+          wix="${wix#WiX Toolset }"
+          test "$(value licence-files)" = "WixToolset.Dtf-${wix}/LICENSE.TXT" || { echo "::error::the MSI installs other licence files than WixToolset.Dtf-${wix}/LICENSE.TXT"; exit 1; }
+          sha="$(value custom-action-sha256)"
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the custom action's SHA-256 is '${sha}'"; exit 1; }
+          echo "custom-action-sha256=${sha}" >> "$GITHUB_OUTPUT"
+          echo "wix-version=${wix}" >> "$GITHUB_OUTPUT"
       # A CycloneDX SBOM of each zip, from its unpacked files: the .NET runtime packs and NuGet packages (deps.json), the
       # programs' version resources, and in the browser zip Node.js and Chromium. syft only reads the files; nothing from
       # the artifact runs, and this job has no permissions. The path given to syft is absolute: syft 1.57 reads a
       # relative dir: path's parent folders too. unzip exits 1 with a warning for the zips' backslashes, which it turns
-      # into folders.
+      # into folders. The MSI's SBOM is the package's files (the step above showed they are the zip's) and its custom
+      # action: RpaMsiActions with its SHA-256, holding the NuGet packages of its lock file that ship (the check job's
+      # msi-action-packages; the host's own package, WixToolset.Dtf.CustomAction, of the version the host names).
       - name: SBOMs (CycloneDX)
         id: sbom
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          PACKAGES: ${{ needs.check.outputs.msi-action-packages }}
+          CUSTOM_ACTION_SHA256: ${{ steps.msi-payload.outputs.custom-action-sha256 }}
+          WIX_VERSION: ${{ steps.msi-payload.outputs.wix-version }}
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/syft-bin"
@@ -264,8 +570,27 @@ jobs:
             || { echo "::error::the SBOM of rpa-windows-x64.zip lists no RpaRunner or FlaUI.Core"; exit 1; }
           jq -e 'any(.components[]; .name == "Node.js")' "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" >/dev/null \
             || { echo "::error::the SBOM of rpa-browser-windows-x64.zip lists no Node.js"; exit 1; }
+          jq -e --arg wix "$WIX_VERSION" 'type == "array" and length > 0
+              and all(.[]; (.name | type == "string" and test("^[A-Za-z0-9.]+$")) and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$")))
+              and any(.[]; .name == "WixToolset.Dtf.CustomAction" and .version == $wix) and any(.[]; .name == "WixToolset.Dtf.WindowsInstaller")' <<<"$PACKAGES" >/dev/null \
+            || { echo "::error::the check job's msi-action-packages are not the custom action's packages with WixToolset.Dtf.CustomAction ${WIX_VERSION}: ${PACKAGES}"; exit 1; }
+          [[ "$CUSTOM_ACTION_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the custom action's SHA-256 is '${CUSTOM_ACTION_SHA256}'"; exit 1; }
+          msi="$RUNNER_TEMP/sbom/rpa-windows-x64.msi.cdx.json"
+          "$bin/syft" scan "dir:$RUNNER_TEMP/unpacked/rpa-windows-x64" --source-name rpa-windows-x64.msi --source-version "$VERSION" -o "cyclonedx-json=$RUNNER_TEMP/msi-files.cdx.json" -q
+          jq --arg v "$VERSION" --arg sha "$CUSTOM_ACTION_SHA256" --argjson packages "$PACKAGES" '.components = ((.components // []) + [{
+              type: "library", "bom-ref": "rpa-msi-custom-action", name: "RpaMsiActions", version: $v,
+              description: "The custom action of the MSI (its Binary table entry RpaMsiActions): RpaMsiActions.dll, WixToolset.Dtf.WindowsInstaller.dll and CustomAction.config in the custom action host of the WiX Toolset",
+              hashes: [{ alg: "SHA-256", content: $sha }],
+              components: [$packages[] | { type: "library", "bom-ref": ("rpa-msi-custom-action/" + .name), name, version, purl: ("pkg:nuget/" + .name + "@" + .version) }]
+            }])' "$RUNNER_TEMP/msi-files.cdx.json" > "$msi"
+          jq -e --arg v "$VERSION" '.bomFormat == "CycloneDX" and .metadata.component.name == "rpa-windows-x64.msi" and .metadata.component.version == $v
+              and any(.components[]; .name == "RpaRunner") and any(.components[]; .name == "FlaUI.Core")
+              and any(.components[]; .name == "RpaMsiActions" and any(.components[]; .name == "WixToolset.Dtf.WindowsInstaller"))' "$msi" >/dev/null \
+            || { echo "::error::the SBOM of rpa-windows-x64.msi does not describe rpa-windows-x64.msi ${VERSION} with RpaRunner, FlaUI.Core and its custom action"; exit 1; }
+          echo "rpa-windows-x64.msi.cdx.json: the package's components and RpaMsiActions ${VERSION} with $(jq -r '[.[] | .name + "@" + .version] | join(", ")' <<<"$PACKAGES")"
           echo "sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
           echo "browser-sha256=$(sha256sum "$RUNNER_TEMP/sbom/rpa-browser-windows-x64.cdx.json" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+          echo "msi-sha256=$(sha256sum "$msi" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: sbom-upload
         with:
@@ -394,6 +719,267 @@ jobs:
             echo "sha256=${PACKAGE_SHA256}"
             echo "browser-sha256=${BROWSER_PACKAGE_SHA256}"
           } >> "$GITHUB_OUTPUT"
+      # Before the download, as for the package: with an empty artifact-ids input the download action would take every
+      # artifact of the run. Keep identical to the other job's step of the same name.
+      - name: The outputs name the MSI
+        env:
+          MSI_ARTIFACT: ${{ needs.desktop.outputs.msi-artifact }}
+          MSI_ARTIFACT_ID: ${{ needs.desktop.outputs.msi-artifact-id }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          test "$MSI_ARTIFACT" = rpa-windows-msi || { echo "::error::desktop.yml names the MSI's artifact '${MSI_ARTIFACT}', not rpa-windows-msi"; exit 1; }
+          [[ "$MSI_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::desktop.yml's msi-artifact-id is '${MSI_ARTIFACT_ID}', not an artifact id"; exit 1; }
+          [[ "$MSI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::desktop.yml's msi-sha256 is '${MSI_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          echo "artifact ${MSI_ARTIFACT} (id ${MSI_ARTIFACT_ID}), rpa-windows-x64.msi SHA-256 ${MSI_SHA256} (msi-sha256)"
+      # By id from this run, as the package; the file is compared with msi-sha256 in the next steps.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.desktop.outputs.msi-artifact-id }}
+          path: ${{ runner.temp }}/msi
+          digest-mismatch: error
+      # The MSI reader of the next steps, written out here because this job runs no code of a checkout. Keep identical
+      # to the other job's step of the same name (a guard test compares them); the desktop workflow's msi job runs it,
+      # and the checks below, on every MSI it builds.
+      - name: Write the MSI reader
+        run: |
+          cat > "$RUNNER_TEMP/rpa-msi.py" <<'PY'
+          # rpa-windows-x64.msi, read with Python's standard library only (no msitools; nothing from the artifact runs): the
+          # compound file, its string pool and its tables. `read <msi>` prints ProductName, ProductVersion, UpgradeCode and
+          # Manufacturer of the Property table, one NAME=value line each. `payload <msi> <zip>` compares the files the MSI
+          # installs under its package folder (the Directory RpaPackageDir) with the files of rpa-windows-x64/ in the zip, by
+          # path and size, allows other files only under RpaMsiLicenses, and prints the custom action (the Binary table's one
+          # entry, RpaMsiActions): its SHA-256, the files of its cabinet, and the product and version of each version resource.
+          import hashlib, struct, sys, zipfile
+
+          def fail(text):
+              print('::error::' + text)
+              sys.exit(1)
+
+          class Msi:
+              def __init__(self, path):
+                  self.f = open(path, 'rb')
+                  h = self.at(0, 512)
+                  if h[:8] != bytes.fromhex('d0cf11e0a1b11ae1'): fail(path + ' is not a compound file (an MSI)')
+                  self.size = 1 << struct.unpack_from('<H', h, 30)[0]
+                  self.mini = 1 << struct.unpack_from('<H', h, 32)[0]
+                  nfat, first_dir = struct.unpack_from('<II', h, 44)
+                  self.cutoff, first_mini, _, difat_next, ndifat = struct.unpack_from('<IIIII', h, 56)
+                  difat = list(struct.unpack_from('<109I', h, 76))
+                  for _ in range(ndifat):
+                      s = self.sector(difat_next)
+                      k = self.size // 4 - 1
+                      difat += struct.unpack_from('<%dI' % k, s)
+                      difat_next = struct.unpack_from('<I', s, k * 4)[0]
+                  self.fat = []
+                  for n in difat[:nfat]: self.fat += struct.unpack_from('<%dI' % (self.size // 4), self.sector(n))
+                  entries = b''.join(self.sector(n) for n in self.chain(first_dir, self.fat))
+                  self.minifat = []
+                  for n in self.chain(first_mini, self.fat): self.minifat += struct.unpack_from('<%dI' % (self.size // 4), self.sector(n))
+                  self.root = entries[:128]
+                  self.ministream = None
+                  self.streams = {}
+                  for i in range(0, len(entries) - 127, 128):
+                      e = entries[i:i + 128]
+                      if e[66] == 2:
+                          length = struct.unpack_from('<H', e, 64)[0]
+                          self.streams[decode(e[:max(length - 2, 0)].decode('utf-16-le', 'surrogatepass'))] = e
+                  pool, data = self.stream('!_StringPool'), self.stream('!_StringData')
+                  self.ref = 3 if struct.unpack_from('<I', pool)[0] & 0x80000000 else 2
+                  self.strings, at, i = [None], 0, 4
+                  while i + 4 <= len(pool):
+                      length, count = struct.unpack_from('<HH', pool, i)
+                      i += 4
+                      if length == 0 and count != 0:
+                          low, _ = struct.unpack_from('<HH', pool, i)
+                          length, i = (count << 16) | low, i + 4
+                      self.strings.append(data[at:at + length].decode('cp1252'))
+                      at += length
+                  if at != len(data): fail('the string pool of the MSI does not match its string data')
+                  self.columns = {}
+                  for table, number, name, kind in self.rows('_Columns', [(1, 's'), (2, 'i2'), (3, 's'), (4, 'i2')]):
+                      self.columns.setdefault(table, []).append((number, name, kind))
+
+              def at(self, offset, n):
+                  self.f.seek(offset)
+                  b = self.f.read(n)
+                  if len(b) != n: fail('the MSI is cut short')
+                  return b
+
+              def sector(self, n):
+                  return self.at((n + 1) * self.size, self.size)
+
+              def chain(self, start, table):
+                  out = []
+                  while start < 0xFFFFFFFA:
+                      if start >= len(table) or len(out) > len(table): fail('the MSI has a broken sector chain')
+                      out.append(start)
+                      start = table[start]
+                  return out
+
+              def stream(self, name):
+                  if name not in self.streams: fail('the MSI has no stream ' + name)
+                  e = self.streams[name]
+                  start, length = struct.unpack_from('<IQ', e, 116)
+                  if self.size == 512: length &= 0xFFFFFFFF
+                  if length < self.cutoff:
+                      if self.ministream is None:
+                          self.ministream = b''.join(self.sector(n) for n in self.chain(struct.unpack_from('<I', self.root, 116)[0], self.fat))
+                      data = b''.join(self.ministream[n * self.mini:(n + 1) * self.mini] for n in self.chain(start, self.minifat))
+                  else:
+                      data = b''.join(self.sector(n) for n in self.chain(start, self.fat))
+                  if len(data) < length: fail('the stream %s of the MSI is cut short' % name)
+                  return data[:length]
+
+              # The rows of a table as tuples, its columns in order. A cell is a string (a string column), an int, or None.
+              def rows(self, table, kinds=None):
+                  if kinds is None:
+                      if table not in self.columns: fail('the MSI has no table ' + table)
+                      kinds = [(n, 's' if k & 0x0800 else ('i2' if k & 0xff <= 2 else 'i4')) for n, _, k in sorted(self.columns[table])]
+                  widths = [self.ref if k == 's' else int(k[1]) for _, k in kinds]
+                  data = self.stream('!' + table)
+                  if len(data) % sum(widths): fail('the table %s of the MSI has a size that is not a number of rows' % table)
+                  count, out, at = len(data) // sum(widths), [], 0
+                  columns = []
+                  for (_, kind), width in zip(kinds, widths):
+                      cells = []
+                      for r in range(count):
+                          raw = int.from_bytes(data[at + r * width:at + (r + 1) * width], 'little')
+                          if kind == 's': cells.append(self.strings[raw] if raw else None)
+                          else: cells.append(None if raw == 0 else raw ^ (0x8000 if width == 2 else 0x80000000))
+                      columns.append(cells)
+                      at += width * count
+                  return list(zip(*columns))
+
+          def decode(name):
+              alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._'
+              out = ''
+              for ch in name:
+                  c = ord(ch)
+                  if 0x3800 <= c < 0x4800: out += alphabet[(c - 0x3800) & 0x3f] + alphabet[((c - 0x3800) >> 6) & 0x3f]
+                  elif 0x4800 <= c < 0x4840: out += alphabet[c - 0x4800]
+                  elif c == 0x4840: out += '!'
+                  else: out += ch
+              return out
+
+          def long_name(text):
+              return text.split('|')[-1]
+
+          msi = Msi(sys.argv[2])
+          if sys.argv[1] == 'read':
+              properties = dict(msi.rows('Property'))
+              for name in ('ProductName', 'ProductVersion', 'UpgradeCode', 'Manufacturer'):
+                  value = properties.get(name) or ''
+                  if not value or not all(' ' <= c <= '~' for c in value): fail('the MSI has no %s, or one with a character other than printable ASCII' % name)
+                  print('%s=%s' % (name, value))
+          elif sys.argv[1] == 'payload':
+              directories = {d: (parent, long_name(default.split(':')[0])) for d, parent, default in msi.rows('Directory')}
+              components = {c: directory for c, _, directory, *_ in msi.rows('Component')}
+              def place(directory):
+                  parts = []
+                  while directory not in ('RpaPackageDir', 'RpaMsiLicenses'):
+                      if directory not in directories or len(parts) > 64: return None, None
+                      parent, name = directories[directory]
+                      if name != '.': parts.insert(0, name)
+                      directory = parent
+                  return directory, parts
+              package, licenses = [], []
+              for _, component, name, size, *_ in msi.rows('File'):
+                  root, parts = place(components.get(component))
+                  if root is None: fail('the MSI installs %s outside its package and licence folders' % long_name(name))
+                  (package if root == 'RpaPackageDir' else licenses).append(('/'.join(parts + [long_name(name)]), size))
+              with zipfile.ZipFile(sys.argv[3]) as z:
+                  names = [(i.filename.replace('\\', '/'), i.file_size) for i in z.infolist() if not i.filename.replace('\\', '/').endswith('/')]
+              outside = [n for n, _ in names if not n.startswith('rpa-windows-x64/')]
+              if outside: fail('the zip holds files outside rpa-windows-x64/: %s' % outside[:5])
+              zipped = [(n[len('rpa-windows-x64/'):], size) for n, size in names]
+              if sorted(package) != sorted(zipped):
+                  fail('the MSI does not install the files of the zip: %d and %d files; only in the MSI %s, only in the zip %s'
+                       % (len(package), len(zipped), sorted(set(package) - set(zipped))[:5], sorted(set(zipped) - set(package))[:5]))
+              binaries = [row[0] for row in msi.rows('Binary')]
+              if binaries != ['RpaMsiActions']: fail('the Binary table of the MSI holds %s, not RpaMsiActions alone' % binaries)
+              action = msi.stream('Binary.RpaMsiActions')
+              cab = action.find(b'MSCF\0\0\0\0')
+              if action[:2] != b'MZ' or cab < 0 or action.find(b'MSCF\0\0\0\0', cab + 1) >= 0: fail('the custom action is not a program with one cabinet in it')
+              files, at = [], cab + struct.unpack_from('<I', action, cab + 16)[0]
+              for _ in range(struct.unpack_from('<H', action, cab + 28)[0]):
+                  end = action.index(b'\0', at + 16)
+                  files.append(action[at + 16:end].decode('ascii'))
+                  at = end + 1
+              # The strings of the version resources before the cabinet: the host's (SfxCA of the WiX Toolset) and the one
+              # copied from RpaMsiActions.dll. Each ProductVersion goes with the ProductName before it.
+              def strings(key):
+                  key, found, at = key.encode('utf-16-le') + b'\0\0', [], 0
+                  while True:
+                      at = action.find(key, at, cab)
+                      if at < 0: return found
+                      start = at + len(key)
+                      while action[start:start + 2] == b'\0\0': start += 2
+                      end = start
+                      while action[end:end + 2] != b'\0\0' and end < cab: end += 2
+                      found.append((at, action[start:end].decode('utf-16-le')))
+                      at += 2
+              products = strings('ProductName')
+              versions = []
+              for at, version in strings('ProductVersion'):
+                  named = [name for where, name in products if where < at]
+                  if not named: fail('the custom action has a ProductVersion without a ProductName')
+                  versions.append('%s %s' % (named[-1], version.split('+')[0]))
+              print('package-files=%d' % len(package))
+              print('licence-files=%s' % ','.join(sorted(p for p, _ in licenses)))
+              print('custom-action-sha256=%s' % hashlib.sha256(action).hexdigest())
+              print('custom-action-files=%s' % ','.join(sorted(files)))
+              for version in sorted(versions): print('custom-action-version=%s' % version)
+          else:
+              fail('read or payload')
+          PY
+      # Only reads the file: its SHA-256, compared with msi-sha256, the hash desktop.yml computed when it built the MSI,
+      # and the Property table through the reader above. The MSI's version is the tag's version as an MSI carries it
+      # (desktop/installer/msi/RpaMsi.Version.ps1, ConvertTo-RpaMsiVersion: a release X.Y.Z is X.Y.Z, a beta
+      # X.Y.0-beta.N is X.(Y-1).(9000+N), and X.0.0-beta.N is (X-1).255.(9000+N)), its product name carries the whole
+      # version, and its upgrade code is the one every build keeps (desktop/installer/msi/Rpa.wxs), so that it upgrades
+      # what an earlier release installed. Keep identical to the other job's step of the same name.
+      - name: Check the MSI
+        id: msi
+        working-directory: ${{ runner.temp }}/msi
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          msi_version() {
+            if [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]})).$((10#${BASH_REMATCH[3]}))"
+            elif [[ "$1" =~ ^([0-9]+)\.([0-9]+)\.0-beta\.([0-9]+)$ ]]; then
+              local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) beta=$((10#${BASH_REMATCH[3]}))
+              if [ "$minor" -gt 0 ]; then echo "${major}.$((minor - 1)).$((9000 + beta))"
+              elif [ "$major" -gt 0 ]; then echo "$((major - 1)).255.$((9000 + beta))"
+              else return 1; fi
+            else return 1; fi
+          }
+          files=(*)
+          test "${#files[@]}" -eq 1 || { echo "::error::expected one file in the MSI artifact, found ${#files[@]}"; exit 1; }
+          [ -f rpa-windows-x64.msi ] && [ ! -L rpa-windows-x64.msi ] || { echo "::error::the MSI artifact holds no regular file rpa-windows-x64.msi"; exit 1; }
+          actual="$(sha256sum rpa-windows-x64.msi | cut -d' ' -f1)"
+          test "$actual" = "$MSI_SHA256" || { echo "::error::rpa-windows-x64.msi has the SHA-256 $actual, not $MSI_SHA256, the hash desktop.yml computed (msi-sha256)"; exit 1; }
+          expected="$(msi_version "$VERSION")" || { echo "::error::${VERSION} is not a version an MSI carries"; exit 1; }
+          said="$(python3 -I "$RUNNER_TEMP/rpa-msi.py" read rpa-windows-x64.msi | tr -d '\r')" || { echo "$said"; exit 1; }
+          for line in "ProductVersion=${expected}" "ProductName=RPA Runner ${VERSION}" 'UpgradeCode={5A0A1DC9-5EC5-4D19-88D1-2286361522A2}'; do
+            test "$(grep -cxF "$line" <<<"$said")" -eq 1 || { echo "::error::rpa-windows-x64.msi does not carry ${line}; it says: ${said//$'\n'/, }"; exit 1; }
+          done
+          echo "rpa-windows-x64.msi: RPA Runner ${VERSION}, MSI version ${expected}, SHA-256 ${MSI_SHA256}"
+          echo "version=${expected}" >> "$GITHUB_OUTPUT"
+      # The MSI beside the package, with its SHA-256 in a .sha256 file of the zips' form ('<sha-256>  <file name>'),
+      # written here from msi-sha256, which the step above compared the file with.
+      - name: Put the MSI and its SHA-256 beside the package
+        env:
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/msi/rpa-windows-x64.msi" "$RUNNER_TEMP/release/rpa-windows-x64.msi"
+          printf '%s  rpa-windows-x64.msi' "$MSI_SHA256" > "$RUNNER_TEMP/release/rpa-windows-x64.msi.sha256"
+          (cd "$RUNNER_TEMP/release" && sha256sum -c rpa-windows-x64.msi.sha256)
       # The SBOMs by the id the verify job reported, each compared with the hash the verify job computed, then put beside
       # the package for the attestation and the release.
       - name: The outputs name the SBOMs
@@ -401,11 +987,13 @@ jobs:
           SBOM_ID: ${{ needs.verify.outputs.sbom-artifact-id }}
           SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
           BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+          MSI_SBOM_SHA256: ${{ needs.verify.outputs.msi-sbom-sha256 }}
         run: |
           set -euo pipefail
           [[ "$SBOM_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the verify job's sbom-artifact-id is '${SBOM_ID}', not an artifact id"; exit 1; }
           [[ "$SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's sbom-sha256 is '${SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
           [[ "$BROWSER_SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's browser-sbom-sha256 is '${BROWSER_SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
+          [[ "$MSI_SBOM_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the verify job's msi-sbom-sha256 is '${MSI_SBOM_SHA256}', not 64 lower-case hex digits"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.sbom-artifact-id }}
@@ -417,12 +1005,13 @@ jobs:
           VERSION: ${{ steps.check.outputs.version }}
           SBOM_SHA256: ${{ needs.verify.outputs.sbom-sha256 }}
           BROWSER_SBOM_SHA256: ${{ needs.verify.outputs.browser-sbom-sha256 }}
+          MSI_SBOM_SHA256: ${{ needs.verify.outputs.msi-sbom-sha256 }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob
           files=(*)
-          test "${#files[@]}" -eq 2 || { echo "::error::expected two files in the SBOM artifact, found ${#files[@]}"; exit 1; }
-          for sbom in "rpa-windows-x64:$SBOM_SHA256:sbom-sha256" "rpa-browser-windows-x64:$BROWSER_SBOM_SHA256:browser-sbom-sha256"; do
+          test "${#files[@]}" -eq 3 || { echo "::error::expected three files in the SBOM artifact, found ${#files[@]}"; exit 1; }
+          for sbom in "rpa-windows-x64:$SBOM_SHA256:sbom-sha256" "rpa-browser-windows-x64:$BROWSER_SBOM_SHA256:browser-sbom-sha256" "rpa-windows-x64.msi:$MSI_SBOM_SHA256:msi-sbom-sha256"; do
             IFS=: read -r name expected output <<<"$sbom"
             [ -f "$name.cdx.json" ] && [ ! -L "$name.cdx.json" ] || { echo "::error::the SBOM artifact holds no regular file $name.cdx.json"; exit 1; }
             actual="$(sha256sum "$name.cdx.json" | cut -d' ' -f1)"
@@ -454,9 +1043,11 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/release/rpa-windows-x64.zip
             ${{ runner.temp }}/release/rpa-browser-windows-x64.zip
+            ${{ runner.temp }}/release/rpa-windows-x64.msi
             ${{ runner.temp }}/release/Get-Rpa.ps1
             ${{ runner.temp }}/release/rpa-windows-x64.cdx.json
             ${{ runner.temp }}/release/rpa-browser-windows-x64.cdx.json
+            ${{ runner.temp }}/release/rpa-windows-x64.msi.cdx.json
           create-storage-record: false
       # Never a draft and never marked latest: the npm package's release stays the repository's latest. A release from a
       # desktop-v<version>-beta.<N> tag is a prerelease; one from a desktop-v<version> tag is not. Both values are the
@@ -469,9 +1060,12 @@ jobs:
           PRERELEASE: ${{ steps.check.outputs.prerelease }}
           SHA256: ${{ steps.check.outputs.sha256 }}
           BROWSER_SHA256: ${{ steps.check.outputs.browser-sha256 }}
+          MSI_SHA256: ${{ needs.desktop.outputs.msi-sha256 }}
+          MSI_VERSION: ${{ steps.msi.outputs.version }}
         run: |
           set -euo pipefail
           [ "$PRERELEASE" = true ] || [ "$PRERELEASE" = false ] || { echo "::error::the check step's prerelease is '${PRERELEASE}', not true or false"; exit 1; }
+          [[ "$MSI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the MSI step's version is '${MSI_VERSION}'"; exit 1; }
           tag="desktop-v${VERSION}"
           tick='`'
           fence="${tick}${tick}${tick}"
@@ -482,6 +1076,17 @@ jobs:
             fi
             cat "$RUNNER_TEMP/notes/release-notes.md"
             echo
+            echo '### Which file is for what'
+            echo
+            echo '| File | What it is for |'
+            echo '|---|---|'
+            echo "| ${tick}rpa-windows-x64.zip${tick} | One machine, installed by an administrator: unpack it and run ${tick}Install-Rpa.ps1${tick}, or let ${tick}Get-Rpa.ps1${tick} do it. |"
+            echo "| ${tick}rpa-browser-windows-x64.zip${tick} | The RPA browser for such a machine, unpacked into the package folder (${tick}-WithBrowser${tick}). |"
+            echo "| ${tick}Get-Rpa.ps1${tick} | Downloads, checks, unpacks and installs the zips in one command. |"
+            echo "| ${tick}rpa-windows-x64.msi${tick} | Many machines, pushed by a management tool (Intune, Configuration Manager, ${tick}msiexec${tick} as SYSTEM): a silent install that enrolls each machine with RPA Control. It holds the package of ${tick}rpa-windows-x64.zip${tick}, without the browser. MSI version ${tick}${MSI_VERSION}${tick}. |"
+            echo "| ${tick}*.sha256${tick} | The SHA-256 of each zip and of the MSI. |"
+            echo "| ${tick}*.cdx.json${tick} | The software bill of materials (CycloneDX) of each zip and of the MSI. |"
+            echo
             echo '### Windows package'
             echo
             echo "${tick}rpa-windows-x64.zip${tick} holds the RPA runner, the policy tool, the recorder, the ERP Demo app and the installer for Windows x64. ${tick}rpa-browser-windows-x64.zip${tick} holds the RPA browser (the browser host and Chromium), which the installer adds with ${tick}-WithBrowser${tick} when it is unpacked into the package folder. Neither is code-signed: each comes with its SHA-256 and a build attestation. Check both before you unpack a zip:"
@@ -491,6 +1096,7 @@ jobs:
             echo "  --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/desktop-release.yml --source-ref refs/tags/${tag}"
             echo "sha256sum -c rpa-windows-x64.zip.sha256   # ${SHA256}"
             echo "sha256sum -c rpa-browser-windows-x64.zip.sha256   # ${BROWSER_SHA256}"
+            echo "sha256sum -c rpa-windows-x64.msi.sha256   # ${MSI_SHA256}"
             echo "${fence}"
             echo
             echo "In PowerShell, this prints True when the hash matches:"
@@ -498,18 +1104,22 @@ jobs:
             echo "${fence}powershell"
             echo "(Get-FileHash rpa-windows-x64.zip -Algorithm SHA256).Hash -eq '${SHA256}'"
             echo "(Get-FileHash rpa-browser-windows-x64.zip -Algorithm SHA256).Hash -eq '${BROWSER_SHA256}'"
+            echo "(Get-FileHash rpa-windows-x64.msi -Algorithm SHA256).Hash -eq '${MSI_SHA256}'"
             echo "${fence}"
             echo
-            echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick}. The attestation shows which workflow of this repository attested a zip, from which tag and commit. It does not show that the commit was reviewed, or that the zip is what the source code would build elsewhere."
+            echo "Run the same ${tick}gh attestation verify${tick} command for ${tick}rpa-browser-windows-x64.zip${tick} and ${tick}rpa-windows-x64.msi${tick}. The attestation shows which workflow of this repository attested a file, from which tag and commit. It does not show that the commit was reviewed, or that the file is what the source code would build elsewhere."
             echo
             echo "${tick}Get-Rpa.ps1${tick} does the download, the hash check, the unpack and the install in one command, in an administrator Windows PowerShell: ${tick}.\\Get-Rpa.ps1 -AllowFrom <n8n's IP address>${tick}, with ${tick}-WithBrowser${tick} for the browser as well. It checks the attestation too where the GitHub CLI is installed and signed in, and otherwise says that it did not; ${tick}-RequireAttestation${tick} makes that check mandatory. Check ${tick}Get-Rpa.ps1${tick} itself before you run it, with the command above run on ${tick}Get-Rpa.ps1${tick}: it runs as administrator, and it names the SHA-256 of each zip, so that check covers the zips too."
             echo
-            echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. Each has a build attestation too."
+            echo "${tick}rpa-windows-x64.cdx.json${tick} and ${tick}rpa-browser-windows-x64.cdx.json${tick} are the software bills of materials (CycloneDX) of the two zips: the .NET runtime and NuGet packages, the programs, and Node.js and Chromium. ${tick}rpa-windows-x64.msi.cdx.json${tick} is the MSI's: the package's components and its custom action with the WiX Toolset packages in it. Each has a build attestation too."
+            echo
+            echo "${tick}rpa-windows-x64.msi${tick} is not code-signed either. The administrator's guide: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/docs/install/windows-fleet.md"
             echo
             echo "Details: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${tag}/desktop/README.md#releasing-the-windows-package"
           } > "$RUNNER_TEMP/notes/notes.md"
           gh release create "$tag" rpa-windows-x64.zip rpa-windows-x64.zip.sha256 \
             rpa-browser-windows-x64.zip rpa-browser-windows-x64.zip.sha256 Get-Rpa.ps1 \
-            rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json \
+            rpa-windows-x64.msi rpa-windows-x64.msi.sha256 \
+            rpa-windows-x64.cdx.json rpa-browser-windows-x64.cdx.json rpa-windows-x64.msi.cdx.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false "--prerelease=$PRERELEASE" \
             --title "RPA Windows package ${VERSION}" --notes-file "$RUNNER_TEMP/notes/notes.md"

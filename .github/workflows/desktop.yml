@@ -22,7 +22,8 @@
 #   artifact rpa-windows-package.
 # - the MSI (job windows builds it with WiX v5 from the staged package, desktop/installer/msi; job msi, on a runner of its
 #   own, installs it silently through RPA Control as a management tool would, upgrades it to a newer build and removes
-#   it, and looks for the enrollment token and the bot user's password in every log, the registry and the command lines).
+#   it, and looks for the enrollment token and the bot user's password in every log, the registry and the command lines;
+#   then it runs the release workflow's checks of the MSI on it, which desktop-release.yml runs before it publishes it).
 # Uses no repository secrets. Actions are pinned by full commit SHA. What the job downloads besides them: the .NET
 # packages (NuGet: each project's packages.lock.json pins them with their content hashes, and in CI the restore runs
 # in locked mode, desktop/Directory.Build.props; the runtime packs a self-contained publish needs come with the SDK's
@@ -85,6 +86,9 @@ on:
       - "deploy/test/tls-front.mjs"
       # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
       - "docs/install/windows.md"
+      # The release workflow's checks of the MSI, which the msi job runs on the MSI it built.
+      - ".github/workflows/desktop-release.yml"
+      - ".github/scripts/workflow-step.mjs"
       - ".github/workflows/desktop.yml"
   push:
     branches: [main]
@@ -138,6 +142,9 @@ on:
       - "deploy/test/tls-front.mjs"
       # Section 10 of the Windows guide, which the installer's Pester tests compare with the installer.
       - "docs/install/windows.md"
+      # The release workflow's checks of the MSI, which the msi job runs on the MSI it built.
+      - ".github/workflows/desktop-release.yml"
+      - ".github/scripts/workflow-step.mjs"
       - ".github/workflows/desktop.yml"
   # Nightly, like ci.yml's long jobs: the run through RPA Control on Windows is the only proof of the C# side against the
   # service, and the nightly run catches a path the lists above miss. Offset from ci.yml's run.
@@ -165,6 +172,16 @@ on:
       browser-package-sha256:
         description: The SHA-256 of rpa-browser-windows-x64.zip as the stage step computed it; compare the downloaded zip with this
         value: ${{ jobs.windows.outputs.browser-package-sha256 }}
+      # The MSI the msi job installed, upgraded and removed, by the same rules: download it by its id, compare it with msi-sha256.
+      msi-artifact:
+        description: The name of the artifact that holds rpa-windows-x64.msi
+        value: ${{ jobs.windows.outputs.msi-artifact }}
+      msi-artifact-id:
+        description: The id of that artifact in the calling run; download it by this id
+        value: ${{ jobs.windows.outputs.msi-artifact-id }}
+      msi-sha256:
+        description: The SHA-256 of rpa-windows-x64.msi as the step that built it computed it; compare the downloaded MSI with this
+        value: ${{ jobs.windows.outputs.msi-sha256 }}
 
 permissions: {}
 
@@ -254,7 +271,9 @@ jobs:
       package-artifact-digest: ${{ steps.upload-package.outputs.artifact-digest }}
       package-sha256: ${{ steps.stage.outputs.sha256 }}
       browser-package-sha256: ${{ steps.stage.outputs.browser-sha256 }}
-      # The MSI and the newer build the msi job upgrades to: each artifact's id and the file's SHA-256.
+      # The MSI and the newer build the msi job upgrades to: the MSI's artifact name (the step "Upload the MSI" uses
+      # it), each artifact's id and the file's SHA-256.
+      msi-artifact: rpa-windows-msi
       msi-artifact-id: ${{ steps.upload-msi.outputs.artifact-id }}
       msi-sha256: ${{ steps.msi.outputs.sha256 }}
       msi-next-artifact-id: ${{ steps.upload-msi-next.outputs.artifact-id }}
@@ -1579,13 +1598,15 @@ jobs:
         with:
           node-version: 22.23.4
       # Before the downloads: with an empty artifact-ids input the download action would take every artifact of the run.
-      - name: The outputs name the two MSIs
+      - name: The outputs name the two MSIs and the package
         env:
           MSI_ID: ${{ needs.windows.outputs.msi-artifact-id }}
           MSI_NEXT_ID: ${{ needs.windows.outputs.msi-next-artifact-id }}
+          PACKAGE_ID: ${{ needs.windows.outputs.package-artifact-id }}
         run: |
           if ($env:MSI_ID -notmatch '^[1-9][0-9]*$') { throw "msi-artifact-id is '$env:MSI_ID', not an artifact id" }
           if ($env:MSI_NEXT_ID -notmatch '^[1-9][0-9]*$') { throw "msi-next-artifact-id is '$env:MSI_NEXT_ID', not an artifact id" }
+          if ($env:PACKAGE_ID -notmatch '^[1-9][0-9]*$') { throw "package-artifact-id is '$env:PACKAGE_ID', not an artifact id" }
       # By id, from this run's windows job, not by name. Each file is then compared with the SHA-256 that job computed.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1611,6 +1632,40 @@ jobs:
           & desktop/installer/test/Invoke-CiMsiScenario.ps1 -Msi out\msi\rpa-windows-x64.msi -NextMsi out\msi-next\rpa-windows-x64-next.msi `
             -Out "$env:GITHUB_WORKSPACE\out\msi-test" -Work "$env:RUNNER_TEMP\rpa-control"
           exit $LASTEXITCODE
+      # The release workflow (desktop-release.yml) publishes this MSI and checks it first, in its verify and release
+      # jobs. Those checks run here too, on every MSI this workflow builds, so that a release is not their first run:
+      # its steps "Write the MSI reader", "Check the MSI" (the SHA-256, and the version the MSI carries against the
+      # package's version of desktop/Directory.Build.props) and "The MSI holds the package and its custom action" (its
+      # files against rpa-windows-x64.zip's), as their text is in that file, with Git Bash and the runner's Python. Its
+      # SBOM, attestation and release run only for a tag.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.package-artifact-id }}
+          path: ${{ runner.temp }}/package
+          digest-mismatch: error
+      - name: The release workflow's checks of the MSI pass on this build
+        timeout-minutes: 5
+        shell: bash
+        env:
+          MSI_SHA256: ${{ needs.windows.outputs.msi-sha256 }}
+        run: |
+          set -euo pipefail
+          mapfile -t versions < <(grep -oE '<Version>[^<]*</Version>' desktop/Directory.Build.props || true)
+          test "${#versions[@]}" -eq 1 || { echo "::error::desktop/Directory.Build.props must hold exactly one <Version>"; exit 1; }
+          VERSION="${versions[0]#<Version>}"
+          export VERSION="${VERSION%</Version>}" MSI_SHA256
+          mkdir -p "$RUNNER_TEMP/msi"
+          cp out/msi/rpa-windows-x64.msi "$RUNNER_TEMP/msi/"
+          # The release's runner calls Python python3; this one, python.
+          python3() { python "$@"; }
+          export -f python3
+          export GITHUB_OUTPUT="$RUNNER_TEMP/release-msi-outputs"
+          for step in 'Write the MSI reader' 'Check the MSI' 'The MSI holds the package and its custom action'; do
+            echo "---- desktop-release.yml, verify: $step"
+            node .github/scripts/workflow-step.mjs .github/workflows/desktop-release.yml verify "$step" > "$RUNNER_TEMP/release-step.sh"
+            (cd "$RUNNER_TEMP/msi" && bash "$RUNNER_TEMP/release-step.sh")
+          done
+          cat "$GITHUB_OUTPUT"
       # The test CA leaves the machine's trusted roots whatever happened above.
       - name: Remove the test CA of RPA Control from the trusted roots
         if: always()

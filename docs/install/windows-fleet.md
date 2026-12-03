@@ -13,14 +13,38 @@ What the MSI does:
   ([section 3 of the Windows guide](windows.md#3-what-the-install-changes) lists every change).
 - When that step fails on a first install (RPA Control refuses the token, for example), the installer removes what it
   made and puts back what it changed, Windows Installer removes the package files, and `msiexec` ends with 1603.
-  Nothing is registered and nothing is left: no programs, data directory, service, task or stored password, and no
-  bot user the install created. The same command can run again. A failed upgrade is section 6.
+  Nothing is registered and nothing is left: no programs, data directory, service, task, stored password or machine
+  key, and no bot user the install created. The same command can run again. A failed upgrade is section 6.
+- When RPA Control took the enrollment and the step then failed on the machine (its answer was lost on the way, or a
+  file could not be written), the machine is undone the same way, but RPA Control keeps the machine under its name,
+  and one use of the token is spent. The same command then ends with 1603 again, and the log says (here for
+  `https://rpa.example.com` and the name `PC-0042`):
+  ```
+  RPA: The step "enroll this machine with RPA Control" failed: The enrollment did not go through: RPA Control at rpa.example.com:443 refused the enrollment as PC-0042: HTTP 409 name_taken. RPA Control has the name PC-0042 already: another machine is enrolled under it, or a revoked machine whose name was not released. If that machine is gone, run control release PC-0042 on RPA Control's side and enroll again; else enroll this machine under another name with -Name.
+  ```
+  Run `control release <name>` on RPA Control's side, then the same command again. A management tool that runs the
+  install again by itself gets the same refusal on every try until then.
 
 The machines need what [section 1 of the Windows guide](windows.md#1-before-you-start) lists for an install through
 RPA Control: 64-bit Windows Server 2019 or later, RPA Control's `https://` address reachable, and its certificate
 trusted.
 
 ## 1. The install command
+
+The MSI is `rpa-windows-x64.msi` on the GitHub Release `desktop-v<version>`, beside `rpa-windows-x64.zip`, with its
+SHA-256 (`rpa-windows-x64.msi.sha256`), its SBOM (`rpa-windows-x64.msi.cdx.json`) and a build attestation. It holds
+the files of `rpa-windows-x64.zip` of the same release, and it is built from that zip in the same run. Check it before
+you push it, with the release's version in place of `<version>`:
+
+```sh
+gh attestation verify rpa-windows-x64.msi --repo jb-n8n/n8n-nodes-rpa \
+  --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/desktop-release.yml \
+  --source-ref refs/tags/desktop-v<version>
+sha256sum -c rpa-windows-x64.msi.sha256
+```
+
+In PowerShell, compare `(Get-FileHash rpa-windows-x64.msi -Algorithm SHA256).Hash` with the hash in
+`rpa-windows-x64.msi.sha256`.
 
 ```
 msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\Windows\Temp\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>
