@@ -16,7 +16,9 @@ provider that supports OpenID Connect with the authorization code flow works the
 | `admin` | Everything: also approve, release and revoke machines, make and revoke enrollment tokens and client keys, and make queues. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
-identity provider holds until their session ends.
+identity provider holds until their session ends, at most 8 hours later; to end it sooner today, delete the person's
+rows from the `sessions` table of RPA Control's database (`DELETE FROM sessions WHERE subject = '<their sub>'`), or
+all rows to sign everyone out (an action to end a person's sessions comes with the console's pages).
 
 ## How sign-in is protected
 
@@ -34,6 +36,13 @@ identity provider holds until their session ends.
   client secret, a code, a token or the session cookie.
 
 With two replicas, a sign-in can start on one and finish on the other: nothing of it is kept in a replica's memory.
+Only the replica that leads serves the console, though: until a later release passes the other replica's requests to
+the leader, the console answers 503 on the replica that does not lead, so send console traffic to the leader (or run
+one replica).
+
+A callback that fails to sign in is counted per address: after 10 in a minute, that address gets 429 for the rest of
+the minute before RPA Control calls the identity provider, so nobody can make RPA Control hammer the provider's token
+endpoint. Behind a proxy, set `RPA_CONTROL_TRUSTED_PROXIES` to it, or every person counts as the proxy's address.
 
 ## The settings
 
@@ -99,7 +108,8 @@ The admin listener serves plain HTTP: put your TLS proxy in front of it, on the 
 and send it **only the path `/console` and what is below it**. Do not route `/` there: the admin API and `/metrics`
 are on the same listener and do not belong on an address people browse to. Set `RPA_CONTROL_ADMIN_LISTEN` to an
 address the proxy reaches (it is `127.0.0.1:8081` by default), and keep everything that is not the proxy or your
-metrics scraper off that port; never n8n, which runs user code. RPA Control itself must reach the provider on HTTPS.
+metrics scraper off that port; never n8n, which runs user code. RPA Control calls the identity provider directly over
+HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.
 
 Open `https://rpa-admin.example.com/console`: it sends you to the provider and back, then shows who you are signed in
 as, with which role, and a **Sign out** button.
@@ -138,6 +148,16 @@ control:
 
 Then make an Ingress of your own for `rpa-admin.example.com` with the path `/console` (`pathType: Prefix`) to the
 Service `<release>-control-admin`, port `admin` (8081). `rolesClaim` and `roleMap` set the two optional settings.
+For a provider whose certificate a private CA issued (AD FS, PingFederate, a Keycloak in the cluster), put the CA
+certificates in a ConfigMap and name it in `caConfigMap` (`name`, and `key`, `ca.crt` by default); the chart mounts it
+read-only and sets `RPA_CONTROL_OIDC_CA_FILE`:
+
+```yaml
+control:
+  console:
+    caConfigMap:
+      name: rpa-console-idp-ca   # kubectl -n rpa create configmap rpa-console-idp-ca --from-file=ca.crt=./idp-ca.pem
+```
 
 ## When sign-in does not work
 
@@ -145,5 +165,7 @@ Service `<release>-control-admin`, port `admin` (8081). `rolesClaim` and `roleMa
 |---|---|
 | "No access" | The ID token's roles claim gave none of `admin`, `operator`, `viewer`: assign a role, or check `RPA_CONTROL_OIDC_ROLES_CLAIM` and `RPA_CONTROL_OIDC_ROLE_MAP`. The audit event says `no_role`, or `claim_overage` for a groups claim the provider left out. |
 | "Sign-in is not available" | RPA Control cannot reach the provider, or its discovery document does not fit: the issuer differs from `RPA_CONTROL_OIDC_ISSUER` by as much as a trailing slash, an address is not HTTPS, or the certificate does not chain to a public CA or `RPA_CONTROL_OIDC_CA_FILE`. The log line says which, by a code. |
-| "Sign-in did not complete" | It took more than 10 minutes, was started in another browser, or the provider refused it (a wrong client secret or redirect URI: the audit event's `error` names the provider's error code). Check that the clock of the RPA Control host is right: ID tokens are checked for expiry. |
+| "Sign-in did not complete" | It took more than 10 minutes, was started in another browser, or the provider refused it (a wrong client secret or redirect URI: the log line, and the counted audit event's `errors`, name the provider's error code). Check that the clock of the RPA Control host is right: ID tokens are checked for expiry. |
+| "Too many attempts" (429) | Ten sign-ins from the address did not complete within a minute; it may try again after the minute. Behind a proxy that `RPA_CONTROL_TRUSTED_PROXIES` does not name, everyone counts as the proxy's address. |
+| 503 `not_leader` | The request reached the replica that does not lead (two replicas): send console traffic to the leader. |
 | The provider says the redirect URI does not match | Register exactly `<RPA_CONTROL_CONSOLE_URL>/console/callback`. |
