@@ -120,7 +120,9 @@ credential slot, Allow Private Network), never replaces what is set, and says wh
    one (one per site), the agent entry's `approve` goes to the one its **Send for approval** names: the setup command
    sets the one the form's **Approve steps** picks, else keeps the one named there, else sets the one whose **Sign
    steps** signs for the entry's Site Login; when several fit, it names them, and the person picks one there and runs
-   the setup command again.
+   the setup command again. With the approvals in a project of their own (`setup --profile enterprise`), you do not see
+   **RPA: Approve by email**: the person imports it there, does what the setup command lists for it under "Left for
+   you", and wires approval by email into each bot.
 5. **The One-Time Code Workflow and its mailbox** (sites that ask for a one-time code at sign-in). First choice: the
    account's authenticator key in the Site Login's **TOTP Secret**, so the run makes the code itself, with no workflow
    and no Windows machine. Otherwise the person imports **RPA: One-time sign-in code**, sets its `source` (`email`,
@@ -129,7 +131,9 @@ credential slot, Allow Private Network), never replaces what is set, and says wh
    **Options → One-Time Code Workflow** (`n8n-nodes-rpa setup --code-workflow "RPA: One-time sign-in code"` does that on
    the import form and on the entry's **Try steps** and **Import for approval**, where `doctor` reads it). The `signIn`
    step's `totp` then says `"source": "workflow"` ([When the site sends a one-time
-   code](docs/guides/many-accounts.md#when-the-site-sends-a-one-time-code)).
+   code](docs/guides/many-accounts.md#when-the-site-sends-a-one-time-code)). With the approvals in a project of their
+   own, you do not see **RPA: One-time sign-in code** and your workflows may not call it: the person wires the one-time
+   code into each bot.
 6. **The approver.** The n8n user who approves must be on the import form's **Sign steps → Approver Allowlist**:
    `n8n-nodes-rpa setup --approver <email>`, or by default the n8n owner (with an API key, the key's owner).
 7. **A mail to the approvers for every signed version.** On the import form, the node **Notify approvers** comes

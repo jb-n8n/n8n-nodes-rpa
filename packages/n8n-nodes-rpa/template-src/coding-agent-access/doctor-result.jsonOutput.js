@@ -33,13 +33,13 @@
         {
           item: 'One-Time Code Workflow',
           ok: s.codeWorkflow === true,
-          fix: s.codeWorkflow === true ? '' : 'Only for a site that sends a one-time code at sign-in. First choice: the account\'s authenticator key in the Site Login\'s TOTP Secret, which needs no workflow. Otherwise the person imports RPA: One-time sign-in code, sets up its mailbox, publishes it and runs npx n8n-nodes-rpa setup --code-workflow "RPA: One-time sign-in code".',
+          fix: s.codeWorkflow === true ? '' : 'Only for a site that sends a one-time code at sign-in. First choice: the account\'s authenticator key in the Site Login\'s TOTP Secret, which needs no workflow. Otherwise the person imports RPA: One-time sign-in code, sets up its mailbox, publishes it and runs npx n8n-nodes-rpa setup --code-workflow "RPA: One-time sign-in code". With the approvals in a project of their own (setup --profile enterprise), you do not see that workflow and your workflows may not call it: the person wires the one-time code into each bot.',
           decidedBy: 'person'
         },
         {
           item: 'approval by email',
           ok: f.emailApproval === true && wf !== '',
-          fix: f.emailApproval === true && wf !== '' ? '' : 'Ask the person to set up approval by email: import RPA: Approve by email, follow its Set once note (a mail account on its email nodes), publish it, then run npx n8n-nodes-rpa setup again. Until then approve answers needsForm, and the person approves on the import form.',
+          fix: f.emailApproval === true && wf !== '' ? '' : 'Ask the person to set up approval by email: import RPA: Approve by email, follow its Set once note (a mail account on its email nodes), publish it, then run npx n8n-nodes-rpa setup again. Until then approve answers needsForm, and the person approves on the import form. With the approvals in a project of their own (setup --profile enterprise), you do not see that workflow: the person imports it there, does what the setup command lists for it under Left for you, and wires approval by email into each bot.',
           decidedBy: 'person'
         },
         {

@@ -9,11 +9,13 @@
 // to set and where. A credential this run makes that holds a secret and has the switch gets Require Instance Policy on.
 // An n8n without projects: said in one line, and the rest is done in the run's one project, as without the profile.
 //
-// The instance policy: when RPA_POLICY_FILE names an absolute path where this runs and nothing is there yet, the policy
-// is written there (checked first, never over a file); when the file is there, only this run's key is added to its
-// trusted keys (keys trust, which changes nothing when the policy lists none), and the rest is printed. Otherwise the
-// whole policy is printed, to put in the file.
-import { writeFileSync } from 'node:fs';
+// The instance policy requires approvals (signing.required): Run Steps then runs only approved steps, and AI repair of
+// desktop bots does not start. When RPA_POLICY_FILE names an absolute path where this runs and nothing is there yet, the
+// policy is written there (checked first, never over a file); when the file is there, only this run's key is added to
+// its trusted keys (keys trust, which changes nothing when the policy lists none), and the rest is printed: a file that
+// does not require approvals is never switched to it here, the step says so and gives the line. Otherwise the whole
+// policy is printed, to put in the file.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { AI_POLICY_VALUES } from '../../engine/src/ai-setting.js';
 import { ACCEPT_HMAC_UNTIL } from '../../engine/src/lane/trust.js';
@@ -107,7 +109,8 @@ export function profilePolicy(o: { fingerprint?: string; browserUrl?: string; co
   const controlUrl = o.controlUrl ? origin(o.controlUrl) : undefined;
   return {
     version: 1,
-    ...(o.fingerprint ? { signing: { trustedKeys: [o.fingerprint] } } : {}),
+    // Approvals required: Run Steps runs only approved steps, whatever a node's Require Signed Steps says.
+    signing: { ...(o.fingerprint ? { trustedKeys: [o.fingerprint] } : {}), required: true },
     ...(browserUrl || controlUrl ? {
       services: { ...(browserUrl ? { browser: [{ url: browserUrl }] } : {}), ...(controlUrl ? { control: [{ url: controlUrl }] } : {}) },
     } : {}),
@@ -125,16 +128,25 @@ export async function placePolicy(policy: Record<string, unknown>, fingerprint: 
   if (!parsed.ok) return `Write the instance policy by hand (docs/reference/instance-policy.md) and set ${POLICY_FILE_ENV} to its path on every n8n process that runs workflows: the one this run made is not valid (${parsed.problem}).`;
   const everywhere = 'on every n8n process that runs workflows (the main instance, every worker and webhook processor)';
   const readOnly = "mounted read-only, so that n8n's user cannot change it";
-  const printed = `Put this instance policy in a file ${readOnly}, and set ${POLICY_FILE_ENV} to its absolute path ${everywhere}: ${JSON.stringify(policy)}`;
+  const required = 'Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).';
+  const printed = `Put this instance policy in a file ${readOnly}, and set ${POLICY_FILE_ENV} to its absolute path ${everywhere}: ${JSON.stringify(policy)}. ${required}`;
   const path = env[POLICY_FILE_ENV]?.trim();
   if (!path || !isAbsolute(path)) return printed;
   try {
     writeFileSync(path, text, { flag: 'wx', mode: 0o644 });
     say(`Wrote the instance policy to ${path}: ${Object.keys(policy).filter((k) => k !== 'version').join(', ')}.`);
-    return `The instance policy is in ${path}. Make that file ${readOnly}, and set ${POLICY_FILE_ENV}=${path} ${everywhere}.`;
+    return `The instance policy is in ${path}. Make that file ${readOnly}, and set ${POLICY_FILE_ENV}=${path} ${everywhere}. ${required}`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return `${printed} (${path} could not be written here.)`;
   }
+  // A policy there already: whether it requires approvals is the operator's; this run never switches it.
+  let requires = false;
+  try {
+    requires = (JSON.parse(readFileSync(path, 'utf8')) as { signing?: { required?: unknown } })?.signing?.required === true;
+  } catch {
+    requires = false;
+  }
+  const notRequired = requires ? '' : ` It does not require approvals, so a bot editor can still turn Require Signed Steps off: add "required": true to its "signing" object. ${required}`;
   // A policy there already: only this run's key is added (keys trust), and only when the policy lists trusted keys.
   let added = '';
   if (fingerprint) {
@@ -142,7 +154,7 @@ export async function placePolicy(policy: Record<string, unknown>, fingerprint: 
     const env2 = trust.env as { ok: boolean; data?: { changed?: string }; error?: { message?: string } };
     added = env2.ok ? ` keys trust: ${env2.data?.changed ?? ''}` : ` keys trust did not add this run's key: ${env2.error?.message ?? ''}`;
   }
-  return `${path} holds an instance policy already, which this run did not replace.${added} Make it hold at least: ${JSON.stringify(policy)}, and keep ${POLICY_FILE_ENV}=${path} ${everywhere}.`;
+  return `${path} holds an instance policy already, which this run did not replace.${added}${notRequired} Make it hold at least: ${JSON.stringify(policy)}, and keep ${POLICY_FILE_ENV}=${path} ${everywhere}.`;
 }
 
 /** The steps outside n8n's API: one numbered list, each with the value to set and where. */
@@ -161,11 +173,13 @@ export function leftForYou(o: {
       steps.push(`Share ${o.share.map((c) => `"${clean(c.name, c.id)}" (id ${clean(c.id)})`).join(', ')} with the project "${o.projects.approvals.name}" (each credential's Sharing tab in n8n): the import form uses them, and they stay in "${o.projects.bots.name}", where the bots run.`);
     }
     if (o.entry) {
-      steps.push(`Import "RPA: Approve by email" into "${o.projects.approvals.name}" if it is not there, and set its Settings → This workflow can be called by to allow "${clean(o.entry.name)}" (id ${clean(o.entry.id)}), which is in "${o.projects.bots.name}": the agent's approve sends steps there.`);
+      steps.push(`Import "RPA: Approve by email" into "${o.projects.approvals.name}" if it is not there, and set its Settings → This workflow can be called by to allow "${clean(o.entry.name)}" (id ${clean(o.entry.id)}), which is in "${o.projects.bots.name}": the agent's approve sends steps there. Pick it on the import form's Approve steps, then run this again: the agent entry finds it there.`);
     }
     // Each project has its own playwright_runs: RPA: Operations cleans only its own project's, and is the Error Workflow
     // only of the workflows n8n lets call it (its own project's, as shipped). One in each project; every run keeps both.
-    steps.push(`Set up RPA: Operations in each project, with the address its alerts go to: npx n8n-nodes-rpa setup --alerts <address> --project-id ${clean(o.projects.bots.id)} for "${o.projects.bots.name}" (the bots' run log, their failures and the machines; pick an SMTP account on its Send alert), and --project-id ${clean(o.projects.approvals.id)} for "${o.projects.approvals.name}" (old step rows and the approved versions). Set the one in "${o.projects.bots.name}" as the Error Workflow of each bot there. Each run of setup --profile enterprise keeps both up to date.`);
+    // In "RPA bots" no RPA: Approve by email lends Send alert its mail account: the first --alerts there makes the
+    // workflow and stops with exit 2 (alerts.mts), and the second, once a person picked one, publishes it.
+    steps.push(`Set up RPA: Operations in each project, with the address its alerts go to. For "${o.projects.bots.name}" (the bots' run log, their failures and the machines): run npx n8n-nodes-rpa setup --alerts <address> --project-id ${clean(o.projects.bots.id)}, which makes it there and stops with exit 2, as no mail account is picked on its Send alert yet; pick an SMTP account there in n8n, then run the same command again to publish it, and set it as the Error Workflow of each bot there. For "${o.projects.approvals.name}" (old step rows and the approved versions): the same command with --project-id ${clean(o.projects.approvals.id)}, once RPA: Approve by email there has its mail account. Each run of setup --profile enterprise keeps both up to date.`);
   }
   steps.push(o.policyStep);
   steps.push('Make the services refuse an n8n process without the policy: BROWSER_GATE_REQUIRE_POLICY=1 on the browser service (Helm requirePolicy: true; Terraform require_policy = true), and RPA_CONTROL_REQUIRE_POLICY=1 on RPA Control (Helm control.requirePolicy: true; Terraform require_policy = true in the RPA Control module, control.require_policy in k8s-browser).');

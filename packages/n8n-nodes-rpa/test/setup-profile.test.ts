@@ -65,11 +65,11 @@ describe('setup --profile enterprise', () => {
     expect(nodeOf(entry, 'Import for approval').parameters.options.approvedStepsWorkflowId).toEqual(picked);
     for (const read of ['Rows of the bot', 'Approved rows', 'Every row']) expect(nodeOf(entry, read).parameters.workflowId, read).toEqual(picked);
 
-    // The policy: this run's key, the browser's address (scheme, host and port), no direct desktop runs.
+    // The policy: this run's key, approvals required, the browser's address (scheme, host and port), no direct desktop runs.
     const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
     expect(policy).toEqual({
       version: 1,
-      signing: { trustedKeys: [madeFingerprint(fake)] },
+      signing: { trustedKeys: [madeFingerprint(fake)], required: true },
       services: { browser: [{ url: 'ws://browser:3000' }] },
       desktop: { direct: false },
     });
@@ -84,8 +84,9 @@ describe('setup --profile enterprise', () => {
     expect(steps[1]).toBe(`  2. Share "${verify.name}" (id ${verify.id}), "${browser.name}" (id ${browser.id}), "${site.name}" (id ${site.id}) with the project "RPA approvals" (each credential's Sharing tab in n8n): the import form uses them, and they stay in "RPA bots", where the bots run.`);
     expect(steps[2]).toContain(`"${ENTRY_NAME}"`);
     // Each project's run log is its own table: RPA: Operations in each, the bots' one their Error Workflow.
-    expect(steps[3]).toBe(`  4. Set up RPA: Operations in each project, with the address its alerts go to: npx n8n-nodes-rpa setup --alerts <address> --project-id ${bots.id} for "RPA bots" (the bots' run log, their failures and the machines; pick an SMTP account on its Send alert), and --project-id ${approvals.id} for "RPA approvals" (old step rows and the approved versions). Set the one in "RPA bots" as the Error Workflow of each bot there. Each run of setup --profile enterprise keeps both up to date.`);
-    expect(steps[4]).toBe(`  5. The instance policy is in ${policyFile}. Make that file mounted read-only, so that n8n's user cannot change it, and set RPA_POLICY_FILE=${policyFile} on every n8n process that runs workflows (the main instance, every worker and webhook processor).`);
+    // The bots' one is made by a first --alerts that stops (no mail account yet) and published by a second one.
+    expect(steps[3]).toBe(`  4. Set up RPA: Operations in each project, with the address its alerts go to. For "RPA bots" (the bots' run log, their failures and the machines): run npx n8n-nodes-rpa setup --alerts <address> --project-id ${bots.id}, which makes it there and stops with exit 2, as no mail account is picked on its Send alert yet; pick an SMTP account there in n8n, then run the same command again to publish it, and set it as the Error Workflow of each bot there. For "RPA approvals" (old step rows and the approved versions): the same command with --project-id ${approvals.id}, once RPA: Approve by email there has its mail account. Each run of setup --profile enterprise keeps both up to date.`);
+    expect(steps[4]).toBe(`  5. The instance policy is in ${policyFile}. Make that file mounted read-only, so that n8n's user cannot change it, and set RPA_POLICY_FILE=${policyFile} on every n8n process that runs workflows (the main instance, every worker and webhook processor). Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).`);
     expect(steps[5]).toContain('BROWSER_GATE_REQUIRE_POLICY=1');
     expect(steps[6]).toContain('RPA_CONTROL_APPROVE_NEW_MACHINES=1');
     expect(r.out).not.toContain(BROWSER_TOKEN);
@@ -162,8 +163,19 @@ describe('setup --profile enterprise', () => {
     expect(r.code, r.out).toBe(0);
     const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
     const fp = madeFingerprint(fake);
+    // Only the key is added: approvals are never switched on in someone's own policy, the step says so and how.
     expect(policy).toEqual({ version: 1, signing: { trustedKeys: [OLD, fp] } });
-    expect(leftForYou(r.out)[4]).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
+    const step = leftForYou(r.out)[4];
+    expect(step).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
+    expect(step).toContain('It does not require approvals, so a bot editor can still turn Require Signed Steps off: add "required": true to its "signing" object. Run Steps then runs only approved steps, and AI repair of desktop bots does not start (signing.required).');
+    // A policy that requires them already: nothing to say about it.
+    const other = await n8n({ projects: 'licensed' });
+    const strict = join(tmp(), 'policy.json');
+    writeFileSync(strict, `${JSON.stringify({ version: 1, signing: { required: true } })}\n`);
+    const again = await run(profile(other.url), { ...ENV, RPA_POLICY_FILE: strict });
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).not.toContain('It does not require approvals');
+    expect(JSON.parse(readFileSync(strict, 'utf8'))).toEqual({ version: 1, signing: { required: true } });
   });
 
   it('without projects: says so in one line, does the rest in the run\'s project, prints the policy, three steps left', async () => {
@@ -179,7 +191,7 @@ describe('setup --profile enterprise', () => {
     expect(credOf(fake, 'playwrightSiteLoginApi').data.requireInstancePolicy).toBe(true);
     const steps = leftForYou(r.out);
     expect(steps).toHaveLength(3);
-    expect(steps[0]).toMatch(/^ {2}1\. Put this instance policy in a file mounted read-only, .*: \{"version":1,"signing":\{"trustedKeys":\["[0-9a-f]{64}"\]\},"services":\{"browser":\[\{"url":"ws:\/\/browser:3000"\}\]\},"desktop":\{"direct":false\}\}$/);
+    expect(steps[0]).toMatch(/^ {2}1\. Put this instance policy in a file mounted read-only, .*: \{"version":1,"signing":\{"trustedKeys":\["[0-9a-f]{64}"\],"required":true\},"services":\{"browser":\[\{"url":"ws:\/\/browser:3000"\}\]\},"desktop":\{"direct":false\}\}\. Run Steps then runs only approved steps, and AI repair of desktop bots does not start \(signing\.required\)\.$/);
   });
 
   describe('a project of that name there already: its members are read first', () => {

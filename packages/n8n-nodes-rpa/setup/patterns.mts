@@ -63,10 +63,17 @@ const VERIFY: Fill = {
 };
 
 /** For a pattern that leaves the One-Time Code Workflow out of Options: an agent adds it when the site sends a code. */
+/**
+ * RPA: Approve by email and RPA: One-time sign-in code with the approvals in a project of their own (setup --profile
+ * enterprise): the agent's n8n user does not see them, and n8n lets no workflow of another project call them as they
+ * ship, so a person wires them into a bot.
+ */
+const APPROVALS_ELSEWHERE = 'With the approvals in a project of their own (setup --profile enterprise), you do not see it and a bot of yours may not call it: leave this to the person, who wires it into the bot.';
+
 const CODE_WORKFLOW: Fill = {
   node: 'Run steps',
   field: 'options.codeWorkflowId',
-  why: `Only when the site sends a one-time code at sign-in (by email, or one a person types) and the RPA Site Login has no TOTP Secret: add Options → One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Without it, a sign-in that asks for a code cannot finish. Leave it out otherwise.`,
+  why: `Only when the site sends a one-time code at sign-in (by email, or one a person types) and the RPA Site Login has no TOTP Secret: add Options → One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Without it, a sign-in that asks for a code cannot finish. Leave it out otherwise. ${APPROVALS_ELSEWHERE}`,
   decidedBy: 'agent',
 };
 
@@ -109,7 +116,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Run steps',
         field: 'options.codeWorkflowId',
-        why: `The One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Leave it empty when each login's TOTP Secret makes the code.`,
+        why: `The One-Time Code Workflow, ${nameAndWas('oneTimeCode')}, which the person imports, sets up and publishes: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Typed, never an expression. Leave it empty when each login's TOTP Secret makes the code. ${APPROVALS_ELSEWHERE}`,
         decidedBy: 'agent',
       },
       {
@@ -169,7 +176,7 @@ export const PATTERNS: readonly Pattern[] = [
       {
         node: 'Approve steps',
         field: 'workflowId',
-        why: `${nameAndWas('approveByEmail')}, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself.`,
+        why: `${nameAndWas('approveByEmail')}, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself. ${APPROVALS_ELSEWHERE}`,
         decidedBy: 'agent',
       },
     ],

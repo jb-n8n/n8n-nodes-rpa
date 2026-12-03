@@ -352,6 +352,12 @@ describe('npx n8n-nodes-rpa workflow new', () => {
     }
   });
 
+  it('RPA: Approve by email and the One-Time Code Workflow: with the approvals in a project of their own, left to the person', () => {
+    const fills = PATTERNS.flatMap((p) => p.fill).filter((f) => f.field === 'options.codeWorkflowId' || f.node === 'Approve steps');
+    expect(fills.length).toBeGreaterThan(0);
+    for (const f of fills) expect(f.why, f.node).toContain('With the approvals in a project of their own (setup --profile enterprise), you do not see it and a bot of yours may not call it: leave this to the person, who wires it into the bot.');
+  });
+
   it('every pattern lists RPA: Approved steps to pick on each of its calls, by its id: the bot never reads playwright_steps', () => {
     for (const p of PATTERNS) {
       const calls = flowOf(p.name).nodes.filter((n) => n.type === 'n8n-nodes-base.executeWorkflow' && (n.parameters.workflowId as { cachedResultName?: string }).cachedResultName === 'RPA: Approved steps').map((n) => n.name);
