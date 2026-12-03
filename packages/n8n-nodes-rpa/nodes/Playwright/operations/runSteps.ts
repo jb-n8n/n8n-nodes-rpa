@@ -57,18 +57,18 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   const node = ctx.getNode();
   const paired: IPairedItemData[] = [{ item: i }];
   /**
-   * A configuration error item. `submitted`: false (the default) when nothing was written, which every refusal before
-   * the run can say, and the engine's refusals that say no write left (`nothingWritten`); true when the engine refused
-   * after a write had already left the browser; undefined when the node cannot know (the run threw).
+   * A configuration error item. `wrote`: 'no' (the default) when nothing was written, which every refusal before the run
+   * can say, and the engine's refusals that say no write left (`nothingWritten`); 'yes' when the engine refused after a
+   * write had already left the browser (`submitted`); 'unknown' when the node cannot know (the run threw).
    */
-  const configError = (message: string, name: string | null, submitted: boolean | undefined = false): ItemOutcome => {
+  const configError = (message: string, name: string | null, wrote: 'no' | 'yes' | 'unknown' = 'no'): ItemOutcome => {
     const item = configErrorItem(message, name, paired);
     const error = configNodeError(node, message, i);
-    if (submitted) {
+    if (wrote === 'yes') {
       (item.json.details as IDataObject).submitted = true;
       Object.assign(error.context, { submitted: true });
     }
-    if (submitted === false) markNothingWritten(item, error);
+    if (wrote === 'no') markNothingWritten(item, error);
     return { kind: 'error', item, error };
   };
 
@@ -217,7 +217,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     ran = await runOne(ctx, engine, { itemIndex: i, ...(guard ? { guard } : {}), input });
   } catch (error) {
     // The run threw: whether a write left before is not known, so the item does not say nothing was written.
-    return configError(errorMessage(error), id.name, undefined);
+    return configError(errorMessage(error), id.name, 'unknown');
   }
   if (ran.kind === 'blocked') return failure({ code: ran.code, message: ran.message, ...(ran.passwordChanged ? { passwordChanged: true as const } : {}) });
   const r = ran.result;
@@ -231,7 +231,7 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
     });
   }
   if (!r.ok) {
-    if (r.configError) return configError(r.message, id.name, r.submitted === true);
+    if (r.configError) return configError(r.message, id.name, r.submitted === true ? 'yes' : 'no');
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const message = `${withVariableHint(r.message)}${hint}`;
     return failure({ ...r, message: failedRepair ? `${message}${/[.!?]$/.test(message) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : message });
