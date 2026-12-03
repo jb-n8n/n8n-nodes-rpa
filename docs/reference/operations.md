@@ -11,7 +11,7 @@ no login. The three advanced ones run, sign and import step lists.
 | **Extract Data** | Extract a table or list from a page | RPA Browser |
 | **Fill and Submit Form** | Fill in and submit a form | RPA Browser |
 | **Download File** | Download a file from a page | RPA Browser |
-| **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Signing, RPA Secret Variables, RPA Redis |
+| **Run Steps** | Run a list of browser or desktop steps | RPA Browser, RPA Desktop Runner or RPA Control, and optionally RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Secret Variables, RPA Redis |
 | **Sign Steps** | Sign a repaired step list | RPA Step Signing, and the RPA Site Login the steps use |
 | **Import Steps** | Import steps from a recording, code or a UiPath bot | RPA Browser when browser steps are replayed, RPA Site Login when the bot signs in. RPA Step Signing and RPA Desktop Runner are never read: they are only passed on to the workflow file |
 
@@ -122,8 +122,10 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
-with it every allowed site comes from the credential), **RPA Step Signing** (when Require Signed Steps is on or a
-Signature is set), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
+with it every allowed site comes from the credential), **RPA Step Verification** (when Require Signed Steps is on or a
+Signature is set: its public keys check key-pair approvals, and its Legacy HMAC Key checks HMAC ones), **RPA Step
+Signing** (only for HMAC approvals when the verify credential has no Legacy HMAC Key, with a hint to move the key
+there; never read for a key-pair approval), **RPA Secret Variables** (optional: its Variables, and May Be Typed Into to limit the apps and
 sites its values go to, see [Security](security.md#secret-variables)), and
 **RPA Redis** (optional, needed in queue mode with a Site Login). In version 2 its slot shows once **Share Login
 Breaker Across Workers (RPA Redis)** is on.
@@ -144,12 +146,12 @@ says. Type it. An expression shows every slot.
 
 | Runs On | Run Steps shows | Import Steps shows |
 |---|---|---|
-| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Signing, RPA Desktop Runner |
-| **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Signing (only passed on) |
-| **A Windows desktop app** | RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Signing and RPA Desktop Runner (only passed on) |
+| **Browser and desktop apps** (default in version 1) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, and the two slots only passed on: RPA Step Signing, RPA Desktop Runner |
+| **A browser** (default in version 2) | RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing, RPA Redis, RPA Secret Variables | RPA Browser, RPA Site Login, RPA Redis, RPA Step Signing (only passed on) |
+| **A Windows desktop app** | RPA Step Verification, RPA Step Signing, RPA Desktop Runner (RPA Control through RPA Control), RPA Secret Variables | RPA Step Signing and RPA Desktop Runner (only passed on) |
 
 In version 2, RPA Redis shows only with **Share Login Breaker Across Workers (RPA Redis)** on, so a new Run Steps
-node shows four slots: RPA Browser, RPA Site Login, RPA Step Signing and RPA Secret Variables.
+node shows five slots: RPA Browser, RPA Site Login, RPA Step Verification, RPA Step Signing and RPA Secret Variables.
 
 A version 1 node saved before Runs On existed has its default and keeps every credential it has. n8n removes a credential whose
 slot is hidden, so choosing **A browser** or **A Windows desktop app** removes the other kind's credentials from the
@@ -192,8 +194,15 @@ No browser opens. Template **RPA: Import and approve a bot** and template **RPA:
 
 - **Approver Allowlist**: the addresses that may approve. Type it, not as an expression.
 - **Check Only**: signs and records nothing. It gives the name of the RPA Site Login on the node and whether an approved
-  version's signature fits the node's key and Site Login. Template **RPA: Import and approve a bot** runs it before its
-  review page.
+  version's signature fits the node's key and Site Login, as a run checks it (for a key-pair approval also this n8n
+  instance and the instance policy's trusted keys). `signatureFits` is null when the node's key is of the other kind.
+  Template **RPA: Import and approve a bot** runs it before its review page.
+- **The kind of approval** follows the RPA Step Signing credential: with Key Type **Ed25519** a key-pair approval
+  (`pw-steps/3`, a value that starts with `pw3.`), bound to this n8n instance and valid for the instance policy's
+  `maxApprovalDays` (3,660 days without one); an HMAC (0.2) credential still makes an HMAC approval
+  ([Security](security.md#signing-and-approval)). Either goes in the record's `signature`.
+- **AI Repair** (on by default) and **Pictures** (off by default): the approver's choices on the review page, signed
+  into a key-pair approval as its `ai`. An answer that is not a yes or a no counts as no. An HMAC approval carries none.
 - **Approver**: where the approver comes from. **Approved By** (the default), or **Who Signed In to n8n on the Approval
   Form**: the n8n user who submitted the form page named in **Approval Form Page** (`Review and approve`), as n8n's
   form reports it. That form must use n8n User Auth. Nobody signed in there is refused, even with one address on the
