@@ -99,19 +99,122 @@ public sealed class EnrollmentTests : IDisposable
         Assert.False(leaked, "the refusal holds the token or RPA Control's message");
     }
 
+    private const string NotLeader = "{\"error\":\"not_leader\",\"message\":\"This replica does not lead.\"}";
+
+    private static FakeTimeProvider Clock() => new(DateTimeOffset.Parse("2026-12-02T09:00:00Z", CultureInfo.InvariantCulture));
+
+    private Task<EnrollAnswer> EnrollAsync(FakeHandler handler, FakeTimeProvider time, double random = 0) =>
+        Enrollment.EnrollAsync(new HttpMessageInvoker(handler), Service, Token, "BOTPC-01", _key, _tries, CancellationToken.None, time, () => random);
+
+    // The log of the tests below, in memory: they read it while the enrollment runs.
+    private readonly RecordingLog _tries = new();
+
+    // How many times the enrollment said it sends the request again (logged just before it waits).
+    private int Retries() => _tries.Infos.Count(l => l.Contains("it sends it again in", StringComparison.Ordinal));
+
+    private string TriesLog() => string.Join('\n', _tries.Infos.Concat(_tries.Failures.Select(f => f.Message)));
+
     [Fact]
-    public async Task A_503_not_leader_ends_the_enrollment_after_its_one_request_and_names_the_code()
+    public async Task A_503_not_leader_is_sent_again_on_a_new_connection_250_ms_later_with_the_same_body_and_then_enrolls()
     {
-        // Today an enrollment that reaches the replica that does not lead is not tried again: rpa enroll and the
-        // installers fail with this, and enrolling again may reach the leader.
-        var handler = new FakeHandler(HttpStatusCode.ServiceUnavailable, "{\"error\":\"not_leader\",\"message\":\"This replica does not lead.\"}");
+        var time = Clock();
+        var handler = new FakeHandler(HttpStatusCode.OK, Answer("active"));
+        handler.First.Enqueue((HttpStatusCode.ServiceUnavailable, NotLeader));
+        handler.First.Enqueue((HttpStatusCode.ServiceUnavailable, NotLeader));
 
-        var e = await Assert.ThrowsAsync<EnrollmentException>(() => EnrollAsync(handler));
+        var enrolling = EnrollAsync(handler, time);
+        for (var n = 1; n <= 2; n++)
+        {
+            await Wait.PollUntil(() => Retries() == n);
+            time.Advance(TimeSpan.FromMilliseconds(249));
+            Assert.Equal(n, handler.Requests);
+            time.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        var answer = await enrolling.WaitAsync(Patience.Limit);
 
-        Assert.Equal(1, handler.Requests);
+        Assert.Equal(MachineId, answer.MachineId);
+        Assert.Equal(3, handler.Requests);
+        // The same enrollment each time: one body (the token, the name, the key made once, its proof), each request on a
+        // connection of its own.
+        Assert.Single(handler.Bodies.Distinct());
+        Assert.All(handler.ConnectionClose, Assert.True);
+        var log = TriesLog();
+        Assert.Contains("RPA Control answered the enrollment as BOTPC-01 with HTTP 503 not_leader (the replica it reached does not lead); it sends it again in 250 ms.", log, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token["rpa_et_".Length..], log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_503_not_leader_until_the_enrollments_60_s_are_over_ends_it_and_names_the_code()
+    {
+        var time = Clock();
+        var handler = new FakeHandler(HttpStatusCode.ServiceUnavailable, NotLeader);
+
+        var enrolling = EnrollAsync(handler, time);
+        // Tries 250 ms apart at random 0: at 0, 250, ..., 59,750 ms; the next would start as the 60 s are over.
+        for (var n = 1; n < 240; n++)
+        {
+            await Wait.PollUntil(() => Retries() == n);
+            time.Advance(TimeSpan.FromMilliseconds(250));
+        }
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => enrolling.WaitAsync(Patience.Limit));
+
+        Assert.Equal(240, handler.Requests);
         Assert.Equal(503, e.Status);
         Assert.Equal("not_leader", e.Code);
-        Assert.Equal("RPA Control at rpa.example.com:443 refused the enrollment as BOTPC-01: HTTP 503 not_leader.", e.Message);
+        Assert.Equal("RPA Control at rpa.example.com:443 refused the enrollment as BOTPC-01: HTTP 503 not_leader to all 240 tries within 60 s (no replica it reached leads).", e.Message);
+        Assert.Single(handler.Bodies.Distinct());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "<html>no backend</html>")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "{\"error\":\"internal_error\",\"message\":\"\"}")]
+    [InlineData(HttpStatusCode.InternalServerError, "{\"error\":\"internal_error\",\"message\":\"\"}")]
+    [InlineData(HttpStatusCode.InternalServerError, NotLeader)]
+    [InlineData(HttpStatusCode.TooManyRequests, "{\"error\":\"rate_limited\",\"message\":\"\"}")]
+    [InlineData(HttpStatusCode.BadGateway, "<html>proxy</html>")]
+    public async Task Only_503_not_leader_is_sent_again_any_other_answer_ends_the_enrollment_after_one_request(HttpStatusCode status, string body)
+    {
+        var handler = new FakeHandler(status, body);
+
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => EnrollAsync(handler, Clock()));
+
+        Assert.Equal(1, handler.Requests);
+        Assert.Equal((int)status, e.Status);
+    }
+
+    [Fact]
+    public async Task A_connection_that_breaks_after_a_503_not_leader_ends_the_enrollment()
+    {
+        var time = Clock();
+        var handler = new FakeHandler(new HttpRequestException("reset"));
+        handler.First.Enqueue((HttpStatusCode.ServiceUnavailable, NotLeader));
+
+        var enrolling = EnrollAsync(handler, time);
+        await Wait.PollUntil(() => Retries() == 1);
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => enrolling.WaitAsync(Patience.Limit));
+
+        Assert.Equal(2, handler.Requests);
+        Assert.StartsWith("RPA Control at rpa.example.com:443 could not be reached", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_request_with_no_answer_after_a_503_not_leader_ends_at_the_enrollments_60_s()
+    {
+        var time = Clock();
+        var handler = new FakeHandler(HttpStatusCode.OK, Answer("active")) { Silent = true };
+        handler.First.Enqueue((HttpStatusCode.ServiceUnavailable, NotLeader));
+
+        var enrolling = EnrollAsync(handler, time);
+        await Wait.PollUntil(() => Retries() == 1);
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        await Wait.PollUntil(() => handler.Requests == 2);
+        time.Advance(TimeSpan.FromMilliseconds(59_749));
+        Assert.False(enrolling.IsCompleted);
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => enrolling.WaitAsync(Patience.Limit));
+        Assert.StartsWith("RPA Control at rpa.example.com:443 did not answer the enrollment as BOTPC-01 within 60 s.", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -260,6 +363,13 @@ public sealed class EnrollmentTests : IDisposable
         /// <summary>How many requests it took.</summary>
         public int Requests { get; private set; }
 
+        /// <summary>Answers given, in order, before the one the handler was made with.</summary>
+        public Queue<(HttpStatusCode Status, string Answer)> First { get; } = new();
+
+        /// <summary>Every request's body, and whether it asked for its connection to be closed after the answer.</summary>
+        public List<string?> Bodies { get; } = [];
+        public List<bool> ConnectionClose { get; } = [];
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests++;
@@ -267,6 +377,10 @@ public sealed class EnrollmentTests : IDisposable
             Url = request.RequestUri;
             ContentType = request.Content?.Headers.ContentType?.MediaType;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            Bodies.Add(Body);
+            ConnectionClose.Add(request.Headers.ConnectionClose == true);
+            if (First.TryDequeue(out var first))
+                return new HttpResponseMessage(first.Status) { Content = new StringContent(first.Answer, Encoding.UTF8, "application/json") };
             if (_failure is not null) throw _failure;
             if (Silent) await Task.Delay(Timeout.Infinite, cancellationToken);
             return new HttpResponseMessage(_status) { Content = new StringContent(_answer, Encoding.UTF8, "application/json") };

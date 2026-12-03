@@ -3,7 +3,7 @@
 // sends heartbeats, opens a data channel when the service sends `open` (signing the open's nonce), and answers the
 // JSON-RPC that comes through it with an in-process runner that, like the real one, holds one run at a time and
 // refuses run.begin as busy while it does. A data channel's open answered 503 (the replica that does not lead) is
-// opened again on a new connection within the open's time (dataOpenAgainMs). connect() makes one attempt; start() keeps the machine connected, backing
+// opened again on a new connection within the open's time (notLeaderAgainMs). connect() makes one attempt; start() keeps the machine connected, backing
 // off, waiting and parking as the protocol's reconnect table says (nothing RPA Control sends stops it for good).
 //
 // The resumable data channel, as far as RPA Control's tests need it: a machine created with `features:
@@ -24,11 +24,11 @@ import { EventEmitter } from 'node:events';
 import { ControlProtocolError } from './errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, MACHINE_CLOSES } from './limits.mjs';
 import {
-  audienceOf, dataAuthorization, dataOpenAgainMs, dataPath, matchesFormat, message, parseErrorAnswer, parseSecret, parseServiceMessage, publicKeyText,
+  audienceOf, dataAuthorization, notLeaderAgainMs, dataPath, matchesFormat, message, parseErrorAnswer, parseSecret, parseServiceMessage, publicKeyText,
   reconnectAction, reconnectDelayMs, retryAfterSeconds, secretHash, signedText, signText,
 } from './messages.mjs';
 import {
-  parseChannelOffer, RESUME_DATA_FLAGS, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS, RESUME_LIMITS, RESUME_SECRET_KIND,
+  leaderBackoffMs, parseChannelOffer, RESUME_DATA_FLAGS, RESUME_FRAME_BYTES, RESUME_FRAME_KINDS, RESUME_LIMITS, RESUME_SECRET_KIND,
 } from './resumable.mjs';
 import { openWebSocket, UpgradeRefusedError } from './ws.mjs';
 
@@ -833,8 +833,13 @@ export class FakeMachine extends EventEmitter {
     this.runner = runner instanceof InProcessRunner ? runner : new InProcessRunner(runner);
     this.runner.onChange = () => this.#heartbeatSoon();
     this.tls = tls;
-    /** (action, attempt, retryAfterSeconds) => ms: the wait before the next attempt (tests make it short). */
-    this.reconnectDelay = reconnectDelay ?? ((action, attempt, retryAfterSeconds) => reconnectDelayMs({ action, attempt, retryAfterSeconds, random: this.random() }));
+    /**
+     * (action, attempt, retryAfterSeconds) => ms: the wait before the next attempt (tests make it short). action
+     * 'leader' is the leader backoff (leaderBackoffMs), with the attempt count of its row.
+     */
+    this.reconnectDelay = reconnectDelay ?? ((action, attempt, retryAfterSeconds) => (action === 'leader'
+      ? leaderBackoffMs({ attempt, retryAfterSeconds, random: this.random() })
+      : reconnectDelayMs({ action, attempt, retryAfterSeconds, random: this.random() })));
   }
 
   /** A software P-256 key pair. */
@@ -884,6 +889,13 @@ export class FakeMachine extends EventEmitter {
   start(baseUrl) {
     this.stopped = undefined;
     let attempt = 0;
+    // The row of not_leader answers: when its first came (on the clock), and the leader backoff's attempt in it.
+    let leaderSince;
+    let leaderAttempt = 0;
+    const endRow = () => {
+      leaderSince = undefined;
+      leaderAttempt = 0;
+    };
     const next = (refused) => {
       if (this.stopped) return;
       // The backoff starts again only after a leg that stayed authenticated for stableAfterMs.
@@ -893,20 +905,34 @@ export class FakeMachine extends EventEmitter {
       const action = refused.revoked ? 'parked' : refused.sentByMachine ? reconnectAction({ side: 'machine' }) : reconnectAction({
         side: 'machine', code: refused.reason || undefined, closeCode: refused.code, status: refused.status, authSent: refused.authSent === true,
       });
-      const delayMs = this.reconnectDelay(action, attempt, refused.retryAfterSeconds);
+      // The leader is elsewhere: refused 503 not_leader, or closed 1012 not_leader (or 1012 without a code the table
+      // knows). Such a retry waits by the leader backoff while the row is younger than leaderSearchMs, and does not
+      // raise the attempt count; any other end of a leg ends the row.
+      const notLeader = action === 'retry' && !refused.revoked && !refused.sentByMachine && (refused.status !== undefined
+        ? refused.status === 503 && refused.reason === 'not_leader'
+        : refused.reason === 'not_leader' || (refused.code === CONTROL_ERRORS.not_leader.close && !Object.hasOwn(CONTROL_ERRORS, refused.reason ?? '')));
+      if (notLeader) leaderSince ??= this.clock.now();
+      else endRow();
+      const leader = notLeader && this.clock.now() - leaderSince < CONTROL_LIMITS.leaderSearchMs;
+      const delayMs = leader
+        ? this.reconnectDelay('leader', leaderAttempt, refused.retryAfterSeconds)
+        : this.reconnectDelay(action, attempt, refused.retryAfterSeconds);
       if (action === 'parked') {
         const at = this.clock.now();
         this.parked = { code: refused.revoked ? 'machine_revoked' : refused.reason || `close ${refused.code}`, at, nextAt: at + delayMs };
         this.emit('parked', this.parked);
       }
-      this.emit('reconnecting', { action, delayMs, attempt });
-      attempt++;
+      this.emit('reconnecting', leader ? { action, delayMs, attempt: leaderAttempt, leader: true } : { action, delayMs, attempt });
+      if (leader) leaderAttempt++;
+      else attempt++;
       this.#reconnectTimer = this.clock.setTimeout(go, delayMs);
     };
     const go = () => {
       if (this.stopped) return;
       this.connect(baseUrl).then(
         () => {
+          // A welcome ends a row of not_leader.
+          endRow();
           this.once('close', (info) => next(info));
         },
         (e) => next(e instanceof MachineRefusedError ? e : { code: 1006, reason: undefined }),
@@ -1090,7 +1116,7 @@ export class FakeMachine extends EventEmitter {
 
   /**
    * The data channel's connection. An answer 503 (not_leader: the connection reached the replica that does not lead)
-   * is tried again on a new connection after dataOpenAgainMs, while the next attempt starts within openTimeoutMs of the
+   * is tried again on a new connection after notLeaderAgainMs, while the next attempt starts within openTimeoutMs of the
    * open (or the resume) and the machine leg that asked is up; Retry-After is not waited for. Emits `dataOpenRetry`
    * ({ channel, status, waitMs, attempt }) before each wait. Any other refusal or failure rejects at once.
    */
@@ -1112,7 +1138,7 @@ export class FakeMachine extends EventEmitter {
       } catch (e) {
         if (!(e instanceof UpgradeRefusedError) || !Number.isInteger(e.status) || e.status < 100 || e.status > 599) throw e;
         const elapsedMs = Math.max(0, Math.floor(clock.now() - started));
-        const waitMs = dataOpenAgainMs({ status: e.status, elapsedMs, limitMs: CONTROL_LIMITS.openTimeoutMs, random: this.random() });
+        const waitMs = notLeaderAgainMs({ status: e.status, elapsedMs, limitMs: CONTROL_LIMITS.openTimeoutMs, random: this.random() });
         if (waitMs === null || legGone()) throw e;
         this.emit('dataOpenRetry', { channel, status: e.status, waitMs, attempt });
         await new Promise((resolve) => clock.setTimeout(resolve, waitMs));

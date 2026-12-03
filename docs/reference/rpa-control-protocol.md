@@ -208,18 +208,45 @@ reason. A close the client sent itself is never an input.
   Such a refusal is at most P, as is every refusal without a protocol body (a proxy's 401, 403 or 404 page): one wrong
   proxy setting must never need a visit to every machine. A worker's requests carry its client key, so a worker acts
   on the table as it stands.
-- A data channel that is refused, or that does not open, is not tried again: the machine reports the failure, keeps
-  its machine leg as it is, and acts on the next `open` (RPA Control's 10 second rule frees the reservation). No
-  answer on a data channel parks or delays the machine.
+- A data channel that is refused, or that does not open, is not tried again, except after an answer `503`
+  `not_leader` (the rule for one-shot requests below): the machine reports the failure, keeps its machine leg as it
+  is, and acts on the next `open` (RPA Control's 10 second rule frees the reservation). No answer on a data channel
+  parks or delays the machine.
+- **One-shot requests answered `not_leader`.** A machine's data channel open (after `open` or `resume`) and its
+  enrollment are one-shot requests: the only answer after which a machine sends one again is `503` `not_leader`. It
+  sends the same request again on a new connection after 250 ms plus a random part of up to half of that
+  (`notLeaderRetryMs`, `retryJitterPercent`), as long as the next try starts within the request's time: the 10 seconds
+  of the `open` (or of the `resume`) for a data channel, the 60 seconds of `connectTimeoutMs` from the first try for an
+  enrollment. It does not wait for `Retry-After` here. Any other answer, and a connection that breaks or gets no answer,
+  ends the request as before: after those the machine cannot know whether RPA Control acted on it. A client that
+  cannot read the answer's body (a WebSocket upgrade where the platform gives the status only) goes by the status: in
+  this protocol `503` is `not_leader`'s alone. The replica that answers `not_leader` may have read the request first:
+  it answers before reading anything when it knows it does not lead, but one that loses the lease while it handles a
+  request reads the body and then finds, in the check every write makes after `BEGIN`, that it may not write. Either
+  way it has spent and kept nothing: no token use, no machine, no key, no record of the request or its proof (an
+  enrollment's proof covers no time or nonce). So the same request, sent again, is the same request. An enrollment
+  sends the same body each time, made once with the key made for it; a data channel the same `Authorization`. The
+  shared cases are in `not-leader-again.json`.
 - Back off: wait a random time between 0 and min(60 s, 1 s × 2^attempt), whole milliseconds rounded down, attempt
   counting from 0. The attempt count starts again only after a machine leg stayed authenticated (after `welcome`) for
   **60 seconds**, so a service that closes right after `welcome` backs the machine off.
+- **The leader backoff**, the one wait for "the leader is somewhere else": a random time between 0 and min(5 s,
+  0.5 s × 2^attempt), whole milliseconds rounded down, attempt counting from 0, and at least the `Retry-After` when
+  there is one (no random part is added to it). A worker's resume waits by it (see [Resuming](#resuming)), and so does
+  a machine leg refused with `503` `not_leader`, or closed with 1012 and `not_leader` (or 1012 without a reason the
+  table knows): that try counts in the leader backoff's own attempts and does not raise the back off's attempt count.
+  The leader backoff holds only while less than **60 seconds** have passed since the first `not_leader` of an unbroken
+  row; a `welcome`, any other refusal or close, and a connection that breaks or gets no answer end the row, and the
+  next row starts the leader backoff at attempt 0 again. From 60 seconds into a row, the back off goes on with its
+  attempt count as the row found it. Two replicas hand the lease over in seconds, so a rolling update (two handovers
+  less than a minute apart) keeps a machine away for seconds, not for a back off that grew with each handover.
 - P: wait 60 seconds plus a random part of up to half of it (60 s × [1, 1.5), whole milliseconds rounded down), so a
   fleet refused together (a proxy restarted with a bad setting) does not dial again in the same second every minute.
   L: the same with 60 minutes (60 min × [1, 1.5)).
-- A `Retry-After` counts on any refusal, read as at most 3,600 seconds. When it is longer than the wait the back off,
-  P or L gives, it decides: the wait is then a random time from it up to 1.5 times it (whole milliseconds rounded
-  down), so a fleet told to wait the same time does not come back in the same instant. So no answer of any kind keeps
+- A `Retry-After` counts on any refusal, read as at most 3,600 seconds (the leader backoff takes it as its floor, as
+  above). When it is longer than the wait the back off, P or L gives, it decides: the wait is then a random time from
+  it up to 1.5 times it (whole milliseconds rounded down), so a fleet told to wait the same time does not come back in
+  the same instant. So no answer of any kind keeps
   a machine away for 90 minutes or longer: L and the longest `Retry-After` both end just before.
 - Every random part comes from one random number r per wait, 0 ≤ r < 1: the wait is base + floor(r × half the base),
   so 1.5 times the base is never reached. Where a `Retry-After` decides, the same r makes its random part.
@@ -439,12 +466,9 @@ missing, malformed or wrong `Authorization` gets `401` `unauthorized`.
 
 **Opening it again.** The data channel is a connection of its own, so with two replicas behind a load balancer it can
 reach the replica that does not lead even when the machine leg reached the leader. A machine whose open (after `open`,
-or after `resume`) is answered `503` (`not_leader`, the only error of this protocol with that status) opens it again
-on a new connection after 250 ms plus a random part of up to half of that (`dataOpenRetryMs`, `retryJitterPercent`),
-with the same `Authorization`, for as long as the next attempt starts within the 10 seconds of the `open` (or of the
-`resume`). It does not wait for `Retry-After` here. Any other refusal, and a connection that breaks or gets no answer,
-ends the attempts as before. A machine that cannot read the answer's body goes by the status alone. The shared cases
-are in `data-open.json`.
+or after `resume`) is answered `503` `not_leader` opens it again by the rule for one-shot requests in
+[Reconnecting](#errors): on a new connection, with the same `Authorization`, 250 ms plus a random part later, while
+the next attempt starts within the 10 seconds of the `open` (or of the `resume`).
 
 On the channel, RPA Control passes every message between the worker and the machine unchanged, text or binary, each
 up to **72 MiB** (the size the engine accepts for one runner answer: a 50 MiB file in base64, plus room). It relays
@@ -566,7 +590,9 @@ A database that does not answer is `500` `internal_error`.
 | `proof` | Signature with purpose `enroll`, made with the new key. |
 | `currentKeyProof` | Optional: signature with purpose `enroll-current-key`, made with the key the name is enrolled with now, to move an enrolled name to a new key. |
 
-In one transaction RPA Control checks the token's hash, expiry and remaining uses, uses one, and adds the machine. A
+In one transaction RPA Control checks the token's hash, expiry and remaining uses, uses one, and adds the machine; an
+answer `503` `not_leader` comes before any of that, or after it was rolled back, and a machine sends the same request
+again by the rule for one-shot requests in [Reconnecting](#errors). A
 token is used at most **500** times and lives at most **168 hours**; so a captured request can be replayed only while
 its token is valid. The rules:
 
@@ -661,9 +687,11 @@ body, and stores each source, instance and seq once.
 RPA Control can run as two replicas, of which one leads. Both answer `GET /healthz`. The replica that does not lead
 answers every other request of the service listener (the machine leg, the worker leg, data channels, enrollment, the
 work queue API) with `503`, `Retry-After: 1` and the error `not_leader`. A replica that stops leading closes its
-connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader; a
-machine opens a data channel again sooner, within the channel's 10 seconds, as [Data channel](#data-channel) says. On
-the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
+connections with close code `1012`. Clients back off as [Errors](#errors) says, which brings them to the leader: a
+worker's resume and a machine leg by the leader backoff of [Reconnecting](#errors), and a machine sends a data
+channel open or an enrollment again sooner, by the rule for one-shot requests there. A replica that loses the lease
+while it handles a request answers `not_leader` too, possibly after it read the request, and has then spent and kept
+nothing. On the admin listener (the admin API) the replica that does not lead passes the request on to the leader and returns its
 answer; it answers `503` `not_leader` only when no replica leads or the leader's admin listener cannot be reached.
 
 ## Resumable data channel
@@ -810,9 +838,9 @@ The worker resumes; the machine never starts a resume.
    the outcome as unknown yet. It sends `GET /v1/connect?resume=<channel id>` with the client key, `X-RPA-Policy-Hash`
    and `X-RPA-Run` it sent when it opened the channel. `resume` goes without `machine`, `pool` and `waitMs`: a request
    with any of them, or with `resume` twice, is `400` `invalid_message`. A refusal with `not_leader`, `rate_limited`
-   or `internal_error`, a standard close code or no answer at all make it try again after a random time between 0 and
-   min(5 s, 0.5 s × 2^attempt) (full jitter, attempt counting from 0, `Retry-After` as the floor), until its window
-   ends; any other refusal ends the run as the window's end does. A refusal without a protocol error body (a load
+   or `internal_error`, a standard close code or no answer at all make it try again after the leader backoff of
+   [Reconnecting](#errors) (a random time between 0 and min(5 s, 0.5 s × 2^attempt), full jitter, attempt
+   counting from 0, `Retry-After` as the floor), until its window ends; any other refusal ends the run as the window's end does. A refusal without a protocol error body (a load
    balancer's page while a replica fails over) goes by its status: 5xx and 429 are tried again, any other stops.
 2. **RPA Control routes it by its own record.** It checks the request as it checks a connect (the key first, then its
    caps, the query and headers, the policy hash when required), then looks up its record of the channel: a channel it
@@ -941,7 +969,7 @@ not know `channel_unknown` reads the close code 4440 by its class, as a 4xx, and
 | The engine's budget per process: kept frames plus bytes queued on its sockets | 256 MiB | `engineBudgetBytes` |
 | An ack is due at once from this much received and not acknowledged; else within | 1 MiB; 1 s | `ackAfterBytes`, `ackDelayMs` |
 | Before `run.begin` names a lease, the window ends this long after `open`; the runner's longest lease, and the longest RPA Control keeps a dropped channel's record | 60 s; 600 s | `defaultResumeWindowMs`, `maxResumeWindowMs` |
-| A worker's resume attempts back off (full jitter): first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
+| The leader backoff (full jitter) of a worker's resume and of a machine leg answered `not_leader`: first; longest | 500 ms; 5 s | `resumeBackoffInitialMs`, `resumeBackoffMaxMs` |
 
 ### Shared cases
 
@@ -963,7 +991,7 @@ this section's tables with `constants.json`.
 | A machine gives up an upgrade that got no answer (a 101, or a refusal with its whole body) after, from the dial | 60 s | `connectTimeoutMs` |
 | After a close frame, an end waits for the peer to end the TCP connection at most | 1 s | `closeHandshakeTimeoutMs` |
 | Time to open a data channel after `open` | 10 s | `openTimeoutMs` |
-| A machine opens a data channel again after an answer 503 (plus the random part below) | 250 ms | `dataOpenRetryMs` |
+| A machine sends a one-shot request (a data channel open, an enrollment) again after 503 not_leader (plus the random part below) | 250 ms | `notLeaderRetryMs` |
 | Data channels a machine tries in any minute | 10 | `maxChannelAttemptsPerMinute` |
 | Channel ids a machine remembers having acted on, at least | 1,024 | `rememberedChannelIds` |
 | Unauthenticated connections from one address; the IPv6 prefix that counts as one address | 64; 64 bits | `maxUnauthenticatedPerAddress`, `ipv6PrefixBits` |
@@ -985,6 +1013,7 @@ this section's tables with `constants.json`.
 | A parked machine tries again after (plus the random part below) | 3,600 s | `parkedRetryMs` |
 | Random part added to the pending and parked waits, to a data channel's open again, and to a `Retry-After` that decides a wait | up to 50 % | `retryJitterPercent` |
 | The back off starts again after a leg stayed authenticated for | 60 s | `stableAfterMs` |
+| A machine leg waits by the leader backoff after 503 or 1012 not_leader, from the first of a row, for less than | 60 s | `leaderSearchMs` |
 | Random wait before a machine's first attempt after its process starts | up to 5 s | `maxStartDelayMs` |
 | `X-RPA-Run` | 4,096 characters | `maxRunHeaderChars` |
 | JSON nesting | 32 levels | `maxJsonDepth` |
@@ -1040,8 +1069,9 @@ The shared cases are in `images/control/protocol/fixtures/`: every message kind 
 and either the value a parser must return or the code and field it must refuse with; `constants.json` holds the names,
 formats (with samples each must accept and refuse), limits and codes of this page (with the machine's and the worker's
 action for each code, and the closes a machine sends itself), `reconnect.json` the reconnect rules (the action, the
-wait for a given random number, and the reading of `Retry-After` headers), `data-open.json` when a machine opens a data
-channel again after a `503` (RPA Control and the RPA Supervisor; a worker never opens one), and `audience.json` the
+wait for a given random number, and the reading of `Retry-After` headers), `not-leader-again.json` when a machine sends a
+data channel open or an enrollment again after `503` `not_leader` (RPA Control and the RPA Supervisor; a worker sends
+neither), and `audience.json` the
 audience a machine derives from a URL (RPA Control and the RPA Supervisor; a worker never derives one). The keys in `signatures.json` were
 made for the fixtures only, and every secret in the fixtures is a synthetic value. Each implementation runs every file:
 

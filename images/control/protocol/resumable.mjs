@@ -56,10 +56,27 @@ export const RESUME_LIMITS = Object.freeze({
   defaultResumeWindowMs: 60_000,
   /** The runner's longest lease (so the longest window), and the longest RPA Control keeps a dropped channel's record. */
   maxResumeWindowMs: 600_000,
-  /** The engine's resume attempts back off with full jitter between these. */
+  /**
+   * The leader backoff (leaderBackoffMs): a worker's resume attempts, and a machine leg refused or closed with
+   * not_leader, back off with full jitter between these.
+   */
   resumeBackoffInitialMs: 500,
   resumeBackoffMaxMs: 5_000,
 });
+
+/**
+ * The leader backoff, for an answer that says the leader is elsewhere (a worker's resume; a machine leg refused with
+ * 503 not_leader or closed 1012 not_leader): full jitter between 0 and min(resumeBackoffMaxMs, resumeBackoffInitialMs *
+ * 2^attempt), whole milliseconds rounded down, attempt counting from 0; a Retry-After (whole seconds, already read as
+ * at most maxRetryAfterSeconds) is its floor.
+ */
+export function leaderBackoffMs({ attempt = 0, random, retryAfterSeconds }) {
+  if (!Number.isInteger(attempt) || attempt < 0) throw invalid('attempt');
+  if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
+  const cap = Math.min(RESUME_LIMITS.resumeBackoffMaxMs, RESUME_LIMITS.resumeBackoffInitialMs * 2 ** Math.min(attempt, 30));
+  const floor = Number.isInteger(retryAfterSeconds) && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 0;
+  return Math.max(Math.floor(random * cap), floor);
+}
 
 /**
  * The error codes this feature adds. frame: sent in a refuse frame on the channel, which RPA Control relays. RPA Control

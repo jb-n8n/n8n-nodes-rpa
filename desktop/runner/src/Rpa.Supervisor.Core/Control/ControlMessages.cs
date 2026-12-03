@@ -64,10 +64,14 @@ public static class ControlProtocol
     public const int WelcomeTimeoutMs = 30_000;
     /// <summary>A machine has this long to open the data channel after an open.</summary>
     public const int OpenTimeoutMs = 10_000;
-    /// <summary>A machine opens a data channel again on a new connection this long (plus up to RetryJitterPercent of it)
-    /// after an answer 503 (not_leader: the connection reached the replica that does not lead), within the open's
-    /// time (ControlReconnect.DataOpenAgainMs).</summary>
-    public const int DataOpenRetryMs = 250;
+    /// <summary>A one-shot request (a data channel open, an enrollment) answered 503 not_leader (the connection reached
+    /// the replica that does not lead) is sent again on a new connection this long (plus up to RetryJitterPercent of it)
+    /// after, within the request's time (ControlReconnect.NotLeaderAgainMs).</summary>
+    public const int NotLeaderRetryMs = 250;
+    /// <summary>A machine leg refused with 503 not_leader or closed 1012 not_leader waits by the leader backoff
+    /// (ControlReconnect.LeaderBackoffMs), without raising the back off's attempt count, while less than this has
+    /// passed since the first not_leader of an unbroken row of them; then the back off goes on.</summary>
+    public const int LeaderSearchMs = 60_000;
     /// <summary>A machine tries at most this many data channels in any minute; it ignores an open beyond that.</summary>
     public const int MaxChannelAttemptsPerMinute = 10;
     /// <summary>A machine remembers at least this many channel ids it acted on (across machine legs and minutes) and
@@ -1236,21 +1240,38 @@ public static class ControlReconnect
         return asked > wait ? Jittered(asked, random) : wait;
     }
 
-    /// <summary>A data channel's open (after open or resume) that RPA Control answered with HTTP status instead of the
-    /// upgrade, elapsedMs after the open on the machine's monotonic clock, with limitMs for the open (OpenTimeoutMs): how
-    /// long to wait before opening it again on a new connection, or null to stop. Only 503 is tried again (not_leader, the
-    /// only error of the protocol with that status: the connection reached the replica that does not lead, and a new one
-    /// may reach the leader), after DataOpenRetryMs plus up to RetryJitterPercent of it, while the next attempt starts
-    /// before limitMs; Retry-After is not waited for. Any other status stops.</summary>
-    public static long? DataOpenAgainMs(int status, long elapsedMs, long limitMs, double random)
+    /// <summary>A one-shot request (a data channel's open after open or resume, an enrollment) that RPA Control answered
+    /// with HTTP status, elapsedMs after its first try on the machine's monotonic clock, with limitMs for all its tries
+    /// (OpenTimeoutMs for a data channel, ConnectTimeoutMs for an enrollment): how long to wait before sending it again
+    /// on a new connection, or null to stop. Only 503 not_leader is tried again (the connection reached the replica that
+    /// does not lead, and a new one may reach the leader; nothing was spent or kept), after NotLeaderRetryMs plus up to
+    /// RetryJitterPercent of it, while the next try starts before limitMs; Retry-After is not waited for. bodyRead: the
+    /// client read the answer's body, and code is its error code (null when it has none); a client that cannot read it
+    /// (a WebSocket upgrade, where .NET gives the status only) goes by the status alone, 503 being not_leader's only.
+    /// Any other answer stops.</summary>
+    public static long? NotLeaderAgainMs(int status, long elapsedMs, long limitMs, double random, bool bodyRead = false, string? code = null)
     {
         if (status is < 100 or > 599) throw ControlMessages.Invalid("status");
         if (elapsedMs < 0) throw ControlMessages.Invalid("elapsedMs");
         if (limitMs <= 0) throw ControlMessages.Invalid("limitMs");
         if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
-        if (status != 503) return null;
-        var wait = Jittered(ControlProtocol.DataOpenRetryMs, random);
+        if (status != 503 || (bodyRead && code != ControlErrors.NotLeader)) return null;
+        var wait = Jittered(ControlProtocol.NotLeaderRetryMs, random);
         return elapsedMs + wait < limitMs ? wait : null;
+    }
+
+    /// <summary>The leader backoff, for an answer that says the leader is elsewhere (a worker's resume; a machine leg
+    /// refused with 503 not_leader or closed 1012 not_leader): full jitter, random times min(ResumeBackoffMaxMs,
+    /// ResumeBackoffInitialMs * 2^attempt), attempt counting from 0, whole milliseconds rounded down; a Retry-After
+    /// (whole seconds, already read as at most MaxRetryAfterSeconds) is its floor.</summary>
+    public static long LeaderBackoffMs(int attempt, double random, long? retryAfterSeconds = null)
+    {
+        if (attempt < 0) throw ControlMessages.Invalid("attempt");
+        if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
+        var cap = Math.Min(ResumableFrames.ResumeBackoffMaxMs, ResumableFrames.ResumeBackoffInitialMs * Math.Pow(2, Math.Min(attempt, 30)));
+        var wait = (long)Math.Floor(random * cap);
+        long floor = retryAfterSeconds is > 0 ? retryAfterSeconds.Value * 1000L : 0;
+        return Math.Max(wait, floor);
     }
 
     /// <summary>ms lengthened by a random 0 to RetryJitterPercent of it: from ms up to (not including) 1.5 times ms.</summary>

@@ -250,7 +250,7 @@ public sealed partial class DataChannels : IDataChannels
 
     /// <summary>Opens the data channel to RPA Control within OpenLimit of now (the open, or the resume). An answer 503
     /// (not_leader: the connection reached the replica that does not lead) is tried again on a new connection after
-    /// DataOpenRetryMs plus a random part (ControlReconnect.DataOpenAgainMs), for as long as the next attempt starts within
+    /// NotLeaderRetryMs plus a random part (ControlReconnect.NotLeaderAgainMs), for as long as the next attempt starts within
     /// OpenLimit; each wait is logged. Retry-After is not waited for. Any other refusal or failure ends it as it is, and
     /// 503s until the time is over end it with DataChannelNoLeaderException. ct (the machine leg) or stop (a resumable
     /// channel that ended) end it at once, also while it waits.</summary>
@@ -278,7 +278,7 @@ public sealed partial class DataChannels : IDataChannels
                 throw new DataChannelNoLeaderException(attempts - 1);
             }
             var elapsed = (long)_time.GetElapsedTime(started).TotalMilliseconds;
-            if (ControlReconnect.DataOpenAgainMs(refused.Status, elapsed, ControlProtocol.OpenTimeoutMs, _random()) is not { } wait)
+            if (ControlReconnect.NotLeaderAgainMs(refused.Status, elapsed, ControlProtocol.OpenTimeoutMs, _random()) is not { } wait)
             {
                 if (refused.Status == 503) throw new DataChannelNoLeaderException(attempts);
                 throw refused;

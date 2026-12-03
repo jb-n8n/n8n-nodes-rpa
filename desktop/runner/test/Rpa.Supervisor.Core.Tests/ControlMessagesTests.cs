@@ -30,7 +30,7 @@ public sealed class ControlMessagesTests
 
     private static readonly string[] Files =
     [
-        "audience.json", "connect-request.json", "data-open.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
+        "audience.json", "connect-request.json", "not-leader-again.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
         "from-machine.json", "from-service.json", "reconnect.json", "run-metadata.json", "secrets.json", "signatures.json",
         "worker-message.json",
     ];
@@ -113,11 +113,13 @@ public sealed class ControlMessagesTests
         "secrets.json" => Outcome(() => JsonValue.Create(ControlSignatures.SecretHash(ControlSignatures.ParseSecret(c["kind"]!.GetValue<string>(), StringOrNull(c["secret"]))))),
         "signatures.json" => Signature(c),
         "reconnect.json" => Outcome(() => Reconnect(c)),
-        "data-open.json" => Outcome(() =>
+        "not-leader-again.json" => Outcome(() =>
         {
             var input = c["input"]!.AsObject();
-            return JsonValue.Create(ControlReconnect.DataOpenAgainMs(input["status"]!.GetValue<int>(), input["elapsedMs"]!.GetValue<long>(),
-                input["limitMs"]!.GetValue<long>(), input["random"]!.GetValue<double>()))!;
+            // code absent: the client could not read the body; null: the body has no error code.
+            var bodyRead = input.ContainsKey("code");
+            return JsonValue.Create(ControlReconnect.NotLeaderAgainMs(input["status"]!.GetValue<int>(), input["elapsedMs"]!.GetValue<long>(),
+                input["limitMs"]!.GetValue<long>(), input["random"]!.GetValue<double>(), bodyRead, input["code"]?.GetValue<string>()))!;
         }),
         _ => throw new InvalidOperationException($"no runner for {file}"),
     };
@@ -148,6 +150,11 @@ public sealed class ControlMessagesTests
             var values = input["values"] is JsonArray list && list.All(v => StringOrNull(v) is not null)
                 ? list.Select(v => StringOrNull(v)!).ToList() : null;
             return JsonValue.Create(ControlReconnect.RetryAfterSeconds(values))!;
+        }
+        if (c["op"]!.GetValue<string>() == "leaderDelay")
+        {
+            var after = input["retryAfterSeconds"]?.GetValue<long>();
+            return JsonValue.Create(ControlReconnect.LeaderBackoffMs(Int("attempt") ?? 0, input["random"]!.GetValue<double>(), after));
         }
         if (c["op"]!.GetValue<string>() == "delay")
         {
@@ -214,7 +221,8 @@ public sealed class ControlMessagesTests
                 ["authTimeoutMs"] = ControlProtocol.AuthTimeoutMs,
                 ["welcomeTimeoutMs"] = ControlProtocol.WelcomeTimeoutMs,
                 ["openTimeoutMs"] = ControlProtocol.OpenTimeoutMs,
-                ["dataOpenRetryMs"] = ControlProtocol.DataOpenRetryMs,
+                ["notLeaderRetryMs"] = ControlProtocol.NotLeaderRetryMs,
+                ["leaderSearchMs"] = ControlProtocol.LeaderSearchMs,
                 ["maxChannelAttemptsPerMinute"] = ControlProtocol.MaxChannelAttemptsPerMinute,
                 ["rememberedChannelIds"] = ControlProtocol.RememberedChannelIds,
                 ["maxUnauthenticatedPerAddress"] = ControlProtocol.MaxUnauthenticatedPerAddress,

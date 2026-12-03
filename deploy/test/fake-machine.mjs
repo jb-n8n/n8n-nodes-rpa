@@ -11,7 +11,9 @@
 //
 // Settings (environment): RPA_E2E_CONTROL_URL (https://host:port of RPA Control), RPA_E2E_MACHINE_NAME,
 // RPA_E2E_TOKEN_FILE (the enrollment token, never in the environment), RPA_E2E_CA_FILE (the PEM certificate of the
-// authority that made RPA Control's certificate: the only one trusted). Logs one line per event of the machine (the
+// authority that made RPA Control's certificate: the only one trusted), RPA_E2E_ENROLL_TIMES (how many times it enrolls
+// before it connects, default 1; it enrolls by the protocol's rule alone, trying again only after 503 not_leader).
+// Logs one line per event of the machine (the
 // tests take each line's time from the container runtime): never the token, a key, a signature or a channel secret.
 // Each step the runner runs is one
 // line "step <automationId> run <runId>", which the test counts: a step that ran twice shows twice. Node 22, no
@@ -19,7 +21,8 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { FakeMachine, InProcessRunner } from '../../images/control/protocol/fake-machine.mjs';
-import { CONTROL_PATHS } from '../../images/control/protocol/limits.mjs';
+import { CONTROL_LIMITS, CONTROL_PATHS } from '../../images/control/protocol/limits.mjs';
+import { notLeaderAgainMs, parseErrorAnswer } from '../../images/control/protocol/messages.mjs';
 import { RESUME_FEATURE } from '../../images/control/protocol/resumable.mjs';
 
 const env = process.env;
@@ -90,11 +93,12 @@ const runner = new InProcessRunner({
 
 const machine = new FakeMachine({ runner, tls: { ca }, maxStartDelayMs: 0, features: [RESUME_FEATURE], frames: true });
 
-/** POST /v1/enroll: its status and, for a refusal, the protocol's error code only. */
+/** POST /v1/enroll once, on a connection of its own (no agent, so no connection is kept): its status and body. */
 function enrollOnce(body) {
   return new Promise((resolve, reject) => {
     const req = request(new URL(CONTROL_PATHS.enroll, url), {
-      method: 'POST', ca, timeout: 15_000, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      method: 'POST', ca, agent: false, timeout: 15_000,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'close' },
     }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -107,41 +111,72 @@ function enrollOnce(body) {
   });
 }
 
+/** The protocol's error code of a refusal's body, or null when it has none (a proxy's page). */
 const errorCode = (text) => {
   try {
-    const code = JSON.parse(text).error;
-    return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'no error code';
+    return parseErrorAnswer(text).error;
   } catch {
-    return 'no error code';
+    return null;
   }
 };
 
-/** Enrolls, trying again for a minute while RPA Control is not reachable or answers 429 or 5xx. */
+// The body is made once, with the machine's one key: every try and every repeat is the same enrollment.
+const body = machine.enrollBody({ baseUrl: url, token, name });
+const startedAt = performance.now();
+/** Errors of a connection that was never made (refused, or a name not resolved yet). */
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH']);
+
+/**
+ * One enrollment by the protocol's rule and nothing else: an answer 503 not_leader (the replica reached does not lead)
+ * is sent again on a new connection after notLeaderAgainMs, while the next try starts within the enrollment's time
+ * (connectTimeoutMs, the RPA Supervisor's); any other answer, a timeout or a broken connection ends it, and the test.
+ * Returns the answer and how many answers not_leader came before it.
+ */
 async function enroll() {
-  const body = machine.enrollBody({ baseUrl: url, token, name });
-  const until = Date.now() + 60_000;
+  const started = performance.now();
+  let notLeader = 0;
   for (;;) {
-    let why;
+    let r;
     try {
-      const r = await enrollOnce(body);
-      if (r.status === 200) return JSON.parse(r.text);
-      why = `HTTP ${r.status} ${errorCode(r.text)}`;
-      if (r.status !== 429 && r.status < 500) stop(`enrollment refused: ${why}`);
+      r = await enrollOnce(body);
     } catch (err) {
-      why = err.code ?? 'connection failed';
+      // Only while the address does not take connections yet (a pod or a balancer still starting): no connection was
+      // made, so nothing was sent. Anything that may have sent the request ends the enrollment.
+      if (NOT_CONNECTED.has(err.code) && notLeader === 0 && performance.now() < startedAt + 60_000) {
+        say(`RPA Control does not take connections yet (${err.code}): enrolling again in 2 s`);
+        await sleep(2_000);
+        continue;
+      }
+      return stop(`enrollment failed: ${err.code ?? 'connection failed'}${notLeader ? ` (after ${notLeader} answer(s) 503 not_leader)` : ''}`);
     }
-    if (Date.now() > until) stop(`enrollment failed for a minute: ${why}`);
-    say(`enrollment not answered yet (${why}), trying again`);
-    await sleep(2_000);
+    if (r.status === 200) return { answer: JSON.parse(r.text), notLeader };
+    const code = errorCode(r.text);
+    const waitMs = notLeaderAgainMs({ status: r.status, code, elapsedMs: Math.floor(performance.now() - started), limitMs: CONTROL_LIMITS.connectTimeoutMs, random: Math.random() });
+    if (waitMs === null) stop(`enrollment refused: HTTP ${r.status} ${code ?? 'no error code'}${notLeader ? ` (after ${notLeader} answer(s) 503 not_leader)` : ''}`);
+    notLeader++;
+    say(`enrollment answered 503 not_leader (the replica reached does not lead): sending it again in ${waitMs} ms`);
+    await sleep(waitMs);
   }
 }
 
-const answer = await enroll();
+// RPA_E2E_ENROLL_TIMES (default 1): how many times the machine enrolls, the same name and key each time (a repeat is
+// the same enrollment and gives the same machine id), before it connects. Each takes one use of the token.
+const times = Number(env.RPA_E2E_ENROLL_TIMES ?? '1');
+if (!Number.isInteger(times) || times < 1 || times > 50) stop('RPA_E2E_ENROLL_TIMES must be a whole number from 1 to 50');
+let answer;
+let notLeaderAnswers = 0;
+for (let i = 0; i < times; i++) {
+  const r = await enroll();
+  if (answer && r.answer.machineId !== answer.machineId) stop(`enrollment ${i + 1} gave machine id ${r.answer.machineId}, not ${answer.machineId}`);
+  answer = r.answer;
+  notLeaderAnswers += r.notLeader;
+}
 if (answer.name !== name || answer.status !== 'active' || typeof answer.machineId !== 'string') {
   stop(`enrollment answered name ${answer.name}, status ${answer.status}: expected ${name}, active`);
 }
 machine.machineId = answer.machineId;
 say(`enrolled in pool ${answer.pool} as ${answer.machineId}`);
+if (times > 1) say(`enrollments: ${times} of ${times} succeeded, ${notLeaderAnswers} answer(s) 503 not_leader sent again`);
 
 machine.on('welcome', (m) => say(`welcome: ${m.name} in pool ${m.pool}`));
 machine.on('open', (channel) => say(`open ${channel}`));
@@ -153,7 +188,7 @@ machine.on('held', (channel) => say(`data channel ${channel} dropped: held for a
 machine.on('resume', (channel) => say(`resume asked for ${channel}`));
 machine.on('resumed', (channel) => say(`data channel ${channel} resumed`));
 machine.on('close', (info) => say(`machine leg closed: ${info.code} ${info.reason || ''}${info.sentByMachine ? ' (by the machine)' : ''}`));
-machine.on('reconnecting', (r) => say(`connecting again (${r.action}) in ${r.delayMs} ms`));
+machine.on('reconnecting', (r) => say(`connecting again (${r.leader ? 'leader backoff' : r.action}) in ${r.delayMs} ms (attempt ${r.attempt})`));
 machine.on('parked', (p) => say(`parked: ${p.code}`));
 machine.on('revoked', () => say('revoked'));
 machine.start(url);

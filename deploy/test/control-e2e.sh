@@ -12,7 +12,8 @@
 #
 #   1. The stack is up; n8n reaches RPA Control at its one address, trusting the test CA.
 #   2. The admin API makes an enrollment token for the pool and a client key scoped to it, bound to its address.
-#   3. Three fake machines enroll with the token and connect: the admin API lists three online.
+#   3. Three fake machines enroll with the token and connect: the admin API lists three online. e2e-machine-1 enrolls
+#      ten times first, by the protocol's rule alone: ten of ten through the balancer, some sent again after 503 not_leader.
 #   4. n8n gets an RPA Control credential and workflows (Run Steps, desktop steps, Through RPA Control), made with
 #      n8n's own command line; one run on the pool goes through a worker and RPA Control to a machine and comes back
 #      naming it.
@@ -20,7 +21,8 @@
 #      waiting for a machine that is revoked during the wait fails with machine_revoked.
 #   6. A long run (LONG_STEPS steps of about a second on e2e-machine-1) survives, each time: (a) `docker kill` of the
 #      replica that leads; (b) `docker network disconnect` of the leader from the database, where the old leader must
-#      stop leading before the other starts; (c) a rolling restart of both replicas, the leader first each time. Each
+#      stop leading before the other starts; (c) a rolling update of both replicas, the leader first each time: it is
+#      stopped, the other leads, and it is started again before the next is stopped. Each
 #      run finishes with its normal result, every step ran exactly once on the machine, and the machine's and the
 #      worker's connections are back within 30 s (deploy/test/control-e2e-failover.mjs measures and checks).
 #
@@ -46,7 +48,7 @@ pool="e2e"
 machines="e2e-machine-1 e2e-machine-2 e2e-machine-3"
 # The machine the long runs of step 6 go to (the one steps 5b and 5c leave online), and their number of steps.
 long_machine="e2e-machine-1"
-long_steps=40
+long_steps=60
 
 for tool in docker node curl openssl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "control-e2e: $tool not found" >&2; exit 2; }
@@ -125,6 +127,8 @@ save_logs() {
 }
 # How many times the long-run machine's runner has run step long-<n> so far.
 step_count() { compose logs --no-color --no-log-prefix machine-1 2>/dev/null | grep -c " step long-$(printf '%02d' "$1") run " || true; }
+# The number of the last long-* step the long-run machine's runner has run.
+last_step() { compose logs --no-color --no-log-prefix machine-1 2>/dev/null | grep -o " step long-[0-9]* run " | tail -n 1 | tr -dc '0-9' | sed 's/^0//'; }
 # Waits until the long-run machine's runner has run step long-<n> of the run just started (once more than <before>).
 wait_step() {
   for _ in $(seq 1 180); do
@@ -233,7 +237,7 @@ lead="$(leader)"
 echo "replica $lead of RPA Control leads"
 
 step "2. the admin API: an enrollment token for pool $pool and a client key scoped to it"
-admin token --pool "$pool" --uses 3 --hours 1 >"$out/token.json" || fail "the admin API made no enrollment token"
+admin token --pool "$pool" --uses 12 --hours 1 >"$out/token.json" || fail "the admin API made no enrollment token"
 token="$(field "$out/token.json" token)"
 mask "$token"
 [ -n "$token" ] || fail "the admin API's answer has no token"
@@ -244,7 +248,7 @@ client_key="$(field "$out/client-key.json" clientKey)"
 mask "$client_key"
 mask "${client_key%%@*}"
 case "$client_key" in
-  rpa_ck_*@"$control_host") echo "an enrollment token for pool $pool (3 uses), and a client key for pool $pool bound to $control_host" ;;
+  rpa_ck_*@"$control_host") echo "an enrollment token for pool $pool (12 uses: machine-1 enrolls ten times), and a client key for pool $pool bound to $control_host" ;;
   *) fail "the admin API's client key is not bound to $control_host (rpa_ck_…@$control_host)" ;;
 esac
 
@@ -266,6 +270,15 @@ node -e '
   }
 ' "$out/machines.json"
 [ "$online" = 3 ] || fail "the admin API lists $online of 3 machines online in pool $pool after 90 s"
+# machine-1 enrolled ten times through the balancer before it connected, each a new connection that the balancer sends
+# to either replica: only the protocol's rule (503 not_leader, sent again) brought each to the leader.
+enrolled="$(compose logs --no-color --no-log-prefix machine-1 2>/dev/null | grep -o 'enrollments: [0-9]* of [0-9]* succeeded, [0-9]* answer(s) 503 not_leader sent again' | tail -n 1)"
+echo "$long_machine: ${enrolled:-no enrollment count}"
+case "$enrolled" in
+  "enrollments: 10 of 10 succeeded, 0 answer"*) fail "no enrollment of the ten reached the replica that does not lead: the rule was not exercised" ;;
+  "enrollments: 10 of 10 succeeded, "*) ;;
+  *) fail "$long_machine did not report ten of ten enrollments through the balancer" ;;
+esac
 
 step "4. n8n: the RPA Control credential, the workflows, and one run through RPA Control"
 # n8n's owner, through its own sign-up (as docker/test/n8n-compat.sh): the imports below go to the owner's project.
@@ -397,23 +410,31 @@ docker network connect "${project}_control-db" "$(replica "$lead")"
 wait_healthy "$lead"
 echo "replica $lead has its database again, and does not lead: replica $(leader) does"
 
-step "6c. a rolling restart of both replicas mid-run, the leader first each time: no run lost, every step once"
+step "6c. a rolling update of both replicas mid-run, the leader first each time: no run lost, every step once"
+# As an orchestrator updates: the replica that leads is stopped (it releases the lease), the other leads, then the
+# stopped one is started again and is healthy before the next is stopped.
 first="$(leader)"
+second=$((3 - first))
 start_long "$out/long-rolling.json" 4
 t1="$(now_ms)"
-docker restart -t 30 "$(replica "$first")" >/dev/null
+docker stop -t 30 "$(replica "$first")" >/dev/null
+echo "stopped replica $first (it led) at step 4 of $long_steps"
+[ "$(leader)" = "$second" ] || fail "replica $second does not lead after replica $first stopped"
+docker start "$(replica "$first")" >/dev/null
 wait_healthy "$first"
-echo "restarted replica $first (it led) at step 4 of $long_steps; it is healthy again"
-connections_back "$t1" "the first restart"
-second="$(leader)"
-[ "$second" != "$first" ] || fail "replica $first leads again after its own restart: the lease was not handed over"
-t2="$(now_ms)"
-docker restart -t 30 "$(replica "$second")" >/dev/null
-wait_healthy "$second"
-echo "restarted replica $second (it led since the first restart); it is healthy again"
-connections_back "$t2" "the second restart"
-finish_long "$out/long-rolling.json" 3
+echo "started replica $first again; it is healthy"
+connections_back "$t1" "the first stop"
 node "$here/control-e2e-failover.mjs" handover "$t1" "$out/control-$first.log" "$out/control-$second.log" released
+[ "$(leader)" != "$first" ] || fail "replica $first leads again after its own stop: the lease was not handed over"
+t2="$(now_ms)"
+docker stop -t 30 "$(replica "$second")" >/dev/null
+echo "stopped replica $second (it led since the first stop) at step $(last_step) of $long_steps"
+[ "$(leader)" = "$first" ] || fail "replica $first does not lead after replica $second stopped"
+docker start "$(replica "$second")" >/dev/null
+wait_healthy "$second"
+echo "started replica $second again; it is healthy"
+connections_back "$t2" "the second stop"
 node "$here/control-e2e-failover.mjs" handover "$t2" "$out/control-$second.log" "$out/control-$first.log" released
+finish_long "$out/long-rolling.json" 3
 
 step "passed"

@@ -492,11 +492,12 @@ test('pending approval waits the pending time; a 503 with Retry-After retries no
   const { machine, service } = await setup({ heartbeatMs: 60_000, reconnectDelay: (action, attempt, retryAfter) => { waits.push({ action, attempt, retryAfter }); return 10; } }, { refuse: (n) => refusals[n] });
   machine.start(service.url);
   await once(machine, 'welcome');
-  assert.deepEqual(waits, [{ action: 'retry', attempt: 0, retryAfter: 1 }]);
+  // not_leader: the leader backoff, with the Retry-After as its floor.
+  assert.deepEqual(waits, [{ action: 'leader', attempt: 0, retryAfter: 1 }]);
   service.machine.close(4403, 'machine_pending');
   await once(machine, 'welcome');
-  // The leg before did not stay authenticated for stableAfterMs, so the attempt count goes on.
-  assert.deepEqual(waits.at(-1), { action: 'pending', attempt: 1, retryAfter: undefined });
+  // The not_leader before did not raise the attempt count.
+  assert.deepEqual(waits.at(-1), { action: 'pending', attempt: 0, retryAfter: undefined });
   machine.close();
 
   // A proxy's page is not RPA Control speaking: wait the pending time again, however often it comes back.
@@ -599,14 +600,68 @@ test('the backoff starts again only after a leg stayed authenticated for stableA
   machine.start(service.url);
   for (let i = 0; i < 3; i++) {
     await once(machine, 'welcome');
-    service.machine.close(1012, 'not_leader');
+    service.machine.close(4409, 'machine_duplicate');
   }
   await once(machine, 'welcome');
   assert.deepEqual(attempts, [0, 1, 2], 'a service that closes right after the welcome backs the machine off');
   await sleep(350);
-  service.machine.close(1012, 'not_leader');
+  service.machine.close(4409, 'machine_duplicate');
   await once(machine, 'welcome');
   assert.deepEqual(attempts, [0, 1, 2, 0], 'a stable leg starts the backoff again');
+});
+
+const NOT_LEADER = (headers = {}) => ({ status: 503, body: { error: 'not_leader', message: '' }, headers });
+const BROKEN = { write: (_req, socket) => socket.destroy() };
+
+/** Starts the machine on a fake clock and waits each wait it announces, until `count` waits were announced. */
+async function leaderRun(refusals, count) {
+  const clock = fakeClock();
+  const { machine, service } = await setup({ heartbeatMs: 600_000, random: () => 0.5, clock }, { refuse: (n) => refusals(n) });
+  const seen = [];
+  machine.on('reconnecting', (r) => seen.push({ ...r, at: clock.now() }));
+  machine.start(service.url);
+  for (let i = 0; i < count; i++) {
+    assert.ok(await until(() => seen.length === i + 1), `wait ${i + 1}`);
+    clock.advance(seen[i].delayMs);
+  }
+  return { machine, service, seen, clock };
+}
+
+test('not_leader waits by the leader backoff (Retry-After its floor) without raising the attempt count; any other end ends the row', { timeout: 10_000 }, async () => {
+  const answers = [NOT_LEADER(), NOT_LEADER(), BROKEN, NOT_LEADER({ 'Retry-After': '1' }), NOT_LEADER()];
+  const { machine, service, seen } = await leaderRun((n) => answers[n], 5);
+  await once(machine, 'welcome');
+  assert.deepEqual(seen.map(({ action, delayMs, attempt, leader }) => ({ action, delayMs, attempt, leader })), [
+    { action: 'retry', delayMs: 250, attempt: 0, leader: true },
+    { action: 'retry', delayMs: 500, attempt: 1, leader: true },
+    // A connection error ends the row: the back-off, at its first step.
+    { action: 'retry', delayMs: 500, attempt: 0, leader: undefined },
+    // A new row: the leader backoff from its first step, Retry-After 1 s as the floor.
+    { action: 'retry', delayMs: 1000, attempt: 0, leader: true },
+    { action: 'retry', delayMs: 500, attempt: 1, leader: true },
+  ]);
+  // A welcome ends the row; a close 1012 not_leader (or 1012 with no code) starts a new one; the back-off's count was
+  // raised once, by the connection error.
+  service.machine.close(1012, 'not_leader');
+  assert.ok(await until(() => seen.length === 6));
+  assert.deepEqual({ ...seen[5], at: undefined }, { action: 'retry', delayMs: 250, attempt: 0, leader: true, at: undefined });
+});
+
+test('the leader backoff lasts leaderSearchMs from the first not_leader of a row, then the back-off goes on from its first step', { timeout: 20_000 }, async () => {
+  assert.equal(CONTROL_LIMITS.leaderSearchMs, 60_000);
+  const { machine, seen } = await leaderRun((n) => (n < 30 ? NOT_LEADER() : undefined), 30);
+  await once(machine, 'welcome');
+  const leader = seen.filter((r) => r.leader);
+  // 250, 500, 1,000, 2,000, then 2,500 (half of the 5 s cap): the last not_leader within 60 s came at 58,750 ms.
+  assert.equal(leader.length, 27);
+  assert.deepEqual(leader.slice(0, 6).map((r) => r.delayMs), [250, 500, 1000, 2000, 2500, 2500]);
+  assert.equal(leader.at(-1).at, 58_750);
+  const after = seen.filter((r) => !r.leader);
+  assert.deepEqual(after.map(({ at, delayMs, attempt }) => ({ at, delayMs, attempt })), [
+    { at: 61_250, delayMs: 500, attempt: 0 },
+    { at: 61_750, delayMs: 1000, attempt: 1 },
+    { at: 62_750, delayMs: 2000, attempt: 2 },
+  ]);
 });
 
 test('one data channel per open, and at most maxChannelAttempts a minute', async () => {

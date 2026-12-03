@@ -9,7 +9,8 @@
 #   (n8n's workers) and the `machines` network under the alias RPA_CONTROL_HOST, and published on
 #   RPA_QUEUE_CONTROL_PORT: the one address https://RPA_CONTROL_HOST:RPA_QUEUE_CONTROL_PORT is the balancer's, and TLS
 #   still ends in RPA Control.
-# - machine-1, machine-2, machine-3: fake Windows machines (fake-machine.mjs), enrolled with the script's token.
+# - machine-1, machine-2, machine-3: fake Windows machines (fake-machine.mjs), enrolled with the script's token
+#   (machine-1 ten times over, the same enrollment each time).
 # The script sets every RPA_E2E_* value in its env file; none of them is a secret (the secrets are files).
 x-e2e-node: &e2e-node
   profiles: [desktop]
@@ -72,6 +73,8 @@ services:
     environment:
       <<: *machine-env
       RPA_E2E_MACHINE_NAME: e2e-machine-1
+      # Ten enrollments through the balancer, by the protocol's rule alone (control-e2e.sh step 3 checks them).
+      RPA_E2E_ENROLL_TIMES: "10"
 
   machine-2:
     <<: *machine

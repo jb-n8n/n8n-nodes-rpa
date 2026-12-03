@@ -12,9 +12,10 @@ import {
   QUEUE_LIMITS, QUEUE_NEXT,
 } from '../protocol/limits.mjs';
 import { ControlProtocolError, ERROR_CODES } from '../protocol/errors.mjs';
+import { leaderBackoffMs } from '../protocol/resumable.mjs';
 import {
-  audienceOf, closeFor, connectQuery, dataAuthorization, dataOpenAgainMs, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
-  nameKey, newChannelId, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
+  audienceOf, closeFor, connectQuery, dataAuthorization, dataPath, encodeRunMetadata, errorAnswer, keyFingerprint, matchesFormat, message,
+  nameKey, newChannelId, notLeaderAgainMs, newMachineId, newNonce, newSecret, parseClientKey, parseConnectRequest, parseDataRequest, parseEnrollAnswer,
   parseEnrollRequest, parseErrorAnswer, parseMachineMessage, parseQueueClaim, parseQueueClaimAnswer, parseQueuePath, parseRunMetadata,
   parseSecret, parseServiceMessage, parseWorkerMessage, publicKeyObject, publicKeyText, queuePath, reconnectAction, reconnectDelayMs,
   retryAfterSeconds, secretHash, signedText, signText, verifySignature,
@@ -60,9 +61,10 @@ const RUNNERS = {
     return { text: text.value, valid: verifySignature(c.publicKey, text.value, c.signature) };
   },
   'audience.json': (c) => outcome(() => audienceOf(c.url)),
-  'data-open.json': (c) => outcome(() => dataOpenAgainMs(c.input)),
+  'not-leader-again.json': (c) => outcome(() => notLeaderAgainMs(c.input)),
   'reconnect.json': (c) => outcome(() => {
     if (c.op === 'delay') return reconnectDelayMs(c.input);
+    if (c.op === 'leaderDelay') return leaderBackoffMs(c.input);
     if (c.op === 'retryAfter') return retryAfterSeconds(c.input.values);
     return reconnectAction(c.input);
   }),

@@ -1,6 +1,56 @@
 {
-  "description": "What a machine does when it opens a data channel (after open or after resume) and RPA Control answers with an HTTP status instead of the upgrade: dataOpenAgainMs(input) is how long it waits before it opens the channel again on a new connection, or null when it stops trying. status: the answer's HTTP status; elapsedMs: the time since the open (or the resume) on the machine's monotonic clock; limitMs: the time the open has (openTimeoutMs); random: the injected random number (0 <= random < 1). Only 503 (not_leader, the only error of this protocol with that status) is tried again: after dataOpenRetryMs plus up to retryJitterPercent of it, while the next attempt starts before limitMs. Retry-After is not waited for. Any other status stops.",
+  "description": "What a machine does when a one-shot request (a data channel open after open or after resume, an enrollment) is answered with an HTTP status: notLeaderAgainMs(input) is how long it waits before it sends the request again on a new connection, or null when it stops. status: the answer's HTTP status; code: the error code of the answer's body, null when it has none, absent when the client could not read the body (a WebSocket upgrade where the platform gives the status only); elapsedMs: the time since the first try on the machine's monotonic clock; limitMs: the time all tries have (openTimeoutMs for a data channel, connectTimeoutMs for an enrollment); random: the injected random number (0 <= random < 1). Only 503 not_leader is tried again (a client without the body goes by 503 alone, which is not_leader's only): after notLeaderRetryMs plus up to retryJitterPercent of it, while the next try starts before limitMs. Retry-After is not waited for. Any other answer stops.",
   "cases": [
+    {
+      "name": "enrollment: 503 not_leader at once: again after 250 ms",
+      "input": { "status": 503, "code": "not_leader", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": 250 }
+    },
+    {
+      "name": "enrollment: 503 not_leader with the most jitter: again after 374 ms",
+      "input": { "status": 503, "code": "not_leader", "elapsedMs": 30000, "limitMs": 60000, "random": 0.9999 },
+      "expect": { "value": 374 }
+    },
+    {
+      "name": "enrollment: 503 not_leader whose next try would start just before the enrollment's 60 s are over: it is made",
+      "input": { "status": 503, "code": "not_leader", "elapsedMs": 59749, "limitMs": 60000, "random": 0 },
+      "expect": { "value": 250 }
+    },
+    {
+      "name": "enrollment: 503 not_leader whose next try would start as the enrollment's 60 s are over: it stops",
+      "input": { "status": 503, "code": "not_leader", "elapsedMs": 59750, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: 503 without an RPA Control error (a proxy's page): it stops",
+      "input": { "status": 503, "code": null, "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: 503 with another code: it stops",
+      "input": { "status": 503, "code": "internal_error", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: not_leader with a status other than 503: it stops",
+      "input": { "status": 500, "code": "not_leader", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: 500 internal_error (it may have been committed): it stops",
+      "input": { "status": 500, "code": "internal_error", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: 429 rate_limited: it stops",
+      "input": { "status": 429, "code": "rate_limited", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "enrollment: 403 token_invalid: it stops",
+      "input": { "status": 403, "code": "token_invalid", "elapsedMs": 0, "limitMs": 60000, "random": 0 },
+      "expect": { "value": null }
+    },
     {
       "name": "503 at once: again after 250 ms",
       "input": { "status": 503, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
