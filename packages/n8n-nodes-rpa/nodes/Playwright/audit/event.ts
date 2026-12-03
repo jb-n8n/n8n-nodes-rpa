@@ -105,8 +105,14 @@ export interface Emitted {
   host?: string;
 }
 
+/**
+ * What an event reads of the context it is sent from: an operation's (NodeContext) or the RPA Queue Trigger's. The
+ * instance policy is read once per context object (policy-gate.ts executionPolicy).
+ */
+export type AuditContext = Pick<NodeContext, 'getNode' | 'getMode' | 'getExecutionId' | 'getWorkflow'>;
+
 /** Where every event happened: the workflow, the execution, how it started, the node, and the policy. */
-function where(ctx: NodeContext, policy: PolicyState): Record<string, unknown> {
+function where(ctx: AuditContext, policy: PolicyState): Record<string, unknown> {
   let workflowId: string | null = null;
   let mode: string | null = null;
   try {
@@ -133,7 +139,7 @@ const safe = (read: () => unknown): string | null => {
   }
 };
 /** The workflow as an actor: `workflow:<id>`. */
-export const workflowActor = (ctx: NodeContext): string => `workflow:${safe(() => ctx.getWorkflow?.().id) ?? 'unknown'}`;
+export const workflowActor = (ctx: AuditContext): string => `workflow:${safe(() => ctx.getWorkflow?.().id) ?? 'unknown'}`;
 
 /**
  * Sends one event under this node run's instance policy. Without audit in the policy, nothing (accepted). With `wait`,
@@ -141,7 +147,7 @@ export const workflowActor = (ctx: NodeContext): string => `workflow:${safe(() =
  * an action only where the caller asked to wait and acts on `accepted`.
  */
 export async function emitAudit(
-  ctx: NodeContext, event: NodeAuditEvent, fields: Record<string, unknown>, opts: { wait?: boolean; secrets?: readonly (string | undefined | null)[] } = {},
+  ctx: AuditContext, event: NodeAuditEvent, fields: Record<string, unknown>, opts: { wait?: boolean; secrets?: readonly (string | undefined | null)[] } = {},
 ): Promise<Emitted> {
   try {
     const policy = await executionPolicy(ctx);
@@ -316,12 +322,20 @@ export function isPolicyRefusal(message: unknown): boolean {
 const RULE = /\b(services\.browser|services\.control|desktop\.direct|signing\.trustedKeys|signing\.required|ai(?= is "))\b/;
 
 /** One policy.refuse for a refusal by the instance policy. */
-async function policyRefused(ctx: NodeContext, operation: string, message: string, name: unknown): Promise<void> {
+async function policyRefused(ctx: AuditContext, operation: string, message: string, name: unknown): Promise<void> {
   await emitAudit(ctx, 'policy.refuse', {
     actor: workflowActor(ctx), outcome: 'refused', code: message.startsWith('instance policy: ') ? 'policy_violation' : POLICY_INVALID, operation,
     ...(RULE.exec(message) ? { rule: RULE.exec(message)![1] } : {}),
     ...(typeof name === 'string' ? { bot: { name } } : {}),
   });
+}
+
+/**
+ * One policy.refuse for a refusal by the instance policy outside an operation's items: the RPA Queue Trigger refusing to
+ * start, or to poll again, at an RPA Control address the policy does not allow.
+ */
+export async function auditPolicyRefusal(ctx: AuditContext, operation: string, message: string): Promise<void> {
+  if (isPolicyRefusal(message)) await policyRefused(ctx, operation, message, undefined);
 }
 
 /**

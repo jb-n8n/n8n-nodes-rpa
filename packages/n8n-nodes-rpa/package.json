@@ -56,7 +56,8 @@
       "dist/credentials/RpaControlApi.credentials.js"
     ],
     "nodes": [
-      "dist/nodes/Playwright/Playwright.node.js"
+      "dist/nodes/Playwright/Playwright.node.js",
+      "dist/nodes/RpaQueueTrigger/RpaQueueTrigger.node.js"
     ]
   },
   "scripts": {
