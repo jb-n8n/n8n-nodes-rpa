@@ -170,21 +170,22 @@ spec:
             {{- end }}
             {{- end }}
           {{- if $postQuantum }}
-          # /healthz as with prefer, asked by the image's own health check (Node.js, which has the hybrid groups) in
-          # place of the kubelet's HTTPS request, which the listener refuses if the kubelet offers no hybrid group.
-          # --any-certificate: like the kubelet, the check does not check the certificate (RPA Control reads it at
-          # start only, so a renewed Secret must not fail the probes of every replica at once). 5 s: the check's own
-          # limit is 4 s, plus Node's start. Periods and thresholds as with prefer: /healthz is 200 on both replicas,
-          # also on the one that does not lead, so a rolling update completes; liveness waits a minute.
+          # The kubelet's HTTPS request may offer no hybrid group, and the service listener would refuse it. So the
+          # image's health check asks the same /healthz (the same handler) on the admin listener, plain HTTP on the
+          # container's loopback: an exec, as a kubelet request cannot reach a listener on the loopback only. It does
+          # not exercise the TLS listener, whose certificate and key are read once at start (a failed read ends the
+          # process). 5 s: the check's own limit is 4 s, plus Node's start. Periods and thresholds as with prefer:
+          # /healthz is 200 on both replicas, also on the one that does not lead, so a rolling update completes;
+          # liveness waits a minute.
           readinessProbe:
             exec:
-              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--any-certificate"]
+              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--admin-listener"]
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 2
           livenessProbe:
             exec:
-              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--any-certificate"]
+              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--admin-listener"]
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5

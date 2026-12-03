@@ -95,8 +95,8 @@ default, so a release without it upgrades in place). It adds:
   behind your ingress, `proxy`), an optional Ingress, and the Service `<release>-control-admin` for the admin listener
 - with TLS in the pod, `control.tls.postQuantum` (default `prefer`): `require` makes RPA Control accept only TLS 1.3
   with a hybrid post-quantum key exchange, so a machine or n8n that cannot do it cannot connect, and the probes run the
-  image's own health check in place of the kubelet's HTTPS request ([TLS in the
-  pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
+  image's own health check on the admin listener, plain HTTP on the pod's loopback, in place of the kubelet's HTTPS
+  request ([TLS in the pod](../../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod))
 - one NetworkPolicy per listener: the service listener from n8n and `control.networkPolicy.service.from`, the admin
   listener from the named pods and namespaces of `control.networkPolicy.admin.from` only; and one between RPA Control's
   own pods, on the admin port only, for the admin hop of two replicas

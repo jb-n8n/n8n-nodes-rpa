@@ -177,11 +177,11 @@ What `require` means for each client of the service listener:
   `rpa status` on the machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
   included.
 - **The image's health check** is a Node client of the image's own Node: it passes. With the one argument
-  `--any-certificate` it does not check the certificate, as the kubelet's HTTPS probe does not, and changes nothing
-  else; the Docker health check runs it without the argument.
+  `--admin-listener` it asks the same `/healthz` on the admin listener (`RPA_CONTROL_ADMIN_LISTEN`), plain HTTP, and
+  uses no TLS at all; the Docker health check runs it without the argument, on the service listener.
 - **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's, which may offer no hybrid group.
   The Helm chart's value `control.tls.postQuantum: require` sets this setting and makes the probes run the image's
-  health check with `--any-certificate` in place of the kubelet's HTTPS request
+  health check with `--admin-listener` in place of the kubelet's HTTPS request
   ([RPA Control on Kubernetes](../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod)).
 - **The AWS network load balancer's HTTPS health check** (Terraform module `aws-ecs-control`, `type = "network"`) is a
   client of AWS's. We have not tested whether it offers a hybrid group; if it does not, every task fails the check and
