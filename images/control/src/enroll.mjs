@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS } from '../protocol/limits.mjs';
 import { nameKey, parseEnrollRequest, signedText, verifySignature } from '../protocol/messages.mjs';
-import { recordEvent } from './events.mjs';
+import { recordEvent } from './audit.mjs';
 import { foldName, foldSql } from './names.mjs';
 import { spendTokenUse } from './tokens.mjs';
 
@@ -150,6 +150,7 @@ async function decide(client, request, { audiences: audienceList, approveNewMach
   const answer = { machineId: machine.id, name: machine.name, pool: machine.pool, status: machine.status };
   await recordEvent(client, 'machine.enroll', {
     actor: `token:${token.id}`,
+    token: { id: token.id, pool: token.pool },
     outcome,
     alert: true,
     machine: { id: answer.machineId, name: answer.name, pool: answer.pool, status: answer.status },

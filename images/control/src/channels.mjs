@@ -279,8 +279,9 @@ export function answerPing(socket, payload) {
 /**
  * Joins a waiting worker to a machine's data channel: sends the worker `ready` (one text message), then relays frames
  * both ways. When either side closes, breaks the frame rules or drops, both sides are closed (the other with 1001 and
- * an empty reason) and onEnd({ runnerBusy }) is called once: runnerBusy when the worker closed with runner_busy's close
- * code. Returns { close(code, { reason, machineCode }) }, which ends the channel from the service's side: the worker is
+ * an empty reason) and onEnd({ runnerBusy, by }) is called once: runnerBusy when the worker closed with runner_busy's
+ * close code; by: the side that ended it, 'worker', 'machine' (a close, a breach of the frame rules or a drop) or
+ * 'service' (close()). Returns { close(code, { reason, machineCode }) }, which ends the channel from the service's side: the worker is
  * closed with the code and the reason, the machine with machineCode (default: the code).
  */
 export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMessageBytes = CONTROL_LIMITS.maxDataMessageBytes }) {
@@ -293,13 +294,13 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
     if (into.get(socket)?.midFrame) endWithoutClose(socket);
     else writeClose(socket, code, reason);
   };
-  const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false }) => {
+  const end = ({ workerClose, workerReason = '', machineClose, runnerBusy = false, by }) => {
     if (ended) return;
     ended = true;
     for (const r of into.values()) r.stop();
     closeSide(worker, workerClose, workerReason);
     closeSide(machine, machineClose);
-    onEnd({ runnerBusy });
+    onEnd({ runnerBusy, by });
   };
   const side = (self, other, isWorker, head) => {
     const onControl = (opcode, payload) => {
@@ -312,14 +313,15 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : undefined;
       const runnerBusy = isWorker && code === CONTROL_ERRORS.runner_busy.close;
       end(isWorker
-        ? { workerClose: CLOSE.normal, machineClose: CLOSE.goingAway, runnerBusy }
-        : { workerClose: CLOSE.goingAway, machineClose: CLOSE.normal });
+        ? { workerClose: CLOSE.normal, machineClose: CLOSE.goingAway, runnerBusy, by: 'worker' }
+        : { workerClose: CLOSE.goingAway, machineClose: CLOSE.normal, by: 'machine' });
     };
-    const onBreach = (closeCode) => end(isWorker ? { workerClose: closeCode, machineClose: CLOSE.goingAway } : { workerClose: CLOSE.goingAway, machineClose: closeCode });
+    const by = isWorker ? 'worker' : 'machine';
+    const onBreach = (closeCode) => end(isWorker ? { workerClose: closeCode, machineClose: CLOSE.goingAway, by } : { workerClose: CLOSE.goingAway, machineClose: closeCode, by });
     into.set(other, relayFrames(self, other, { head, maxMessageBytes, onControl, onBreach }));
     self.on('error', () => {});
     // An upgraded socket of the HTTP server allows half-open: the peer's end of its side is the end of the channel.
-    const gone = () => end({ workerClose: CLOSE.goingAway, machineClose: CLOSE.goingAway });
+    const gone = () => end({ workerClose: CLOSE.goingAway, machineClose: CLOSE.goingAway, by });
     self.on('end', gone);
     self.on('close', gone);
   };
@@ -327,7 +329,7 @@ export function joinChannel({ worker, machine, machineHead, ready, onEnd, maxMes
   side(worker, machine, true, undefined);
   side(machine, worker, false, machineHead);
   return {
-    close: (code = CLOSE.goingAway, { reason = '', machineCode = code } = {}) => end({ workerClose: code, workerReason: reason, machineClose: machineCode }),
+    close: (code = CLOSE.goingAway, { reason = '', machineCode = code } = {}) => end({ workerClose: code, workerReason: reason, machineClose: machineCode, by: 'service' }),
   };
 }
 

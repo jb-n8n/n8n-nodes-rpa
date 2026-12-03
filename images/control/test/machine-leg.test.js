@@ -454,7 +454,7 @@ test('a second connection for a connected machine id: closed with machine_duplic
     await first.connect(base);
     const leg = registry.get(row.id).leg;
     assert.deepEqual(await refusedWith(fake(row).connect(base)), { code: 4409, reason: 'machine_duplicate', status: undefined });
-    assert.deepEqual(events, [{ type: 'machine.duplicate', machineId: row.id }]);
+    assert.deepEqual(events, [{ type: 'machine.duplicate', machineId: row.id, name: row.name, pool: row.pool }]);
     assert.equal(registry.get(row.id).leg, leg, 'the first stays');
   }, { rows: [row], limits: { duplicateProbeMs: 1000 } });
 });
