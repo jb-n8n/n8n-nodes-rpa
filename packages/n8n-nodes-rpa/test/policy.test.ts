@@ -8,7 +8,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as engine from 'n8n-rpa-engine';
 import { selfSignedCert } from '../../engine/test/fake-runner-cert.js';
 import {
-  acceptHmacUntilFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
+  acceptHmacUntilFor, aiPolicyFor, approvalDaysFor, checkBrowserEndpoint, checkControlAddress, checkDirectRunner, InstancePolicyError, MAX_POLICY_BYTES, MAX_SERVICES, parseInstancePolicy,
   policyHashOf, PolicyInvalidError, readInstancePolicy, requirePolicy, trustedKeysFor, type PolicyState,
 } from '../nodes/Playwright/policy.js';
 import type { NodeContext } from '../nodes/Playwright/context.js';
@@ -285,6 +285,15 @@ describe('instance policy: the schema', () => {
     }
   });
 
+  it('ai: "off", "text" or "on", or left out; anything else makes the policy not valid, and it is part of the hash', async () => {
+    for (const value of ['off', 'text', 'on'] as const) expect(policyOf(await read(json({ version: 1, ai: value }))).ai).toBe(value);
+    expect(policyOf(await read(json({ version: 1 })))).not.toHaveProperty('ai');
+    for (const value of ['OFF', 'none', '', true, false, 0, null, ['off'], { repair: false }]) {
+      expect(reasonOf(await read(json({ version: 1, ai: value }))), JSON.stringify(value)).toContain('ai must be one of "off", "text", "on", or left out (which is "on")');
+    }
+    expect(policyHashOf(await read(json({ version: 1, ai: 'off' })))).not.toBe(policyHashOf(await read(json({ version: 1, ai: 'on' }))));
+  });
+
   it('refuses an unknown key at every level, naming it', async () => {
     expect(reasonOf(await read('{"version":1,"sites":[]}'))).toContain('unknown key "sites" at the top level');
     expect(reasonOf(await read('{"version":1,"signing":{"trusted":[]}}'))).toContain('unknown key "trusted" in signing');
@@ -446,9 +455,15 @@ describe('instance policy: the rules', () => {
     expect(approvalDaysFor(s)).toBe(90);
   });
 
+  it("ai: the policy's when set, else none (no limit from the policy)", async () => {
+    expect(aiPolicyFor(unset)).toBeUndefined();
+    expect(aiPolicyFor(await valid({}))).toBeUndefined();
+    expect(aiPolicyFor(await valid({ ai: 'text' }))).toBe('text');
+  });
+
   it('every rule refuses on an invalid policy with policy_invalid', () => {
     for (const check of [
-      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
+      () => trustedKeysFor(invalid), () => acceptHmacUntilFor(invalid), () => approvalDaysFor(invalid), () => aiPolicyFor(invalid), () => requirePolicy(invalid, 'This Site Login'), () => checkDirectRunner(invalid),
       () => checkBrowserEndpoint(invalid, { mode: 'playwright', wsUrl: 'ws://browser:3000/' }), () => checkControlAddress(invalid, { url: 'https://c' }),
     ]) {
       expect(check).toThrow(PolicyInvalidError);

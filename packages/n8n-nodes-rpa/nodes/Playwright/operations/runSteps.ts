@@ -10,6 +10,8 @@ import { noteRepairRan, repairAlreadyRan, runOne, siteLoginGuard, type GuardSpec
 import { openGuardStore, type GuardStore, type GuardStoreDeps } from '../guard-store.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairFailed, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { lazyChatModel } from '../model.js';
+import { aiPolicyFor } from '../policy.js';
+import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, dataItem, failureItem, OUTPUT_NOT_BUILT, repairedStepsItem } from '../output.js';
 import { codeSettingsFor } from './codeWorkflow.js';
 import { browserEndpoint, checkMaxItems, credentialId, errorMessage, hasDownloadStep, NO_MODEL, rawParameter, refuseCdpDownload, safeParam, SITE_LOGIN_NO_ID, siteLoginData } from './common.js';
@@ -131,11 +133,17 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
   }
 
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
+  const aiPolicy = aiPolicyFor(await executionPolicy(ctx));
   if (p.steps.kind === 'empty' && !p.aiRepair) return configError(STEPS_EMPTY_NEEDS_REPAIR, id.name);
+  // A first run is all AI repair: with AI off by the instance policy it cannot run, whatever the node says.
+  if (p.steps.kind === 'empty' && !engine.effectiveAi({ node: { repair: true, pictures: false }, policy: aiPolicy }).repair) return configError(engine.AI_OFF_FIRST_RUN, id.name);
   if (p.steps.kind === 'empty' && !modelConnected) return configError(NO_MODEL, id.name);
 
   approvalHints(ctx, engine, p, keys);
   const trust = trustInput(p, keys, siteLoginId);
+  // Whether AI repair may run at all (the strictest of the node, the approval and the instance policy): when it may not,
+  // its preconditions do not apply, and the engine runs the steps without it and says why on a drift.
+  const ai = engine.effectiveAi({ node: { repair: p.aiRepair, pictures: false }, approval: p.steps.kind === 'steps' ? engine.approvalAi(p.steps.raw, trust) : undefined, policy: aiPolicy });
   const download = p.aiRepair ? expectedDownload(engine, p.expectedFile) : undefined;
   const repair: TaskInput['repair'] = p.aiRepair && modelConnected
     ? {
@@ -146,10 +154,11 @@ async function runStepsItem(ctx: NodeContext, engine: Engine, i: number, deps: R
         deliverUnconfirmed: p.deliverUnconfirmed,
         alreadyRan: repairAlreadyRan(ctx),
         ...(download ? { download } : {}),
+        ...(aiPolicy ? { aiPolicy } : {}),
       }
     : undefined;
   // Repair preconditions are configuration errors before the breaker, the lock and the browser.
-  if (repair) {
+  if (repair && ai.repair) {
     const refused = engine.repairPrecondition(p.steps.kind === 'steps' ? p.steps.raw : null, p.output, { name: p.name, ...(download ? { download } : {}) });
     if (refused !== undefined) return configError(refused, id.name);
   }

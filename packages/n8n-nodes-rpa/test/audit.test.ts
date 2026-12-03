@@ -476,6 +476,20 @@ describe('audit: Run Steps', () => {
     expect(names()).toEqual(['policy.refuse:refused']);
   });
 
+  it('ai "off": a first run, which is all AI, is refused as policy.refuse (rule ai); steps that run only lose their repair, and send no refusal', async () => {
+    vi.stubEnv('RPA_POLICY', policyWith(undefined, { ai: 'off' }));
+    const { engine } = engineFor();
+    const firstRun = { ...RUN_STEPS, steps: '', aiRepair: true, goal: 'Read the items', options: { saveTrace: 'never', name: 'items' } };
+    const [[item]] = await exec(ctxOf(firstRun, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(String(item.json.message)).toMatch(/^instance policy: ai is "off", so AI repair cannot make the first version of these steps/);
+    expect(engine.calls).toHaveLength(0);
+    expect(names()).toEqual(['policy.refuse:refused']);
+    expect(route.events[0]).toMatchObject({ code: 'policy_violation', rule: 'ai', operation: 'runSteps' });
+    route.events.length = 0;
+    await exec(ctxOf({ ...RUN_STEPS, aiRepair: true, goal: 'Read the items' }, { credentials: { playwrightBrowserApi: LISTED } }));
+    expect(names()).toEqual(['bot.run:start:ok', 'bot.run:end:ok']);
+  });
+
   it('with audit.required runs, a run whose start the receiver did not accept does not start', async () => {
     vi.stubEnv('RPA_POLICY', policyWith('runs'));
     route.answer = 'refuse';
