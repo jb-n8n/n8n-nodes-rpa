@@ -357,8 +357,9 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **What it gives.** A replica can die, be drained off its node or be restarted for an upgrade while RPA Control goes
   on: the other replica leads, the machines and n8n connect to it, and a desktop run on a resumable data channel goes
   on where it was, when the machine, n8n and RPA Control all support that channel and the new leader is there within
-  the run's lease (60 s by default; [Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)).
-  Any other run in progress at that moment ends with an unknown outcome and is not run again by itself.
+  the run's lease, 60 s by default
+  ([Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)). Any other run in progress
+  at that moment ends with an unknown outcome and is not run again by itself.
 - **What it does not give.** More capacity: one replica serves at a time, which is also why the chart refuses a third.
   And nothing for the database: PostgreSQL is the one store of both replicas, and while it is down no replica leads
   (the leader stops serving 7 s after it last reached the database). Give the database its own high availability, a
@@ -388,8 +389,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **How long a failover takes.** These are the lease's constants (`LEASE` in `images/control/src/leader.mjs`), not
   measurements: the leader renews its lease every 3 s; a leader that has not renewed within 7 s stops serving and closes
   its connections; the other replica takes the lease 10 s after the last renewal. So after a replica is lost the other
-  leads within 10 s, and after a planned stop (a rolling update, a drain, `kubectl delete pod`), which gives the lease up
-  first, within 3 s. The machines and n8n then connect on their next retry.
+  leads within 10 s, and after a planned stop (a rolling update, a drain, `kubectl delete pod`), which gives the lease
+  up first, within 3 s. The machines and n8n then connect on their next retry.
 - **Upgrade order.** `helm upgrade` as in [7. Upgrade and roll back](#7-upgrade-and-roll-back): the migration Job,
   then one pod at a time. Do not rotate a client key (`control key rotate`) or add a second line to the admin key file
   until every replica runs the new version: an older replica accepts only a client key's first value and does not start

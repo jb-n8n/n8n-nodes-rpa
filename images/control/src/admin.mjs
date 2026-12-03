@@ -22,9 +22,9 @@
 // constant time, and every use is an audit event key.use, written before the action runs, with the fingerprint of the
 // key line that matched (adminKeyFingerprint), so the audit shows when the old line is no longer used. The file may
 // hold two keys, one per line, and both are accepted, so the admin key can be changed on two replicas one after the
-// other without a moment where a command is refused (config.mjs). Without a valid key every admin route answers 401 before it reads
-// anything else of the request, and asks nothing of the database: the refusal is counted, and the count is written as
-// one key.use event (outcome refused) per minute (audit.mjs).
+// other without a moment where a command is refused (config.mjs). Without a valid key every admin route answers 401
+// before it reads anything else of the request, and asks nothing of the database: the refusal is counted, and the
+// count is written as one key.use event (outcome refused) per minute (audit.mjs).
 //
 // Every change is recorded in the transaction that makes it, as its last statement (audit.mjs recordEvent): a token or
 // client key made (token.create, client-key.create), a client key rotated (client-key.rotate), a value of one ended
