@@ -155,6 +155,14 @@ const heartbeat = (fields = {}) => message.heartbeat({ version: '0.3.0', mode: '
 
 /** Rejects unless the promise settles within ms. */
 const within = (promise, ms, what) => Promise.race([promise, sleep(ms).then(() => { throw new Error(`${what}: not within ${ms} ms`); })]);
+/** Resolves once cond() holds; fails after ms, and stops checking then (a check left running keeps the file running). */
+const until = async (cond, ms, what) => {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() >= end) throw new Error(`${what}: not within ${ms} ms`);
+    await sleep(10);
+  }
+};
 
 /** The close code and reason a fake machine's connect() was refused with. */
 async function refusedWith(promise) {
@@ -188,7 +196,7 @@ test('a machine signing with its registered key is welcomed; its heartbeat is ke
     const m = fake(row, { mode: 'remoteDesk', session: 'locked', features: ['next-thing'] });
     const welcome = await m.connect(base);
     assert.deepEqual({ ...welcome }, { type: 'welcome', machineId: row.id, name: 'win-01', pool: 'finance' });
-    await within((async () => { while (!registry.get(row.id)?.heartbeat) await sleep(10); })(), 3000, 'the heartbeat');
+    await until(() => registry.get(row.id)?.heartbeat, 3000, 'the heartbeat');
     const hb = registry.get(row.id).heartbeat;
     assert.equal(hb.mode, 'remoteDesk');
     assert.equal(hb.session, 'locked');
@@ -360,7 +368,7 @@ test('a heartbeat naming a channel the service did not open for that machine clo
     assert.equal((await leg.text(1)).type, 'welcome');
     const opened = newChannelId();
     leg.send(heartbeat());
-    await within((async () => { while (!registry.get(row.id)?.heartbeat) await sleep(10); })(), 3000, 'the heartbeat');
+    await until(() => registry.get(row.id)?.heartbeat, 3000, 'the heartbeat');
     registry.get(row.id).openedChannels.add(opened);
     leg.send(heartbeat({ busy: true, channel: opened }));
     await sleep(100);
@@ -482,7 +490,7 @@ test('list(): every stored machine with online, busy and last seen; a machine wi
     const m = fake(row);
     m.runner.holdRun();
     await m.connect(base);
-    await within((async () => { while (!registry.get(row.id)?.heartbeat) await sleep(10); })(), 3000, 'the heartbeat');
+    await until(() => registry.get(row.id)?.heartbeat, 3000, 'the heartbeat');
     const list = await registry.list();
     const byName = Object.fromEntries(list.map((x) => [x.name, x]));
     assert.equal(byName['win-01'].online, true);
@@ -526,7 +534,7 @@ test('database: the stored row decides who is welcomed, and heartbeats reach las
       const m = fake(active);
       await m.connect(base);
       assert.equal((await refusedWith(fake(pending).connect(base))).reason, 'machine_pending');
-      await within((async () => { while (!registry.get(active.id)?.heartbeat) await sleep(10); })(), 3000, 'the heartbeat');
+      await until(() => registry.get(active.id)?.heartbeat, 3000, 'the heartbeat');
       await registry.flush();
       const r = await pool.query('SELECT name, version, last_seen FROM machines ORDER BY name');
       assert.equal(r.rows[0].version, '0.3.0');

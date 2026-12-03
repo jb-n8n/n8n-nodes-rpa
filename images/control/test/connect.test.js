@@ -29,9 +29,23 @@ import { dbSkip, withDatabase } from './helpers.js';
 import { fakePool, LOOPBACK, memoryLog, raw, testConfig, upgradeRequest } from './service-helpers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const within = (promise, ms, what) => Promise.race([promise, sleep(ms).then(() => { throw new Error(`${what}: not within ${ms} ms`); })]);
-/** Resolves once cond() holds, checked every 5 ms; fails after ms. */
-const until = (cond, ms, what) => within((async () => { while (!cond()) await sleep(5); })(), ms, what);
+/** The promise, or a failure after ms; the timer goes with the promise, so nothing keeps the test file running. */
+const within = (promise, ms, what) => {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: not within ${ms} ms`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+};
+/**
+ * Resolves once cond() holds, checked every 5 ms; fails after ms. The check stops with the failure: a check that went on
+ * after it would keep the test file running for ever.
+ */
+const until = async (cond, ms, what) => {
+  const end = performance.now() + ms;
+  while (!cond()) {
+    if (performance.now() >= end) throw new Error(`${what}: not within ${ms} ms`);
+    await sleep(5);
+  }
+};
 const RUN = encodeRunMetadata({ workflowId: 'wf1', executionId: 'ex1', mode: 'run', hash: 'a'.repeat(64) });
 const POLICY_HASH = 'b'.repeat(64);
 
@@ -153,7 +167,7 @@ async function withService(fn, { rows = [], keys = {}, requirePolicy = false, li
     machines.push(m);
     if (options.busy) m.runner.holdRun();
     await m.connect(base);
-    await within((async () => { while (!registry.get(row.id)?.heartbeat) await sleep(5); })(), 3000, 'the first heartbeat');
+    await until(() => !(!registry.get(row.id)?.heartbeat), 3000, 'the first heartbeat');
     return m;
   };
 
@@ -176,14 +190,15 @@ async function withService(fn, { rows = [], keys = {}, requirePolicy = false, li
     w.conn.on('ping', () => w.pings++);
     w.conn.start();
     w.ready = async (ms = 3000) => {
-      await within((async () => { while (w.texts.length === 0) { if (w.conn.closed) throw new Error('closed before ready'); await sleep(5); } })(), ms, 'ready');
+      await until(() => w.texts.length > 0 || w.conn.closed, ms, 'ready');
+      if (w.texts.length === 0) throw new Error('closed before ready');
       return JSON.parse(w.texts[0]);
     };
     /** One JSON-RPC call through the pass-through. */
     w.call = async (id, method, params = {}) => {
       const before = w.texts.length;
       w.conn.sendText(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
-      await within((async () => { while (w.texts.length === before) await sleep(5); })(), 3000, 'the answer');
+      await until(() => !(w.texts.length === before), 3000, 'the answer');
       return JSON.parse(w.texts[before]);
     };
     return w;
@@ -551,7 +566,7 @@ function standIn(registry, row, port) {
       .then(({ conn }) => conn, (e) => e);
   };
   const opened = async () => {
-    await within((async () => { while (opens.length === 0) await sleep(5); })(), 3000, 'an open');
+    await until(() => !(opens.length === 0), 3000, 'an open');
     return opens[opens.length - 1];
   };
   return { entry, leg, opens, opened, dataChannel };
@@ -631,14 +646,14 @@ test('after a channel ends, its machine is not offered again until a heartbeat t
     const conn = await m.dataChannel(await m.opened());
     await first.ready();
     first.conn.destroy();
-    await within((async () => { while (registry.get(a.id).channel !== undefined) await sleep(5); })(), 3000, 'the end of the channel');
+    await until(() => !(registry.get(a.id).channel !== undefined), 3000, 'the end of the channel');
     conn.destroy();
     // The machine's last heartbeat, from before the open, still says free: it is stale.
     const second = await worker(KEY, 'pool=finance');
     await sleep(150);
     assert.equal(m.opens.length, 1, 'no open before the machine has said it is free again');
     registry.heartbeat(a.id, { version: '0.3.0', busy: false });
-    await within((async () => { while (m.opens.length < 2) await sleep(5); })(), 3000, 'the second open');
+    await until(() => !(m.opens.length < 2), 3000, 'the second open');
     second.conn.destroy();
   }, { rows: [a], keys: { [KEY]: { pools: ['finance'] } } });
 });
@@ -1120,7 +1135,7 @@ function frames(socket) {
   });
   return {
     async all(minBytes) {
-      await within((async () => { while (Buffer.concat(got).length < minBytes) await sleep(5); })(), 3000, 'the frames');
+      await until(() => !(Buffer.concat(got).length < minBytes), 3000, 'the frames');
       const buf = Buffer.concat(got);
       const out = [];
       let at = 0;
@@ -1173,7 +1188,7 @@ test('a worker closing with 4423 is told to the caller as runner_busy', async ()
   joinChannel({ worker: workerEnd, machine: machineEnd, ready: '{"type":"ready"}', onEnd: (info) => ended.push(info) });
   const close = Buffer.from([0x11, 0x47]); // 4423
   workerClient.write(encodeFrame(OPCODE.close, Buffer.concat([close, Buffer.from('runner_busy')]), true));
-  await within((async () => { while (ended.length === 0) await sleep(5); })(), 3000, 'the end');
+  await until(() => !(ended.length === 0), 3000, 'the end');
   assert.deepEqual(ended, [{ runnerBusy: true, by: 'worker', closeCode: 4423 }]);
   workerClient.destroy();
   machineClient.destroy();
@@ -1320,14 +1335,14 @@ test('the relay refuses a message over its limit on the frame header (1009) and 
   relayFrames(fromEnd, toEnd, { maxMessageBytes: 1000, onControl: () => {}, onBreach: (code) => breaches.push(code) });
   const head = Buffer.from([0x82, 0x80 | 126, 0x03, 0xe9, 1, 2, 3, 4]); // 1001 bytes declared, nothing sent yet
   from.write(head);
-  await within((async () => { while (breaches.length === 0) await sleep(5); })(), 3000, 'the refusal');
+  await until(() => !(breaches.length === 0), 3000, 'the refusal');
   assert.deepEqual(breaches, [1009]);
 
   const [[from2, fromEnd2], [to2, toEnd2]] = await socketPairs(2);
   const breaches2 = [];
   relayFrames(fromEnd2, toEnd2, { onControl: () => {}, onBreach: (code) => breaches2.push(code) });
   from2.write(encodeFrame(OPCODE.text, Buffer.from('x'), false));
-  await within((async () => { while (breaches2.length === 0) await sleep(5); })(), 3000, 'the refusal');
+  await until(() => !(breaches2.length === 0), 3000, 'the refusal');
   assert.deepEqual(breaches2, [1002]);
   for (const s of [from, to, from2, to2]) s.destroy();
 });
@@ -1363,9 +1378,12 @@ test('a connect in flight while its key is revoked is refused and never waits', 
   const poolGate = new Promise((resolve) => { release = resolve; });
   await withService(async ({ worker, workerLeg }) => {
     const connecting = worker(KEY, 'pool=finance');
-    await sleep(100); // the key is looked up; the pool lookup is held open
-    assert.equal(workerLeg.endKey('k-leaked'), 0, 'nothing waits yet');
-    release();
+    try {
+      await sleep(100); // the key is looked up; the pool lookup is held open
+      assert.equal(workerLeg.endKey('k-leaked'), 0, 'nothing waits yet');
+    } finally {
+      release();
+    }
     const refused = await within(connecting, 3000, 'the refusal');
     assert.deepEqual([refused.status, refused.error], [401, 'unauthorized']);
     assert.equal(workerLeg.waiting, 0);
@@ -1487,9 +1505,11 @@ test('database: a channel opened, dropped and resumed through the channels table
       assert.equal((await r.ready()).channel, ready.channel);
       r.conn.close(1000, '');
       await free(m);
-      await within((async () => {
-        while ((await pool.query('SELECT count(*)::int AS n FROM channels')).rows[0].n !== 0) await sleep(20);
-      })(), 3000, 'the row deleted once the machine no longer names the channel');
+      const end = performance.now() + 3000;
+      while ((await pool.query('SELECT count(*)::int AS n FROM channels')).rows[0].n !== 0) {
+        assert.ok(performance.now() < end, 'the row deleted once the machine no longer names the channel');
+        await sleep(20);
+      }
     }, { rows: [a], keys: { [KEY]: { id: keyId, pools: ['finance'] } }, channels: createChannelStore(pool) });
   });
 });
