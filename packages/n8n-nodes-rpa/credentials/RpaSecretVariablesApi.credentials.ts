@@ -60,5 +60,17 @@ export class RpaSecretVariablesApi implements ICredentialType {
       description:
         "Where these values may be typed, one per line: an app's program file name for desktop steps (ErpDemo.exe), or a site's exact host for browser steps (erp.example.com). A desktop run of an app not listed is refused before the app starts, and a browser step is refused before it types a value on a site not listed. Empty means the values may be typed into any app or site the signed steps use.",
     },
+    {
+      displayName: 'Require Instance Policy',
+      name: 'requireInstancePolicy',
+      // Decides where the secrets may be used: set by the credential's owner, never read from an item.
+      noDataExpression: true,
+      type: 'boolean',
+      // Off by default: n8n stores no value left at its default and fills the default in on every run, so a credential
+      // saved before this field existed reads exactly as one left off, and runs as before.
+      default: false,
+      description:
+        "Whether the RPA node may use these values only on an n8n process that runs under a valid instance policy (RPA_POLICY_FILE or RPA_POLICY). On, a run on a process without one stops with policy_invalid before any of them is used. Off (the default, and every credential saved before this field): used as before.",
+    },
   ];
 }

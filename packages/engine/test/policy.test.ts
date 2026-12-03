@@ -471,6 +471,19 @@ describe('language word lists', () => {
     expect(looksDestructive('Discard', '')).toBe(true);
     expect(isDestructive('Discard')).toBe(false);
   });
+  it('reads every text the old desktop expressions matched (the denylist and discard, joined or spaced), as a name and as an id', () => {
+    const en = wordLists().find((l) => l.language === 'en')!;
+    const discard = ['discard', 'discardall', 'discard all', 'discardchanges', 'discard changes'];
+    for (const w of discard) expect(en.destructive, w).toContain(w);
+    const camel = (w: string) => w.split(' ').map((x) => x[0]!.toUpperCase() + x.slice(1)).join('');
+    for (const w of [...DENYLIST_ALTERNATIVES, ...discard]) {
+      for (const t of [w, w.toUpperCase(), camel(w), `btn_${w.replace(/ /g, '')}`, `btn${camel(w)}`, `${w}2`, `${w}...`, `&${w}`]) {
+        expect(looksDestructive(t, ''), t).toBe(true);
+        expect(looksDestructive('', t), t).toBe(true);
+      }
+    }
+    for (const t of ['discards', 'discarded', 'discardalls', 'undiscard', 'discardchangesx']) expect(looksDestructive(t, t), t).toBe(false);
+  });
   it('keeps every word of the pinned inventory: deleting a word needs a deliberate edit of the inventory', () => {
     const inventory = fixture('language-words-inventory.json') as { languages: Record<string, Record<string, string[]>> };
     const have = Object.fromEntries(wordLists().map((l) => [l.language, l as unknown as Record<string, string[]>]));

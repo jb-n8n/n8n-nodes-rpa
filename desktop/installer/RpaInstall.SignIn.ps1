@@ -489,3 +489,85 @@ function Save-RpaLeftovers([hashtable]$Layout, [object[]]$Failed, [string]$User)
   New-RpaProtectedFile -Path $file -Text (ConvertTo-Json -InputObject $list -Depth 6) -AdministratorsOnly
   $file
 }
+
+# ---- rpa set-password: a new password of the bot user (after your directory or vault changed it), stored where the
+# install keeps it, without an install. ----
+
+# What the RPA Supervisor's state file holds in its last failure once the supervisor has stopped signing the bot user
+# in after Windows refused or expired its password (desktop/runner/src/Rpa.Supervisor.Core/SessionManager.cs), so that
+# another attempt with that password cannot lock the account out. Show-RpaConnection.ps1 looks for the same words.
+$script:SupervisorBlocked = 'No further sign-in is tried until the RPA Supervisor service is restarted.'
+
+# Windows' one check of -Password for the account (Get-RpaAccount's), a network logon that starts nothing: Code, as
+# RpaAccounts.CheckPassword returns it, and Reason, Windows' words for that code. Never tried twice.
+function Test-RpaAccountPassword([hashtable]$Account, [Security.SecureString]$Password) {
+  Add-RpaNativeTypes
+  $domain = '.'
+  if ($Account.IsDomain) { $domain = $Account.Domain }
+  $code = [RpaAccounts]::CheckPassword($domain, $Account.Name, $Password)
+  @{ Code = $code; Reason = (New-Object ComponentModel.Win32Exception $code).Message }
+}
+
+# Stores -Password in the LSA secret -Name, as the install's steps do (RpaLsaSecret.Store).
+function Save-RpaLsaSecret([string]$Name, [Security.SecureString]$Password) {
+  Add-RpaNativeTypes
+  [RpaLsaSecret]::Store($Name, $Password)
+}
+
+# Whether the RPA Supervisor has stopped signing the bot user in after a refused or expired password: its state file
+# (-StateFile) says so in its last failure. A sign-in that works clears that failure, so while it is there the
+# supervisor holds no session of its own, and a restart, which ends the stop, ends no run.
+function Test-RpaSupervisorBlocked([string]$StateFile) {
+  try { $failure = [string](ConvertFrom-Json ([IO.File]::ReadAllText($StateFile))).lastFailure } catch { return $false }
+  $failure.Contains($script:SupervisorBlocked)
+}
+
+function Restart-RpaSupervisorService { Restart-Service -Name $script:SupervisorService }
+
+# rpa set-password: stores -Password, a new password of the bot user install.json names, where the install keeps it
+# (Get-RpaPasswordTargets: the RPA Supervisor's LSA secret L$RpaRunnerBotPassword with -Unattended, Windows' own for
+# automatic sign-in), after one check by Windows (Get-RpaPasswordCheck). A password Windows does not accept is not
+# stored and not tried again, and the password stored before stays. The supervisor reads its secret at each sign-in,
+# so a run in progress goes on; it is restarted only when it had stopped signing in after a refused password
+# (Test-RpaSupervisorBlocked). Nothing else changes: install.json, the tokens, the machine key and the enrollment with
+# RPA Control stay as they are, and no account is changed. install.log gets one line of what was done, without the
+# password. -Layout is Get-RpaLayout's. Returns Code (0 stored, 1 not) and the Lines to show.
+function Set-RpaBotPassword {
+  param(
+    [Parameter(Mandatory = $true)][hashtable]$Layout,
+    [Parameter(Mandatory = $true)][Security.SecureString]$Password
+  )
+  $targets = Get-RpaPasswordTargets (Read-RpaInstallFile $Layout.InstallFile) $Layout.InstallFile
+  if ($targets.Refusal) { return @{ Code = 1; Lines = @($targets.Refusal) } }
+  $account = Get-RpaAccount -User $targets.User -ComputerName ([Environment]::MachineName)
+  $checked = Test-RpaAccountPassword $account $Password
+  $check = Get-RpaPasswordCheck $checked.Code $account.Display ([string]$checked.Reason)
+  $time = [DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)
+  if (-not $check.Accepted) {
+    Add-RpaInstallLog $Layout ("{0} rpa set-password: Windows did not accept the password given for {1} (tried once, code {2}); nothing was stored.`r`n`r`n" -f $time, $account.Display, $checked.Code)
+    return @{ Code = 1; Lines = @($check.Text) }
+  }
+  $lines = @($check.Text)
+  $stored = @()
+  foreach ($name in @($targets.Secrets)) { Save-RpaLsaSecret $name $Password }
+  if (@($targets.Secrets) -contains $script:SupervisorSecret) {
+    $stored += 'the RPA Supervisor'
+    $lines += 'It is stored for the RPA Supervisor, which signs {0} in with it from its next sign-in on; a run in progress goes on.' -f $account.Display
+    if (Test-RpaSupervisorBlocked (Join-Path $Layout.SupervisorDir 'supervisor-state.json')) {
+      try {
+        Restart-RpaSupervisorService
+        $lines += 'The RPA Supervisor had stopped signing {0} in after Windows refused the password it had. It was restarted, and signs {0} in again.' -f $account.Display
+        $stored[-1] = 'the RPA Supervisor, which was restarted'
+      } catch {
+        $lines += "Warning: the RPA Supervisor had stopped signing {0} in after Windows refused the password it had, and could not be restarted ({1}). Restart it: Restart-Service 'RPA Supervisor'" -f $account.Display, $_.Exception.Message
+      }
+    }
+  }
+  if (@($targets.Secrets) -contains $script:AutoSignInSecret) {
+    $stored += 'automatic sign-in'
+    $lines += 'It is stored for automatic sign-in, which Windows uses at the next start of this machine.'
+  }
+  $lines += 'Nothing else changed: install.json, the tokens and, on a machine enrolled with RPA Control, its machine key and enrollment stay as they are.'
+  Add-RpaInstallLog $Layout ("{0} rpa set-password: Windows accepted a new password of {1} (checked once); stored for {2}.`r`n`r`n" -f $time, $account.Display, ($stored -join ', '))
+  @{ Code = 0; Lines = $lines }
+}

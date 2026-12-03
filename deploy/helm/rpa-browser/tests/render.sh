@@ -124,6 +124,17 @@ must_fail 'control: a database URL as a value' 'control.database.*(url|additiona
   --set control.database.url=postgres://app:pw@db/rpa_control
 must_fail 'control: an admin key as a value' 'control.adminKey.*(value|additional)' "${CONTROL[@]}" --set control.adminKey.value=rpa_ak_x
 must_fail 'control: an admin key without its expiry' 'control.adminKey.expires' "${CONTROL[@]}" --set control.adminKey.expires=
+must_fail 'control: a console client secret as a value' 'control.console.clientSecret.*(value|additional)' "${CONTROL[@]}" --set control.console.clientSecret.value=s3cret
+must_fail 'control: the console without its client secret' 'control.console.clientSecret.existingSecret is required' "${CONTROL[@]}" --set control.console.clientSecret.existingSecret=
+must_fail 'control: the console without the identity provider in egress' 'control.console.identityProviderTo is required' "${CONTROL[@]}" --set control.console.identityProviderTo=null
+must_fail 'control: the console without the NetworkPolicy (no admin Service)' 'control.console needs networkPolicy.enabled' "${CONTROL[@]}" --set networkPolicy.enabled=false \
+  --set control.serviceMonitor.enabled=false
+must_fail 'control: the console with nothing admitted to the admin listener' 'control.console needs control.networkPolicy.admin.from' "${CONTROL[@]}" \
+  --set control.networkPolicy.admin.from=null --set control.serviceMonitor.enabled=false
+must_fail 'control: console values without the issuer' 'control.console.issuer is required' "${CONTROL[@]}" --set control.console.issuer=
+must_fail 'control: the console CA without the issuer' 'control.console.issuer is required' "${CONTROL[@]}" --set control.console.issuer= \
+  --set control.console.clientId= --set control.console.clientSecret.existingSecret= --set control.console.url=
+must_fail 'control: the console CA as a value' 'control.console.caConfigMap.*(pem|additional)' "${CONTROL[@]}" --set control.console.caConfigMap.pem=x
 must_fail 'control: migrations on without the owner role' 'control.database.migrate.urlSecret.name is required' "${CONTROL[@]}" \
   --set control.database.migrate.urlSecret.name=
 must_fail 'control: TLS in the pod without a certificate secret' 'control.tls.existingSecret is required' "${CONTROL[@]}" --set control.tls.existingSecret=
@@ -163,7 +174,9 @@ helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" \
 echo "ok: spreadAcrossNodes off renders none, and your own constraints replace it"
 
 # Without the NetworkPolicy the admin listener stays on the pod's loopback, and no admin Service points at it.
-helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false >"$WORK/control-nonp.yaml"
+NO_CONSOLE=(--set control.console.issuer= --set control.console.clientId= --set control.console.clientSecret.existingSecret= --set control.console.url=
+  --set control.console.caConfigMap.name=)
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" "${NO_CONSOLE[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false >"$WORK/control-nonp.yaml"
 grep -q 'value: "127.0.0.1:8081"' "$WORK/control-nonp.yaml" && ! grep -q 'name: rpa-control-admin$' "$WORK/control-nonp.yaml" \
   || { echo "render.sh: without the NetworkPolicy the admin listener must stay on 127.0.0.1 with no admin Service" >&2; exit 1; }
 ! grep -q 'kind: NetworkPolicy' "$WORK/control-nonp.yaml" || { echo "render.sh: networkPolicy.enabled=false must render no NetworkPolicy" >&2; exit 1; }

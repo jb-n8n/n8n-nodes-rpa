@@ -146,7 +146,7 @@ public sealed class InstallFileTests
         var install = Unattended();
         install.Remove("user");
 
-        Assert.Equal(@"install.json: user must name a local Windows user of this machine: name, .\name or BOTPC\name, the name at most 20 characters.",
+        Assert.Equal(@"install.json: user must name a local Windows user of this machine (name, .\name or BOTPC\name) or a domain user (DOMAIN\name), the name at most 20 characters and the domain's short name at most 15 without a dot.",
             Refused(install));
     }
 
@@ -164,19 +164,87 @@ public sealed class InstallFileTests
     }
 
     [Theory]
-    [InlineData(@"CORP\rpabot")]
     [InlineData(@"BOTPC\CORP\rpabot")]
     [InlineData(@"BOTPC\")]
     [InlineData("rpabot@corp.example")]
     [InlineData("")]
     [InlineData("rpa\nbot")]
     [InlineData("a-name-longer-than-twenty")]
-    public void A_user_that_is_not_a_plain_local_name_is_refused(string user)
+    [InlineData(@"\rpabot")]
+    [InlineData(@"CORP\")]
+    [InlineData(@"CORP\a-name-longer-than-twenty")]
+    [InlineData(@"corp.example.com\rpabot")]
+    [InlineData(@"A-DOMAIN-OF-16-CH\rpabot")]
+    [InlineData(@"CO:RP\rpabot")]
+    [InlineData("CO\u0001RP\\rpabot")]
+    public void A_user_that_is_not_a_local_name_or_DOMAIN_name_is_refused(string user)
     {
         var install = Unattended();
         install["user"] = user;
 
         Assert.StartsWith("install.json: user must name a local Windows user of this machine", Refused(install));
+    }
+
+    [Theory]
+    [InlineData(@"CORP\rpabot", "CORP", "rpabot")]
+    [InlineData(@"corp-eu\svc-rpa-07", "corp-eu", "svc-rpa-07")]
+    public void A_domain_user_is_kept_as_DOMAIN_name_and_splits_into_its_domain_and_name(string user, string domain, string name)
+    {
+        // The installer writes a domain user as it was given (-User DOMAIN\name): the supervisor signs it in with its
+        // domain, and lists its sessions by the name.
+        var install = Unattended();
+        install["user"] = user;
+
+        var options = Read(install)!;
+        Assert.Equal(user, options.User);
+        Assert.Equal((domain, name), InstallFile.Account(options.User));
+    }
+
+    [Fact]
+    public void A_local_user_splits_into_this_machine_and_its_name()
+    {
+        Assert.Equal((".", "rpabot"), InstallFile.Account(Read(Unattended())!.User));
+    }
+
+    [Fact]
+    public void Without_a_screen_size_the_desktop_is_1280_by_800()
+    {
+        var options = Read(Unattended())!;
+
+        Assert.Equal((1280, 800), (options.ScreenWidth, options.ScreenHeight));
+    }
+
+    [Theory]
+    [InlineData(1920, 1080)]
+    [InlineData(640, 480)]
+    [InlineData(4096, 4096)]
+    public void ScreenWidth_and_screenHeight_set_the_desktop_size(int width, int height)
+    {
+        var install = Unattended();
+        install["screenWidth"] = width;
+        install["screenHeight"] = height;
+
+        var options = Read(install)!;
+        Assert.Equal((width, height), (options.ScreenWidth, options.ScreenHeight));
+    }
+
+    [Theory]
+    [InlineData("1920", null)]
+    [InlineData(null, "1080")]
+    [InlineData("639", "480")]
+    [InlineData("640", "479")]
+    [InlineData("4097", "1080")]
+    [InlineData("1920", "4097")]
+    [InlineData("\"1920\"", "1080")]
+    [InlineData("1920.5", "1080")]
+    public void A_screen_size_that_is_not_two_whole_numbers_in_range_is_refused(string? width, string? height)
+    {
+        var install = Unattended();
+        if (width is not null) install["screenWidth"] = JsonNode.Parse(width);
+        if (height is not null) install["screenHeight"] = JsonNode.Parse(height);
+
+        Assert.Equal("install.json: screenWidth and screenHeight go together: whole numbers from 640 to 4096 and from 480 to 4096 (pixels), or neither for 1280 x 800.",
+            Refused(install));
     }
 
     [Theory]

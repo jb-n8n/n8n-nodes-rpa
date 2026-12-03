@@ -353,4 +353,20 @@ secrets (always existing Secrets mounted as files), the TLS choice, then the Net
 {{- fail "control.serviceMonitor.enabled needs control.networkPolicy.admin.from (your Prometheus pods): otherwise the admin NetworkPolicy blocks the scrape" -}}
 {{- end -}}
 {{- end -}}
+{{- if $c.console.issuer -}}
+{{- $_ = required "control.console.clientId is required with control.console.issuer: the console's client (application) id at the identity provider" $c.console.clientId -}}
+{{- $_ = required "control.console.clientSecret.existingSecret is required with control.console.issuer: an existing Secret whose key holds the client secret" $c.console.clientSecret.existingSecret -}}
+{{- $_ = required "control.console.url is required with control.console.issuer: https://<host>, the address admins open the console at" $c.console.url -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "control.console needs networkPolicy.enabled: without it the admin listener, where the console is, stays on the pod's loopback and has no Service" -}}
+{{- end -}}
+{{- if empty $c.networkPolicy.admin.from -}}
+{{- fail "control.console needs control.networkPolicy.admin.from: your ingress controller's pods, which carry the console's address to the admin listener" -}}
+{{- end -}}
+{{- if empty $c.console.identityProviderTo -}}
+{{- fail "control.console.identityProviderTo is required with control.console.issuer: where the identity provider is (egress on 443), for example [{ipBlock: {cidr: 0.0.0.0/0}}] for one on the internet" -}}
+{{- end -}}
+{{- else if or $c.console.clientId $c.console.clientSecret.existingSecret $c.console.url $c.console.rolesClaim $c.console.roleMap $c.console.caConfigMap.name -}}
+{{- fail "control.console.issuer is required with the other control.console values: the console is off without it" -}}
+{{- end -}}
 {{- end -}}

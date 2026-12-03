@@ -6,8 +6,9 @@ using Rpa.Supervisor.Core;
 namespace Rpa.Supervisor;
 
 /// <summary>
-/// The Remote Desktop host, RpaSupervisor.exe rdp-host, which the service starts for each connection. It reads the bot
-/// user's name and password from standard input (one line each), connects to this machine at 127.0.0.2 through the
+/// The Remote Desktop host, RpaSupervisor.exe rdp-host &lt;width&gt; &lt;height&gt;, which the service starts for each
+/// connection with the desktop size install.json gives (InstallFile). It reads the bot user (a local user's name, or
+/// DOMAIN\name) and its password from standard input (one line each), connects to this machine at 127.0.0.2 through the
 /// RDP client control that ships with Windows (mstscax.dll), and writes RdpHostEvent lines on standard output. Its
 /// window is in the service's session (Session 0), where nobody sees it. Every second a watchdog answers any message
 /// box of the process with its default button (or closes it when it finds none) and reports the box's text: in
@@ -18,13 +19,8 @@ namespace Rpa.Supervisor;
 internal sealed class RdpHostWindow : Form
 {
     private const string Server = "127.0.0.2";
-    // "." is this machine: the bot user is a local user. With an empty domain, Network Level Authentication fails
-    // inside the client in the service's session (disconnect reason 519) and the control shows a message box.
-    private const string LocalDomain = ".";
     // The RDP client control (MsRdpClient9NotSafeForScripting), registered by mstscax.dll.
     private const string ControlClsid = "{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}";
-    private const int DesktopWidth = 1280;
-    private const int DesktopHeight = 800;
     private const int TickMs = 250;
     private const int DialogTicks = 4; // 1 s
     private const int MaxPresses = 3;
@@ -35,6 +31,8 @@ internal sealed class RdpHostWindow : Form
 
     private readonly StreamWriter _output;
     private readonly string _user;
+    private readonly int _width;
+    private readonly int _height;
     private string? _password;
     private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
     private readonly RdpControl _control = new(ControlClsid) { Dock = DockStyle.Fill };
@@ -53,16 +51,18 @@ internal sealed class RdpHostWindow : Form
     private int _exitCode;
     private int _presses;
 
-    private RdpHostWindow(StreamWriter output, string user, string password)
+    private RdpHostWindow(StreamWriter output, string user, string password, int width, int height)
     {
         _output = output;
         _user = user;
         _password = password;
+        _width = width;
+        _height = height;
         Text = "RPA Supervisor Remote Desktop host";
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         Location = Point.Empty;
-        ClientSize = new Size(DesktopWidth, DesktopHeight);
+        ClientSize = new Size(width, height);
         ((ISupportInitialize)_control).BeginInit();
         Controls.Add(_control);
         ((ISupportInitialize)_control).EndInit();
@@ -74,7 +74,7 @@ internal sealed class RdpHostWindow : Form
         _timer.Tick += (_, _) => OnTick();
     }
 
-    public static int Run()
+    public static int Run(int width, int height)
     {
         // An exception ends the host: a Windows Forms error box would wait for a click nobody can give.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
@@ -88,7 +88,7 @@ internal sealed class RdpHostWindow : Form
             return 2;
         }
 
-        using var window = new RdpHostWindow(output, user, password);
+        using var window = new RdpHostWindow(output, user, password, width, height);
         password = null;
         new Thread(() =>
         {
@@ -136,10 +136,13 @@ internal sealed class RdpHostWindow : Form
             _rdp = rdp;
             _cookie = new ConnectionPointCookie(rdp, _events);
             rdp.Server = Server;
-            rdp.UserName = _user;
-            rdp.Domain = LocalDomain;
-            rdp.DesktopWidth = DesktopWidth;
-            rdp.DesktopHeight = DesktopHeight;
+            // A local user's domain is "." (this machine): with an empty domain, Network Level Authentication fails
+            // inside the client in the service's session (disconnect reason 519) and the control shows a message box.
+            var (domain, name) = InstallFile.Account(_user);
+            rdp.UserName = name;
+            rdp.Domain = domain;
+            rdp.DesktopWidth = _width;
+            rdp.DesktopHeight = _height;
             rdp.ColorDepth = 32;
             dynamic advanced = rdp.AdvancedSettings9;
             advanced.EnableCredSspSupport = true; // Network Level Authentication

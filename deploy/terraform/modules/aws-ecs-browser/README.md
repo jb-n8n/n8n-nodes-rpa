@@ -116,6 +116,7 @@ Add `--project-id <id>` to create the credential and the workflows in that n8n p
 | `max_tasks` | `number` | `10` | Most tasks. |
 | `target_utilization_percent` | `number` | `70` | Session utilisation target tracking holds. |
 | `max_run_seconds` | `number` | `600` | Longest run, 1 to 86400. It sets the gate's drain (`BROWSER_GATE_DRAIN_SECONDS`), the default deregistration delay (+60, at most 3600) and the listener idle timeout (+60, 60 to 6000). |
+| `require_policy` | `bool` | `false` | Refuse a browser session that sends no instance policy hash (`BROWSER_GATE_REQUIRE_POLICY`), so an n8n worker started without its policy reaches no browser. See [Services that require a policy](../../../../docs/reference/instance-policy.md#services-that-require-a-policy). |
 | `deregistration_delay_seconds` | `number` | `null` | The NLB's deregistration delay, 0 to 3600. `null` means `max_run_seconds + 60`, at most 3600. Shorter scales in and deploys faster: protection, not this delay, keeps busy tasks running. The scale-in cooldown is `max(300, delay + 180)`. |
 | `existing_token_secret_arn` | `string` | `null` | Use this secret instead of generating one. |
 | `token_kms_key_arn` | `string` | `null` | The token secret's customer managed KMS key, if any. It is also used for the generated secret. |

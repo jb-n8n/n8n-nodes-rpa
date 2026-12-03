@@ -108,6 +108,11 @@ waits up to `BROWSER_GATE_DRAIN_SECONDS` (600) for open ones. Docker kills a con
 you set `stop_grace_period`. On Amazon ECS, `BROWSER_GATE_ECS_PROTECTION=on` keeps a task with open sessions out of
 scale-in, and `BROWSER_GATE_EMF=on` prints CloudWatch metrics (needs `BROWSER_GATE_SERVICE_NAME`).
 
+**Requiring an instance policy.** `BROWSER_GATE_REQUIRE_POLICY=1` makes the gate refuse (`403`) a session whose n8n
+process sends no instance policy hash, after the token check; `0` or unset (the default) takes it as before. The hash
+is not a secret and authenticates nobody: the token does. See
+[Services that require a policy](instance-policy.md#services-that-require-a-policy).
+
 **TLS, a token file and the listen address** (image 0.2.0 or later), for a gate with nothing in front of it:
 - `BROWSER_GATE_TOKEN_FILE`: a file that holds the token, at least 32 printable ASCII characters. Save it as ASCII or UTF-8.
 - `BROWSER_GATE_TLS_KEY_FILE` and `BROWSER_GATE_TLS_CERT_FILE`: a PEM key and certificate, both or neither. The gate
