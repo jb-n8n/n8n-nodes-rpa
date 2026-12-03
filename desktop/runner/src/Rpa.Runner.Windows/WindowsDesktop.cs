@@ -255,8 +255,9 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         }
         // A field made of parts (a web page's date input: month, day, year) sends digits to whichever part has the focus,
         // so the typing starts in its first part, where a person clicks.
+        // Such a field is not cleared: a web page ignores an empty value set on it, and each part's digits replace it.
         var firstPart = ct == ControlType.Edit ? FirstPart(el) : null;
-        TypeKeys(node, firstPart ?? node, op, text, clear: true);
+        TypeKeys(node, firstPart ?? node, op, text, clear: firstPart is null);
         if (password || Shows(node, text, wait)) return;
         // The app changed what was typed (an autocompletion, or a field that formats as it is typed): the text is set
         // directly, then read back again.
@@ -268,22 +269,38 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     private static bool Shows(UiaNode node, string text, IUiWait wait) =>
         FillCheck.WaitShows(() => node.Value, text, wait, System.Globalization.CultureInfo.CurrentCulture);
 
+    /// <summary>How long the keyboard focus may take to reach the field after it was asked to (a web page moves it a
+    /// moment later), before a click puts it there.</summary>
+    private static readonly TimeSpan FocusLimit = TimeSpan.FromSeconds(1);
+
     /// <summary>Types the text into <paramref name="node"/> as Unicode keystrokes, with the focus put on
-    /// <paramref name="focusOn"/> (the node or its first part) first; <paramref name="clear"/> empties it through its value
-    /// pattern before.</summary>
+    /// <paramref name="focusOn"/> (the node or its first part) first. Only once the keyboard receiver is checked,
+    /// <paramref name="clear"/> empties the field through its value pattern, so a field that never got the focus keeps
+    /// its text.</summary>
     private void TypeKeys(UiaNode node, UiaNode focusOn, UiOperation op, string text, bool clear)
     {
-        if (clear) TrySetValue(node.Element, "");
         UiaNode.Guard(() => focusOn.Element.Focus());
-        var receiver = TypingReceiver(op, node);
-        if (focusOn != node && receiver.Id != focusOn.Id)
+        var wait = new PollingWait(op.Timeout);
+        IUiNode? receiver = null;
+        bool Focused()
         {
-            // The part did not take the focus through UI Automation: a click puts it there, as a person's does.
-            MouseAt(focusOn.Element, op, Mouse.Click);
-            receiver = TypingReceiver(op, node);
-            if (receiver.Id != focusOn.Id) throw new RetryableActionException("the first part of the field does not take the keyboard focus");
+            var r = ReceiverOrNull(op, node);
+            receiver = r;
+            return r is not null && (focusOn == node || r.Id == focusOn.Id);
         }
-        op.Guard(receiver);
+        if (!wait.Until(Focused, FocusLimit))
+        {
+            // UI Automation's focus did not arrive (a web page can ignore it): a click in a text field or one of its parts
+            // puts it there, as a person's does. The guard checks what is under the pointer first.
+            var ct = UiaNode.Guard(() => focusOn.Element.Properties.ControlType.ValueOrDefault);
+            if (ct is not (ControlType.Edit or ControlType.Spinner) || !wait.HasTime)
+                throw new RetryableActionException("the target field does not have the keyboard focus");
+            MouseAt(focusOn.Element, op, Mouse.Click);
+            if (!wait.Until(Focused, FocusLimit))
+                throw new RetryableActionException(focusOn == node ? "the target field does not have the keyboard focus" : "the first part of the field does not take the keyboard focus");
+        }
+        op.Guard(receiver!);
+        if (clear) TrySetValue(node.Element, "");
         var (fg, focus) = Win32Focus();
         for (var i = 0; i < text.Length; i++)
         {
@@ -296,6 +313,14 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
             Native.SendUnicode(text[i]);
         }
         Wait.UntilInputIsProcessed();
+    }
+
+    /// <summary>The checked keyboard receiver inside the target, or null while the focus is elsewhere or cannot be told.
+    /// A policy refusal (the focus in another application's window) is thrown.</summary>
+    private IUiNode? ReceiverOrNull(UiOperation op, UiaNode target)
+    {
+        try { return TypingReceiver(op, target); }
+        catch (RetryableActionException) { return null; }
     }
 
     /// <summary>The first part of a text box made of parts (a spinner inside it, as in a web page's date input), or null.</summary>
