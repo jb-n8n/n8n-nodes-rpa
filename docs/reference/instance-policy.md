@@ -92,7 +92,9 @@ runs looser on an older node.
 | Key | Value | What it does |
 |---|---|---|
 | `version` | `1` | The format of the file. Required. |
-| `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). 1 to 1,024. | Run Steps accepts only approvals signed with one of these keys. Leave the key out to accept every key of the credential that checks approvals; an empty list is refused. |
+| `signing.trustedKeys` | A list of keys, each a fingerprint or a public key (see below). 1 to 1,024. | Run Steps accepts only key-pair approvals signed with one of these keys: any other refuses with `key_untrusted`. Leave the key out to accept every This Instance key of the RPA Step Verification credential; an empty list is refused. Sign Steps' **Check Only** checks against the same list. |
+| `acceptHmacUntil` | A day as `YYYY-MM-DD`, no later than `2027-06-30`. | The last day (UTC) on which Run Steps runs an HMAC approval (`pw-steps/2`, the 0.2 kind); from the next day each run of one refuses. Left out, the last day is 2027-06-30. A later day is refused: a policy can only end HMAC approvals earlier. |
+| `maxApprovalDays` | A whole number from 1 to 3,660. | How many days a key-pair approval Sign Steps makes stays valid; then runs refuse it with `statement_expired` until it is approved again. Left out, 3,660 days. An approval made earlier keeps the end it was signed with. |
 | `services.browser` | A list of services (see below). At most 64. | The RPA Browser credentials the node may use. With the list, a credential whose address is not listed is refused, and so is **Local Browser** (a browser inside n8n's own container). The credential's Endpoint URL may then hold no query (`?`) or fragment (`#`), since a browser server can read options there, such as a proxy to send the bot's traffic through. An empty list allows no browser. |
 | `services.control` | A list of services. At most 64. | The RPA Control addresses the node may connect to. An empty list allows none. |
 | `desktop.direct` | `true` or `false` | `false` turns direct desktop runners (the RPA Desktop Runner credential) off. Default `true`. |
@@ -185,6 +187,8 @@ The common causes:
 | `signing.trustedKeys[n] is neither a key fingerprint …` | Use 64 hexadecimal digits or a `BEGIN PUBLIC KEY` block, not a key ID. |
 | `signing.trustedKeys[n] is a private key` | Remove it at once, and replace that key pair: list its public key or fingerprint instead. |
 | `signing.trustedKeys is empty` | List at least one key, or leave `trustedKeys` out to accept every key of the credential that checks approvals. |
+| `acceptHmacUntil must be a day written as YYYY-MM-DD, no later than 2027-06-30` | Write the day as `2027-03-31`, on or before 2027-06-30, or leave the key out. |
+| `maxApprovalDays must be a whole number of days from 1 to 3,660` | Give a number such as `365`, without quotes. |
 | `… names the same key as …`, `… names the same address as …`, `… repeats …` | Remove the second entry. |
 | `services.…url is not an address the node can use` | Keep only the scheme, host and port: no path, query, `*` or white space. |
 | `….fingerprints need a wss:// or https:// address` | Remove the fingerprints, or list the `wss://` or `https://` address. |

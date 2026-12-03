@@ -3,6 +3,8 @@ import { flattenSteps, validateScript } from '../policy/validate.js';
 import type { ProveResult } from '../prove/prove.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
 import { canonicalize, scriptHash, signScript } from '../sign.js';
+import { statementFor } from '../sign3.js';
+import { signStepStatement, type StepSigningKey } from '../step-keys.js';
 import { parseScript } from '../steps/parse.js';
 import { applyChoices, CHOICES_PRESET, hasChoices, type AllowChoice, type GroupChoice } from './choices.js';
 import type { FoundRequest, Interrupt, PortalPolicy, PortalSecrets, Script, Step } from '../types.js';
@@ -219,10 +221,43 @@ export function buildProposal(input: {
   };
 }
 
+/**
+ * A key-pair approval's signer (pw-steps/3): the Ed25519 key of an RPA Step Signing credential with Key Type Ed25519
+ * and its Key ID, and what the statement binds besides the steps: the n8n instance the approval is for, how many days
+ * it lasts from the approval time (1 to MAX_APPROVAL_DAYS), and the approver's AI choices.
+ */
+export interface KeyPairSigner {
+  kid: string;
+  key: StepSigningKey;
+  instance: string;
+  days: number;
+  ai: { repair: boolean; pictures: boolean };
+}
+/** How Sign Steps signs: the HMAC key of an HMAC (0.2) RPA Step Signing credential (pw-steps/2), or a key pair (pw-steps/3). */
+export type StepSigner = string | KeyPairSigner;
+
+/**
+ * The `signature` column of an approved document: the pw-steps/2 MAC with an HMAC key, or with a key pair the pw3
+ * envelope of a statement whose `at` is the approval time in whole seconds and whose `exp` is `days` days later.
+ * Throws for a document or a statement that cannot be signed (StatementError says which field and its limit).
+ */
+export function signApproval(doc: unknown, signer: StepSigner, binding: { approvedBy: string; siteLoginId?: string; at: Date }): { hash: string; signature: string } {
+  if (typeof signer === 'string') {
+    return signScript(doc, signer, { approvedBy: binding.approvedBy, ...(binding.siteLoginId ? { siteLoginId: binding.siteLoginId } : {}) });
+  }
+  const at = Math.floor(binding.at.getTime() / 1000);
+  const exp = Number.isSafeInteger(signer.days) && signer.days >= 1 ? at + signer.days * 86_400 : Number.NaN;
+  const statement = statementFor(doc, {
+    kid: signer.kid, siteLogin: binding.siteLoginId ?? '', instance: signer.instance, by: binding.approvedBy, at, exp, ai: signer.ai,
+  });
+  return { hash: scriptHash(doc), signature: signStepStatement(statement, signer.key) };
+}
+
 /** Re-checks a repaired steps item and signs it into a steps-table row. Never throws. */
 export function signSteps(input: {
   proposal: Proposal;
-  key: string;
+  /** The HMAC key (pw-steps/2) or the key pair (pw-steps/3) the row is signed with. */
+  key: StepSigner;
   approverId: string;
   policy: PortalPolicy;
   /** Site Login secrets; absent without a Site Login. */
@@ -243,7 +278,7 @@ export function signSteps(input: {
   const { proposal } = input;
   // Nothing is signed without the digest of what the reviewer saw (callers outside TypeScript may still omit it).
   if (typeof input.reviewedDigest !== 'string' || !input.reviewedDigest.trim()) return { ok: false, reasons: [NO_REVIEW_DIGEST] };
-  const masker = createMasker([input.secrets?.username, input.secrets?.password, input.secrets?.totpSecret, input.key]);
+  const masker = createMasker([input.secrets?.username, input.secrets?.password, input.secrets?.totpSecret, typeof input.key === 'string' ? input.key : undefined]);
   let script: Script;
   try {
     script = parseScript(proposal.steps);
@@ -263,7 +298,7 @@ export function signSteps(input: {
   reasons.push(...validateScript(script, { policy: input.policy, secrets: input.secrets, mode: 'load' }).violations);
   if (input.reviewedDigest !== proposalDigest(proposal)) reasons.push(STEPS_CHANGED_AFTER_REVIEW);
   if (!input.approverId.trim()) reasons.push('approver id is empty');
-  if (!input.key.trim()) reasons.push('signing key is empty');
+  if (typeof input.key === 'string' && !input.key.trim()) reasons.push('signing key is empty');
   const at = input.now ?? new Date();
   if (Number.isNaN(at.getTime())) reasons.push('approval time is invalid');
   // The import never carries the approver's choices: a reviewed document with one did not come from it.
@@ -286,9 +321,7 @@ export function signSteps(input: {
   if (reasons.length) return { ok: false, reasons: reasons.map((r) => masker.mask(r)) };
   let signed: { hash: string; signature: string };
   try {
-    signed = signScript(signedDoc, input.key, {
-      approvedBy: input.approverId, ...(input.siteLoginId ? { siteLoginId: input.siteLoginId } : {}),
-    });
+    signed = signApproval(signedDoc, input.key, { approvedBy: input.approverId, ...(input.siteLoginId ? { siteLoginId: input.siteLoginId } : {}), at });
   } catch (err) {
     return { ok: false, reasons: [masker.mask((err as Error).message)] };
   }

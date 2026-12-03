@@ -124,12 +124,35 @@ contacted, so item data cannot choose where the token goes.
 
 ## Signing and approval
 
-**Signing.** A signature is an HMAC with the **RPA Step Signing** key over the steps, their name, version and start
-site, the RPA Site Login's credential ID, and the approver. Run Steps with **Require Signed Steps** on (the default)
-runs a step list only when its signature verifies and, when **Expected Version** is set, its version equals it. Left
-empty, any signed version runs. An edited row in the
-`playwright_steps` Data Table fails `script_untrusted` and nothing runs. Desktop signatures bind the app, not a Site
-Login.
+**Signing.** A signature is one of two kinds, and the `signature` column of the `playwright_steps` Data Table holds
+either:
+- **A key-pair approval** (`pw-steps/3`), made by Sign Steps with an RPA Step Signing credential of Key Type
+  **Ed25519**: the value starts with `pw3.` and is a signed statement of the steps, their name, version and start
+  site, the RPA Site Login's credential ID, the id of the n8n instance it is for, the approver, when they approved,
+  when the approval ends, and the approver's **AI Repair** and **Pictures** choices. It ends after the instance
+  policy's `maxApprovalDays`, or 3,660 days without one. Run Steps checks it with the public keys of the **RPA Step
+  Verification** credential (its This Instance keys), only those listed in `signing.trustedKeys` of the
+  [instance policy](instance-policy.md) when it lists any, and n8n's instance id. Run Steps needs no RPA Step Signing
+  for it and never reads one.
+- **An HMAC approval** (`pw-steps/2`, the 0.2 kind), made with an HMAC RPA Step Signing key over the steps, their
+  name, version and start site, the RPA Site Login's credential ID, and the approver. Run Steps checks it with the
+  Legacy HMAC Key of the RPA Step Verification credential, or else with an HMAC RPA Step Signing credential on the
+  node, and then shows a hint to move that key to the verify credential. It runs with a hint that names its last day
+  until `acceptHmacUntil` of the instance policy, or 2027-06-30 at the latest, and from the next day (UTC) it is
+  refused: approve such bots again with a key pair before then.
+
+A key-pair approval is never checked as an HMAC approval, and an HMAC approval never as a key-pair one: a check that
+fails is not tried the other way. A value that cannot be read, an unknown kind, a missing field or a key that is not
+trusted refuses the run before any step runs. Revoked Versions on the RPA Step Verification credential refuses the
+versions of a bot below the one it names, whichever kind approved them (`version_revoked`). Run Steps with **Require
+Signed Steps** on (the default) runs a step list only when its signature verifies and, when **Expected Version** is
+set, its version equals it. Left empty, any signed version runs. An edited row in the `playwright_steps` Data Table
+fails `script_untrusted` and nothing runs; the message names the reason ([Errors](errors.md#messages)). Desktop
+signatures bind the app, not a Site Login.
+
+A key-pair approval fits in the `signature` column: it is at most about 22,000 characters, and n8n
+stores a Data Table text column as an unlimited `TEXT` column (n8n 2.45). Only the whole Data Table's size is
+limited (`N8N_DATA_TABLES_MAX_SIZE_BYTES`).
 
 **One bot, many accounts.** A Site Login whose username and password are expressions signs in with each item's account under one signature, and the passwords then travel through the workflow's items, where whoever can open its executions can read them ([One bot, many accounts](../guides/many-accounts.md#what-it-means-for-secrets)).
 
@@ -359,7 +382,9 @@ the RPA Step Signing credential. Connect the MCP as a separate n8n member instea
 Signing, the import form and **RPA: Approve by email** in the owner's project, not shared with that member. The key
 both signs and checks signatures, so the member's workflows cannot hold a Run Steps node with it either: put Run Steps
 in a sub-workflow the owner owns, and let the member's workflows call it (its settings → **This workflow can be called
-by**). The agent then builds and tests workflows, and only a person who can use the key approves.
+by**). The agent then builds and tests workflows, and only a person who can use the key approves. With key pairs the
+sub-workflow is not needed: Run Steps needs only RPA Step Verification, which cannot approve, as long as its Legacy
+HMAC Key is empty.
 
 **Key pairs and the Legacy HMAC Key.** With Key Type **Ed25519**, RPA Step Signing holds the private key and signs,
 and the **RPA Step Verification** credential holds only public keys, which cannot approve anything: a workflow that has

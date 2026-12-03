@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPROVER } from './fixtures.js';
 import { NodeOperationError, type ICredentialDataDecryptedObject, type IDataObject, type INodeExecutionData } from 'n8n-workflow';
-import { describeInterrupt, describeStep, proposalDigest, scriptHash, verifyScript, type Proposal, type Script } from 'n8n-rpa-engine';
+import {
+  describeInterrupt, describeStep, MAX_ENVELOPE_LENGTH, proposalDigest, scriptHash, verifyScript, verifySignedSteps, type Proposal, type Script,
+} from 'n8n-rpa-engine';
 import { changeList, evidenceLine, fullSafetyFlags, safetyLine } from '../nodes/Playwright/format.js';
 import { CHANGE_LIST_MISMATCH, executeSignSteps, parseRepairedSteps, READ_POSTS_NOT_LISTED } from '../nodes/Playwright/operations/signSteps.js';
 import { desktopRepairedStepsJson, repairedStepsItem, repairedStepsJson } from '../nodes/Playwright/output.js';
@@ -1187,5 +1190,92 @@ describe('Sign Steps: optional groups, allowed requests and partly replayed step
   it('desktop steps refuse optional groups and allowed requests', async () => {
     const desktop = desktopRepairedStepsJson(engine, engine.desktopProposal({ surface: 'desktop', name: 'erp', version: 1, app: { exe: 'Erp.exe' }, steps: [{ intent: 'Save', click: { uia: { path: [{ controlType: 'Button', automationId: 'save' }] } } }] }), 'Not replayed: desktop steps from a step document are reviewed as written (there is no desktop proof yet). Check every step, and mark each step that saves, posts or submits as a write.');
     expect(only(await sign(desktop, choose('1 g', ''))).json.message).toContain('Optional Groups and Allowed Requests apply to browser steps only');
+  });
+});
+
+describe('Sign Steps: key-pair approvals (pw-steps/3) with an Ed25519 RPA Step Signing credential', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  // Made here, PEM text at run time: no file holds a key block (the secret scan reads every literal).
+  const pair = generateKeyPairSync('ed25519');
+  const PRIVATE = pair.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+  const PUBLIC = pair.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+  const other = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' }) as string;
+  const ED: Record<string, ICredentialDataDecryptedObject> = { playwrightScriptSigningApi: { keyType: 'ed25519', keyId: 'approvals-2026', privateKey: PRIVATE } };
+  const AT = Math.floor(NOW.getTime() / 1000);
+  const DAY = 86_400;
+  /** The statement of `signature` as a run on `instance` reads it, or the reason it refuses. */
+  const statementOf = (rec: IDataObject, o: { instance?: string; siteLogin?: string; keys?: string[] } = {}) => {
+    const checked = verifySignedSteps(JSON.parse(String(rec.steps)), String(rec.signature), {
+      keys: o.keys ?? [PUBLIC], trusted: 'any-candidate', siteLogin: o.siteLogin ?? '', instance: o.instance ?? 'instance-1', now: NOW,
+    });
+    return checked.ok ? checked.statement : checked.reason;
+  };
+
+  it('the envelope goes in the signature column of the same record: bound to this instance, at the approval time, for 3,660 days without a policy', async () => {
+    const out = await sign(repairedItem(STEPS), { credentials: ED });
+    const rec = only(out).json;
+    expect(rec.status, String(rec.message)).toBe('active');
+    expect(Object.keys(rec)).toEqual(STEPS_TABLE_COLUMNS.map((c) => c.name).filter((n) => n !== 'expiresAt'));
+    expect(STEPS_TABLE_COLUMNS.find((c) => c.name === 'signature')).toEqual({ name: 'signature', type: 'string' });
+    expect(String(rec.signature)).toMatch(/^pw3\.approvals-2026\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    expect(String(rec.signature).length).toBeLessThanOrEqual(MAX_ENVELOPE_LENGTH);
+    expect(rec).toMatchObject({ name: 'items', version: 2, hash: scriptHash(STEPS), approvedBy: APPROVER, approvedAt: NOW.toISOString() });
+    expect(statementOf(rec)).toMatchObject({
+      d: 'pw-steps/3', kid: 'approvals-2026', name: 'items', version: 2, hash: scriptHash(STEPS), by: APPROVER, at: AT, exp: AT + 3660 * DAY,
+      bind: { start: 'example.com', siteLogin: '', instance: 'instance-1' }, ai: { repair: true, pictures: false },
+    });
+    // Never as HMAC, and never the private key anywhere in the output.
+    expect(verifyScript(JSON.parse(String(rec.steps)), KEY, { approvedBy: APPROVER, signature: String(rec.signature) })).toBe(false);
+    const body = PRIVATE.replace(/-----[A-Z ]+-----|\s/g, '');
+    expect(JSON.stringify(out)).not.toContain(body);
+  });
+  it("exp is maxApprovalDays of the instance policy after the approval time", async () => {
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, maxApprovalDays: 90 }));
+    const rec = only(await sign(repairedItem(STEPS), { credentials: ED })).json;
+    expect(statementOf(rec)).toMatchObject({ at: AT, exp: AT + 90 * DAY });
+  });
+  it("bind.instance is n8n's instance id: a run on another instance refuses with bind_mismatch", async () => {
+    const rec = only(await sign(repairedItem(STEPS), { credentials: ED, instanceId: 'n8n-prod-7' })).json;
+    expect(statementOf(rec, { instance: 'n8n-prod-7' })).toMatchObject({ bind: { instance: 'n8n-prod-7' } });
+    expect(statementOf(rec)).toBe('bind_mismatch');
+  });
+  it('the Site Login is bound as in an HMAC approval', async () => {
+    const rec = only(await sign(repairedItem(STEPS), { credentials: { ...ED, playwrightSiteLoginApi: SITE_LOGIN }, credentialIds: { playwrightSiteLoginApi: 'site-a' } })).json;
+    expect(statementOf(rec, { siteLogin: 'site-a' })).toMatchObject({ bind: { siteLogin: 'site-a' } });
+    expect(statementOf(rec)).toBe('bind_mismatch');
+  });
+  it('ai is what the approver chose on the review page: AI Repair and Pictures; an answer that is not a yes or a no is a no', async () => {
+    const ai = async (over: Record<string, unknown>) => statementOf(only(await sign(repairedItem(STEPS), { credentials: ED, params: params(over) })).json);
+    expect(await ai({ aiRepairAllowed: false, picturesAllowed: true })).toMatchObject({ ai: { repair: false, pictures: true } });
+    expect(await ai({ aiRepairAllowed: 'maybe', picturesAllowed: 'yes please' })).toMatchObject({ ai: { repair: false, pictures: false } });
+    expect(await ai({ aiRepairAllowed: 'true', picturesAllowed: 'false' })).toMatchObject({ ai: { repair: true, pictures: false } });
+  });
+  it('an HMAC credential still signs pw-steps/2, with no AI choice in it', async () => {
+    const rec = only(await sign(repairedItem(STEPS), { params: params({ aiRepairAllowed: false, picturesAllowed: true }) })).json;
+    expect(rec.signature).toMatch(/^[0-9a-f]{64}$/);
+  });
+  it('desktop steps are signed the same way, bound to no Site Login', async () => {
+    const doc = { surface: 'desktop', name: 'orders', version: 1, app: { exe: 'ErpDemo.exe' }, steps: [{ intent: 'Click Save', click: { uia: { path: [{ controlType: 'Button', automationId: 'btnSave' }] } } }] };
+    const item = desktopRepairedStepsJson(engine, engine.desktopProposal(engine.parseDesktopScript(doc)));
+    const rec = only(await sign(item, { credentials: ED })).json;
+    expect(rec.status, String(rec.message)).toBe('active');
+    expect(statementOf(rec)).toMatchObject({ name: 'orders', version: 1, bind: { siteLogin: '', instance: 'instance-1' }, exp: AT + 3660 * DAY });
+  });
+  it('Check Only reads a pw3 row: it fits with this key on this instance, not on another, and an HMAC key cannot check it', async () => {
+    const row: IDataObject = { id: 7, ...only(await sign(repairedItem(STEPS), { credentials: ED })).json };
+    const check = async (credentials: Record<string, ICredentialDataDecryptedObject>, instanceId = 'instance-1') =>
+      (await executeSignSteps(harness({ params: params({ checkOnly: true }), items: [{ json: row }], credentials, continueOnFail: true, instanceId }), engine, () => NOW))[0][0].json;
+    expect(await check(ED)).toEqual({ checkOnly: true, siteLogin: null, approvedVersion: { version: 2, desktop: false, signatureFits: true } });
+    expect(await check(ED, 'n8n-prod-7')).toMatchObject({ approvedVersion: { signatureFits: false } });
+    expect(await check(SIGNING)).toMatchObject({ approvedVersion: { signatureFits: null } });
+    // A policy whose trusted keys do not list this key: a run refuses it, so it does not fit.
+    vi.stubEnv('RPA_POLICY', JSON.stringify({ version: 1, signing: { trustedKeys: [other] } }));
+    expect(await check(ED)).toMatchObject({ approvedVersion: { signatureFits: false } });
+    vi.unstubAllEnvs();
+    // An HMAC row and an Ed25519 credential: nothing to check it with.
+    const hmacRow = { id: 8, ...only(await sign(repairedItem(STEPS))).json };
+    const json = (await executeSignSteps(harness({ params: params({ checkOnly: true }), items: [{ json: hmacRow }], credentials: ED, continueOnFail: true }), engine, () => NOW))[0][0].json;
+    expect(json).toMatchObject({ approvedVersion: { signatureFits: null } });
+    expect(JSON.stringify(json)).not.toContain(String(row.signature));
   });
 });
