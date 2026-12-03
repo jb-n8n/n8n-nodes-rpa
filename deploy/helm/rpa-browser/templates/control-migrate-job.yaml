@@ -1,0 +1,109 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.control.enabled .Values.control.database.migrate.enabled }}
+{{- $c := .Values.control }}
+# The migration step (entrypoint.sh migrate) before every install and upgrade, with the owner role: the service runs as
+# the runtime role and refuses a schema that does not match its build. Every migration keeps the previous release
+# working, so the old pod runs on until the new one replaces it. Only this Job mounts the owner role's URL.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}-migrate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-migrate") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rpa-control
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: control-migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $c.serviceAccountName }}
+      serviceAccountName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ include "rpa-browser.controlImage" . | quote }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          args: ["migrate"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: RPA_CONTROL_PUBLIC_HOSTS
+              value: {{ join "," $c.publicHosts | quote }}
+            - name: RPA_CONTROL_DATABASE_URL_FILE
+              value: /run/secrets/rpa-control/database/url
+            - name: RPA_CONTROL_ALLOW_NEWER_SCHEMA
+              value: {{ ternary "1" "0" $c.database.allowNewerSchema | quote }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: database
+              mountPath: /run/secrets/rpa-control/database
+              readOnly: true
+            {{- if $c.database.caConfigMap.name }}
+            - name: database-ca
+              mountPath: /etc/rpa-control/database-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: database
+          secret:
+            secretName: {{ $c.database.migrate.urlSecret.name }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ $c.database.migrate.urlSecret.key }}
+                path: url
+        {{- if $c.database.caConfigMap.name }}
+        - name: database-ca
+          configMap:
+            name: {{ $c.database.caConfigMap.name }}
+            defaultMode: 292 # 0444
+            items:
+              - key: {{ $c.database.caConfigMap.key }}
+                path: ca.crt
+        {{- end }}
+      {{- with $c.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

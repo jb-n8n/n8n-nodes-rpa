@@ -1,7 +1,7 @@
 // A small typed stand-in for n8n's execute context: only what the operations use (NodeContext).
 import {
   NodeConnectionTypes, type ContextType, type ExecuteWorkflowData, type IExecuteWorkflowInfo, type IBinaryData, type ICredentialDataDecryptedObject, type IContextObject, type IDataObject, type INode,
-  type INodeCredentials, type INodeExecutionData, type INodeParameters, type IWorkflowSettings, type NodeTypeAndVersion, type WorkflowExecuteMode,
+  type INodeCredentials, type INodeExecutionData, type INodeParameters, type IWorkflowSettings, type NodeExecutionHint, type NodeTypeAndVersion, type WorkflowExecuteMode,
 } from 'n8n-workflow';
 import type { NodeContext } from '../nodes/Playwright/context.js';
 
@@ -47,12 +47,16 @@ export interface HarnessOptions {
   executeWorkflow?: (workflowInfo: IExecuteWorkflowInfo, inputData?: INodeExecutionData[]) => Promise<ExecuteWorkflowData>;
   /** Stands in for n8n's evaluateExpression (the expression as given, `{{ … }}`). Absent: calling it throws. */
   evaluateExpression?: (expression: string, itemIndex: number) => unknown;
+  /** getInstanceId(). Default 'instance-1'. */
+  instanceId?: string;
 }
 export interface Harness extends NodeContext {
   readonly modelRequests: number;
   readonly staticData: IDataObject;
   /** How many times getBinaryDataBuffer read a whole input binary. */
   readonly binaryReads: number;
+  /** Every hint addExecutionHints was given, in order. */
+  readonly hints: NodeExecutionHint[];
 }
 
 const plainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -102,6 +106,7 @@ export function harness(o: HarnessOptions): Harness {
   const contextData: Record<string, IContextObject> = {};
   let modelRequests = 0;
   let binaryReads = 0;
+  const hints: NodeExecutionHint[] = [];
   /** As n8n's assertBinaryData: the item's binary under the property name, or n8n's error. */
   const binaryOf = (itemIndex: number, propertyName: string): IBinaryData => {
     const b = (o.items ?? [{ json: {} }])[itemIndex]?.binary?.[propertyName];
@@ -116,6 +121,7 @@ export function harness(o: HarnessOptions): Harness {
       return binaryReads;
     },
     staticData,
+    hints,
     getInputData: () => o.items ?? [{ json: {} }],
     /**
      * As n8n 2.41's _getNodeParameter: the RAW value at the dotted path (lodash get on node.parameters, so a path under
@@ -158,6 +164,10 @@ export function harness(o: HarnessOptions): Harness {
     getMode: () => o.mode ?? 'webhook',
     getWorkflowSettings: () => o.workflowSettings ?? {},
     getExecutionId: () => 'exec-1',
+    getInstanceId: () => o.instanceId ?? 'instance-1',
+    addExecutionHints: (...added: NodeExecutionHint[]) => {
+      hints.push(...added);
+    },
     getWorkflow: () => ({ id: o.workflowId ?? 'wf-1' }),
     evaluateExpression(expression: string, itemIndex: number): unknown {
       if (!o.evaluateExpression) throw new Error('evaluateExpression is not set up in this test');

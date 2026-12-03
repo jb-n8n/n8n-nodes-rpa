@@ -1,0 +1,48 @@
+# RPA Control with TLS at the ingress: an Ingress for the first public host (its certificate in tlsSecretName), the
+# service listener plain HTTP behind it, the ingress controller's pod range as the trusted proxies, and only the
+# ingress controller admitted to the service listener. The database is a pod in the release namespace; migrations run
+# elsewhere (migrate.enabled false). No admin key, no metrics scraper: nothing may reach the admin listener.
+image:
+  repository: ghcr.io/example/rpa-browser
+  tag: "1.63.0"
+token:
+  existingSecret: rpa-browser-token
+n8n:
+  podSelector:
+    app: n8n-worker
+control:
+  enabled: true
+  image:
+    repository: ghcr.io/example/rpa-control
+    digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  publicHosts:
+    - rpa.example.com
+    - rpa.example.com:8443
+  tls:
+    mode: proxy
+  database:
+    urlSecret:
+      name: rpa-control-db
+      key: database-url
+    migrate:
+      enabled: false
+  ingress:
+    enabled: true
+    className: nginx
+    tlsSecretName: rpa-control-tls
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  networkPolicy:
+    service:
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+    database:
+      to:
+        - podSelector:
+            matchLabels:
+              app: rpa-control-db

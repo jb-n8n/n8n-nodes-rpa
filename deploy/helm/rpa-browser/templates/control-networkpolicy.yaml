@@ -1,0 +1,76 @@
+{{- include "rpa-browser.validate" . }}
+{{- if and .Values.control.enabled .Values.networkPolicy.enabled }}
+{{- $c := .Values.control }}
+{{- $dnsBlocks := include "rpa-browser.dnsIpBlocks" . | fromYamlArray }}
+# The service listener (8080): with TLS in the pod, n8n's pods and control.networkPolicy.service.from (the machines' or
+# the load balancer's ranges); with TLS at a proxy, only the proxy (whose X-Forwarded-For RPA Control believes).
+# Egress: cluster DNS on 53 and the database, nothing else. Selects the migration Job too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rpa-browser.controlPolicyLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- if eq $c.tls.mode "pod" }}
+        {{- include "rpa-browser.n8nPeer" . | nindent 8 }}
+        {{- end }}
+        {{- toYaml $c.networkPolicy.service.from | nindent 8 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.egress.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.egress.dns.podSelector | nindent 14 }}
+        {{- with $dnsBlocks }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        {{- toYaml $c.networkPolicy.database.to | nindent 8 }}
+      ports:
+        - port: {{ $c.networkPolicy.database.port }}
+          protocol: TCP
+---
+# The admin listener (8081: admin API and /metrics): only control.networkPolicy.admin.from, named namespaces and pods.
+# Empty: nothing may reach it (the `control` commands run in the pod, on its loopback).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-admin") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rpa-browser.controlPolicyLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- with $c.networkPolicy.admin.from }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 8081
+          protocol: TCP
+  {{- end }}
+{{- end }}

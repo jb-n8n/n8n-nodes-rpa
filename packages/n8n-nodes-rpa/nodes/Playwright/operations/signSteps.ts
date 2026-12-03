@@ -1,6 +1,6 @@
 import { NodeOperationError, type IDataObject, type INodeExecutionData, type IPairedItemData } from 'n8n-workflow';
-import type { DesktopProposal, IntentChange, PortalPolicy, Proposal, Script, Step } from 'n8n-rpa-engine';
-import { checkUrl, ConfigError, CREDENTIALS, policyFor, readPostLabelLocal, signingKey, siteLoginConfig, type SiteLogin } from '../config.js';
+import type { DesktopProposal, IntentChange, PortalPolicy, Proposal, Script, Step, StepSigner, TrustInput } from 'n8n-rpa-engine';
+import { checkUrl, ConfigError, CREDENTIALS, policyFor, readPostLabelLocal, siteLoginConfig, type SiteLogin } from '../config.js';
 import type { NodeContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, errorJson } from '../errors.js';
@@ -9,8 +9,12 @@ import {
   modelSteps, NOT_REPLAYED_EVIDENCE_LINE, POSITION_MARKS, reviewChanges, reviewSteps, safetyLine, type ReviewStep,
 } from '../format.js';
 import { configErrorItem } from '../output.js';
+import { executionPolicy } from '../policy-gate.js';
+import { acceptHmacUntilFor, approvalDaysFor } from '../policy.js';
 import { rejectedRecord, signedRecord, type StepsRecord } from '../rows.js';
+import { stepSigningConfig } from '../step-credentials.js';
 import { asBoolean, asString, checkMaxItems, credentialId, errorMessage, isObject, literalRaw, SITE_LOGIN_NO_ID, siteLoginData, splitList } from './common.js';
+import { trustedSet } from './runStepsParams.js';
 
 export const WRITE_STEPS_BROWSER = 'Write Steps applies to desktop steps only: clear it for browser steps.';
 export const NOT_REPAIRED_STEPS = 'The input item is not a Repaired steps item from Run Steps or Import Steps (it has no digest). Only Repaired steps items can be signed.';
@@ -473,10 +477,27 @@ function formSubmitter(ctx: NodeContext, page: string, i: number): string {
   return user.email.trim();
 }
 
+/**
+ * How this node signs, from its RPA Step Signing credential (stepSigningConfig): an HMAC (0.2) credential signs
+ * pw-steps/2 with its Signing Key; an Ed25519 one signs pw-steps/3, bound to this n8n instance, lasting the instance
+ * policy's maxApprovalDays (MAX_APPROVAL_DAYS without one), with the approver's AI Repair and Pictures from the review
+ * page (an answer that is not a yes or a no is a no).
+ */
+async function approvalSigner(ctx: NodeContext, engine: Engine, i: number): Promise<StepSigner> {
+  const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
+  if (signing.keyType === 'hmac') return signing.secretKey;
+  const days = approvalDaysFor(await executionPolicy(ctx)) ?? engine.MAX_APPROVAL_DAYS;
+  const ai = {
+    repair: asBoolean(ctx.getNodeParameter('aiRepairAllowed', i, true), false),
+    pictures: asBoolean(ctx.getNodeParameter('picturesAllowed', i, false), false),
+  };
+  return { kid: signing.kid, key: signing.key, instance: ctx.getInstanceId(), days, ai };
+}
+
 async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SignOutcome> {
   const paired: IPairedItemData[] = [{ item: i }];
   const siteLoginId = credentialId(ctx, CREDENTIALS.siteLogin);
-  let key: string;
+  let key: StepSigner;
   let siteLogin: SiteLogin | undefined = undefined;
   let approverId: string;
   /** The approval form page, when the approver is who signed in to n8n there. */
@@ -520,7 +541,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
     // Browser steps only: the approver's optional groups and allowed requests (the approval form's answers).
     groupsText = asString(ctx.getNodeParameter('optionalGroups', i, '')).trim();
     allowText = asString(ctx.getNodeParameter('allowedRequests', i, '')).trim();
-    key = signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
+    key = await approvalSigner(ctx, engine, i);
     // Signing reads the sites and binds the credential id, it never signs in: a Site Login whose username and password
     // are expressions on the account items resolves to empty values on this approval item, and that is no error.
     if (siteLoginId !== undefined) siteLogin = siteLoginConfig(await siteLoginData(ctx, i), { loginOptional: true });
@@ -531,10 +552,12 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
 
   const secrets = siteLogin?.secrets;
   const siteSecrets = [secrets?.username, secrets?.password, secrets?.totpSecret];
-  const masker = engine.createMasker([key, ...siteSecrets]);
+  // An HMAC key is a text that could appear in a message; a key pair's private key is held where nothing can read it.
+  const hmacKey = typeof key === 'string' ? key : undefined;
+  const masker = engine.createMasker([hmacKey, ...siteSecrets]);
   // The record check ignores Site Login secrets shorter than 4 characters, as the engine's literal-secret check does:
   // a username such as "jo" would otherwise block every approval whose steps contain those letters.
-  const recordMasker = engine.createMasker([key, ...siteSecrets.filter((s) => typeof s === 'string' && s.length >= MIN_SECRET_LEN)]);
+  const recordMasker = engine.createMasker([hmacKey, ...siteSecrets.filter((s) => typeof s === 'string' && s.length >= MIN_SECRET_LEN)]);
   const p = parseRepairedSteps(json);
   const shownName = p.name === null ? null : masker.mask(p.name);
   const refuse = (reasons: string[]): SignOutcome => refusal(ctx, i, reasons.map((r) => masker.mask(r)), shownName, p.version);
@@ -666,7 +689,7 @@ async function signOne(ctx: NodeContext, engine: Engine, i: number, json: IDataO
 function signDesktop(
   engine: Engine, p: ParsedProposal,
   c: {
-    key: string; approverId: string; writeStepsText: string; secrets: (string | undefined)[]; at: Date; refuse: (r: string[]) => SignOutcome; record: (r: StepsRecord) => SignOutcome;
+    key: StepSigner; approverId: string; writeStepsText: string; secrets: (string | undefined)[]; at: Date; refuse: (r: string[]) => SignOutcome; record: (r: StepsRecord) => SignOutcome;
     /** Why the shown steps (reviewSteps) do not match, reported after the engine's reasons. */
     shownSteps?: string;
     /** The item's baseVersion as it came, before parseRepairedSteps reads "1" as 1. */
@@ -729,8 +752,9 @@ export interface SigningCheck {
   siteLogin: string | null;
   /**
    * The approved version the item carries (an active row of the steps table: steps, signature, approvedBy), or null
-   * when it carries no signature. `signatureFits` is what the run's own check (engine verifyScript) says with this
-   * node's Step Signing key and, for browser steps, its Site Login: null when this node has no key to check with.
+   * when it carries no signature. `signatureFits` is what the run's own check (engine verifyApproval) says with this
+   * node's Step Signing key and, for browser steps, its Site Login: null when this node has no key to check with (no
+   * credential, or one of the other kind: an HMAC key cannot check a key-pair approval, nor a key pair an HMAC one).
    */
   approvedVersion: { version: number | null; desktop: boolean; signatureFits: boolean | null } | null;
 }
@@ -748,29 +772,48 @@ function credentialName(ctx: NodeContext, type: string): string | null {
 /**
  * Check Only: signs and records nothing. Names the RPA Site Login this node signs for and, when the item carries an
  * approved version, says whether its signature verifies with this node's Step Signing key and Site Login, with the
- * verification a run makes (engine verifyScript): a browser signature binds the Site Login's id, a desktop signature
+ * verification a run makes (engine verifyApproval): a browser signature binds the Site Login's id, a desktop signature
  * binds none (signDesktop), and the row's name and version must be those its steps were signed with, as a run checks
  * them. The Site Login's data is never read. Never an error: a missing key gives null.
  */
-async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject): Promise<SigningCheck> {
+async function checkOne(ctx: NodeContext, engine: Engine, i: number, json: IDataObject, at: Date): Promise<SigningCheck> {
   const siteLogin = credentialName(ctx, CREDENTIALS.siteLogin);
   const signature = json.signature;
   if (typeof signature !== 'string' || signature.trim() === '') return { checkOnly: true, siteLogin, approvedVersion: null };
   const steps = parseOnce(json.steps);
   const desktop = engine.isDesktopDocument(steps);
-  let key: string | undefined;
+  let keys: Pick<TrustInput, 'key' | 'verify' | 'acceptHmacUntil'> | undefined;
   try {
-    key = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : signingKey(await ctx.getCredentials(CREDENTIALS.signing, i));
+    keys = credentialId(ctx, CREDENTIALS.signing) === undefined ? undefined : await checkKeys(ctx, engine, i, signature);
   } catch {
-    key = undefined;
+    keys = undefined;
   }
   const siteLoginId = desktop ? undefined : credentialId(ctx, CREDENTIALS.siteLogin) || undefined;
   // A run also refuses a row whose name or version column is not the name and version its steps were signed with
   // (Get active steps finds it by the column, Run Steps expects the column's version): a row changed in the table.
   const doc = isObject(steps) ? steps : {};
   const sameRow = (json.version === undefined || doc.version === wholeNumber(json.version)) && (typeof json.name !== 'string' || doc.name === json.name);
-  const signatureFits = key === undefined ? null : sameRow && engine.verifyScript(steps, key, { approvedBy: asString(json.approvedBy), signature, ...(siteLoginId ? { siteLoginId } : {}) });
+  const trust: TrustInput | undefined = keys && { required: true, signature, approvedBy: asString(json.approvedBy), ...keys, expect: siteLoginId ? { siteLoginId } : {} };
+  const signatureFits = trust === undefined ? null : sameRow && engine.verifyApproval(steps, trust, at).ok;
   return { checkOnly: true, siteLogin, approvedVersion: { version: wholeNumber(json.version), desktop, signatureFits } };
+}
+
+/**
+ * What Check Only checks a signature with, from this node's RPA Step Signing credential, as a run would (verifyApproval
+ * routes on the `pw3.` prefix): a key-pair approval with the credential's public key, the instance policy's trusted
+ * keys and this instance; an HMAC approval with its Signing Key until acceptHmacUntil. undefined when the credential is
+ * of the other kind: it cannot check this signature.
+ */
+async function checkKeys(ctx: NodeContext, engine: Engine, i: number, signature: string): Promise<Pick<TrustInput, 'key' | 'verify' | 'acceptHmacUntil'> | undefined> {
+  const signing = stepSigningConfig(await ctx.getCredentials(CREDENTIALS.signing, i), engine);
+  const policy = await executionPolicy(ctx);
+  if (engine.isKeyPairSignature(signature)) {
+    if (signing.keyType !== 'ed25519') return undefined;
+    return { verify: { keys: [signing.key.publicKeyPem], trusted: trustedSet(policy), instance: ctx.getInstanceId() } };
+  }
+  if (signing.keyType !== 'hmac') return undefined;
+  const until = acceptHmacUntilFor(policy);
+  return { key: signing.secretKey, ...(until !== undefined ? { acceptHmacUntil: until } : {}) };
 }
 
 /**
@@ -787,7 +830,7 @@ export async function executeSignSteps(ctx: NodeContext, engine: Engine, now: ()
     let r: SignOutcome;
     try {
       if (asBoolean(ctx.getNodeParameter('checkOnly', i, false), false)) {
-        out.push({ json: { ...(await checkOne(ctx, engine, i, items[i].json)) }, pairedItem: [{ item: i }] });
+        out.push({ json: { ...(await checkOne(ctx, engine, i, items[i].json, now())) }, pairedItem: [{ item: i }] });
         continue;
       }
       r = await signOne(ctx, engine, i, items[i].json, now());

@@ -1,0 +1,54 @@
+{{- include "rpa-browser.validate" . }}
+{{- if .Values.control.enabled }}
+{{- $c := .Values.control }}
+# The service listener: the machines' and n8n's HTTPS address (443, TLS in the pod), or plain HTTP (80) for the proxy in
+# front (control.tls.mode proxy).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control") | nindent 4 }}
+  {{- with $c.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $c.service.type }}
+  {{- if ne $c.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ $c.service.externalTrafficPolicy }}
+  {{- with $c.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+  selector:
+    {{- include "rpa-browser.controlSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: service
+      port: {{ ternary 443 80 (eq $c.tls.mode "pod") }}
+      targetPort: service
+      protocol: TCP
+{{- if .Values.networkPolicy.enabled }}
+---
+# The admin listener (admin API, /metrics), inside the cluster only and behind its own NetworkPolicy. Never on a load
+# balancer or an Ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rpa-browser.controlName" . }}-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "rpa-browser.controlLabels" (dict "root" . "component" "control-admin") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "rpa-browser.controlSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: admin
+      port: 8081
+      targetPort: admin
+      protocol: TCP
+{{- end }}
+{{- end }}

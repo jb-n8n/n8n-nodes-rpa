@@ -136,7 +136,9 @@ internal sealed class SupervisorService : ServiceBase
 
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
     // the settings rpa enroll wrote (connection.json, read only when SYSTEM and Administrators alone may change it,
-    // SupervisorFiles.ReadConnection) and the machine key they name. Without connection.json it says so and does not
+    // SupervisorFiles.ReadConnection) and the machine key they name, by the route and certificate rule they give
+    // (ControlTransport: the proxy given at enrollment, else the machine's WinHTTP proxy, else directly; only the pinned
+    // CA when one was given, else the Windows trust store), the machine leg and the data channels alike. Without connection.json it says so and does not
     // dial; a file or key that cannot be read or is refused is logged and read again after the connector's backoff
     // (ConnectorStart), and the rest of the service goes on meanwhile. Each data channel RPA Control opens is relayed to
     // the runner on 127.0.0.1:runnerPort (DataChannels), after the bot user is signed in when the supervisor signs it in
@@ -157,20 +159,25 @@ internal sealed class SupervisorService : ServiceBase
     {
         try
         {
-            var (settings, key) = await ConnectorStart.ReadAsync(() =>
+            var (settings, key, transport) = await ConnectorStart.ReadAsync(() =>
             {
                 var read = SupervisorFiles.ReadConnection(path);
-                return (read, MachineKey.Open(read.KeyName));
+                var how = ControlTransport.From(read, new WindowsProxy(), MachineSecret.Unprotect);
+                return (read, MachineKey.Open(read.KeyName), how);
             }, StartProblem, _log, TimeProvider.System, Random.Shared.NextDouble, _stop.Token);
             _machineKey = key;
+            var audience = ControlSignatures.AudienceOf(settings.Url);
+            _log.Info($"The RPA Supervisor connects to RPA Control at {audience}: RPA Control's certificate {transport.DescribeCertificate()}.");
+            // The route of each connection, the machine leg's and the data channels', logged when it changes.
+            var route = new RouteLog(_log, audience);
             var version = typeof(SupervisorService).Assembly.GetName().Version ?? new Version(0, 0, 0);
             var options = new ControlConnectorOptions(settings.Url, settings.MachineId, key.Sign, $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}");
-            var channels = new DataChannels(new ControlDataChannelDialer(ControlWebSocketFactory.DefaultHandler()),
+            var channels = new DataChannels(new ControlDataChannelDialer(transport.Handler(route.Routed)),
                 (IRunSession?)_manager ?? new NoRunSession(),
                 new RunnerDialer(runnerPort, SupervisorFiles.RunnerToken(DataDirectory, botUser, _log), SupervisorFiles.RunnerFingerprint(DataDirectory, botUser, _log),
                     TimeProvider.System),
                 _log, TimeProvider.System, TimeSpan.FromSeconds(unattended?.ReadySeconds ?? 90));
-            var connector = new ControlConnector(options, new ControlWebSocketFactory(ControlWebSocketFactory.DefaultHandler()),
+            var connector = new ControlConnector(options, new ControlWebSocketFactory(transport.Handler(route.Routed)),
                 new ServiceMachineStatus(unattended is not null), channels, _log, TimeProvider.System, Random.Shared.NextDouble);
             await connector.RunAsync(_stop.Token);
         }
@@ -183,7 +190,8 @@ internal sealed class SupervisorService : ServiceBase
         }
     }
 
-    // What is wrong with connection.json or the machine key, for a read that is tried again; null for anything else.
+    // What is wrong with connection.json, its proxy, CA or proxy credential, or the machine key, for a read that is tried
+    // again; null for anything else. No message holds a credential.
     private static string? StartProblem(Exception e) => e switch
     {
         InvalidDataException or IOException or UnauthorizedAccessException or MachineKeyException => e.Message,

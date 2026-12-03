@@ -311,9 +311,11 @@ public sealed class ControlConnector
         : ControlErrors.MachineRevoked;
 
     /// <summary>An exception as a log may show it: its type and the kind of error, never its message (which can hold
-    /// what a peer or a proxy wrote).</summary>
+    /// what a peer or a proxy wrote); for a ControlRouteException in it (a proxy or the pinned CA), its message, which is
+    /// written here and holds no credential.</summary>
     internal static string Describe(Exception e) => e switch
     {
+        _ when ControlRouteException.In(e) is { } route => route.Message.TrimEnd('.'),
         HttpRequestException { HttpRequestError: var error } when error != HttpRequestError.Unknown => $"{e.GetType().Name}: {error}",
         SocketException s => $"{e.GetType().Name}: {s.SocketErrorCode}",
         _ when e.InnerException is { } inner => $"{e.GetType().Name}: {inner.GetType().Name}",
@@ -327,6 +329,7 @@ public sealed class ControlConnector
     /// it is not one of them.</summary>
     internal static string Explain(Exception e)
     {
+        if (ControlRouteException.In(e) is { } route) return route.Message.TrimEnd('.');
         for (var x = e; x is not null; x = x.InnerException)
             if (x is System.ComponentModel.Win32Exception and not System.Net.WebSockets.WebSocketException or System.Security.Authentication.AuthenticationException)
                 return $"{x.Message.TrimEnd('.')} ({Describe(x)})";

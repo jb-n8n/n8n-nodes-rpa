@@ -8,6 +8,9 @@ const url = process.env.RPA_CONTROL_TEST_DATABASE_URL;
 const required = process.env.RPA_CONTROL_REQUIRE_DB === '1';
 // A connection as the runtime role (data rights only), for the test that the role cannot change the schema.
 const appUrl = process.env.RPA_CONTROL_TEST_APP_DATABASE_URL;
+// "1" when the URLs go through a pooler (PgBouncer in transaction mode). The pooler keeps the server connections of a
+// closed client pool open by design, so waiting for the database to have no backend only costs the full timeout.
+const pooled = process.env.RPA_CONTROL_TEST_POOLED === '1';
 
 export const dbSkip = url
   ? false
@@ -43,6 +46,26 @@ async function waitForNoBackends(admin, name, timeoutMs = 5000) {
     if (r.rows[0].n === 0) return true;
     if (Date.now() >= deadline) return false;
     await sleep(20);
+  }
+}
+
+/**
+ * DROP DATABASE ... WITH (FORCE) refuses with 42501 ("permission denied to terminate process") for a role without
+ * pg_signal_backend when the database has a backend it may not signal. An autovacuum worker is one: it has no role
+ * (PGPROC.roleId is invalid), so only a superuser or a member of pg_signal_backend may terminate it. A worker that
+ * picked the fresh database leaves by itself within moments, so this one error is retried for a bounded time; every
+ * other error, and this one after the time is up, is thrown as it is.
+ */
+async function dropDatabase(admin, name, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      return;
+    } catch (e) {
+      if (e?.code !== '42501' || Date.now() >= deadline) throw e;
+      await sleep(100);
+    }
   }
 }
 
@@ -87,8 +110,10 @@ export async function withDatabase(fn, afterCreate, createOptions = '') {
   tearingDown = true;
   try {
     if (pool) await pool.end();
-    await waitForNoBackends(admin, name);
-    await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    // Through a pooler the backends left are the pooler's idle server connections, not a client that is still
+    // closing, so there is nothing to wait for (and no 57P01 for a client to report): FORCE ends them.
+    if (!pooled) await waitForNoBackends(admin, name);
+    await dropDatabase(admin, name);
     await sleep(50); // a late error from a client the backstop terminated lands while the listeners are attached
   } finally {
     await admin.end();

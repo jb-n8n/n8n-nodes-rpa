@@ -102,6 +102,26 @@ export const signStepsProperties: INodeProperties[] = [
     displayOptions: signSteps,
   },
   {
+    displayName: 'AI Repair',
+    name: 'aiRepairAllowed',
+    type: 'boolean',
+    default: true,
+    hint: 'Key-pair approvals only',
+    description:
+      "Whether the approver lets AI repair work on this bot, as chosen on the review page. Signed with the steps in a key-pair approval (RPA Step Signing with Key Type Ed25519); an HMAC approval carries no AI choice. Map it from the approval answer.",
+    displayOptions: signSteps,
+  },
+  {
+    displayName: 'Pictures',
+    name: 'picturesAllowed',
+    type: 'boolean',
+    default: false,
+    hint: 'Key-pair approvals only',
+    description:
+      "Whether the approver lets an AI repair of this bot send screenshots to the model, as chosen on the review page. Signed with the steps in a key-pair approval (RPA Step Signing with Key Type Ed25519); an HMAC approval carries no AI choice. Map it from the approval answer.",
+    displayOptions: signSteps,
+  },
+  {
     // Shown with every other field: a field hidden by an expression's value would be dropped when n8n saves the node.
     displayName: 'Check Only',
     name: 'checkOnly',
