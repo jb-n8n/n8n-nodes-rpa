@@ -200,6 +200,12 @@ control:
     existingSecret: ""
     certKey: tls.crt
     keyKey: tls.key
+    # The key exchange of the service listener's TLS (RPA_CONTROL_TLS_POST_QUANTUM), with mode pod only.
+    # prefer: the hybrid post-quantum group X25519MLKEM768 first, a classical group for a client without it.
+    # require: TLS 1.3 with a hybrid ML-KEM group only; a machine or n8n that cannot do it cannot connect
+    #   (docs/reference/security.md, Post-quantum cryptography, says which can). The probes then run the image's own
+    #   health check, which can, in place of the kubelet's HTTPS request, which may not.
+    postQuantum: prefer
   # With tls.mode proxy only (refused with pod): the addresses of the proxy in front and nothing else
   # (RPA_CONTROL_TRUSTED_PROXIES), whose X-Forwarded-For the per-address limits believe; RPA Control reads the header
   # from the right and takes the first address that is not listed here. Never the cluster's pod or node range: n8n's

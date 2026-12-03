@@ -1,0 +1,5 @@
+# On top of control-pod.yaml: the service listener requires the hybrid post-quantum key exchange, and the probes run the
+# image's own health check.
+control:
+  tls:
+    postQuantum: require

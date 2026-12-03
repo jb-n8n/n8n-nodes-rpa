@@ -173,13 +173,16 @@ What `require` means for each client of the service listener:
 - **Windows machines** use Windows' own TLS. It offers a hybrid ML-KEM group only on the Windows builds Microsoft lists
   ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)),
   and only after an administrator turned the groups on: they are off by default
-  ([Windows fleet](../../docs/install/windows-fleet.md), section Post-quantum key exchange; `rpa status` on the
-  machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
+  ([Windows fleet, Post-quantum key exchange](../../docs/install/windows-fleet.md#post-quantum-key-exchange);
+  `rpa status` on the machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
   included.
-- **The image's health check** is a Node client of the image's own Node: it passes.
-- **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's. We have not tested whether it
-  offers a hybrid group; if it does not, the probes fail and the pods are never ready. The Helm chart has no value for
-  this setting and no way to add an environment variable in this version, so it runs with `prefer`.
+- **The image's health check** is a Node client of the image's own Node: it passes. With the one argument
+  `--any-certificate` it does not check the certificate, as the kubelet's HTTPS probe does not, and changes nothing
+  else; the Docker health check runs it without the argument.
+- **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's, which may offer no hybrid group.
+  The Helm chart's value `control.tls.postQuantum: require` sets this setting and makes the probes run the image's
+  health check with `--any-certificate` in place of the kubelet's HTTPS request
+  ([RPA Control on Kubernetes](../../docs/install/rpa-control-kubernetes.md#tls-in-the-pod)).
 - **The AWS network load balancer's HTTPS health check** (Terraform module `aws-ecs-control`, `type = "network"`) is a
   client of AWS's. We have not tested whether it offers a hybrid group; if it does not, every task fails the check and
   ECS replaces it again and again. The module has no input for this setting in this version, so it runs with `prefer`.

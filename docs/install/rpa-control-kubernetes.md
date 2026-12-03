@@ -215,6 +215,15 @@ control:
   `rpa-browser-control.rpa.svc.cluster.local`). n8n then still checks the certificate against `rpa.example.com`.
 - RPA Control reads the certificate at start: after you renew the Secret, run
   `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
+- `control.tls.postQuantum` is one value, default `prefer`: a client that offers the hybrid post-quantum group
+  `X25519MLKEM768` gets it, and any other client gets a classical group. With `require` RPA Control accepts TLS 1.3
+  with a hybrid ML-KEM group only, so a machine or n8n that cannot do the hybrid exchange cannot connect. Which Windows
+  builds and which Node.js versions can is in
+  [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography): check every machine and n8n before
+  you set it. With `require` the readiness and liveness probes run the image's own health check
+  (`node /opt/rpa-control/healthcheck.mjs --any-certificate`) in place of the kubelet's HTTPS request, which may offer
+  no hybrid group. Like the kubelet, it does not check the certificate, so a renewed Secret does not fail the probes.
+  The chart refuses `require` with `control.tls.mode: proxy`: TLS then ends at the proxy, before RPA Control.
 
 ### TLS at the ingress
 
@@ -491,10 +500,10 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
 - **The console on ECS.** The `aws-ecs-control` module has no console values: turn the console on with the chart, or
   with `control.console` of the `k8s-browser` module.
-- **Post-quantum key exchange required.** Neither the chart nor the `aws-ecs-control` module has a value for
-  `RPA_CONTROL_TLS_POST_QUANTUM`, and the chart has no way to add an environment variable, so both run with `prefer`:
-  the hybrid post-quantum group for a client that has it, a classical one otherwise. What each part gets, and where
-  TLS ends at your ingress or load balancer:
+- **Post-quantum key exchange required on ECS.** The `aws-ecs-control` module has no input for
+  `RPA_CONTROL_TLS_POST_QUANTUM`, so it runs with `prefer`: the hybrid post-quantum group for a client that has it, a
+  classical one otherwise. The chart has `control.tls.postQuantum` ([TLS in the pod](#tls-in-the-pod)). What each part
+  gets, and where TLS ends at your ingress or load balancer:
   [Post-quantum cryptography](../reference/security.md#post-quantum-cryptography).
 
 ## Amazon ECS

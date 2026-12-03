@@ -155,6 +155,7 @@ test('require: the image\'s health check (a Node client) passes against the list
   await withControl(async ({ service }) => {
     const env = { RPA_CONTROL_TLS_CERT_FILE: SERVER.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: `127.0.0.1:${new URL(service).port}` };
     assert.equal(await healthcheck(env), 0);
+    assert.equal(await healthcheck(env, ['--any-certificate']), 0, 'the form the Helm chart\'s probes run under require');
   }, tlsConfig(SERVER, { RPA_CONTROL_TLS_POST_QUANTUM: 'require' }));
 });
 
@@ -193,10 +194,13 @@ test('a WebSocket upgrade over TLS reaches the machine leg, and the stop closes 
   assert.ok(frames.includes(0x88), 'a close frame before the end');
 });
 
-/** Runs the image's health check with `env` (and nothing else of this process's environment); resolves to its exit code. */
-function healthcheck(env) {
+/**
+ * Runs the image's health check with `env` (and nothing else of this process's environment) and `args`; resolves to its
+ * exit code.
+ */
+function healthcheck(env, args = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [HEALTHCHECK], { env, stdio: 'ignore' });
+    const child = spawn(process.execPath, [HEALTHCHECK, ...args], { env, stdio: 'ignore' });
     child.on('error', reject);
     child.on('exit', (code) => resolve(code));
   });
@@ -231,4 +235,28 @@ test('the image\'s health check asks /healthz over HTTPS when the TLS settings a
     assert.equal(await healthcheck({ RPA_CONTROL_SERVICE_LISTEN: at(service) }), 0);
     assert.equal(await healthcheck(env(at(service))), 1);
   }, testConfig());
+});
+
+test('with --any-certificate the health check asks over HTTPS without checking the certificate, as the kubelet\'s HTTPS probe does', { timeout: 30_000 }, async () => {
+  const ca = testCa('RPA test CA');
+  const configured = issuedCertificate(ca);
+  const env = (served) => ({ RPA_CONTROL_TLS_CERT_FILE: configured.certFile, RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com', RPA_CONTROL_SERVICE_LISTEN: served });
+  const at = (service) => `127.0.0.1:${new URL(service).port}`;
+  const any = ['--any-certificate'];
+  await withControl(async ({ service }) => {
+    assert.equal(await healthcheck(env(at(service)), any), 0, 'the configured certificate');
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_PUBLIC_HOSTS: 'other.example.com' }, any), 0, 'a public host the certificate does not name');
+    // A renewed certificate file, which the listener reads only at start.
+    assert.equal(await healthcheck({ ...env(at(service)), RPA_CONTROL_TLS_CERT_FILE: issuedCertificate(testCa('Another test CA')).certFile }, any), 0, 'another certificate in the file');
+    const { RPA_CONTROL_TLS_CERT_FILE: _file, ...plain } = env(at(service));
+    assert.equal(await healthcheck(plain, any), 1, 'plain HTTP to a TLS listener');
+    assert.equal(await healthcheck(env(at(service)), ['--any-certificates']), 1, 'an argument it does not know');
+    assert.equal(await healthcheck(env(at(service)), [...any, '--insecure']), 1, 'a second argument');
+    assert.equal(await healthcheck(env(at(service)), [...any, ...any]), 1, 'the argument twice');
+  }, tlsConfig(configured));
+  // Still /healthz: a listener that answers but is stopping (503) fails it.
+  await withControl(async ({ service, control }) => {
+    control.health.stopping();
+    assert.equal(await healthcheck(env(at(service)), any), 1, 'a 503 from /healthz');
+  }, tlsConfig(configured));
 });

@@ -6,8 +6,8 @@
 #   3. renders that must fail, each with its message (no token secret, a token value, bad selectors or CIDRs, RPA Control's
 #      secrets, replicas (1 or 2, and 2 only behind the NetworkPolicy), TLS mode and NetworkPolicy peers, ...)
 #   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers, token, ports, and with
-#      control.enabled RPA Control's secrets as files, one and two replicas (rollout, anti-affinity, budget), probes,
-#      Services, NetworkPolicies, migration Job)
+#      control.enabled RPA Control's secrets as files, one and two replicas (rollout, anti-affinity, budget), probes
+#      (the image's health check with control.tls.postQuantum require), Services, NetworkPolicies, migration Job)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
 set -euo pipefail
 
@@ -47,15 +47,24 @@ to_json() {
 }
 
 echo "== helm lint"
-while read -r set release namespace <&3; do
-  helm lint --strict "$CHART" --namespace "$namespace" -f "$HERE/values/$set.yaml" >"$WORK/lint-$set.txt" 2>&1 \
+# The -f arguments of a set: its value files in order (the fourth column of assert.mjs --sets).
+value_files() {
+  local f
+  FILES=()
+  for f in ${1//,/ }; do FILES+=(-f "$HERE/values/$f.yaml"); done
+}
+
+while read -r set release namespace files <&3; do
+  value_files "$files"
+  helm lint --strict "$CHART" --namespace "$namespace" "${FILES[@]}" >"$WORK/lint-$set.txt" 2>&1 \
     || { cat "$WORK/lint-$set.txt" >&2; echo "render.sh: helm lint failed for $set" >&2; exit 1; }
   echo "$set: $(grep -E 'linted' "$WORK/lint-$set.txt")"
 done 3<<<"$SETS" # fd 3: nothing in the loop can eat the list from stdin
 
 echo "== helm template | kubeconform"
-while read -r set release namespace <&3; do
-  helm template "$release" "$CHART" --namespace "$namespace" -f "$HERE/values/$set.yaml" >"$WORK/$set.yaml"
+while read -r set release namespace files <&3; do
+  value_files "$files"
+  helm template "$release" "$CHART" --namespace "$namespace" "${FILES[@]}" >"$WORK/$set.yaml"
   printf '%s: ' "$set"
   kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -cache "$CACHE" \
     -schema-location default -schema-location "$CRD_SCHEMAS" "$WORK/$set.yaml"
@@ -146,6 +155,10 @@ must_fail 'control: migrations on without the owner role' 'control.database.migr
   --set control.database.migrate.urlSecret.name=
 must_fail 'control: TLS in the pod without a certificate secret' 'control.tls.existingSecret is required' "${CONTROL[@]}" --set control.tls.existingSecret=
 must_fail 'control: an unknown TLS mode' 'control.tls.mode' "${CONTROL[@]}" --set control.tls.mode=passthrough
+must_fail 'control: a post-quantum mode it does not know' 'control/tls/postQuantum' "${CONTROL[@]}" --set control.tls.postQuantum=required
+must_fail 'control: require with TLS at a proxy (TLS ends before RPA Control)' \
+  'control.tls.postQuantum require needs control.tls.mode pod: with mode proxy, TLS ends at the proxy in front, before RPA Control' \
+  "${PROXY[@]}" --set control.tls.postQuantum=require
 must_fail 'control: trusted proxies while the pod serves TLS' 'control.trustedProxies .*tls.mode proxy' "${CONTROL[@]}" \
   --set 'control.trustedProxies={10.0.0.0/8}'
 must_fail 'control: TLS at a proxy with the plain listener on a load balancer' 'control.service.type must be ClusterIP' "${PROXY[@]}" \
@@ -224,6 +237,43 @@ helm template rpa-browser "$CHART" --namespace automation "${PROXY[@]}" --set 'c
 grep -A1 'name: RPA_CONTROL_TRUSTED_PROXIES' "$WORK/control-trusted.yaml" | grep -q 'value: "10.42.7.0/28"' \
   || { echo "render.sh: control.trustedProxies must reach RPA_CONTROL_TRUSTED_PROXIES" >&2; exit 1; }
 echo "ok: control.trustedProxies is passed on as given"
+# control.tls.postQuantum prefer (the default) changes nothing: the render is the same with and without it, sets no
+# RPA_CONTROL_TLS_POST_QUANTUM, and its probes are these, byte for byte, as before the value existed.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" >"$WORK/control-default.yaml"
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.tls.postQuantum=prefer >"$WORK/control-prefer.yaml"
+cmp -s "$WORK/control-default.yaml" "$WORK/control-prefer.yaml" \
+  || { echo "render.sh: control.tls.postQuantum prefer must render as the default" >&2; exit 1; }
+! grep -q 'RPA_CONTROL_TLS_POST_QUANTUM' "$WORK/control-default.yaml" \
+  || { echo "render.sh: control.tls.postQuantum prefer must set no RPA_CONTROL_TLS_POST_QUANTUM" >&2; exit 1; }
+cat >"$WORK/probes-before.yaml" <<'PROBES'
+          # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
+          # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
+          # served by readiness than by restarts. Readiness is /healthz on both replicas, also on the one that does not
+          # lead, on purpose: a readiness true only on the leader would leave the other never ready, and a rolling
+          # update (which waits for each new pod to be ready) would never complete. The follower stays an endpoint of
+          # the Service and answers 503 not_leader; clients retry.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: service
+              scheme: HTTPS
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: service
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+PROBES
+sed -n '/^          # \/healthz is 200 while/,/^            failureThreshold: 6$/p' "$WORK/control-default.yaml" >"$WORK/probes-default.yaml"
+cmp -s "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" \
+  || { echo "render.sh: the default probes changed:" >&2; diff "$WORK/probes-before.yaml" "$WORK/probes-default.yaml" >&2; exit 1; }
+echo "ok: control.tls.postQuantum prefer renders as before, probes byte for byte"
 # An existing release upgrades in place: control.enabled false (the default) renders no RPA Control object.
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
 ! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }
