@@ -277,8 +277,35 @@ export interface RpaControlCheckOptions {
   resolve?: (host: string) => Promise<{ address: string; family: number }>;
 }
 
-/** An answer: its status, its Retry-After as sent, and at most the read part of its body. */
-export interface Answer { status: number; retryAfter?: string; body: string }
+/**
+ * An answer: its status, its Retry-After as sent, at most the read part of its body, and the sentence about the key
+ * exchange of the connection that carried it (keyExchangeSentence).
+ */
+export interface Answer { status: number; retryAfter?: string; body: string; keyExchange: string }
+
+/** What a TLS 1.3 test says when the runtime names no group: Node.js 22 names classical groups only. */
+export const KEY_EXCHANGE_NOT_NAMED =
+  ' Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).';
+
+/**
+ * The sentence a test adds about the key exchange of the TLS connection that carried a request, from Node's
+ * getEphemeralKeyInfo() on its socket: the group's name, post-quantum when it is an ML-KEM group (X25519MLKEM768 and
+ * the other hybrids). On TLS 1.3 without a name, KEY_EXCHANGE_NOT_NAMED: Node.js 22 returns {} for a hybrid group
+ * (Node.js 24.19 and later name it), and nothing is inferred from that. Empty for plain http and for TLS 1.2 without a
+ * name.
+ */
+export function keyExchangeSentence(socket: unknown): string {
+  const tls = socket as { getEphemeralKeyInfo?: () => unknown; getProtocol?: () => unknown } | null | undefined;
+  const report = tls?.getEphemeralKeyInfo;
+  if (typeof report !== 'function') return '';
+  const info = attempt(() => report.call(socket));
+  const name = typeof info === 'object' && info !== null ? (info as { name?: unknown }).name : undefined;
+  if (typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+    return ` Key exchange: ${name} (${/MLKEM/i.test(name) ? 'post-quantum' : 'not post-quantum'}).`;
+  }
+  const protocol = typeof tls?.getProtocol === 'function' ? attempt(() => tls.getProtocol?.call(socket)) : undefined;
+  return protocol === 'TLSv1.3' ? KEY_EXCHANGE_NOT_NAMED : '';
+}
 
 /**
  * A lookup that resolves the host name once and gives that address to every request that asks: both requests of the
@@ -336,7 +363,9 @@ export function send(endpoint: RpaControlEndpoint, r: ControlRequest): Promise<A
     const onAnswer = (res: IncomingMessage) => {
       const chunks: Buffer[] = [];
       let size = 0;
-      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8') });
+      // Read while the connection is open: a closed socket no longer reports its key exchange.
+      const keyExchange = keyExchangeSentence(res.socket);
+      const finish = () => done(resolve)({ status: res.statusCode ?? 0, retryAfter: res.headers['retry-after'], body: Buffer.concat(chunks).toString('utf8'), keyExchange });
       res.on('data', (chunk: Buffer) => {
         size += chunk.length;
         if (size > maxBytes) {
@@ -351,8 +380,9 @@ export function send(endpoint: RpaControlEndpoint, r: ControlRequest): Promise<A
     const req = (tls ? httpsRequest : httpRequest)(url, options, onAnswer);
     // A service that upgrades: the socket is closed at once, nothing is read from it or written to it.
     req.on('upgrade', (res: IncomingMessage, socket) => {
+      const keyExchange = keyExchangeSentence(socket);
       socket.destroy();
-      done(resolve)({ status: res.statusCode ?? 101, body: '' });
+      done(resolve)({ status: res.statusCode ?? 101, body: '', keyExchange });
     });
     req.on('error', (error) => {
       // Nothing more is read or sent on a request that failed: its socket is closed at once.
@@ -437,7 +467,8 @@ export interface RpaControlCheck { status: 'OK' | 'Error'; message: string }
  * accepted the key and refused only the missing target; nothing waits, nothing is opened, no machine is reserved.
  * Only RPA Control's own answers count: 400 invalid_message, or 429 rate_limited (a key at one of its caps), pass;
  * 401 unauthorized is a refused key; 429 too_many_connections, and 503 not_leader after every try, mean busy, with the
- * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown.
+ * key not checked. Any other answer did not come from RPA Control, and its status and text are not shown. A pass names
+ * the key exchange of the connection that carried the key, when the runtime reports it (keyExchangeSentence).
  */
 export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: ControlProtocol, options: RpaControlCheckOptions = {}): Promise<RpaControlCheck> {
   const { timeoutMs = RPA_CONTROL_TEST_TIMEOUT_MS } = options;
@@ -468,9 +499,9 @@ export async function checkRpaControl(endpoint: RpaControlEndpoint, protocol: Co
   const { answer, code, leaderless } = waited;
   if (leaderless) return fail(`${rpaControlReplicasChanging(at)} The client key was not checked.`);
   const status = answer.status;
-  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.` };
+  if (status === 400 && code === 'invalid_message') return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key.${answer.keyExchange}` };
   if (status === 429 && code === 'rate_limited') {
-    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.` };
+    return { status: 'OK', message: `Connected to RPA Control at ${at}: it accepted the client key, which is at one of its limits right now (rate_limited). Runs through it wait and try again.${answer.keyExchange}` };
   }
   if (status === 401 && code === 'unauthorized') return fail(controlKeyRefused(at));
   if (status === 429 && code === 'too_many_connections') {

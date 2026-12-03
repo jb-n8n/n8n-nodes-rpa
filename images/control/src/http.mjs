@@ -3,10 +3,11 @@
 // The service listener takes machines and n8n workers; the admin listener, on another port with its own network
 // rules, takes the console, the admin API and metrics. The service listener serves HTTPS and WSS itself when it is given
 // a certificate and key (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE: TLS 1.2 or later, Node's default
-// cipher suites, the TLS handshake within the request head's time limit), and plain HTTP otherwise, for a TLS proxy in
-// front. The admin listener is always plain HTTP. Which paths belong to which is fixed here, and a route for the
-// other listener's paths cannot be registered (it throws), so an admin route can never be reached from the network
-// the machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
+// cipher suites and key exchange groups, the TLS handshake within the request head's time limit; with
+// RPA_CONTROL_TLS_POST_QUANTUM=require TLS 1.3 with a hybrid ML-KEM group only, config.mjs serviceTlsOptions), and plain
+// HTTP otherwise, for a TLS proxy in front. The admin listener is always plain HTTP. Which paths belong to which is
+// fixed here, and a route for the other listener's paths cannot be registered (it throws), so an admin route can never
+// be reached from the network the machines use, and the reverse. /healthz is on both. A replica that does not lead (leader.mjs) answers /healthz
 // and /metrics, and every other route and upgrade with 503 not_leader and Retry-After: 1; on the admin listener it
 // passes every other request on to the leader instead (admin-forward.mjs), and answers 503 not_leader only when it
 // cannot.
@@ -32,7 +33,7 @@ import { createServer, STATUS_CODES, validateHeaderName, validateHeaderValue } f
 import { createServer as createHttpsServer } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { ipv6Groups, normalizeIp } from './address.mjs';
-import { TLS_MIN_VERSION } from './config.mjs';
+import { serviceTlsOptions } from './config.mjs';
 import { redact } from './log.mjs';
 
 /** Paths of the service listener: the machine leg, the worker leg, data channels, enrollment, queues, audit intake, the machine list. */
@@ -225,7 +226,7 @@ const loggedPath = (path) => redact(path === undefined ? '(not a path)' : path.l
  * write is refused because the replica stopped leading meanwhile (an error with code not_leader) gets the same answer.
  * @param {'service' | 'admin'} kind
  * @param {{ log: ReturnType<import('./log.mjs').createLogger>, proxies: BlockList, limits?: Partial<typeof DEFAULT_LIMITS>,
- *   maxConnections?: number, tls?: { cert: string, key: string }, leading?: () => boolean,
+ *   maxConnections?: number, tls?: { cert: string, key: string, postQuantum?: 'prefer' | 'require' }, leading?: () => boolean,
  *   forwarding?: ReturnType<typeof import('./admin-forward.mjs').createAdminForwarding> }} options maxConnections:
  *   none when absent; tls: the service listener's certificate chain and key (config.tls), HTTPS and WSS instead of
  *   plain HTTP; leading: whether this replica leads (leader.mjs isLeader; default: always); forwarding: the admin
@@ -311,7 +312,7 @@ export function createListener(kind, { log, proxies, limits: limitOptions = {}, 
   };
   // A TLS handshake that has not finished within the request head's limit is dropped (Node's own default is 120 s).
   const server = tls
-    ? createHttpsServer({ ...httpOptions, cert: tls.cert, key: tls.key, minVersion: TLS_MIN_VERSION, handshakeTimeout: limits.headersTimeout })
+    ? createHttpsServer({ ...httpOptions, cert: tls.cert, key: tls.key, ...serviceTlsOptions(tls.postQuantum), handshakeTimeout: limits.headersTimeout })
     : createServer(httpOptions);
   // Node's own header count limit drops or refuses extra fields depending on the version; with it off, every field is
   // kept (the head is still at most maxHeaderSize) and the count is checked below the same way on every version.

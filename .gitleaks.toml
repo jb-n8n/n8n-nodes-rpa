@@ -34,6 +34,9 @@ regexes = [
   # policies, not key material. RPA Step Verification's test message lists it after "Public keys:", which looks like an
   # assignment (first in cli-check-layout.test.ts).
   '''^approvals-[0-9]{4}-[0-9]{2}-[0-9]{2}$''',
+  # The public names of the hybrid post-quantum TLS key-exchange groups (`Key exchange: X25519MLKEM768`), next to
+  # the word "key"; the underscore form is how Windows writes them.
+  '''(?i)^(x25519_?mlkem768|secp256r1_?mlkem768|secp384r1_?mlkem1024)$''',
 ]
 
 # The made-up lock token of the first work queue fixtures (pull request #283's first commit), before they used
