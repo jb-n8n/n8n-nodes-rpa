@@ -16,6 +16,8 @@ import {
 import { isQueueMode, openGuardStore, queueNeedsRedis, redisAttached, type GuardStoreDeps } from '../guard-store.js';
 import { nonSecretStart, passwordChangeVariables, secretTypedInto, stepVariables, workflowFile, type CredentialRef, type PassedOn } from '../import/workflow.js';
 import { lazyChatModel } from '../model.js';
+import { aiPolicyFor } from '../policy.js';
+import { executionPolicy } from '../policy-gate.js';
 import { configErrorItem, desktopRepairedStepsJson, plain, repairedStepsItem, repairedStepsJson, slug } from '../output.js';
 import { STEP_VERIFY_CREDENTIAL } from '../step-credentials.js';
 import { codeSettingsFor, codeWorkflowOptions } from './codeWorkflow.js';
@@ -760,6 +762,8 @@ async function adoptAll(
   const { p, endpoint, siteLogin, siteLoginId } = c;
   const node = ctx.getNode();
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
+  // The instance policy's ai: the engine runs a draft without AI repair when it says "off" (effectiveAi).
+  const aiPolicy = aiPolicyFor(await executionPolicy(ctx));
   const budgetMs = p.common.maxSeconds * 1000;
   // An adoption runs the draft and then proves it with its own budget, and may wait for a fresh TOTP window before each:
   // the lock lasts that long.
@@ -809,6 +813,7 @@ async function adoptAll(
           agentBudget: { maxActions: 40, maxTokens: 200_000 },
           deliverUnconfirmed: false,
           alreadyRan: repairAlreadyRan(ctx),
+          ...(aiPolicy ? { aiPolicy } : {}),
         }
       : undefined;
     const input: AdoptInput = {

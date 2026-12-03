@@ -4,7 +4,8 @@ import {
 } from '../messages.js';
 import { flattenSteps } from '../policy/validate.js';
 import { nameAndVersion, startHostOf, verifyScript } from '../sign.js';
-import { ENVELOPE_PREFIX, verifySignedSteps } from '../sign3.js';
+import type { AiChoice } from '../ai-setting.js';
+import { ENVELOPE_PREFIX, verifySignedSteps, type StatementCheck } from '../sign3.js';
 import { parseScript } from '../steps/parse.js';
 import { hostOf } from '../steps/urls.js';
 import type { PortalPolicy, Script, Step } from '../types.js';
@@ -79,9 +80,8 @@ function revoked(name: string, version: number, trust: TrustInput): TrustResult 
 export function verifyApproval(raw: unknown, trust: TrustInput, now: Date = new Date()): TrustResult {
   const signature = trust.signature as string;
   if (isKeyPairSignature(signature)) {
-    const v = trust.verify;
-    if (!v) return refuse(PW3_WITHOUT_VERIFY);
-    const checked = verifySignedSteps(raw, signature, { keys: v.keys, trusted: v.trusted, siteLogin: trust.expect?.siteLoginId ?? '', instance: v.instance, now });
+    const checked = keyPairCheck(raw, trust, now);
+    if (!checked) return refuse(PW3_WITHOUT_VERIFY);
     if (!checked.ok) return refuse(approvalRefused(checked.reason));
     return revoked(checked.statement.name, checked.statement.version, trust) ?? { ok: true, signed: true };
   }
@@ -97,6 +97,24 @@ export function verifyApproval(raw: unknown, trust: TrustInput, now: Date = new 
   // A MAC that verifies covers a name and a version.
   const nv = nameAndVersion(raw);
   return (nv ? revoked(nv.name, nv.version, trust) : undefined) ?? { ok: true, signed: true };
+}
+
+/** The check of a key-pair approval with the verify credential's keys, or undefined without them. */
+function keyPairCheck(raw: unknown, trust: TrustInput, now: Date): StatementCheck | undefined {
+  const v = trust.verify;
+  if (!v) return undefined;
+  return verifySignedSteps(raw, trust.signature as string, { keys: v.keys, trusted: v.trusted, siteLogin: trust.expect?.siteLoginId ?? '', instance: v.instance, now });
+}
+
+/**
+ * The approver's AI choices for a run of these steps (effectiveAi's `approval`): a key-pair approval's signed `ai`,
+ * checked exactly as the trust gate checks it. A key-pair signature that does not verify allows nothing (the gate refuses
+ * the run anyway). No signature, or an HMAC approval (pw-steps/2, which carries no AI choice): undefined, no limit.
+ */
+export function approvalAi(raw: unknown, trust: TrustInput, now: Date = new Date()): AiChoice | undefined {
+  if (!hasSignature(trust) || !isKeyPairSignature(trust.signature)) return undefined;
+  const checked = keyPairCheck(raw, trust, now);
+  return checked?.ok ? { repair: checked.statement.ai.repair, pictures: checked.statement.ai.pictures } : { repair: false, pictures: false };
 }
 
 /** Empty steps: undefined, null, a blank string, [] or an object whose `steps` is []. Nothing else (`{}` is not empty). */

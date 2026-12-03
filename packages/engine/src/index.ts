@@ -50,6 +50,8 @@ export {
   type LaneFailure, type LaneResult, type LaneRuntime, type LaneSuccess, type ScriptLaneInput, type ScriptRun,
 } from './lane/script-lane.js';
 export * from './lane/trust.js';
+// What a run may send to a chat model: the one decision of node, approval and instance policy.
+export { AI_OFF_FIRST_RUN, AI_POLICY_VALUES, effectiveAi, type AiChoice, type AiOffBy, type AiPolicy, type EffectiveAi } from './ai-setting.js';
 export * from './agent/snapshot.js';
 export * from './agent/candidates.js';
 export * from './prove/prove.js';

@@ -230,7 +230,7 @@ describe('Run Steps and Sign Steps fields', () => {
     expect(option('maxTokens')).toMatchObject({ default: 200000, typeOptions: { minValue: 1000, maxValue: 1000000 } });
     expect(option('repairResetKey')).toMatchObject({ displayName: 'AI Repair Reset Key', type: 'string', default: '', noDataExpression: true });
     // Desktop AI repair only (hidden when the node runs browser steps only), on by default, typed.
-    expect(option('showModelScreenshots')).toMatchObject({ displayName: 'Show the Model Screenshots', type: 'boolean', default: true, noDataExpression: true });
+    expect(option('showModelScreenshots')).toMatchObject({ displayName: 'Show the Model Screenshots', type: 'boolean', default: false, noDataExpression: true });
     expect(option('showModelScreenshots').displayOptions).toEqual({ show: { '/operation': ['runSteps'], '/aiRepair': [true] }, hide: { '/runsOn': ['browser'] } });
     expect(option('showModelScreenshots').description).toContain('Must be set directly, not with an expression.');
     expect(option('saveTrace')).toMatchObject({ displayName: 'Debug Trace', default: 'onFailure' });

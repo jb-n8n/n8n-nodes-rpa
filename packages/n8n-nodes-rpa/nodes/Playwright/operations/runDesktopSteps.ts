@@ -12,7 +12,7 @@ import { lazyChatModel } from '../model.js';
 import { configErrorItem, dataItem, desktopRepairedStepsJson, failureItem, OUTPUT_NOT_BUILT } from '../output.js';
 import { heldRepair, noteRepairFailed, REPAIR_NOT_AGAIN, repairHeld, repairStopKey, repairUnchecked } from '../repair-stop.js';
 import { allowedControl, allowedDirectRunner, executionPolicy } from '../policy-gate.js';
-import { policyHashOf } from '../policy.js';
+import { aiPolicyFor, policyHashOf } from '../policy.js';
 import { credentialId, errorMessage, NO_MODEL, slotNote } from './common.js';
 import type { ItemOutcome } from './runSteps.js';
 import {
@@ -129,14 +129,17 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
   const budgetMs = p.common.maxSeconds * 1000 + (connection.kind === 'control' ? connection.waitMs : 0);
 
   const modelConnected = ctx.getParentNodes(node.name, { connectionType: NodeConnectionTypes.AiLanguageModel, depth: 1 }).some((n) => !n.disabled);
+  const aiPolicy = aiPolicyFor(await executionPolicy(ctx));
   const repair: DesktopRepairInput | undefined = p.aiRepair && modelConnected
     ? {
         model: lazyChatModel(() => ctx.getInputConnectionData(NodeConnectionTypes.AiLanguageModel, i)),
         goal: p.goal,
         agentBudget: { maxActions: p.maxActions, maxTokens: p.maxTokens },
         alreadyRan: repairAlreadyRan(ctx),
-        // The runner's masked, labelled screenshots (Show the Model Screenshots). No film folder: that is for engine scripts only.
+        // The node's choice of the runner's masked, labelled screenshots (Show the Model Screenshots); the engine sends
+        // them only when the approval and the instance policy allow them too. No film folder: that is for engine scripts only.
         pictures: p.showModelScreenshots,
+        ...(aiPolicy ? { aiPolicy } : {}),
       }
     : undefined;
   // A repair that failed for these steps and Goal is not tried again until a person acts (repair-stop.ts).

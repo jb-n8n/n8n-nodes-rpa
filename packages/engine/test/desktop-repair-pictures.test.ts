@@ -1,6 +1,7 @@
 // Desktop repair with screenshots (set-of-marks): each view also goes to the model as the runner's masked, labelled
 // picture; only the latest picture is sent; pictures never reach the transcript; a model that does not take pictures,
 // a runner that cannot make one, and an older runner all fall back to the text view; the film hook for demos.
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,9 +16,10 @@ import { runDesktopTask, type DesktopRepairSuccess, type DesktopTaskInput, type 
 import { costSentence } from '../src/messages.js';
 import { desktopProposal, signDesktopSteps } from '../src/proposal/desktop.js';
 import { proposalDigest } from '../src/proposal/proposal.js';
+import { parseStepPrivateKey } from '../src/step-keys.js';
 import type { DesktopScript } from '../src/types.js';
 import { fakeModel } from './fake-model.js';
-import { V2_TURNS } from './erp-v2-turns.js';
+import { call, V2_TURNS } from './erp-v2-turns.js';
 import { ERP_PASSWORD, ERP_POLICY, FAKE_PNG, FakeRunner, type FakeRunnerOptions } from './fake-runner.js';
 import { EXPECTED, VARS } from './fixtures/erp-steps.js';
 
@@ -257,6 +259,81 @@ describe('desktop repair with screenshots', () => {
     expect(moves[0]!.picture).toBe('picture-01.png');
     // The password never shows in the film's moves.
     expect(JSON.stringify(moves)).not.toContain(ERP_PASSWORD);
+  });
+});
+
+// A key-pair approval (pw-steps/3) of the same steps with the approver's AI choices. The key pair is made at run time.
+const PAIR = generateKeyPairSync('ed25519');
+const PKCS8 = PAIR.privateKey.export({ format: 'pem', type: 'pkcs8' }) as string;
+const PUBLIC = PAIR.publicKey.export({ format: 'pem', type: 'spki' }) as string;
+function keyPairSigned(ai: { repair: boolean; pictures: boolean }): { script: unknown; trust: DesktopTaskInput['trust'] } {
+  const p = desktopProposal(CLICK_SIGN_IN);
+  const key = { kid: 'approvals', key: parseStepPrivateKey(PKCS8, 'Private Key'), instance: 'inst-1', days: 30, ai };
+  const s = signDesktopSteps({ proposal: p, key, approverId: OWNER, reviewedDigest: proposalDigest(p), writeSteps: [16] });
+  if (!s.ok) throw new Error(s.reasons.join('; '));
+  return {
+    script: JSON.parse(JSON.stringify(s.row.steps)) as unknown,
+    trust: { required: true, signature: s.row.signature, approvedBy: OWNER, verify: { keys: [PUBLIC], trusted: 'any-candidate', instance: 'inst-1' } },
+  };
+}
+const GIVE_UP = () => fakeModel([call('give_up', { reason: 'nothing on the window does what Sign in did' })]);
+async function runWith(approval: { script: unknown; trust: DesktopTaskInput['trust'] }, repair: Partial<NonNullable<DesktopTaskInput['repair']>>, model: ChatModel) {
+  runner = await FakeRunner.start({ app: 'erp', policy: ERP_POLICY, erpUi: 'v2' });
+  const r = await runDesktopTask({
+    ...approval, runner: runner.endpoint, vars: VARS, secretVars: ['password'], defaultStepTimeoutMs: 400, budgetMs: 120_000,
+    repair: { model, goal: 'Export the line items of a company as a CSV file', ...repair },
+  });
+  return { r, looks: runner.requests.filter((q) => q.method === 'look') };
+}
+const failedWith = (r: DesktopTaskResult) => {
+  if (r.ok) throw new Error('expected a failure');
+  return r.message;
+};
+
+describe('who allows pictures and AI repair: the strictest of the node, the approval and the instance policy', () => {
+  it('a key-pair approval that allows pictures, with the node on: the pictures go', async () => {
+    const model = fakeModel(V2_TURNS);
+    const { r, looks } = await runWith(keyPairSigned({ repair: true, pictures: true }), { pictures: true }, model);
+    repaired(r);
+    expect(looks.length).toBeGreaterThan(0);
+    expect(model.invocations.some((sent) => imageParts(sent).length > 0)).toBe(true);
+  });
+
+  it('an approval without Pictures, with the node on: no picture, and the failed repair says the approval turned them off', async () => {
+    const model = GIVE_UP();
+    const { r, looks } = await runWith(keyPairSigned({ repair: true, pictures: false }), { pictures: true }, model);
+    expect(looks).toEqual([]);
+    for (const sent of model.invocations) expect(imageParts(sent)).toEqual([]);
+    const message = failedWith(r);
+    expect(message).toContain('AI repair did not fix it');
+    expect(message).toContain('(pictures were off, so the model had the text view only: the approval of this version does not allow pictures; an approver can allow them (Pictures) when signing a new version)');
+    expect(message).not.toContain('Show the Model Screenshots');
+  });
+
+  it('an approval without AI Repair: no model call, the drift says who can allow it', async () => {
+    const model = GIVE_UP();
+    const { r } = await runWith(keyPairSigned({ repair: false, pictures: true }), { pictures: true }, model);
+    expect(model.invocations).toHaveLength(0);
+    expect(failedWith(r).endsWith('(AI repair is off: the approval of this version does not allow AI repair; an approver can allow it (AI Repair) when signing a new version)')).toBe(true);
+  });
+
+  it('the instance policy: "text" sends no picture whatever the node and the approval say; "off" asks no model', async () => {
+    const text = GIVE_UP();
+    const t = await runWith(keyPairSigned({ repair: true, pictures: true }), { pictures: true, aiPolicy: 'text' }, text);
+    expect(t.looks).toEqual([]);
+    expect(failedWith(t.r)).toContain('(pictures were off, so the model had the text view only: the instance policy allows AI repair from the text view only (ai: "text")');
+    await runner?.close();
+    const off = GIVE_UP();
+    const o = await runWith(signed(), { pictures: true, aiPolicy: 'off' }, off);
+    expect(off.invocations).toHaveLength(0);
+    expect(failedWith(o.r)).toContain('(AI repair is off: the instance policy turns AI off (ai: "off")');
+  });
+
+  it('pictures off on the node alone (an HMAC approval carries no AI choice): the failed repair says where to turn them on', async () => {
+    const model = GIVE_UP();
+    const { r, looks } = await runWith(signed(), {}, model);
+    expect(looks).toEqual([]);
+    expect(failedWith(r)).toContain("(pictures were off, so the model had the text view only: Show the Model Screenshots is off in this node's Options; the workflow's editor can turn it on)");
   });
 });
 
