@@ -132,7 +132,7 @@ control:
 and client keys need it); remove it when you are done ([6. Admin commands](#6-admin-commands)).
 `control.networkPolicy.database.to` is where the database is, the only place RPA Control may connect to besides DNS.
 The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
-stays 1 ([8. What is not there yet](#8-what-is-not-there-yet)).
+is 1 by default; 2 keeps RPA Control up while a replica dies or is upgraded ([8. Two replicas](#8-two-replicas)).
 
 Then pick where TLS ends.
 
@@ -308,6 +308,9 @@ kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh
 kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control revoke <name>
 ```
 
+With two replicas, `kubectl exec deploy/...` picks either pod, and either works: the one that does not lead passes the
+command on to the leader ([8. Two replicas](#8-two-replicas)).
+
 A token or a client key is printed once. Then go on with [the RPA Control credential](rpa-control.md#7-the-rpa-control-credential-in-n8n)
 and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on the compose page.
 
@@ -330,9 +333,10 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
 ## 7. Upgrade and roll back
 
 **Upgrade.** Set `control.image.tag` (and the browser's `image.tag`) to the new version and run the same
-`helm upgrade`. The migration Job runs first, with the new image. Then the old pod stops before the new one starts,
-because two replicas must not serve at once: the machines connect again on their own within a minute, and a run that
-goes through RPA Control at that moment fails as when a connection drops. Upgrade when no bot runs. With
+`helm upgrade`. The migration Job runs first, with the new image. With one replica the old pod then stops before the
+new one starts: the machines connect again on their own within a minute, and a run that goes through RPA Control at
+that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
+at a time and runs go on ([8. Two replicas](#8-two-replicas)). With
 `control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
 owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
 
@@ -344,12 +348,64 @@ values without that switch. Turn the switch off again when you roll forward.
 **A new certificate, admin key or audit key** in an existing Secret: RPA Control reads files at start only, so run
 `kubectl -n rpa rollout restart deploy/rpa-browser-control`.
 
-## 8. What is not there yet
+## 8. Two replicas
 
-- **One replica.** `control.replicas` must be 1, and the chart refuses any other count: two replicas need leadership
-  between them (a lease in the database), which a later release adds. Until then a node drain or an upgrade stops RPA
-  Control for the time its pod takes to start again, and the PodDisruptionBudget does not hold a drain back.
-- **No web console.** The admin commands, the admin API and `/metrics` are what there is.
+Set `control.replicas: 2` in the values (with the `k8s-browser` module, `replicas = 2` in `control`; on ECS,
+`desired_count = 2`, [below](#amazon-ecs)) and upgrade. One replica leads; the other stands by and takes over. It is
+the one value to change, on a release with `networkPolicy.enabled` (below).
+
+- **What it gives.** A replica can die, be drained off its node or be restarted for an upgrade while RPA Control goes
+  on: the other replica leads, the machines and n8n connect to it, and a desktop run on a resumable data channel goes
+  on where it was, when the machine, n8n and RPA Control all support that channel and the new leader is there within
+  the run's lease (60 s by default; [Resumable data channel](../reference/rpa-control-protocol.md#resumable-data-channel)).
+  Any other run in progress at that moment ends with an unknown outcome and is not run again by itself.
+- **What it does not give.** More capacity: one replica serves at a time, which is also why the chart refuses a third.
+  And nothing for the database: PostgreSQL is the one store of both replicas, and while it is down no replica leads
+  (the leader stops serving 7 s after it last reached the database). Give the database its own high availability, a
+  managed service across zones or a replicated cluster.
+- **Needs `networkPolicy.enabled`.** The replica that does not lead passes admin requests (the `control` commands, the
+  console) on to the leader's admin listener, encrypted. The chart puts the admin listener on the pod's address only
+  behind its NetworkPolicy (otherwise on the loopback, out of the other pod's reach), so it refuses two replicas
+  without it. The policy lets the two pods reach each other's admin port (8081) and no other port of each other; the
+  admin listener is never on the Service the machines reach.
+- **What the chart does with two.** A rolling update replaces one pod at a time and never takes both down; the
+  PodDisruptionBudget keeps one up while a node drains (keep `control.podDisruptionBudget.maxUnavailable` at 1); the
+  pods prefer two nodes, softly, so a cluster with one node still runs both (`control.affinity` of your own replaces
+  that). Readiness is `/healthz` on both pods, the one that does not lead included: a readiness true only on the leader
+  would leave the other never ready, and a rolling update would never complete. Both pods are endpoints of the Service.
+  The migration Job runs once per install or upgrade, whatever the count.
+- **The balancer in front.** Whatever carries the one address to the pods (the `LoadBalancer` Service and kube-proxy,
+  your ingress, the ECS module's load balancer) must give each new connection to either replica, round robin or at
+  random, with no session stickiness, and never by least connections, least outstanding requests or response time
+  (ingress-nginx's `ewma`). The replica that does not lead answers at once and holds no connection, so such a balancer
+  would send it every retry and the clients would never reach the leader. kube-proxy picks at random, or round robin in
+  IPVS mode; do not set an IPVS scheduler by least connections. Its health check, if it has one, is `GET /healthz` on
+  the service listener, which both replicas pass. TLS stays where it is: passed through and ended in RPA Control
+  (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
+- **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
+  The machines and n8n back off with jitter and try again ([Errors](../reference/rpa-control-protocol.md#errors)),
+  which brings them to the leader. There is nothing to set on either side.
+- **How long a failover takes.** These are the lease's constants (`LEASE` in `images/control/src/leader.mjs`), not
+  measurements: the leader renews its lease every 3 s; a leader that has not renewed within 7 s stops serving and closes
+  its connections; the other replica takes the lease 10 s after the last renewal. So after a replica is lost the other
+  leads within 10 s, and after a planned stop (a rolling update, a drain, `kubectl delete pod`), which gives the lease up
+  first, within 3 s. The machines and n8n then connect on their next retry.
+- **Upgrade order.** `helm upgrade` as in [7. Upgrade and roll back](#7-upgrade-and-roll-back): the migration Job,
+  then one pod at a time. Do not rotate a client key (`control key rotate`) or add a second line to the admin key file
+  until every replica runs the new version: an older replica accepts only a client key's first value and does not start
+  with two lines in that file.
+- **What you see on a failover.** In the logs: the new leader logs `leading` with its `epoch`; a replica that stops
+  leading logs `stopped leading` with a `reason` (`released`: a planned stop; `taken`: the other took over; `fenced`: it
+  could not renew in time). In the metrics: `rpa_control_leader` is 1 on the leader and 0 on the other; alert when its
+  sum over the two is not 1 for longer than 15 s. In the audit: one event `"event": "control.failover"` per takeover,
+  with the `reason` (`released`, or `expired` with `alert: true`) and the old and new holder and epoch
+  ([audit events](../reference/audit-events.md)). More: [Two replicas](../../images/control/README.md#two-replicas)
+  in RPA Control's README.
+
+## 9. What is not there yet
+
+- **More than two replicas.** `control.replicas` takes 1 or 2. One replica serves at a time, so a third would add no
+  capacity, only another replica answering `503`.
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
 
 ## Amazon ECS
@@ -411,7 +467,13 @@ module "rpa_control" {
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without
   `audit_url` the events stay in RPA Control's database.
 - **Upgrade.** Change `image` to the new version and apply. The task's `migrate` container runs the migrations with the
-  owner role first; the old task stops before the new one starts, as on Kubernetes. Roll back by one release with the
-  previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back to `false` when
-  you roll forward.
-- **One task.** The same limit as on Kubernetes: one RPA Control until the later leadership work.
+  owner role first; with one task the old task stops before the new one starts, as on Kubernetes. Roll back by one
+  release with the previous `image` and `allow_newer_schema = true` (`RPA_CONTROL_ALLOW_NEWER_SCHEMA`), and set it back
+  to `false` when you roll forward.
+- **Two tasks.** `desired_count = 2` (1 or 2; [8. Two replicas](#8-two-replicas) says what it gives and what not). A
+  deployment replaces one task at a time (minimum healthy 50 %, maximum 100 %). The target group checks `/healthz`,
+  which both tasks pass, and an application load balancer balances round robin (a network load balancer spreads by
+  connection). Fargate spreads the two tasks over the Availability Zones of `subnet_ids`: give it subnets in two zones.
+  With `admin_security_group_ids` the tasks may reach each other's admin listener (8081) and no other port of each
+  other, so a command sent to either task works; without it the admin listener stays on each task's loopback. Each
+  task's `migrate` container runs before the task serves; the second finds every migration applied.

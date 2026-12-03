@@ -275,7 +275,9 @@ changed without a moment where one replica refuses what the other accepts:
 
 1. Make a new key (below) and add it as the second line of the file (the Secret or `control-secrets/admin_key`); set
    `RPA_CONTROL_ADMIN_KEY_EXPIRES` to its end if it moves. Restart the replicas one after the other.
-2. Remove the old key's line and restart the replicas one after the other again.
+2. Remove the old key's line and restart the replicas one after the other again. Each `key.use` audit event names the
+   `fingerprint` of the line it used, so the audit shows when the old line is no longer used
+   ([audit events](../../docs/reference/audit-events.md)).
 
 `RPA_CONTROL_ADMIN_KEY_EXPIRES` holds for both keys. The `control` commands read the same file: they send its first key,
 and the second only when the first is refused as unauthorized.
@@ -385,7 +387,9 @@ vanished). `src/leader.mjs` has the details.
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
 the admin API on either replica and audit delivery moving to the new leader, and a run in progress on a resumable
 data channel: RPA Control keeps its record of the channel in the `channels` table, and the new leader routes the resume
-by it. Not yet: the compose profile runs one replica.
+by it. The chart (`control.replicas: 2`) and the ECS module (`desired_count = 2`) run two replicas; the compose profile
+runs one. How to run two, what the balancer in front must do and how long a failover takes:
+[Two replicas](../../docs/install/rpa-control-kubernetes.md#8-two-replicas).
 
 ## Migrations
 
