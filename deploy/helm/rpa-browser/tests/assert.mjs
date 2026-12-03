@@ -48,6 +48,42 @@ const SETS = [
     exceptCIDRs: ['10.0.0.0/8', 'fd00::/8'], dnsIpBlocks: [],
     image: 'ghcr.io/example/rpa-browser:1.63.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
   },
+  {
+    name: 'control-pod', release: 'rpa', namespace: 'rpa', mode: 'none', replicas: 2, drainSeconds: 600, sessions: 4,
+    secret: { name: 'rpa-browser-token', key: 'token' },
+    n8nPods: { 'app.kubernetes.io/name': 'n8n', 'app.kubernetes.io/component': 'worker' },
+    n8nNamespaces: { 'kubernetes.io/metadata.name': 'n8n' }, metricsFrom: [],
+    networkPolicy: true, podMonitor: false, cilium: false, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
+    image: 'ghcr.io/example/rpa-browser:1.63.0',
+    control: {
+      tls: 'pod', image: 'ghcr.io/example/rpa-control:0.3.0', publicHosts: 'rpa.example.com',
+      databaseSecret: { name: 'rpa-control-db-app', key: 'url' }, databaseCa: { name: 'rpa-control-db-ca', key: 'ca.crt' },
+      migrateSecret: { name: 'rpa-control-db-owner', key: 'url' },
+      tlsSecret: 'rpa-control-tls', adminKey: { name: 'rpa-control-admin-key', key: 'admin-key', expires: '2027-01-31T00:00:00Z' },
+      approveNewMachines: '1', serviceType: 'LoadBalancer', servicePort: 443,
+      serviceFrom: [{ ipBlock: { cidr: '198.51.100.0/24' } }],
+      adminFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'prometheus' } } }],
+      databaseTo: [{ ipBlock: { cidr: '10.20.0.0/24' } }],
+      serviceMonitor: true, ingress: false,
+    },
+  },
+  {
+    name: 'control-proxy', release: 'rpa-browser', namespace: 'automation', mode: 'hpa-cpu', drainSeconds: 600, sessions: 4,
+    secret: { name: 'rpa-browser-token', key: 'token' },
+    n8nPods: { app: 'n8n-worker' }, n8nNamespaces: null, metricsFrom: [],
+    networkPolicy: true, podMonitor: false, cilium: false, min: 2, max: 10, pdb: { maxUnavailable: 1 }, exceptCIDRs: [], dnsIpBlocks: [],
+    image: 'ghcr.io/example/rpa-browser:1.63.0',
+    control: {
+      tls: 'proxy', image: 'ghcr.io/example/rpa-control@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      publicHosts: 'rpa.example.com,rpa.example.com:8443', trustedProxies: '10.42.0.0/16',
+      databaseSecret: { name: 'rpa-control-db', key: 'database-url' }, databaseCa: null, migrateSecret: null,
+      tlsSecret: null, adminKey: null, approveNewMachines: '0', serviceType: 'ClusterIP', servicePort: 80,
+      serviceFrom: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } }, podSelector: { matchLabels: { 'app.kubernetes.io/name': 'ingress-nginx' } } }],
+      adminFrom: [],
+      databaseTo: [{ podSelector: { matchLabels: { app: 'rpa-control-db' } } }],
+      serviceMonitor: false, ingress: { host: 'rpa.example.com', className: 'nginx', tlsSecret: 'rpa-control-tls' },
+    },
+  },
 ];
 
 if (process.argv[2] === '--sets') {
@@ -90,6 +126,8 @@ function cidrContains(outer, inner) {
 
 // --- rendered objects --------------------------------------------------------------------------------------------------
 const rendered = Object.fromEntries(SETS.map((s) => [s.name, JSON.parse(readFileSync(join(dir, `${s.name}.json`), 'utf8')).items]));
+/** The app.kubernetes.io/name of an object: rpa-browser for the browser service, rpa-control for RPA Control. */
+const appName = (o) => o.metadata.labels?.['app.kubernetes.io/name'];
 const ofKind = (items, kind) => items.filter((o) => o.kind === kind);
 const one = (items, kind) => {
   const found = ofKind(items, kind);
@@ -104,16 +142,19 @@ const gateContainer = (deployment) => {
 const envOf = (container, name) => (container.env ?? []).filter((e) => e.name === name);
 
 for (const set of SETS) {
-  const items = rendered[set.name];
+  const all = rendered[set.name];
+  // The browser service's objects; RPA Control's (control.enabled) are checked by controlChecks below.
+  const items = all.filter((o) => appName(o) === 'rpa-browser');
   const t = (title, fn) => test(`[${set.name}] ${title}`, fn);
 
   t('every object is namespaced to the release and named after it', () => {
-    for (const o of items) {
+    for (const o of all) {
       if (o.metadata.namespace !== undefined) assert.equal(o.metadata.namespace, set.namespace, `${o.kind} namespace`);
       assert.ok(o.metadata.name.startsWith(set.release), `${o.kind} ${o.metadata.name} starts with ${set.release}`);
       assert.equal(o.metadata.labels?.['app.kubernetes.io/instance'], set.release, `${o.kind} instance label`);
-      assert.equal(o.metadata.labels?.['app.kubernetes.io/name'], 'rpa-browser', `${o.kind} name label`);
+      assert.ok(['rpa-browser', ...(set.control ? ['rpa-control'] : [])].includes(appName(o)), `${o.kind} ${o.metadata.name} name label ${appName(o)}`);
     }
+    if (!set.control) assert.equal(all.filter((o) => appName(o) === 'rpa-control').length, 0, 'control.enabled false (the default) renders no RPA Control object');
     // browser_endpoint = ws://<release>.<namespace>.svc.cluster.local:3000/
     assert.equal(one(items, 'Service').metadata.name, set.release);
     assert.equal(one(items, 'Deployment').metadata.name, set.release);
@@ -312,7 +353,7 @@ for (const set of SETS) {
     const c = gateContainer(deployment);
     assert.deepEqual(envOf(c, 'BROWSER_GATE_TOKEN'), [{ name: 'BROWSER_GATE_TOKEN', valueFrom: { secretKeyRef: { name: set.secret.name, key: set.secret.key } } }]);
     assert.equal(c.envFrom, undefined, 'no envFrom');
-    assert.equal(ofKind(items, 'Secret').length, 0, 'the chart never creates the secret');
+    assert.equal(ofKind(all, 'Secret').length, 0, 'the chart never creates a secret');
     const refs = JSON.stringify(items).match(/"secretKeyRef":\{[^}]*\}/g) ?? [];
     assert.equal(refs.length, 1, 'the token secret is the only secret the chart reads');
     assert.equal(deployment.spec.template.spec.automountServiceAccountToken, false, 'no Kubernetes API token in the browser pod');
@@ -324,7 +365,7 @@ for (const set of SETS) {
     assert.equal(svc.spec.type, 'ClusterIP');
     assert.deepEqual(svc.spec.ports, [{ name: 'gate', port: GATE_PORT, targetPort: 'gate', protocol: 'TCP' }]);
     assert.deepEqual(svc.spec.selector, one(items, 'Deployment').spec.selector.matchLabels);
-    for (const kind of ['Ingress', 'Route', 'Gateway', 'HTTPRoute']) assert.equal(ofKind(items, kind).length, 0, `no ${kind}`);
+    for (const kind of ['Ingress', 'Route', 'Gateway', 'HTTPRoute']) assert.equal(ofKind(items, kind).length, 0, `no ${kind} for the browser service`);
     const ports = gateContainer(one(items, 'Deployment')).ports;
     assert.deepEqual(ports, [{ name: 'gate', containerPort: GATE_PORT, protocol: 'TCP' }, { name: 'metrics', containerPort: METRICS_PORT, protocol: 'TCP' }]);
   });
@@ -406,5 +447,251 @@ for (const set of SETS) {
     for (const [, label, value] of matchers) {
       assert.equal(labelValues[label], value, `the query's ${label}="${value}" is what the PodMonitor writes for these pods`);
     }
+  });
+
+  if (set.control) controlChecks(set, all, t);
+}
+
+// --- RPA Control (control.enabled) ---------------------------------------------------------------------------------------
+const NODE_UID = 1000; // node in node:22-alpine, the RPA Control image's base (`id node`: uid=1000 gid=1000)
+const SERVICE_PORT = 8080; // the service listener (RPA_CONTROL_SERVICE_LISTEN)
+const ADMIN_PORT = 8081; // the admin listener (RPA_CONTROL_ADMIN_LISTEN)
+/** A setting name that holds a secret by its look (images/control/src/config.mjs refuses it in the environment). */
+const SECRET_NAME = /_(?:KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIALS?)$/;
+
+const matches = (selector, labels) => Object.entries(selector).every(([k, v]) => labels[k] === v);
+
+function controlChecks(set, all, t) {
+  const c = set.control;
+  const control = all.filter((o) => appName(o) === 'rpa-control');
+  const named = (kind, name) => {
+    const found = control.filter((o) => o.kind === kind && o.metadata.name === name);
+    assert.equal(found.length, 1, `expected one ${kind} ${name}, found ${found.length}`);
+    return found[0];
+  };
+  const base = `${set.release}-control`;
+  const deployment = () => named('Deployment', base);
+  const pod = () => deployment().spec.template.spec;
+  const container = () => {
+    assert.equal(pod().containers.length, 1, 'the pod runs one container');
+    return pod().containers[0];
+  };
+  const env = (ctr) => Object.fromEntries((ctr.env ?? []).map((e) => [e.name, e]));
+  const job = () => control.find((o) => o.kind === 'Job');
+  /** Every file a *_FILE setting names lies in a volume mounted read-only from the Secret or ConfigMap expected. */
+  const fileSource = (spec, ctr, path) => {
+    const mount = ctr.volumeMounts.find((m) => path.startsWith(`${m.mountPath}/`));
+    assert.ok(mount, `${path} is in a mounted volume`);
+    assert.equal(mount.readOnly, true, `${mount.mountPath} is mounted read-only`);
+    const volume = spec.volumes.find((v) => v.name === mount.name);
+    const key = path.slice(mount.mountPath.length + 1);
+    const source = volume.secret ?? volume.configMap;
+    assert.ok(source, `${path} comes from a Secret or a ConfigMap`);
+    const item = source.items.find((i) => i.path === key);
+    assert.ok(item, `${path} is one item of its volume`);
+    return { kind: volume.secret ? 'Secret' : 'ConfigMap', name: source.secretName ?? source.name, key: item.key, mode: source.defaultMode };
+  };
+
+  t('control: one replica, never two at once (no leadership between replicas yet)', () => {
+    const d = deployment();
+    assert.equal(d.spec.replicas, 1);
+    assert.deepEqual(d.spec.strategy, { type: 'Recreate' }, 'the old pod stops before the new one starts');
+    assert.equal(d.spec.template.spec.containers[0].image, c.image);
+    for (const kind of ['HorizontalPodAutoscaler', 'ScaledObject']) assert.ok(!control.some((o) => o.kind === kind), `no ${kind} for RPA Control`);
+  });
+
+  t('control: the browser objects never select RPA Control pods, and RPA Control objects never select browser pods', () => {
+    const controlPod = deployment().spec.template.metadata.labels;
+    const browserPod = all.find((o) => o.kind === 'Deployment' && appName(o) === 'rpa-browser').spec.template.metadata.labels;
+    for (const o of all.filter((x) => appName(x) === 'rpa-browser')) {
+      const sel = o.spec?.selector?.matchLabels ?? o.spec?.selector ?? o.spec?.podSelector?.matchLabels;
+      if (sel && typeof sel === 'object' && Object.keys(sel).length) assert.ok(!matches(sel, controlPod), `${o.kind} ${o.metadata.name} does not select RPA Control`);
+    }
+    for (const o of control) {
+      const sel = o.spec?.selector?.matchLabels ?? (o.kind === 'Service' ? o.spec.selector : undefined) ?? o.spec?.podSelector?.matchLabels;
+      if (sel && typeof sel === 'object' && Object.keys(sel).length) assert.ok(!matches(sel, browserPod), `${o.kind} ${o.metadata.name} does not select the browser`);
+    }
+    const migrate = job();
+    if (migrate) {
+      const jobPod = migrate.spec.template.metadata.labels;
+      for (const kind of ['Service', 'PodDisruptionBudget']) {
+        for (const o of control.filter((x) => x.kind === kind)) {
+          assert.ok(!matches(o.spec.selector.matchLabels ?? o.spec.selector, jobPod), `${kind} ${o.metadata.name} does not select the migration Job`);
+        }
+      }
+    }
+  });
+
+  t('control: every secret is a file from an existing Secret; none is a value, an env var or an object of the chart', () => {
+    const ctr = container();
+    const e = env(ctr);
+    assert.equal(ctr.envFrom, undefined, 'no envFrom');
+    for (const [name, v] of Object.entries(e)) {
+      assert.equal(v.valueFrom?.secretKeyRef, undefined, `${name} is not read from a Secret into the environment`);
+      assert.ok(!SECRET_NAME.test(name), `${name} looks like a secret: secrets are *_FILE settings`);
+      assert.ok(!/postgres(?:ql)?:\/\//.test(v.value ?? ''), `${name} holds no database URL`);
+    }
+    assert.ok(!JSON.stringify(control).includes('secretKeyRef'), 'no RPA Control object reads a Secret into the environment');
+    assert.equal(ofKind(control, 'Secret').length, 0, 'the chart creates no Secret');
+    const db = fileSource(pod(), ctr, e.RPA_CONTROL_DATABASE_URL_FILE.value);
+    assert.deepEqual(db, { kind: 'Secret', name: c.databaseSecret.name, key: c.databaseSecret.key, mode: 0o440 });
+    assert.equal(e.RPA_CONTROL_DATABASE_URL, undefined, 'the URL comes from the file only');
+    if (c.adminKey) {
+      assert.deepEqual(fileSource(pod(), ctr, e.RPA_CONTROL_ADMIN_KEY_FILE.value), { kind: 'Secret', name: c.adminKey.name, key: c.adminKey.key, mode: 0o440 });
+      assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES.value, c.adminKey.expires);
+    } else {
+      assert.equal(e.RPA_CONTROL_ADMIN_KEY_FILE, undefined, 'no admin key unless control.adminKey.existingSecret');
+      assert.equal(e.RPA_CONTROL_ADMIN_KEY_EXPIRES, undefined);
+    }
+    // Only the migration Job reads the owner role's URL; the service never mounts it, and the Job never mounts the runtime one.
+    const owner = c.migrateSecret?.name;
+    if (owner) assert.ok(!JSON.stringify(deployment()).includes(owner), 'the service never mounts the owner role');
+    if (job()) assert.ok(!JSON.stringify(job()).includes(`"${c.databaseSecret.name}"`), 'the migration Job never mounts the runtime role');
+    assert.equal(pod().automountServiceAccountToken, false, 'no Kubernetes API token in the RPA Control pod');
+    assert.equal(pod().enableServiceLinks, false, 'no other services leak in as env');
+  });
+
+  t('control: the settings for the one address, TLS and the proxy', () => {
+    const e = env(container());
+    assert.equal(e.RPA_CONTROL_PUBLIC_HOSTS.value, c.publicHosts);
+    assert.equal(e.RPA_CONTROL_SERVICE_LISTEN.value, String(SERVICE_PORT));
+    assert.equal(e.RPA_CONTROL_APPROVE_NEW_MACHINES.value, c.approveNewMachines);
+    for (const [name, v] of Object.entries(e)) assert.ok(name.startsWith('RPA_CONTROL_'), `${name}: RPA Control reads only RPA_CONTROL_* settings`), assert.equal(typeof v.value, 'string');
+    if (c.tls === 'pod') {
+      assert.deepEqual(fileSource(pod(), container(), e.RPA_CONTROL_TLS_CERT_FILE.value), { kind: 'Secret', name: c.tlsSecret, key: 'tls.crt', mode: 0o440 });
+      assert.deepEqual(fileSource(pod(), container(), e.RPA_CONTROL_TLS_KEY_FILE.value), { kind: 'Secret', name: c.tlsSecret, key: 'tls.key', mode: 0o440 });
+      assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES, undefined, 'no proxy is trusted when TLS ends in the pod');
+    } else {
+      assert.equal(e.RPA_CONTROL_TLS_CERT_FILE, undefined);
+      assert.equal(e.RPA_CONTROL_TLS_KEY_FILE, undefined);
+      assert.equal(e.RPA_CONTROL_TRUSTED_PROXIES.value, c.trustedProxies);
+    }
+    if (c.databaseCa) {
+      const ca = pod().volumes.find((v) => v.configMap);
+      assert.deepEqual([ca.configMap.name, ca.configMap.items[0].key], [c.databaseCa.name, c.databaseCa.key]);
+    }
+  });
+
+  t('control: non-root, no privileges, a read-only root and /tmp as an emptyDir', () => {
+    for (const spec of [pod(), ...(job() ? [job().spec.template.spec] : [])]) {
+      assert.equal(spec.securityContext.runAsNonRoot, true);
+      assert.equal(spec.securityContext.runAsUser, NODE_UID);
+      assert.equal(spec.securityContext.runAsGroup, NODE_UID);
+      assert.equal(spec.securityContext.fsGroup, NODE_UID);
+      assert.deepEqual(spec.securityContext.seccompProfile, { type: 'RuntimeDefault' });
+      assert.equal(spec.automountServiceAccountToken, false);
+      assert.equal(spec.hostNetwork, undefined);
+      for (const ctr of spec.containers) {
+        assert.equal(ctr.securityContext.allowPrivilegeEscalation, false);
+        assert.equal(ctr.securityContext.privileged, false);
+        assert.equal(ctr.securityContext.readOnlyRootFilesystem, true);
+        assert.deepEqual(ctr.securityContext.capabilities, { drop: ['ALL'] });
+        const tmp = ctr.volumeMounts.find((m) => m.mountPath === '/tmp');
+        assert.ok(spec.volumes.find((v) => v.name === tmp?.name)?.emptyDir, '/tmp is an emptyDir');
+      }
+    }
+  });
+
+  t('control: probes on /healthz of the service listener, over HTTPS when the pod serves TLS', () => {
+    const ctr = container();
+    const scheme = c.tls === 'pod' ? 'HTTPS' : 'HTTP';
+    for (const probe of [ctr.readinessProbe, ctr.livenessProbe]) assert.deepEqual(probe.httpGet, { path: '/healthz', port: 'service', scheme });
+    assert.deepEqual(ctr.ports, [{ name: 'service', containerPort: SERVICE_PORT, protocol: 'TCP' }, { name: 'admin', containerPort: ADMIN_PORT, protocol: 'TCP' }]);
+  });
+
+  t('control: two Services, the service listener for the machines and the admin listener inside the cluster', () => {
+    const svc = named('Service', base);
+    assert.equal(svc.spec.type, c.serviceType);
+    assert.deepEqual(svc.spec.ports, [{ name: 'service', port: c.servicePort, targetPort: 'service', protocol: 'TCP' }]);
+    assert.deepEqual(svc.spec.selector, deployment().spec.selector.matchLabels);
+    if (c.serviceType === 'LoadBalancer') {
+      assert.equal(svc.spec.externalTrafficPolicy, 'Local', "the machines' own addresses reach the per-address limits");
+      assert.deepEqual(svc.spec.loadBalancerSourceRanges, ['198.51.100.0/24']);
+    }
+    const admin = named('Service', `${base}-admin`);
+    assert.equal(admin.spec.type, 'ClusterIP', 'the admin listener is never on a load balancer');
+    assert.deepEqual(admin.spec.ports, [{ name: 'admin', port: ADMIN_PORT, targetPort: 'admin', protocol: 'TCP' }]);
+    assert.equal(env(container()).RPA_CONTROL_ADMIN_LISTEN.value, String(ADMIN_PORT), 'the admin listener on the pod, behind its NetworkPolicy');
+    const ingresses = ofKind(control, 'Ingress');
+    if (!c.ingress) {
+      assert.equal(ingresses.length, 0);
+      return;
+    }
+    assert.equal(ingresses.length, 1);
+    const [ing] = ingresses;
+    assert.equal(ing.spec.ingressClassName, c.ingress.className);
+    assert.deepEqual(ing.spec.tls, [{ hosts: [c.ingress.host], secretName: c.ingress.tlsSecret }]);
+    assert.deepEqual(ing.spec.rules, [{ host: c.ingress.host, http: { paths: [{ path: '/', pathType: 'Prefix', backend: { service: { name: base, port: { name: 'service' } } } }] } }]);
+    assert.ok(!JSON.stringify(ing).includes('-admin'), 'the Ingress never reaches the admin listener');
+  });
+
+  t('control: one NetworkPolicy per listener; the admin listener only from named namespaces and pods', () => {
+    const policies = ofKind(control, 'NetworkPolicy');
+    assert.equal(policies.length, 2);
+    const podLabels = deployment().spec.template.metadata.labels;
+    for (const np of policies) assert.ok(matches(np.spec.podSelector.matchLabels, podLabels), `${np.metadata.name} selects the RPA Control pod`);
+    const service = named('NetworkPolicy', base);
+    assert.deepEqual(service.spec.policyTypes, ['Ingress', 'Egress']);
+    const n8n = { podSelector: { matchLabels: set.n8nPods }, ...(set.n8nNamespaces ? { namespaceSelector: { matchLabels: set.n8nNamespaces } } : {}) };
+    // TLS in the pod: n8n's workers and the listed peers (the machines' or the load balancer's ranges). TLS at a proxy:
+    // only the proxy, so the addresses it reports in X-Forwarded-For can be believed.
+    assert.deepEqual(service.spec.ingress, [{ from: c.tls === 'pod' ? [n8n, ...c.serviceFrom] : c.serviceFrom, ports: [{ port: SERVICE_PORT, protocol: 'TCP' }] }]);
+    const dns = { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } };
+    assert.deepEqual(service.spec.egress, [
+      { to: [dns], ports: [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }] },
+      { to: c.databaseTo, ports: [{ port: 5432, protocol: 'TCP' }] },
+    ], 'egress: DNS and the database, nothing else');
+    const admin = named('NetworkPolicy', `${base}-admin`);
+    assert.deepEqual(admin.spec.policyTypes, ['Ingress']);
+    if (c.adminFrom.length === 0) {
+      assert.deepEqual(admin.spec.ingress ?? [], [], 'nothing may reach the admin listener');
+    } else {
+      assert.deepEqual(admin.spec.ingress, [{ from: c.adminFrom, ports: [{ port: ADMIN_PORT, protocol: 'TCP' }] }]);
+    }
+    for (const rule of admin.spec.ingress ?? []) {
+      for (const peer of rule.from) {
+        assert.equal(peer.ipBlock, undefined, 'the admin listener admits no address range');
+        for (const sel of [peer.podSelector, peer.namespaceSelector].filter(Boolean)) assert.ok(Object.keys(sel.matchLabels ?? {}).length > 0, 'no empty selector (every pod or namespace)');
+      }
+    }
+    for (const np of policies) for (const rule of np.spec.ingress ?? []) assert.ok(rule.ports.length > 0 && rule.from.length > 0, 'no ingress rule for every port or every source');
+  });
+
+  t('control: a disruption budget, and the ServiceMonitor on the admin listener', () => {
+    const pdb = named('PodDisruptionBudget', base);
+    assert.equal(pdb.spec.maxUnavailable, 1, 'one replica: a node drain may still move it');
+    assert.deepEqual(pdb.spec.selector.matchLabels, deployment().spec.selector.matchLabels);
+    const monitors = ofKind(control, 'ServiceMonitor');
+    if (!c.serviceMonitor) {
+      assert.equal(monitors.length, 0);
+      return;
+    }
+    assert.equal(monitors.length, 1);
+    const [sm] = monitors;
+    assert.ok(matches(sm.spec.selector.matchLabels, named('Service', `${base}-admin`).metadata.labels), 'the ServiceMonitor selects the admin Service');
+    assert.ok(!matches(sm.spec.selector.matchLabels, named('Service', base).metadata.labels), 'and not the service listener');
+    assert.deepEqual(sm.spec.namespaceSelector, { matchNames: [set.namespace] });
+    assert.deepEqual(sm.spec.endpoints.map((e) => [e.port, e.path, e.scheme]), [['admin', '/metrics', 'http']]);
+    assert.equal(sm.metadata.labels.release, 'kube-prometheus-stack');
+  });
+
+  t('control: the migration Job runs before install and upgrade with the owner role, or not at all', () => {
+    const migrate = job();
+    if (!c.migrateSecret) {
+      assert.equal(migrate, undefined);
+      return;
+    }
+    assert.equal(migrate.metadata.name, `${base}-migrate`);
+    assert.equal(migrate.metadata.annotations['helm.sh/hook'], 'pre-install,pre-upgrade');
+    assert.equal(migrate.metadata.annotations['helm.sh/hook-delete-policy'], 'before-hook-creation,hook-succeeded');
+    const spec = migrate.spec.template.spec;
+    assert.equal(spec.restartPolicy, 'Never');
+    const [ctr] = spec.containers;
+    assert.equal(ctr.image, c.image);
+    assert.deepEqual(ctr.args, ['migrate']);
+    const e = env(ctr);
+    assert.deepEqual(fileSource(spec, ctr, e.RPA_CONTROL_DATABASE_URL_FILE.value), { kind: 'Secret', name: c.migrateSecret.name, key: c.migrateSecret.key, mode: 0o440 });
+    assert.equal(e.RPA_CONTROL_PUBLIC_HOSTS.value, c.publicHosts, 'the migration step reads the same settings');
+    for (const name of Object.keys(e)) assert.ok(!SECRET_NAME.test(name), `${name} looks like a secret`);
   });
 }

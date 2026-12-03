@@ -3,8 +3,10 @@
 #   1. helm lint --strict with each value set in tests/values
 #   2. helm template with each value set, validated by kubeconform -strict (Kubernetes schemas plus the CRD catalog for
 #      KEDA ScaledObject, CiliumNetworkPolicy and PodMonitor)
-#   3. renders that must fail, each with its message (no token secret, a token value, bad selectors or CIDRs, ...)
-#   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers, token, ports)
+#   3. renders that must fail, each with its message (no token secret, a token value, bad selectors or CIDRs, RPA Control's
+#      secrets, replicas, TLS mode and NetworkPolicy peers, ...)
+#   4. assert.mjs: policy facts on the rendered objects (metadata address, ingress, drain, scalers, token, ports, and with
+#      control.enabled RPA Control's secrets as files, one replica, probes, Services, NetworkPolicies, migration Job)
 # Needs helm (3.x or 4.x), kubeconform and node; kubeconform downloads schemas, so it needs the network (cached after).
 set -euo pipefail
 
@@ -106,6 +108,47 @@ must_fail 'autoscaling.min above autoscaling.max' 'autoscaling.min .* above auto
   --set autoscaling.min=5 --set autoscaling.max=3
 must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from' "${BASE[@]}" --set metrics.from=null
 
+# RPA Control (control.enabled): the same rule for every secret (an existing Secret, mounted as a file), one replica,
+# the one address, and a NetworkPolicy per listener.
+CONTROL=(-f "$HERE/values/control-pod.yaml")
+PROXY=(-f "$HERE/values/control-proxy.yaml")
+must_fail 'control: no image repository' 'control.image.repository is required' "${CONTROL[@]}" --set control.image.repository=
+must_fail 'control: neither image tag nor digest' 'control.image.tag or control.image.digest' "${CONTROL[@]}" --set control.image.tag=
+must_fail 'control: two replicas before leadership exists' 'control.replicas' "${CONTROL[@]}" --set control.replicas=2
+must_fail 'control: two replicas past the schema (the template refuses it too)' 'control.replicas must be 1' "${CONTROL[@]}" \
+  --skip-schema-validation --set control.replicas=2
+must_fail 'control: no public host' 'control.publicHosts is required' "${CONTROL[@]}" --set control.publicHosts=null
+must_fail 'control: a URL as a public host' 'publicHosts' "${CONTROL[@]}" --set 'control.publicHosts={https://rpa.example.com}'
+must_fail 'control: no database URL secret' 'control.database.urlSecret.name is required' "${CONTROL[@]}" --set control.database.urlSecret.name=
+must_fail 'control: a database URL as a value' 'control.database.*(url|additional)' "${CONTROL[@]}" \
+  --set control.database.url=postgres://app:pw@db/rpa_control
+must_fail 'control: an admin key as a value' 'control.adminKey.*(value|additional)' "${CONTROL[@]}" --set control.adminKey.value=rpa_ak_x
+must_fail 'control: an admin key without its expiry' 'control.adminKey.expires' "${CONTROL[@]}" --set control.adminKey.expires=
+must_fail 'control: migrations on without the owner role' 'control.database.migrate.urlSecret.name is required' "${CONTROL[@]}" \
+  --set control.database.migrate.urlSecret.name=
+must_fail 'control: TLS in the pod without a certificate secret' 'control.tls.existingSecret is required' "${CONTROL[@]}" --set control.tls.existingSecret=
+must_fail 'control: an unknown TLS mode' 'control.tls.mode' "${CONTROL[@]}" --set control.tls.mode=passthrough
+must_fail 'control: trusted proxies while the pod serves TLS' 'control.trustedProxies .*tls.mode proxy' "${CONTROL[@]}" \
+  --set 'control.trustedProxies={10.0.0.0/8}'
+must_fail 'control: TLS at a proxy without trusted proxies' 'control.trustedProxies is required' "${PROXY[@]}" --set control.trustedProxies=null
+must_fail 'control: TLS at a proxy with the plain listener on a load balancer' 'control.service.type must be ClusterIP' "${PROXY[@]}" \
+  --set control.service.type=LoadBalancer
+must_fail 'control: an Ingress while the pod serves TLS' 'control.ingress.enabled .*tls.mode proxy' "${CONTROL[@]}" --set control.ingress.enabled=true
+must_fail 'control: no database peers behind the NetworkPolicy' 'control.networkPolicy.database.to is required' "${CONTROL[@]}" \
+  --set control.networkPolicy.database.to=null
+must_fail 'control: no service listener peers behind the NetworkPolicy' 'control.networkPolicy.service.from is required' "${CONTROL[@]}" \
+  --set control.networkPolicy.service.from=null
+must_fail 'control: an address range on the admin listener' 'control.networkPolicy.admin.from' "${CONTROL[@]}" \
+  --set 'control.networkPolicy.admin.from[0].ipBlock.cidr=10.0.0.0/8'
+must_fail 'control: an empty selector on the admin listener (every namespace)' 'control.networkPolicy.admin.from.*empty' "${CONTROL[@]}" \
+  --set-json 'control.networkPolicy.admin.from=[{"namespaceSelector":{}}]'
+must_fail 'control: a ServiceMonitor that the admin NetworkPolicy would block' 'control.serviceMonitor.*control.networkPolicy.admin.from' "${CONTROL[@]}" \
+  --set control.networkPolicy.admin.from=null
+must_fail 'control: a ServiceMonitor without the NetworkPolicy (the admin listener stays on the loopback)' 'control.serviceMonitor.*networkPolicy.enabled' "${CONTROL[@]}" \
+  --set networkPolicy.enabled=false
+must_fail 'control: a metadata range as the database' 'control.networkPolicy.database.to.*metadata' "${CONTROL[@]}" \
+  --set 'control.networkPolicy.database.to[0].ipBlock.cidr=0.0.0.0/0'
+
 echo "== defaults"
 # Two browser pods by default, with a fixed count as with an autoscaler (autoscaling.min, asserted in assert.mjs).
 helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" --set autoscaling.mode=none >"$WORK/fixed.yaml"
@@ -119,6 +162,17 @@ helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" \
 [ "$(grep -c 'topologyKey' "$WORK/ownspread.yaml")" = 1 ] && grep -q 'topology.kubernetes.io/zone' "$WORK/ownspread.yaml" \
   || { echo "render.sh: topologySpreadConstraints of your own must replace the default spread" >&2; exit 1; }
 echo "ok: spreadAcrossNodes off renders none, and your own constraints replace it"
+
+# Without the NetworkPolicy the admin listener stays on the pod's loopback, and no admin Service points at it.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set networkPolicy.enabled=false --set control.serviceMonitor.enabled=false >"$WORK/control-nonp.yaml"
+grep -q 'value: "127.0.0.1:8081"' "$WORK/control-nonp.yaml" && ! grep -q 'name: rpa-control-admin$' "$WORK/control-nonp.yaml" \
+  || { echo "render.sh: without the NetworkPolicy the admin listener must stay on 127.0.0.1 with no admin Service" >&2; exit 1; }
+! grep -q 'kind: NetworkPolicy' "$WORK/control-nonp.yaml" || { echo "render.sh: networkPolicy.enabled=false must render no NetworkPolicy" >&2; exit 1; }
+echo "ok: without the NetworkPolicy the admin listener stays on the loopback"
+# An existing release upgrades in place: control.enabled false (the default) renders no RPA Control object.
+helm template rpa-browser "$CHART" --namespace rpa "${BASE[@]}" >"$WORK/before.yaml"
+! grep -q 'rpa-control' "$WORK/before.yaml" || { echo "render.sh: control.enabled false must render nothing of RPA Control" >&2; exit 1; }
+echo "ok: control off renders no RPA Control object"
 
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"

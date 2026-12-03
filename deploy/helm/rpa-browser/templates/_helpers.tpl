@@ -210,4 +210,150 @@ secret, then the image, then the scaling settings, then the egress and NetworkPo
 {{- $_ = include "rpa-browser.webIpBlocks" . -}}
 {{- $_ = include "rpa-browser.dnsIpBlocks" . -}}
 {{- end -}}
+{{- if .Values.control.enabled }}{{ include "rpa-browser.validateControl" . }}{{ end -}}
+{{- end -}}
+
+{{/* ---- RPA Control (control.enabled) -------------------------------------------------------------------------- */}}
+
+{{/* <release>-control: the service listener's Service, the Deployment, its NetworkPolicy and budget. */}}
+{{- define "rpa-browser.controlName" -}}
+{{- printf "%s-control" (include "rpa-browser.fullname" .) -}}
+{{- end -}}
+
+{{/*
+The RPA Control pods' labels. Another app.kubernetes.io/name than the browser's, so no browser selector (Deployment,
+Service, PodDisruptionBudget, NetworkPolicy, all immutable or shared with existing releases) ever matches them. The
+component tells the service (control) from the migration Job (control-migrate).
+*/}}
+{{- define "rpa-browser.controlSelectorLabels" -}}
+app.kubernetes.io/name: rpa-control
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: control
+{{- end -}}
+
+{{/* The NetworkPolicies select every RPA Control pod of the release: the service and the migration Job. */}}
+{{- define "rpa-browser.controlPolicyLabels" -}}
+app.kubernetes.io/name: rpa-control
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* Labels of an RPA Control object; pass (dict "root" $ "component" "control"). */}}
+{{- define "rpa-browser.controlLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .root.Chart.Name .root.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/name: rpa-control
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+app.kubernetes.io/part-of: rpa
+app.kubernetes.io/managed-by: {{ .root.Release.Service }}
+{{- end -}}
+
+{{- define "rpa-browser.controlImage" -}}
+{{- $i := .Values.control.image -}}
+{{- $repo := required "control.image.repository is required with control.enabled (for example ghcr.io/jb-n8n/rpa-control, the same version as rpa-browser)" $i.repository -}}
+{{- if and (empty $i.tag) (empty $i.digest) -}}
+{{- fail "control.image.tag or control.image.digest is required" -}}
+{{- end -}}
+{{- $repo -}}
+{{- with $i.tag }}:{{ . }}{{ end -}}
+{{- with $i.digest }}@{{ . }}{{ end -}}
+{{- end -}}
+
+{{/* The admin listener: on the pod (port 8081, every address) behind its NetworkPolicy, else on the loopback only. */}}
+{{- define "rpa-browser.controlAdminListen" -}}
+{{- ternary "8081" "127.0.0.1:8081" (eq .Values.networkPolicy.enabled true) -}}
+{{- end -}}
+
+{{/* The host of the first public host, without its port: the Ingress's host. */}}
+{{- define "rpa-browser.controlIngressHost" -}}
+{{- first .Values.control.publicHosts | splitList ":" | first -}}
+{{- end -}}
+
+{{/* A NetworkPolicy peer of the n8n pods, as for the browser's gate. */}}
+{{- define "rpa-browser.n8nPeer" -}}
+{{- $peer := dict "podSelector" (dict "matchLabels" .Values.n8n.podSelector) -}}
+{{- with .Values.n8n.namespaceSelector }}{{ $_ := set $peer "namespaceSelector" (dict "matchLabels" .) }}{{ end -}}
+{{- toYaml (list $peer) -}}
+{{- end -}}
+
+{{/* Fails unless a peer's selectors each name something (an empty selector means every pod or namespace). */}}
+{{- define "rpa-browser.namedPeers" -}}
+{{- range .peers -}}
+{{- if not (or (hasKey . "podSelector") (hasKey . "namespaceSelector")) -}}
+{{- fail (printf "%s: each peer needs a podSelector or a namespaceSelector" $.what) -}}
+{{- end -}}
+{{- range $k, $sel := pick . "podSelector" "namespaceSelector" -}}
+{{- if and (empty $sel.matchLabels) (empty $sel.matchExpressions) -}}
+{{- fail (printf "%s: the %s of a peer is empty, which admits every one; name them with matchLabels" $.what $k) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+RPA Control's checks, in the order an operator fills the values: the image and its one replica, the one address, the
+secrets (always existing Secrets mounted as files), the TLS choice, then the NetworkPolicy peers and the scraping.
+*/}}
+{{- define "rpa-browser.validateControl" -}}
+{{- $c := .Values.control -}}
+{{- $_ := include "rpa-browser.controlImage" . -}}
+{{- if ne (int $c.replicas) 1 -}}
+{{- fail "control.replicas must be 1: two replicas need leadership between them (a lease in the database), which a later release adds" -}}
+{{- end -}}
+{{- if gt (len (include "rpa-browser.fullname" .)) 47 -}}
+{{- fail "control.enabled needs a release name (or fullnameOverride) of at most 47 characters: RPA Control's objects add -control-migrate to it" -}}
+{{- end -}}
+{{- if empty $c.publicHosts -}}
+{{- fail "control.publicHosts is required: the host names the machines dial, the first one being the one address (https://<host>), for example [rpa.example.com]" -}}
+{{- end -}}
+{{- $_ = required "control.database.urlSecret.name is required: an existing Secret whose key holds the runtime role's postgres:// URL (the chart mounts it as RPA_CONTROL_DATABASE_URL_FILE)" $c.database.urlSecret.name -}}
+{{- if $c.database.migrate.enabled -}}
+{{- $_ = required "control.database.migrate.urlSecret.name is required while control.database.migrate.enabled: an existing Secret with the owner role's postgres:// URL, for the migration Job (or set migrate.enabled false and migrate yourself)" $c.database.migrate.urlSecret.name -}}
+{{- end -}}
+{{- if and $c.adminKey.existingSecret (empty $c.adminKey.expires) -}}
+{{- fail "control.adminKey.expires is required with control.adminKey.existingSecret: an RFC 3339 time when the admin key stops working, for example 2027-01-31T00:00:00Z" -}}
+{{- end -}}
+{{- if eq $c.tls.mode "pod" -}}
+{{- $_ = required "control.tls.existingSecret is required with control.tls.mode pod: a kubernetes.io/tls Secret with the certificate for the public hosts (or set control.tls.mode proxy for TLS at an ingress)" $c.tls.existingSecret -}}
+{{- if $c.trustedProxies -}}
+{{- fail "control.trustedProxies is for a TLS proxy in front, control.tls.mode proxy: with TLS in the pod no proxy reports the client address" -}}
+{{- end -}}
+{{- if $c.ingress.enabled -}}
+{{- fail "control.ingress.enabled needs control.tls.mode proxy: an Ingress ends TLS itself, in front of a plain service listener" -}}
+{{- end -}}
+{{- else -}}
+{{- if empty $c.trustedProxies -}}
+{{- fail "control.trustedProxies is required with control.tls.mode proxy: the addresses of the proxy in front (your ingress controller's pod range), so the per-address limits count each machine, not the proxy" -}}
+{{- end -}}
+{{- if ne $c.service.type "ClusterIP" -}}
+{{- fail "control.service.type must be ClusterIP with control.tls.mode proxy: the service listener serves plain HTTP there, for the proxy only" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.networkPolicy.enabled -}}
+{{- if empty $c.networkPolicy.database.to -}}
+{{- fail "control.networkPolicy.database.to is required while networkPolicy.enabled: where RPA Control's database is (an ipBlock or a podSelector); egress is DNS and the database only" -}}
+{{- end -}}
+{{- $metadata := include "rpa-browser.metadataRanges" . | fromJsonArray -}}
+{{- range $c.networkPolicy.database.to -}}
+{{- with .ipBlock -}}
+{{- $cidr := .cidr -}}
+{{- range $m := $metadata -}}
+{{- if or (include "rpa-browser.cidrContains" (dict "outer" $m "inner" $cidr)) (include "rpa-browser.cidrContains" (dict "outer" $cidr "inner" $m)) -}}
+{{- fail (printf "control.networkPolicy.database.to: %s overlaps the metadata range %s; name the database's own range" $cidr $m) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if empty $c.networkPolicy.service.from -}}
+{{- fail (ternary "control.networkPolicy.service.from is required while networkPolicy.enabled: the machines' or the load balancer's address ranges (n8n's pods are admitted already)" "control.networkPolicy.service.from is required while networkPolicy.enabled: your ingress controller's pods, the only peer of the plain service listener" (eq $c.tls.mode "pod")) -}}
+{{- end -}}
+{{- include "rpa-browser.namedPeers" (dict "peers" ($c.networkPolicy.admin.from | default list) "what" "control.networkPolicy.admin.from") -}}
+{{- end -}}
+{{- if $c.serviceMonitor.enabled -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "control.serviceMonitor.enabled needs networkPolicy.enabled: without the NetworkPolicy the admin listener (and /metrics) stays on the pod's loopback" -}}
+{{- end -}}
+{{- if empty $c.networkPolicy.admin.from -}}
+{{- fail "control.serviceMonitor.enabled needs control.networkPolicy.admin.from (your Prometheus pods): otherwise the admin NetworkPolicy blocks the scrape" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

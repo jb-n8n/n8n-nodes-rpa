@@ -151,3 +151,138 @@ topologySpreadConstraints: []
 # so the two default pods prefer two nodes and one node's loss leaves one serving; a single node still runs both.
 spreadAcrossNodes: true
 priorityClassName: ""
+
+# RPA Control: the service the Windows machines dial out to (the rpa-control image, images/control), installed by this
+# same release beside the browser service. Off by default, so a release that runs only the browser service upgrades in
+# place. Its objects are named <release>-control (the service listener's Service), <release>-control-admin (the admin
+# listener's Service) and <release>-control-migrate (the migration Job). Operator guide:
+# docs/install/rpa-control-kubernetes.md. The chart never creates a Secret and never takes a secret as a value: every
+# secret comes from an existing Secret in the release namespace, mounted as a file (RPA Control's *_FILE settings).
+control:
+  enabled: false
+  image:
+    # Required with control.enabled, for example ghcr.io/jb-n8n/rpa-control (released with rpa-browser, same version).
+    repository: ""
+    # At least one of tag and digest, as for image above.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # One replica. Two need leadership between the replicas (a lease in the database), which a later release adds; until
+  # then the chart refuses any other count. A rollout stops the old pod before the new one starts (Recreate), so two
+  # replicas never serve at once; the machines connect again within a minute.
+  replicas: 1
+  # Required: the host names the machines dial (RPA_CONTROL_PUBLIC_HOSTS), lowercase, each with :port only when it is not
+  # 443. The first one is the one address, https://<first>: the machines' -ControlUrl, the RPA Control credential's URL
+  # in n8n, and the address client keys are bound to.
+  publicHosts: []
+  tls:
+    # pod: RPA Control serves HTTPS and WSS itself with the certificate of tls.existingSecret, and the machines reach the
+    #   service listener through a TCP load balancer (service.type LoadBalancer) or any TCP pass-through.
+    # proxy: TLS ends at an ingress controller or a load balancer in front (ingress.enabled renders an Ingress); the
+    #   service listener serves plain HTTP to it only (networkPolicy.service.from), and trustedProxies lists its addresses.
+    mode: pod
+    # A Secret of type kubernetes.io/tls with the certificate chain for every public host (the server's certificate
+    # first) and its unencrypted key: kubectl create secret tls rpa-control-tls --cert=chain.pem --key=key.pem.
+    # Required with mode pod. RPA Control reads it at start: restart the Deployment after renewing it.
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+  # With tls.mode proxy (required there, refused with pod): addresses or CIDR ranges of the proxy in front
+  # (RPA_CONTROL_TRUSTED_PROXIES), whose X-Forwarded-For the per-address limits believe. For an ingress controller this
+  # is its pods' range; that is safe only because networkPolicy.service.from admits nothing else to the service listener.
+  trustedProxies: []
+  database:
+    # Required: an existing Secret whose key holds the runtime role's postgres:// URL, password included
+    # (RPA_CONTROL_DATABASE_URL_FILE), for example
+    # postgres://rpa_control_app:<password>@db.example.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/etc/rpa-control/database-ca/ca.crt
+    urlSecret:
+      name: ""
+      key: url
+    # A ConfigMap holding the database server's CA certificate, mounted at /etc/rpa-control/database-ca/ca.crt for the
+    # URL's sslrootcert (managed Postgres: the provider's CA bundle). Empty: none mounted.
+    caConfigMap:
+      name: ""
+      key: ca.crt
+    # Database connections at most (RPA_CONTROL_DATABASE_POOL_MAX, 1-100).
+    poolMax: 10
+    # true only to run the previous release on a database the next one migrated (a rollback by one release;
+    # RPA_CONTROL_ALLOW_NEWER_SCHEMA). Turn it off again after you roll forward.
+    allowNewerSchema: false
+    migrate:
+      # A Job before every install and upgrade (Helm hook) applies the schema with the owner role; the service itself
+      # never migrates and refuses a schema that does not match its build. false: you run the migration step yourself.
+      enabled: true
+      # Required while enabled: an existing Secret whose key holds the owner role's postgres:// URL. Only the Job mounts it.
+      urlSecret:
+        name: ""
+        key: url
+  adminKey:
+    # The break-glass admin key for the admin API and the `control` commands (RPA_CONTROL_ADMIN_KEY_FILE): an existing
+    # Secret whose key holds rpa_ak_ and 32 random bytes in base64url. Empty: the admin key is off.
+    existingSecret: ""
+    key: admin-key
+    # Required with existingSecret: when the key stops working, an RFC 3339 time (2027-01-31T00:00:00Z).
+    expires: ""
+  # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
+  approveNewMachines: false
+  # Refuse a worker that sends no policy hash (RPA_CONTROL_REQUIRE_POLICY).
+  requirePolicy: false
+  # The service listener's Service (<release>-control). Port 443 with tls.mode pod, 80 (plain, for the proxy) with proxy.
+  service:
+    # ClusterIP, or LoadBalancer (tls.mode pod only) for the machines' HTTPS address.
+    type: ClusterIP
+    annotations: {}
+    # Who the cloud load balancer admits, for example the machines' public ranges.
+    loadBalancerSourceRanges: []
+    # Local keeps each machine's own address for the per-address limits (LoadBalancer and NodePort only).
+    externalTrafficPolicy: Local
+  # An Ingress for the first public host, with tls.mode proxy. Long-lived WebSockets: raise the controller's read
+  # timeout above RPA Control's 20 s pings (ingress-nginx: nginx.ingress.kubernetes.io/proxy-read-timeout).
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    # The Secret with the Ingress's certificate. Empty: the controller's default certificate or annotations decide.
+    tlsSecretName: ""
+  # One NetworkPolicy per listener (needs networkPolicy.enabled; without it the admin listener stays on the pod's
+  # loopback and has no Service). Peers are NetworkPolicy peers (podSelector, namespaceSelector, ipBlock).
+  networkPolicy:
+    service:
+      # Required: who else may reach the service listener (8080). tls.mode pod: n8n's pods (n8n.podSelector) are
+      # always admitted; list the machines' or the load balancer's ranges here. tls.mode proxy: only the proxy (your
+      # ingress controller's pods); n8n reaches RPA Control through it, at the one address.
+      from: []
+    admin:
+      # Who may reach the admin listener (8081: admin API, /metrics): named namespaces and pods only (no ipBlock, no
+      # empty selector), for example your Prometheus. Empty: nothing may; run the `control` commands in the pod.
+      from: []
+    database:
+      # Required: where the database is (egress on port), for example [{ipBlock: {cidr: 10.0.20.0/24}}] or a podSelector.
+      # Egress is DNS (egress.dns above) and this, nothing else.
+      to: []
+      port: 5432
+  serviceMonitor:
+    # A Prometheus Operator ServiceMonitor for /metrics on the admin listener. Needs networkPolicy.admin.from.
+    enabled: false
+    interval: 30s
+    labels: {}
+  podDisruptionBudget:
+    enabled: true
+    # One replica: a node drain may still move it (the machines reconnect).
+    maxUnavailable: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  # /tmp is an emptyDir: the only place RPA Control may write (the root filesystem is read-only).
+  tmpVolume:
+    sizeLimit: 64Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  serviceAccountName: ""
