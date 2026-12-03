@@ -387,6 +387,9 @@ console, and last that two replicas run behind the NetworkPolicy (so the checks 
 {{- fail "control.ingress.enabled needs control.tls.mode proxy: an Ingress ends TLS itself, in front of a plain service listener" -}}
 {{- end -}}
 {{- else -}}
+{{- if eq ($c.tls.postQuantum | default "prefer") "require" -}}
+{{- fail "control.tls.postQuantum require needs control.tls.mode pod: with mode proxy, TLS ends at the proxy in front, before RPA Control, so RPA Control cannot require anything of that connection; set the key exchange on the proxy itself" -}}
+{{- end -}}
 {{- if ne $c.service.type "ClusterIP" -}}
 {{- fail "control.service.type must be ClusterIP with control.tls.mode proxy: the service listener serves plain HTTP there, for the proxy only" -}}
 {{- end -}}

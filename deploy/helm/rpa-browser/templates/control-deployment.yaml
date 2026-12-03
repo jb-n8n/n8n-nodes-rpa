@@ -1,6 +1,7 @@
 {{- include "rpa-browser.validate" . }}
 {{- if .Values.control.enabled }}
 {{- $c := .Values.control }}
+{{- $postQuantum := eq ($c.tls.postQuantum | default "prefer") "require" }}
 # RPA Control (the rpa-control image): the service listener (8080) for the machines and n8n's workers, the admin listener
 # (8081) for the admin API and /metrics. Every secret is a file from an existing Secret (RPA Control refuses a secret in
 # its environment); every other setting is an RPA_CONTROL_* value (images/control/README.md, Settings).
@@ -113,6 +114,11 @@ spec:
               value: /run/secrets/rpa-control/tls/tls.crt
             - name: RPA_CONTROL_TLS_KEY_FILE
               value: /run/secrets/rpa-control/tls/tls.key
+            {{- if $postQuantum }}
+            # TLS 1.3 with a hybrid ML-KEM group only (control.tls.postQuantum require).
+            - name: RPA_CONTROL_TLS_POST_QUANTUM
+              value: "require"
+            {{- end }}
             {{- else if $c.trustedProxies }}
             # Plain HTTP for the proxy in front, whose X-Forwarded-For the per-address limits believe. None by default:
             # then the proxy's own address is what they count.
@@ -163,6 +169,27 @@ spec:
               value: /etc/rpa-control/console-ca/ca.crt
             {{- end }}
             {{- end }}
+          {{- if $postQuantum }}
+          # /healthz as with prefer, asked by the image's own health check (Node.js, which has the hybrid groups) in
+          # place of the kubelet's HTTPS request, which the listener refuses if the kubelet offers no hybrid group.
+          # --any-certificate: like the kubelet, the check does not check the certificate (RPA Control reads it at
+          # start only, so a renewed Secret must not fail the probes of every replica at once). 5 s: the check's own
+          # limit is 4 s, plus Node's start. Periods and thresholds as with prefer: /healthz is 200 on both replicas,
+          # also on the one that does not lead, so a rolling update completes; liveness waits a minute.
+          readinessProbe:
+            exec:
+              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--any-certificate"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            exec:
+              command: ["node", "/opt/rpa-control/healthcheck.mjs", "--any-certificate"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          {{- else }}
           # /healthz is 200 while the process runs and has its database, 503 otherwise and while it stops. The kubelet
           # does not check the certificate over HTTPS. Liveness waits a minute: a database outage alone is better
           # served by readiness than by restarts. Readiness is /healthz on both replicas, also on the one that does not
@@ -186,6 +213,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6
+          {{- end }}
           {{- with $c.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
