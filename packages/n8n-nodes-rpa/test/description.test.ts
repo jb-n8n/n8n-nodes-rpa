@@ -193,8 +193,8 @@ describe('Run Steps and Sign Steps fields', () => {
     // Check Only hides nothing: the template sets it with an expression, and n8n drops a field an expression's value hides.
     expect(field('checkOnly')).toMatchObject({ displayName: 'Check Only', type: 'boolean', default: false, hint: 'On signs and records nothing', displayOptions: { show: { operation: ['signSteps'] } } });
     expect(d.properties.filter((p) => p.displayOptions?.show?.checkOnly !== undefined || p.displayOptions?.hide?.checkOnly !== undefined)).toEqual([]);
-    // Re-signing a 0.2 approval is a mode of signing, so it is set directly, as the allowlist is.
-    expect(field('resignHmac')).toMatchObject({ displayName: 'Re-Sign a 0.2 Approval', type: 'boolean', default: false, noDataExpression: true, displayOptions: { show: { operation: ['signSteps'] } } });
+    // Re-signing an approval (a 0.2 one, or one made on another n8n) is a mode of signing, so it is set directly, as the allowlist is.
+    expect(field('resignHmac')).toMatchObject({ displayName: 'Re-Sign an Approval', type: 'boolean', default: false, noDataExpression: true, displayOptions: { show: { operation: ['signSteps'] } } });
     // Approved By stays the default, so a node saved before the choice existed keeps working as it did.
     expect(field('approverFrom')).toMatchObject({ displayName: 'Approver', type: 'options', default: 'approvedBy' });
     expect((field('approverFrom').options as { value: string }[]).map((o) => o.value)).toEqual(['approvedBy', 'formSignIn']);

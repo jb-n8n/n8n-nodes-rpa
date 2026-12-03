@@ -8,6 +8,7 @@ import { loadControlProtocol, RPA_CONTROL_CREDENTIAL, rpaControlConfig } from '.
 import { auditRepairHeldByPolicy, RunTrail, verifiedKeyFingerprint } from '../audit/event.js';
 import type { Engine } from '../engine.js';
 import { configNodeError, stepsRunError, type FailureDetails } from '../errors.js';
+import { evidenceInput, noteEvidence } from '../evidence.js';
 import { noteRepairRan, repairAlreadyRan } from '../execute.js';
 import type { GuardStoreDeps } from '../guard-store.js';
 import { lazyChatModel } from '../model.js';
@@ -187,6 +188,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
       script: raw, trust, ...way, vars: p.vars, ...(p.secretVars.length ? { secretVars: p.secretVars } : {}), ...(p.secretTargets ? { secretTargets: p.secretTargets } : {}),
       budgetMs, defaultStepTimeoutMs: p.common.timeoutMs, ...(signal ? { signal } : {}),
       ...(repair ? { repair: held ? { ...repair, held } : repair } : {}),
+      ...evidenceInput(ctx, policyState),
     });
   } catch (error) {
     return configError(errorMessage(error));
@@ -209,6 +211,7 @@ export async function runDesktopStepsItem(ctx: NodeContext, engine: Engine, i: n
     const hint = r.code === 'drift_detected' && p.aiRepair && !modelConnected ? ` (${NO_MODEL})` : '';
     const said = `${withVariableHint(r.message)}${hint}`;
     const message = failedRepair ? `${said}${/[.!?]$/.test(said) ? '' : '.'} ${REPAIR_NOT_AGAIN}` : said;
+    noteEvidence(ctx, r);
     const item = await failureItem(ctx, { ...r, message }, id, paired);
     Object.assign(item.json.details as IDataObject, controlFacts(r));
     return { kind: 'error', item, error: stepsRunError(node, item.json.details as FailureDetails, i) };
@@ -299,6 +302,8 @@ async function sessionOutcome(ctx: NodeContext, i: number, id: Identity, r: Desk
   };
   if (!r.ok) {
     if (r.configError) return sessionConfigError(ctx, i, r.message, id.name, controlFacts(r));
+    // Counted towards the node run's share of failure evidence, as for an item run by itself.
+    noteEvidence(ctx, r);
     return failed({ ...r, message: withVariableHint(r.message) });
   }
   // A session runs without AI repair (runDesktopSession refuses it): only a script run comes back.
@@ -381,6 +386,7 @@ export async function runDesktopSession(ctx: NodeContext, engine: Engine, count:
         script: first.raw, trust, ...first.way, items: run.map((i) => ready[i].p.vars),
         ...(first.p.secretVars.length ? { secretVars: first.p.secretVars } : {}), ...(first.p.secretTargets ? { secretTargets: first.p.secretTargets } : {}),
         budgetMs, defaultStepTimeoutMs: first.p.common.timeoutMs, ...(signal ? { signal } : {}),
+        ...evidenceInput(ctx, await executionPolicy(ctx)),
       });
     } catch (error) {
       results = run.map(() => ({ ok: false, code: 'incomplete', message: errorMessage(error), configError: true, lane: 'script', log: [], durationMs: 0, violations: [], blockedRequests: [] }) as DesktopTaskResult);

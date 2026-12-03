@@ -3,11 +3,6 @@ variable "aws_region" {
   type        = string
 }
 
-variable "vpc_id" {
-  description = "The VPC n8n runs in."
-  type        = string
-}
-
 variable "private_subnet_ids" {
   description = "Private subnets for RPA Control and its database, in two or more Availability Zones."
   type        = list(string)

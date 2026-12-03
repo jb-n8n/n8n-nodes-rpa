@@ -485,7 +485,8 @@ test('names differing only in ASCII case are refused for machines and queues; na
   await withSchema(async (pool, schema) => {
     await migrate(pool, { schema });
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
-    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')";
+    // Each machine has a key of its own (one key belongs to one live name, 0009).
+    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')";
     await q(M, ['Finance-Bot']);
     for (const dup of ['finance-bot', 'FINANCE-BOT', 'fINANCE-bOT', 'Finance-Bot']) {
       await assert.rejects(q(M, [dup]), (e) => e.code === '23505', `machine ${dup}`);
@@ -522,8 +523,8 @@ test('only A to Z fold: other letters differing in case stay distinct whatever t
     for (const [a, b] of pairs) {
       await q('INSERT INTO queues (name) VALUES ($1)', [`q-${a}`]);
       await q('INSERT INTO queues (name) VALUES ($1)', [`q-${b}`]);
-      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')", [`m-${a}`]);
-      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')", [`m-${b}`]);
+      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')", [`m-${a}`]);
+      await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')", [`m-${b}`]);
     }
     // ... while the ASCII letters around them still fold: 'q-É' clashes with 'Q-É', not with 'q-é'.
     await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['Q-É']), (e) => e.code === '23505');
@@ -556,7 +557,7 @@ test('statements and data of the previous release work on the migrated schema', 
     await migrate(pool, { schema, dir: previous });
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
     // What the previous release wrote: names in mixed case, items pointing at a queue.
-    await q("INSERT INTO machines (name, pool, public_key, status) VALUES ('Alpha-Bot', 'Finance', 'k', 'active')");
+    await q("INSERT INTO machines (name, pool, public_key, status) VALUES ('Alpha-Bot', 'Finance', 'k-alpha', 'active')");
     await q("INSERT INTO queues (name) VALUES ('Invoices')");
     await q("INSERT INTO items (queue, reference) VALUES ('Invoices', 'r1')");
 
@@ -605,7 +606,7 @@ test('a database that already holds names differing only in case stops the migra
     const previous = await releaseUpTo(2);
     await migrate(pool, { schema, dir: previous });
     const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
-    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k', 'active')";
+    const M = "INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', 'k-' || $1, 'active')";
     for (const n of ['Alpha', 'alpha', 'Beta', 'Gamma-É', 'Gamma-é']) await q(M, [n]); // only Alpha/alpha clash
     for (const n of ['Invoices', 'INVOICES', 'Refunds']) await q('INSERT INTO queues (name) VALUES ($1)', [n]);
     await q("INSERT INTO items (queue, reference) VALUES ('INVOICES', 'r1')");
@@ -634,6 +635,41 @@ test('a database that already holds names differing only in case stops the migra
     await q("DELETE FROM queues WHERE name = 'INVOICES'");
     assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(2));
     await assert.rejects(q('INSERT INTO queues (name) VALUES ($1)', ['invoices']), { code: '23505' });
+  });
+});
+
+// ---- 0009: one public key belongs to one pending or active machine name --------------------------------------------
+
+test('a database where one key is held by two live names stops the migration, names them, and changes or deletes nothing', { skip: dbSkip }, async () => {
+  await withSchema(async (pool, schema) => {
+    await migrate(pool, { schema, dir: await releaseUpTo(8) });
+    const q = (sql, params) => inSchema(pool, schema, (c) => c.query(sql, params));
+    const seed = [
+      ['pc-a', 'K1', 'active'], ['pc-b', 'K1', 'pending'], ['pc-c', 'K1', 'revoked'], // pc-a and pc-b clash
+      ['pc-d', 'K2', 'active'], ['pc-e', 'K2', 'released'], // a released row holds nothing
+      ['pc-f', 'K3', 'active'], ['PC-G', 'K3', 'active'], ['pc-h', 'K3', 'active'], // three
+      ['pc-i', 'K4', 'active'],
+    ];
+    for (const [name, key, status] of seed) await q("INSERT INTO machines (name, pool, public_key, status) VALUES ($1, 'p', $2, $3)", [name, key, status]);
+    const rows = async () => (await q('SELECT name, public_key, status FROM machines ORDER BY name COLLATE "C"')).rows.map((r) => [r.name, r.public_key, r.status]);
+    const before = await rows();
+
+    await assert.rejects(migrate(pool, { schema }), (e) => {
+      assert.ok(e instanceof MigrationError);
+      assert.equal(e.code, 'key_clash');
+      assert.equal(e.message, "machine names that hold the same public key: 'PC-G' and 'pc-f' (+1 more); 'pc-a' and 'pc-b'. Revoke or release all but one name of each group, then start again.");
+      return true;
+    });
+    // Refused as one unit: nothing recorded, no index, every row as it was.
+    assert.deepEqual((await q('SELECT version FROM schema_migrations ORDER BY 1')).rows.map((x) => x.version), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal((await q("SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'machines_public_key_live_key'")).rows[0].n, 0);
+    assert.deepEqual(await rows(), before);
+    // The operator releases one name and revokes two (with the previous release); the next start migrates.
+    await q("UPDATE machines SET status = 'released' WHERE name = 'pc-b'");
+    await q("UPDATE machines SET status = 'revoked' WHERE name IN ('PC-G', 'pc-h')");
+    assert.deepEqual((await migrate(pool, { schema })).applied.map((m) => m.version), await versionsAfter(8));
+    await assert.rejects(q("INSERT INTO machines (name, pool, public_key, status) VALUES ('pc-x', 'p', 'K2', 'pending')"), (e) => e.code === '23505' && e.constraint === 'machines_public_key_live_key');
+    await q("INSERT INTO machines (name, pool, public_key, status) VALUES ('pc-y', 'p', 'K2', 'revoked')");
   });
 });
 

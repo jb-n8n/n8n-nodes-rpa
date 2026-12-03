@@ -79,6 +79,7 @@ export {
 // Desktop runs through RPA Control: what the node fills (ControlEndpoint) and the error a refusal gives.
 export { ControlConnectError, type ControlEndpoint } from './desktop/control-client.js';
 export type { RepairStopReason } from './desktop/repair/session.js';
+export type { EvidenceKind, EvidenceMode, FailureEvidence } from './desktop/evidence.js';
 export type { DesktopProofEvidence } from './desktop/repair/prove.js';
 export type { DesktopRepairProposal } from './desktop/repair/proposal.js';
 export {
@@ -86,15 +87,22 @@ export {
   type Lease, type RunnerAddress, type RunnerEndpoint,
 } from './desktop/client.js';
 export * from './desktop/protocol.js';
-// RPA Control (rpa-control/1): only what the worker leg needs (its request and answer, the codes, a worker's limits).
-// The other parsers and the service's limits stay in the module for the contract tests.
+// RPA Control (rpa-control/1): only what a worker needs (the worker leg's request and answer, the codes, a worker's
+// limits, and the work queue requests and answers). The other parsers and the service's limits stay in the module for
+// the contract tests.
 export {
   CONTROL_ERRORS, CONTROL_HEADERS, CONTROL_PATHS, CONTROL_WORKER_LIMITS, CONTROL_PROTOCOL, ControlProtocolError, controlConnectRequest,
   controlReconnectAction, controlReconnectDelayMs, parseControlErrorAnswer, parseControlWorkerMessage,
+  CONTROL_FAILURE_KINDS, CONTROL_QUEUE_ITEM_STATUSES, CONTROL_QUEUE_LIMITS, CONTROL_QUEUE_NEXT, CONTROL_QUEUE_OUTCOMES, itemPath,
+  parseQueueAdd, parseQueueAddAnswer, parseQueueClaim, parseQueueClaimAnswer, parseQueueComplete, parseQueueDefer, parseQueueExtend,
+  parseQueueItemAnswer, queuePath,
 } from './desktop/control-protocol.js';
 export type {
   ControlConnectOptions, ControlConnectTarget, ControlErrorAnswer, ControlErrorCode, ControlReconnectAction, ControlReconnectInput,
   ControlRunMetadata, ControlRunMode, ControlWorkerMessage,
+  ControlFailureKind, ControlQueueAdd, ControlQueueAddAnswer, ControlQueueAddItem, ControlQueueClaim, ControlQueueClaimAnswer,
+  ControlQueueComplete, ControlQueueDefer, ControlQueueExtend, ControlQueueItem, ControlQueueItemAnswer, ControlQueueItemStatus,
+  ControlQueueOutcome,
 } from './desktop/control-protocol.js';
 // Browser steps that go to approval without a replay (a step document that writes or types a secret).
 export { allowableFound, foundTogether, MAX_BLOCKED, needsApprovalAsWritten, notReplayedFlags, notReplayedProposal, partlyReplayedProposal } from './proposal/not-replayed.js';

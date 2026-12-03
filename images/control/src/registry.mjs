@@ -32,10 +32,22 @@ export const LAST_SEEN_FLUSH_MS = 10_000;
  */
 export function createMachineStore(pool, writePool = pool) {
   return {
-    /** The row of a machine id, or undefined (also for an id that is not a stored id's form). */
+    /**
+     * The row of a machine id, or undefined (also for an id that is not a stored id's form). A machine whose key was
+     * revoked (listed in revoked_keys, or the key of a revoked row) reads as revoked, whatever its own row says: a key
+     * that an earlier build let two names hold stays refused under both once one of them is revoked.
+     */
     async findMachine(machineId) {
       if (typeof machineId !== 'string' || !UUID.test(machineId)) return undefined;
-      const r = await pool.query('SELECT id::text AS id, name, pool, public_key, status FROM machines WHERE id = $1', [machineId]);
+      const r = await pool.query(
+        `SELECT m.id::text AS id, m.name, m.pool, m.public_key,
+                CASE WHEN m.status IN ('pending', 'active')
+                      AND (EXISTS (SELECT 1 FROM revoked_keys k WHERE k.public_key = m.public_key)
+                           OR EXISTS (SELECT 1 FROM machines o WHERE o.public_key = m.public_key AND o.status = 'revoked'))
+                     THEN 'revoked' ELSE m.status END AS status
+           FROM machines m WHERE m.id = $1`,
+        [machineId],
+      );
       const row = r.rows[0];
       return row && { id: row.id, name: row.name, pool: row.pool, publicKey: row.public_key, status: row.status };
     },

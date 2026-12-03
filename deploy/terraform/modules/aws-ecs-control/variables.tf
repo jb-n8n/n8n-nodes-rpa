@@ -13,11 +13,12 @@ variable "name" {
 }
 
 variable "vpc_id" {
-  description = "The VPC n8n runs in. RPA Control, its load balancer, its security groups and (with rds) its database go here."
+  description = "Optional: the module takes the VPC from subnet_ids (every subnet given, the load balancer's and the database's included, must be in one VPC). Set, it must be that VPC. RPA Control, its load balancer, its security groups and (with rds) its database go there."
   type        = string
+  default     = null
 
   validation {
-    condition     = can(regex("^vpc-[0-9a-f]+$", var.vpc_id))
+    condition     = var.vpc_id == null || can(regex("^vpc-[0-9a-f]+$", var.vpc_id))
     error_message = "vpc_id must be a VPC ID (vpc-...)."
   }
 }
@@ -325,6 +326,17 @@ variable "audit_hmac_key_secret_arn" {
   validation {
     condition     = var.audit_url == null ? var.audit_hmac_key_secret_arn == null : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.audit_hmac_key_secret_arn))
     error_message = "audit_hmac_key_secret_arn is required with audit_url (a full Secrets Manager secret ARN, ending in the 6-character suffix), and only with it."
+  }
+}
+
+variable "audit_authorization_secret_arn" {
+  description = "For a collector that wants a token: the secret holding the whole Authorization header value sent with every audit delivery (RPA_CONTROL_AUDIT_AUTHORIZATION_FILE), one line of printable ASCII with the scheme the collector names, such as Bearer <token>. Written to a file in the task like the HMAC key, never in RPA Control's environment. Null (the default): no Authorization header. Only with audit_url."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.audit_authorization_secret_arn == null || (var.audit_url != null && can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.audit_authorization_secret_arn)))
+    error_message = "audit_authorization_secret_arn is only for an audit_url, and must be a full Secrets Manager secret ARN, ending in the 6-character suffix."
   }
 }
 
