@@ -29,9 +29,11 @@ const i32 = (n) => {
   b.writeInt32BE(n);
   return b;
 };
-// Every column is text (type 25) but `version`, an int4 (type 23), as schema_migrations has it.
+// Every column is text (type 25) but `version`, an int4 (type 23), as schema_migrations has it, and `key`, a bytea
+// (type 17), as forward_key has it.
+const TYPES = { version: 23, key: 17 };
 const rowDesc = (cols) =>
-  msg('T', Buffer.concat([i16(cols.length), ...cols.map((c) => Buffer.concat([cstr(c), i32(0), i16(0), i32(c === 'version' ? 23 : 25), i16(-1), i32(-1), i16(0)]))]));
+  msg('T', Buffer.concat([i16(cols.length), ...cols.map((c) => Buffer.concat([cstr(c), i32(0), i16(0), i32(TYPES[c] ?? 25), i16(-1), i32(-1), i16(0)]))]));
 const dataRow = (vals) =>
   msg('D', Buffer.concat([i16(vals.length), ...vals.map((v) => (v === null ? i32(-1) : Buffer.concat([i32(Buffer.byteLength(String(v))), Buffer.from(String(v))])))]));
 const complete = (tag) => msg('C', cstr(tag));
@@ -69,6 +71,7 @@ export async function startPgStub({ mode = 'ok', leader = 'held' } = {}) {
     if (s.startsWith('UPDATE leader SET epoch')) return table(['epoch'], [['1']]);
     if (s.startsWith('UPDATE leader')) return [complete('UPDATE 1')];
     if (s.includes('INSERT INTO audit_outbox')) return table(['source_seq'], [['0']]);
+    if (s.includes('FROM forward_key')) return table(['key'], [[`\\x${'5a'.repeat(32)}`]]);
     if (s.includes('to_regclass')) return table(['t'], [['schema_migrations']]);
     if (s.startsWith('SELECT version, name, checksum')) return table(['version', 'name', 'checksum'], files.map((f) => [f.version, f.name, f.checksum]));
     if (s.includes('FROM machines')) return table(['status', 'n'], [['active', '3']]);

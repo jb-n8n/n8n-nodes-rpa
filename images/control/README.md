@@ -286,10 +286,29 @@ vanished). `src/leader.mjs` has the details.
   database servers on NTP, also across a Postgres failover) and that a replica's timers are not late by that much; a
   replica paused for longer serves nothing new when it wakes and closes its connections at once, and its writes are
   refused by the database. Neither the replicas' clocks nor their difference matter otherwise.
-- **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). The one that does
-  not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data channels, enrollment, the
-  machine list, the admin API) with `503`, `Retry-After: 1` and the error `not_leader`. Machines and n8n's workers back
-  off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the leader.
+- **Health and routing.** Both replicas answer `/healthz` (use it for liveness and readiness on both). On the service
+  listener the one that does not lead answers every other request and WebSocket upgrade (machine leg, worker leg, data
+  channels, enrollment, the machine list) with `503`, `Retry-After: 1` and the error `not_leader`. Machines and n8n's
+  workers back off and retry, so a load balancer or a Kubernetes Service in front of both replicas brings them to the
+  leader.
+- **The admin listener on either replica.** The replica that does not lead passes every admin request but `/healthz`
+  and `/metrics` on to the leader and returns its answer, so the admin API, the console and the `control` commands work
+  on either replica. The leader writes where its admin listener is (its address on the network, as its database
+  connection shows it, and the port) into the `leader` row with the lease; the other replica calls only an IP address
+  on its own admin port, never a loopback or link-local one. The hop is encrypted and authenticated (AES-256-GCM) under
+  a key the replicas share through the database (made once by a leader, never logged), so the caller's admin key or
+  console cookie, the request and the answer (which may hold a key or token made just now) do not cross the network in
+  the clear between the replicas, and an address in the row that is not a replica learns nothing. The leader checks the
+  caller's admin key as for a direct request, and counts and records the caller's address. It refuses, and runs
+  nothing for, an envelope that is not valid, was seen before, is for another leader's term, or whose time is more
+  than 30 s off its own clock; it logs a warning (with the reason only, at most once a minute) to check that the
+  replicas' clocks agree (NTP) and that they use one database. A request passed on that reaches a replica that does not
+  lead is answered `503 not_leader`, never passed on again. The replicas must reach each other's admin port (the
+  chart's NetworkPolicy allows it between RPA Control's own pods). An admin listener on the loopback only
+  (`RPA_CONTROL_ADMIN_LISTEN=127.0.0.1:8081`, the default) cannot be reached from the other replica: then the replica
+  that does not lead answers `503 not_leader`, says once a minute in its log that it cannot pass admin requests on, and
+  a `control` command run there says to run it in the leader's container. Whoever can read and write RPA Control's
+  database is not defended against: they hold the key and can make admin credentials there already.
 - **What machines and workers see.** Their connections close (or break, if the leader died), and both replicas answer
   `503 not_leader` until the other takes over: within 10 s of losing the leader, within 3 s of a planned stop. They then
   connect to the new leader. A desktop run resumes its data channel through the new leader when the machine, the
@@ -300,16 +319,16 @@ vanished). `src/leader.mjs` has the details.
   `released` (a stop). The `started` line says whether the replica leads (`leader`) and its name (`replica`: host name
   and process instance, as the `leader` row and `control.failover` name it). `rpa_control_leader` is `1` on the leader
   and `0` on the other: alert when its sum over the replicas is not 1 for longer than 15 s.
-- **Admin commands** (`control token`, `control key`, `control audit` and the rest) reach the admin listener of the
-  replica they run in, so run them in the leader's container: the other one says so and names how to find the leader
-  (its log has `leading`, its `/metrics` says `rpa_control_leader 1`).
+- **Admin commands** (`control token`, `control key`, `control audit` and the rest) work in either replica's container.
+  When no replica leads just then, or the leader cannot be reached, they say so and how to find the leader (its log has
+  `leading`, its `/metrics` says `rpa_control_leader 1`).
 - **Audit delivery** belongs to the leader: it delivers while it leads, and a request in flight is cut off when it stops
   leading, before the other replica can start.
 
 What works today: the lease, the fence and the takeover, and with them the machine legs, the worker legs, enrollment,
-the admin API and audit delivery moving to the new leader, and a run in progress on a resumable data channel: RPA
-Control keeps its record of the channel in the `channels` table, and the new leader routes the resume by it. Not yet:
-the compose profile runs one replica.
+the admin API on either replica and audit delivery moving to the new leader, and a run in progress on a resumable
+data channel: RPA Control keeps its record of the channel in the `channels` table, and the new leader routes the resume
+by it. Not yet: the compose profile runs one replica.
 
 ## Migrations
 
