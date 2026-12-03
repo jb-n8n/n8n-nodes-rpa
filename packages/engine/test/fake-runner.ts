@@ -337,6 +337,19 @@ export class FakeRunner {
   readonly bytes: Buffer[][] = [];
   /** Every JSON-RPC request, in order. */
   readonly requests: Received[] = [];
+  /**
+   * The method of every request whose target (or a fallback of it) holds a row condition, in order. The runner takes
+   * one in act alone: a test of row targets expects act and nothing else here.
+   */
+  get rowTargetMethods(): string[] {
+    const holdsRow = (t: unknown): boolean => {
+      const o = t as { path?: unknown; fallbacks?: unknown } | null;
+      if (typeof o !== 'object' || o === null) return false;
+      const own = Array.isArray(o.path) && o.path.some((c) => typeof c === 'object' && c !== null && 'row' in c);
+      return own || (Array.isArray(o.fallbacks) && o.fallbacks.some(holdsRow));
+    };
+    return this.requests.filter((q) => holdsRow(q.params.target)).map((q) => q.method);
+  }
   /** TCP connections accepted (before any TLS handshake). */
   tcpConnections = 0;
   /** Upgrade requests that were refused (wrong or missing token). */

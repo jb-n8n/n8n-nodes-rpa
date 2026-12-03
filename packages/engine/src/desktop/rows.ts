@@ -26,6 +26,16 @@ export function rowCondOf(step: DesktopStep): UiaRowCond | undefined {
 }
 
 /**
+ * The locator to wait for, or to look up, outside act: a row target's grid (the conditions before the row condition,
+ * the same window), any other locator as it is. The runner takes a row condition in act alone and refuses it in
+ * resolve, isVisible and table.read, so a row step waits for its grid and only its act names the row.
+ */
+export function gridPartOf(loc: DesktopLocator): DesktopLocator {
+  const at = loc.uia.path.findIndex((c) => c.row !== undefined);
+  return at < 0 ? loc : { uia: { ...(loc.uia.window ? { window: loc.uia.window } : {}), path: loc.uia.path.slice(0, at) } };
+}
+
+/**
  * Each thing a step may use that a 0.2 runner does not do, by the words a refusal names it with. A 0.2 runner answers
  * table.read "method not found" only when the step runs, and ignores a condition key it does not know: so a step set
  * that uses one is refused before run.begin, never at its step. The next such feature adds a line.

@@ -41,7 +41,13 @@ const AMOUNT = { intent: 'Read its amount', read: { target: row('Order', '{{var.
 const VARS = { user: DEMO_USER, password: DEMO_PASSWORD, order: 'ORD-1003' };
 
 let runner: FakeRunner | undefined;
+/**
+ * The runner takes a row condition in act alone (Params.ReqTarget): every request that carried a row target, the waits
+ * before an act and the failure evidence after it included, was an act.
+ */
+const expectRowsInActOnly = (r: FakeRunner) => expect([...new Set(r.rowTargetMethods)]).toEqual(r.rowTargetMethods.length ? ['act'] : []);
 afterEach(async () => {
+  if (runner) expectRowsInActOnly(runner);
   await runner?.close();
   runner = undefined;
 });
@@ -171,6 +177,10 @@ describe('row targets on the fake runner', () => {
     expect(acts[0]!.params.target).toEqual({ path: [GRID, { row: { column: 'Order', equals: 'ORD-1003' } }] });
     expect(runner!.rowFinds).toEqual([{ rows: 3 }, { rows: 3 }]);
     expect(JSON.stringify(r.log)).not.toContain('ORD-1003');
+    // The wait before each act looked for the grid alone: the row is named in act only.
+    const resolves = runner!.requests.filter((q) => q.method === 'resolve').slice(-2);
+    expect(resolves.map((q) => q.params.target)).toEqual([{ path: [GRID] }, { path: [GRID] }]);
+    expect(runner!.rowTargetMethods).toEqual(['act', 'act']);
   });
 
   it('no row fails not_found, naming the column and the condition as signed, never the value', async () => {
@@ -178,6 +188,9 @@ describe('row targets on the fake runner', () => {
     expect(r.code).toBe('not_found');
     expect(r.message).toBe(`Step 6 (Open the order): ${gridText('NoRow', '"Order"')} (row where "Order" is "{{var.order}}")`);
     expect(JSON.stringify(r)).not.toContain('ORD-9999');
+    // The failure evidence after it (windows, view) sends no row target, and no request but the act holds the value.
+    expect(runner!.rowTargetMethods).toEqual(['act']);
+    expect(runner!.requests.filter((q) => q.method !== 'act' && JSON.stringify(q.params).includes('ORD-9999'))).toEqual([]);
   });
 
   it('several rows fail incomplete with their count, never acting on the first', async () => {
@@ -191,6 +204,7 @@ describe('row targets on the fake runner', () => {
   it('optional skips a step whose row is not there, never one whose value names several rows', async () => {
     const skipped = succeeded(await run(doc([...SIGN_IN, ...SEARCH, OPEN({ optional: true })]), { ...VARS, order: 'ORD-9999' }));
     expect(skipped.log[5]).toMatchObject({ status: 'skipped' });
+    expectRowsInActOnly(runner!);
     await runner!.close();
     runner = undefined;
     const several = failed(await run(doc([...SIGN_IN, ...SEARCH, { intent: 'Open', click: row('Status', 'Open'), optional: true }])));
