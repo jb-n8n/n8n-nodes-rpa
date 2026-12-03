@@ -36,7 +36,7 @@ public sealed class ServiceTests : IDisposable
     [Fact]
     public void Methods_other_than_hello_and_run_begin_need_the_active_run_id()
     {
-        foreach (var m in new[] { "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows", "file.retrieve", "screenshot", "clipboard.read", "look" })
+        foreach (var m in new[] { "run.heartbeat", "run.end", "app.launch", "snapshot", "isVisible", "resolve", "act", "windows", "file.retrieve", "screenshot", "clipboard.read", "look", "table.read" })
             _h.Err(m, new { runId = "nope" }, RpcErrors.NoRunCode);
         _h.Begin();
         _h.Err("snapshot", new { runId = "other" }, RpcErrors.NoRunCode);
@@ -1864,5 +1864,80 @@ public sealed class ServiceTests : IDisposable
         h.Desktop.Session = new SessionState(true, true, true);
         h.Err("clipboard.read", new { runId = Harness.RunId }, RpcErrors.DesktopUnavailableCode);
         Assert.Equal(0, h.Desktop.ClipboardReads);
+    }
+
+    // table.read: every row of a grid (GridReader), by row index.
+
+    private static object TableRead(object target, int maxRows = 5000, long timeoutMs = 2000) =>
+        new { runId = Harness.RunId, target, maxRows, timeoutMs };
+
+    [Fact]
+    public void Table_read_returns_every_row_of_the_grid_sends_no_input_and_logs_only_the_counts()
+    {
+        using var h = new Harness(fileLog: true);
+        var w = h.BeginWithApp();
+        var grid = new FakeGrid(500, prefix: "cell ") { Top = 30 };
+        h.Desktop.Grids[w.Find("lstResults").Id] = grid;
+        // Another application in front stays in front: a table read needs no foreground.
+        h.Processes.Names[777] = "notepad.exe";
+        var notepad = new FakeNode("Window", "Untitled - Notepad", "", 777);
+        h.Desktop.Foreground = notepad;
+        var r = h.Ok("table.read", TableRead(Id("lstResults")));
+        Assert.Equal(["Column 0", "Column 1", "Column 2"], r["columns"]!.AsArray().Select(c => c!.GetValue<string>()));
+        var rows = r["rows"]!.AsArray();
+        Assert.Equal(500, rows.Count);
+        Assert.Equal(["cell r0c0", "cell r0c1", "cell r0c2"], rows[0]!.AsArray().Select(c => c!.GetValue<string>()));
+        Assert.Equal("cell r499c2", rows[499]![2]!.GetValue<string>());
+        Assert.Empty(h.Desktop.Performed);
+        Assert.Same(notepad, h.Desktop.Foreground);
+        Assert.Equal(30, grid.Top);
+        Assert.Contains("table.read candidate=0 rows=500 columns=3", h.LogText());
+        Assert.DoesNotContain("cell r", h.LogText());
+    }
+
+    [Fact]
+    public void Table_read_at_the_maximum_fails_with_the_limit_the_count_the_grid_states_and_the_ways_out()
+    {
+        var w = _h.BeginWithApp();
+        _h.Desktop.Grids[w.Find("lstResults").Id] = new FakeGrid(500);
+        var e = _h.Err("table.read", TableRead(Id("lstResults"), maxRows: 100), RpcErrors.LimitCode);
+        Assert.Equal("limit: the list has more than 100 rows (it says 500). Raise maxRows (up to 10000), or narrow the list with the app's own search or filter first", e["message"]!.GetValue<string>());
+        Assert.Equal("limit", e["data"]!["name"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Table_read_refuses_an_element_without_rows_a_password_field_unnumbered_rows_and_bad_params()
+    {
+        var w = _h.BeginWithApp();
+        var e = _h.Err("table.read", TableRead(Id("btnSignIn")), RpcErrors.InvalidParams);
+        Assert.Equal("invalid params: the element does not hold rows: a table read needs a grid, a table or a list in details view", e["message"]!.GetValue<string>());
+        _h.Desktop.Grids[w.Find("txtPassword").Id] = new FakeGrid(3);
+        _h.Err("table.read", TableRead(Id("txtPassword")), RpcErrors.PolicyRefusedCode);
+        _h.Desktop.Grids[w.Find("lstResults").Id] = new FakeGrid(3) { Unnumbered = true };
+        Assert.StartsWith("invalid params: the element does not number its rows", _h.Err("table.read", TableRead(Id("lstResults")), RpcErrors.InvalidParams)["message"]!.GetValue<string>());
+        _h.Err("table.read", TableRead(Id("lstResults"), maxRows: 0), RpcErrors.InvalidParams);
+        _h.Err("table.read", TableRead(Id("lstResults"), maxRows: 10001), RpcErrors.InvalidParams);
+        _h.Err("table.read", new { runId = Harness.RunId, target = Id("lstResults"), timeoutMs = 100 }, RpcErrors.InvalidParams);
+        _h.Err("table.read", new { runId = Harness.RunId, maxRows = 10 }, RpcErrors.InvalidParams);
+        _h.Desktop.Session = new SessionState(true, true, true);
+        _h.Err("table.read", TableRead(Id("lstResults")), RpcErrors.DesktopUnavailableCode);
+        Assert.Empty(_h.Desktop.Performed);
+    }
+
+    [Fact]
+    public void Table_read_reads_again_from_the_top_when_the_list_changes_and_times_out_while_it_keeps_changing()
+    {
+        var w = _h.BeginWithApp();
+        var changes = 0;
+        var grid = new FakeGrid(60) { OnScroll = g => { if (changes++ == 0) g.Rows[12] = ["moved", "x", "y"]; } };
+        _h.Desktop.Grids[w.Find("lstResults").Id] = grid;
+        var r = _h.Ok("table.read", TableRead(Id("lstResults")));
+        Assert.Equal(60, r["rows"]!.AsArray().Count);
+        Assert.Equal("moved", r["rows"]![12]![0]!.GetValue<string>());
+        Assert.Equal(2, grid.Restores);
+        // Rows that change at every scroll: the timeout says why.
+        _h.Desktop.Grids[w.Find("lstResults").Id] = new FakeGrid(60) { OnScroll = g => g.Rows[12] = [$"moved {changes++}", "x", "y"] };
+        var e = _h.Err("table.read", TableRead(Id("lstResults"), timeoutMs: 500), RpcErrors.TimeoutCode);
+        Assert.StartsWith("timeout: the list changed while it was read (", e["message"]!.GetValue<string>());
     }
 }

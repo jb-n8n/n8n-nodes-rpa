@@ -5,8 +5,19 @@
 /** Verbs that act on the app: only these may be declared writes (`write: true`). */
 export const DESKTOP_WRITE_VERBS: ReadonlySet<string> = new Set(['click', 'doubleClick', 'fill', 'select', 'check', 'key']);
 
-/** A read step's `as`: the name its text goes by in the run outputs (Data `values`). */
+/** A read or readTable step's `as`: the name its text (Data `values`) or table (Data `tables`) goes by in the run outputs. */
 export const READ_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * A readTable step's limits. `maxRows` defaults to DEFAULT_TABLE_ROWS and is at most MAX_TABLE_ROWS (the browser's
+ * MAX_ROWS). The runner stops the read, and the step fails with a `limit:` sentence, at more rows than `maxRows`, more
+ * columns than MAX_TABLE_COLUMNS or more cell text than MAX_TABLE_TEXT_BYTES (UTF-8): a table is returned whole or not
+ * at all.
+ */
+export const DEFAULT_TABLE_ROWS = 5000;
+export const MAX_TABLE_ROWS = 10_000;
+export const MAX_TABLE_COLUMNS = 200;
+export const MAX_TABLE_TEXT_BYTES = 8 * 1024 * 1024;
 
 /** The keys of a window selector, and the text keys of a target's condition. */
 export const WINDOW_KEYS = ['exe', 'title', 'titlePattern', 'automationId', 'className'];

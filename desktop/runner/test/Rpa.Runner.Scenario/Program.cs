@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -12,6 +13,8 @@ using Rpa.Runner.Scenario;
 // With --write-gate protected|unprotected (and no --app-v2) it runs only the write gate's check: the v1 app's Post,
 // without and with write: true, under a policy that protects btnPost or one that lists no write control.
 // With --sample wpf|webview2 (and --app the sample's exe) it drives that sample app instead (SampleScenario.cs).
+// With --vendors on it also reads the v1 app's vendor list, a Win32 list view (ErpDemo.exe --vendors, which the
+// policy's allowedArgs must list).
 // The token comes from RPA_RUNNER_TOKEN. Exit code 0 when every check passed.
 // Through RPA Control instead of to the runner: --control https://<RPA Control's host:port> --pool <pool> in place of
 // --url and --fingerprint, and the client key (bare, rpa_ck_…) in RPA_CONTROL_CLIENT_KEY. RPA Control's certificate is
@@ -36,7 +39,9 @@ bool? writeGate = opts.TryGetValue("--write-gate", out var gate)
     ? gate switch { "protected" => true, "unprotected" => false, _ => throw new ArgumentException("--write-gate is protected or unprotected") }
     : null;
 var sample = opts.TryGetValue("--sample", out var smp) ? smp : null;
-var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample);
+// --vendors on: also read the v1 app's vendor list (ErpDemo.exe --vendors), which the policy must allow (allowedArgs).
+var vendors = opts.TryGetValue("--vendors", out var vnd) && vnd == "on";
+var scenario = new Scenario(endpoint, Opt("--app"), writeGate is null && sample is null ? Opt("--app-v2") : "", Opt("--out"), writeGate, sample, vendors);
 return await scenario.RunAsync();
 
 /// <summary>Where the scenario connects: to the runner (its token, its certificate pinned), or through RPA Control's
@@ -54,7 +59,7 @@ internal sealed record Endpoint(Func<Task<RpcClient>> Connect, Func<bool, Task<H
             wrong ? "rpa_ck_" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_') : null, pool));
 }
 
-internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null)
+internal sealed partial class Scenario(Endpoint endpoint, string appPath, string appV2Path, string outDir, bool? writeGate = null, string? sample = null, bool vendors = false)
 {
     private const string LoginTitle = "ERP Demo - Sign in";
     private const string MainTitle = "ERP Demo - Line items";
@@ -93,6 +98,7 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
             else
             {
                 await MainFlow();
+                if (vendors) await VendorsFlow();
                 await V2Smoke();
                 await V2Repair();
                 await LeaseExpiry();
@@ -207,6 +213,19 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 Expect(cell == "1000-0001", $"the first grid cell is 1000-0001 (got \"{cell}\")");
             });
 
+            await Step("table.read reads the line items grid (a DataGridView) whole: its headers, each row's values by row index; maxRows 5 is the limit (-32009)", async () =>
+            {
+                var grid = TW(MainTitle, new { automationId = "gridResults" });
+                var t = await Call("table.read", new { runId = _runId, target = grid, maxRows = 100, timeoutMs = 30000 });
+                var columns = string.Join(",", t["columns"]!.AsArray().Select(c => c!.GetValue<string>()));
+                Expect(columns == ExpectedCsv[0], $"the headers are the CSV's (got {columns})");
+                var rows = t["rows"]!.AsArray().Select(r => string.Join(",", r!.AsArray().Select(c => c!.GetValue<string>()))).ToList();
+                Expect(rows.SequenceEqual(ExpectedCsv.Skip(1)), $"the rows are the CSV's (got {rows.Count}: {string.Join(" | ", rows.Take(2))})");
+                var e = await ExpectError(-32009, () => Call("table.read", new { runId = _runId, target = grid, maxRows = 5, timeoutMs = 30000 }));
+                const string limit = "limit: the list has more than 5 rows (it says 12). Raise maxRows (up to 10000), or narrow the list with the app's own search or filter first";
+                Expect(e.RunnerMessage == limit, $"the limit sentence (got \"{e.RunnerMessage}\")");
+            });
+
             await Step("clipboard.read returns the run's app's fresh copy, refuses another application's, never logs the text", async () =>
             {
                 // The policy sets clipboardRead. The app's Copy button puts the detail on the clipboard: the app's
@@ -319,6 +338,59 @@ internal sealed partial class Scenario(Endpoint endpoint, string appPath, string
                 await ExpectError(-32008, () => Call("snapshot", new { runId = _runId }));
             });
         }
+    }
+
+    /// <summary>The ERP Demo's vendor list (--vendors): a Win32 list view in details view with 300 vendors, more than
+    /// the window shows. table.read returns every vendor by row index, with the list view's headers.</summary>
+    private async Task VendorsFlow()
+    {
+        _runId = "vendors-" + Guid.NewGuid().ToString("N")[..8];
+        await Step("table.read reads the vendor list (a Win32 list view) whole: 300 vendors by row index; maxRows 100 is the limit (-32009)", async () =>
+        {
+            await BeginRun(_runId, 60000);
+            try
+            {
+                await Call("app.launch", new { runId = _runId, app = new { exe = appPath, args = new[] { "--vendors" } } });
+                var list = TW("ERP Demo - Vendors", new { automationId = "lstVendors" });
+                await Call("resolve", new { runId = _runId, target = list, timeoutMs = 30000 });
+                var watch = Stopwatch.StartNew();
+                var t = await Call("table.read", new { runId = _runId, target = list, maxRows = 1000, timeoutMs = 60000 });
+                var columns = string.Join(",", t["columns"]!.AsArray().Select(c => c!.GetValue<string>()));
+                Expect(columns == "Vendor,Name,City,Status", $"the headers are the list view's (got {columns})");
+                var rows = t["rows"]!.AsArray().Select(r => string.Join(",", r!.AsArray().Select(c => c!.GetValue<string>()))).ToList();
+                var expected = ExpectedVendors();
+                Expect(rows.Count == expected.Count, $"{rows.Count} of {expected.Count} vendors were read");
+                var wrong = rows.Zip(expected).Select((p, i) => (p, i)).FirstOrDefault(x => x.p.First != x.p.Second);
+                Expect(rows.SequenceEqual(expected), $"row {wrong.i + 1} reads \"{wrong.p.First}\", not \"{wrong.p.Second}\"");
+                Observe($"the vendor list: {rows.Count} rows in {watch.ElapsedMilliseconds} ms");
+                var e = await ExpectError(-32009, () => Call("table.read", new { runId = _runId, target = list, maxRows = 100, timeoutMs = 60000 }));
+                const string limit = "limit: the list has more than 100 rows (it says 300). Raise maxRows (up to 10000), or narrow the list with the app's own search or filter first";
+                Expect(e.RunnerMessage == limit, $"the limit sentence (got \"{e.RunnerMessage}\")");
+            }
+            catch
+            {
+                await CaptureFailure("vendors");
+                throw;
+            }
+            finally
+            {
+                await Call("run.end", new { runId = _runId });
+            }
+        });
+    }
+
+    /// <summary>The ERP Demo's vendors as rows of Vendor,Name,City,Status (Vendors.All in desktop/erp-demo/VendorsForm.cs).</summary>
+    private static List<string> ExpectedVendors()
+    {
+        string[] words = ["Acme", "Blue River", "Granite", "Harbor", "Summit", "Northwind", "Cedar"];
+        string[] kinds = ["Paper", "Logistics", "Tools", "Foods", "Energy", "Metals"];
+        string[] cities = ["Berlin", "Lyon", "Leeds", "Austin", "Osaka", "Porto", "Gdansk"];
+        string[] statuses = ["Active", "On hold", "Closed"];
+        return Enumerable.Range(1, 300).Select(i => string.Join(",",
+            "V-" + i.ToString("0000", CultureInfo.InvariantCulture),
+            $"{words[i % 7]} {kinds[i % 6]} {i.ToString("000", CultureInfo.InvariantCulture)}",
+            cities[i % 7],
+            statuses[i % 3])).ToList();
     }
 
     private async Task V2Smoke()

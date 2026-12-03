@@ -63,8 +63,12 @@ export async function dataItem(
     files.push({ fileName: file.fileName, mimeType: file.mimeType, bytes: file.data.length, binaryProperty: file.binaryName });
   }
   const name = f.name ?? extra.name;
-  // Desktop read steps name their text (`as`); browser outputs never carry a name, so their items are unchanged.
-  const values: IDataObject = Object.fromEntries(r.outputs.flatMap((o) => (o.as !== undefined ? [[o.as, o.text ?? '']] : [])));
+  // Desktop read steps name their text (`as`) and readTable steps their table; browser outputs never carry a name, so
+  // their items are unchanged.
+  const values: IDataObject = Object.fromEntries(r.outputs.flatMap((o) => (o.as !== undefined && !o.table ? [[o.as, o.text ?? '']] : [])));
+  const tables: IDataObject = Object.fromEntries(r.outputs.flatMap((o) => (o.as !== undefined && o.table
+    ? [[o.as, { columns: [...o.table.columns], rows: o.table.rows.map((row) => ({ ...row })), rowCount: o.table.rowCount }]]
+    : [])));
   if (r.trace) binary.trace = await ctx.helpers.prepareBinaryData(r.trace, `${slug(name ?? '')}-trace.zip`, 'application/zip');
   const blocked = f.blockedRequests ?? [];
   const json: IDataObject = {
@@ -85,6 +89,7 @@ export async function dataItem(
     // Rows only when row checks ran: an extract step on the script lane, always for agent-lane rows (the proof ran).
     ...(r.lane === 'agent' || f.verified ? { rows: r.rows.map((row) => ({ ...row })) } : {}),
     ...(Object.keys(values).length ? { values } : {}),
+    ...(Object.keys(tables).length ? { tables } : {}),
     ...(files.length ? { files } : {}),
     ...(blocked.length ? { blockedRequests: blocked.map((b) => ({ ...b })) } : {}),
     ...(f.submitted ? { submitted: true } : {}),

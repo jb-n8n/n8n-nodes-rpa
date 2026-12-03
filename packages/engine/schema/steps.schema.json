@@ -787,6 +787,7 @@
         { "$ref": "#/definitions/desktop-verb-check" },
         { "$ref": "#/definitions/desktop-verb-waitFor" },
         { "$ref": "#/definitions/desktop-verb-read" },
+        { "$ref": "#/definitions/desktop-verb-readTable" },
         { "$ref": "#/definitions/desktop-verb-key" },
         { "$ref": "#/definitions/desktop-verb-expectFile" }
       ]
@@ -877,6 +878,25 @@
             "as": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "description": "The name of the text in the run outputs; one name per read." }
           },
           "oneOf": [{ "required": ["target"] }, { "required": ["clipboard"] }],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "desktop-verb-readTable": {
+      "type": "object",
+      "required": ["readTable"],
+      "properties": {
+        "intent": true, "optional": true, "when": true, "expect": true, "checkpoint": true, "timeoutMs": true, "write": { "const": false },
+        "readTable": {
+          "type": "object",
+          "description": "Reads every row of a grid or list (a virtualized one too) into the run outputs under as, as columns and rows. More rows than maxRows, more than 200 columns or more than 8 MiB of cell text fail the step.",
+          "required": ["target", "as"],
+          "properties": {
+            "target": { "$ref": "#/definitions/desktopLocator" },
+            "as": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$", "description": "The name of the table in the run outputs; one name per read or readTable." },
+            "maxRows": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "The most rows the step returns (default 5000); a list with more fails the step." }
+          },
           "additionalProperties": false
         }
       },

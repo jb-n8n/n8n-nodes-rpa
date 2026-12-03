@@ -3,7 +3,7 @@
 Which desktop technologies the RPA desktop runner is tested against, and what a bot can and cannot do with their
 controls. The runner drives an app through Windows UI Automation, so what works depends on what the app's UI framework
 exposes through it. The rows use the step verbs of [Steps](steps.md#desktop-steps): `fill`, `select`, `check`,
-`waitFor`, `read`, `key`, `click`.
+`waitFor`, `read`, `readTable`, `key`, `click`.
 
 A row says **Works**, **Partly** (read the note) or **Does not work**. A step that reports success without making the
 change is **Does not work**: the run goes on with a wrong value. Where a runner defect is the cause, its issue is named,
@@ -18,7 +18,7 @@ and the row changes when the issue is fixed.
 | Technology | Status | Tested with |
 | --- | --- | --- |
 | WinForms | Verified | The ERP Demo app, in the `desktop` workflow ([how it is described](../../desktop/README.md)) |
-| Win32 (standard dialogs, menus) | Verified | The ERP Demo app's menus and file dialogs |
+| Win32 (standard dialogs, menus, list view) | Verified | The ERP Demo app's menus and file dialogs, and its vendor list (`--vendors`) |
 | WPF | Verified, with the gaps below | The WPF Demo app (`desktop/samples/wpf-demo`) |
 | WebView2 (a web page in a window) | Verified, with the gaps below | The WebView2 Demo app (`desktop/samples/webview2-demo`) |
 
@@ -83,11 +83,11 @@ and the selected item, and a step that reported a success it did not have now fa
 | WPF | `CheckBox`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
 | WPF | `DatePicker`: `fill` a date | Works | Fill `2026-03-15`; see [Dates](#dates). |
 | WPF | `DataGrid`: `click` a row | Works | When the row's text is unique; see [Rows and grids](#rows-and-grids). |
-| WPF | `DataGrid`: see all rows | Does not work | A virtualizing grid exists for UI Automation only where it shows: 12 of 100 matching rows in the test. |
+| WPF | `DataGrid`: see all rows | Does not work | A virtualizing grid exists for UI Automation only where it shows: 12 of 100 matching rows in the test. A locator sees only those; a `readTable` step reads every row (last row of this table). |
 | WPF | `DataGrid`: `read` a cell by its own text | Does not work | The row, its cell and the cell's text share one name, so the target is `not_unique`. |
 | WPF | `DataGrid`: `read` the Company cell of a row | Works | Found as the row, then its `Text` with the cell's text, or as the row, then its third `Custom` cell with an `index`. |
 | WPF | `DataGrid`: reach a row that is scrolled out | Does not work | The row is `not_found`. A step document cannot scroll or loop today: narrow the grid with the app's own search or filter until the row shows. |
-| WPF | Read the whole grid | Does not work yet | There is no `readTable` step today. |
+| WPF | `DataGrid`: `readTable`, every row | Works | All 500 rows of the virtualizing grid, in order, with the column headers; the scroll position is put back. With `maxRows: 100` the step fails at the limit and says the grid has 500 rows. |
 
 ## WebView2
 
@@ -104,18 +104,39 @@ and the selected item, and a step that reported a success it did not have now fa
 | WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. Filled by parts, each step confirms its own part. The whole field's value as UI Automation gives it does not follow digits typed into its parts ([#247](https://github.com/jb-n8n/n8n-nodes-rpa/issues/247)), so a `read` of the whole field after its parts were filled fails, saying the field's value and its parts disagree, instead of returning the date it held before. Rely on each part's `fill`, or on what the app saved. The field reads back as `2026-03-15`, and as an empty text when it is empty. A `fill` with an empty value does not empty it: the page keeps its date, and the step fails saying the field still holds 10 characters. |
 | WebView2 | Table: `click` a row | Works | By a cell's text or by the row's `id`. |
 | WebView2 | Table: `read` a cell of a row | Works | The row by its `id`, then the cell by its text or by its position (`index`). |
-| WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. |
+| WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. A locator sees only those; a `readTable` step reads every row (last row of this table). |
 | WebView2 | Table: reach a row that is scrolled out | Does not work | The row is `not_found`. Narrow the table with the page's own search until the row shows. |
-| WebView2 | Read the whole table | Does not work yet | There is no `readTable` step today. |
+| WebView2 | Table: `readTable`, every row | Works | All 300 rows, with the header row as the column names. A web grid that leaves rows out of the page while they are out of view must number its rows with `aria-rowindex`, or the step fails. |
 
 ## Rows and grids
 
+`readTable` reads every row of a grid, a table or a list in details view, from the first row down, into the run's Data
+under `tables.<as>` ([Steps](steps.md#desktop-steps)). It reads through UI Automation's Grid, Table, GridItem and
+Scroll patterns only: it sends no input, selects and focuses nothing, and puts the scroll position back.
+
+| Technology | Control | Result | Note |
+| --- | --- | --- | --- |
+| WinForms | `DataGridView`: `readTable` | Works | The ERP Demo's line items, with the column headers, as the cells' values. With `maxRows: 5` the step fails at the limit. |
+| Win32 | List view in details view: `readTable` | Works | The ERP Demo's 300 vendors (`ErpDemo.exe --vendors`), with the column headers. With `maxRows: 100` the step fails at the limit and says the list has 300 rows. |
+| WPF | `DataGrid`: `readTable` | Works | See [WPF](#wpf). |
+| WebView2 | Table: `readTable` | Works | See [WebView2](#webview2). |
+
+- A row is known by its place in the list (UI Automation's GridItem row), never by its text, so two rows with the same
+  text are both kept. A control that does not number its rows fails the step `drift_detected`. A web grid that shows
+  only part of its rows needs `aria-rowindex` on them.
+- A list that changes while it is read (a row added, removed or changed, or a gap between two pages) is read again from
+  the top until the step's timeout; then the step fails `drift_detected` with `the list changed while it was read`.
+- The table comes back whole or the step fails, `incomplete`, with a sentence that starts `limit:`: more rows than
+  `maxRows` (default 5,000, at most 10,000), more than 200 columns, or more than 8 MiB of cell text. The sentence says
+  how many rows the list states when it states a count, and the two ways out: raise `maxRows`, or narrow the list with
+  the app's own search or filter first. `optional: true` does not skip it.
 - A row is found by its text. "Click a row" works only when the row's item has a text of its own that is unique: a WPF row
   is named by the item's `ToString`, which many apps do not override (every row then has the same name).
 - A locator's uniqueness is judged among the rows in view. A key that occurs twice, with one copy scrolled away, looks
   unique, and an `index` counts only the rows in view.
 - Prefer a unique id column, and the app's own search or filter to bring the row into view. There is no scroll step, no
-  loop and no screenshot step ([Steps](steps.md#desktop-steps), "Not there yet").
+  loop and no screenshot step ([Steps](steps.md#desktop-steps), "Not there yet"): `readTable` scrolls a list only to
+  read it, and acts on no row.
 
 ## Dates
 

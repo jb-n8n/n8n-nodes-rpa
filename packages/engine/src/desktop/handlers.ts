@@ -7,14 +7,15 @@ import { looksDestructive } from '../policy/destructive.js';
 import { renderVars, SECRET_FILL_VALUE } from '../secrets/render.js';
 import { secretFillValues } from '../secrets/secret-fills.js';
 import { FILE_CHECK_FAILED_PREFIX, checkFile } from '../steps/file-check.js';
-import { MAX_TEXT_BYTES, truncateUtf8 } from '../steps/handlers/capture.js';
+import { DEFAULT_TABLE_ROWS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS, MAX_TABLE_TEXT_BYTES } from '../steps/desktop-vocabulary.js';
+import { MAX_TEXT_BYTES, tableHeaders, truncateUtf8 } from '../steps/handlers/capture.js';
 import { binaryName, DEFAULT_MAX_BYTES, DEFAULT_MIME, sanitizeFileName, sniffMime } from '../steps/handlers/files.js';
 import { registerHandlers } from '../steps/handlers/index.js';
-import { assertRunBinaryRoom, runBinaryBytes, MAX_RUN_BINARY_BYTES } from '../steps/limits.js';
+import { assertRowTextRoom, assertRunBinaryRoom, runBinaryBytes, MAX_RUN_BINARY_BYTES } from '../steps/limits.js';
 import { EXPORT_DIR_TOKEN, MAX_EXPECTED_FILE_BYTES } from '../steps/parse.js';
 import { poll } from '../steps/poll.js';
 import type { Handler, StepContext } from '../steps/run.js';
-import type { DesktopLocator, DesktopStep, DesktopStepBase, RunState } from '../types.js';
+import type { DesktopLocator, DesktopStep, DesktopStepBase, Row, RunState } from '../types.js';
 import { PolicyRefusedError, RUNNER_ERROR_CODES, type RunnerAction, type Segment } from './protocol.js';
 import { capWait, describeDesktopLocator, DesktopDriftError, runnerTarget, type DesktopSurface } from './surface.js';
 
@@ -194,6 +195,53 @@ const read: Handler = async (ctx, step, state, timeout) => {
   return r.candidate;
 };
 
+/**
+ * Every row of a grid or list into the run outputs (Data `tables`) under the step's `as`: its columns, named as
+ * extractTable names a table's, and each row keyed by them. The runner reads the rows by their index and scrolls a list
+ * that virtualizes its rows; it sends no input, selects nothing and puts the scroll position back. It stops at the
+ * table limits with a `limit:` sentence (more rows than maxRows, more than 200 columns, more than 8 MiB of cell text),
+ * which fails the step: a table is returned whole or not at all. Cells and headers are masked here and again once the run
+ * ends (typed variable values); the log shows only the counts.
+ */
+const readTable: Handler = async (ctx, step, state, timeout) => {
+  const s = step as unknown as D<'readTable'>;
+  const surface = desktopOf(ctx);
+  // A table read sends no input, so a step AI repair kept or retargeted may read before approval, as a read may.
+  const mark = surface.changedSteps.get(ctx.stepIndex ?? -1);
+  if (mark !== undefined && mark !== 'checkOnly' && mark !== 'probe') throw new Error(CHANGED_STEP_NOT_RUN);
+  const t0 = Date.now();
+  const target = runnerTarget(s.readTable.target);
+  const { candidate } = await surface.rpc('resolve', { target, timeoutMs: capWait(surface, timeout) });
+  const maxRows = Math.min(s.readTable.maxRows ?? DEFAULT_TABLE_ROWS, MAX_TABLE_ROWS);
+  // The runner's limit sentence (RunnerLimitError) is the step's message as it is: it keeps its `limit:`, so the run is
+  // incomplete and an optional step never skips it.
+  const raw = tableAnswer(await surface.readTable(target, maxRows, Math.max(MIN_ACT_MS, timeout - (Date.now() - t0))), maxRows);
+  const columns = tableHeaders(raw.columns.map((c) => ctx.masker.mask(c)));
+  const rows: Row[] = raw.rows.map((cells) => Object.fromEntries(columns.map((c, i) => [c, ctx.masker.mask(cells[i] ?? '')])));
+  // Every table of the run together holds at most what a browser run's rows may.
+  const before = state.outputs.flatMap((o) => o.table?.rows ?? []);
+  assertRowTextRoom({ rows: before }, rows);
+  state.outputs.push({ index: ctx.stepIndex ?? 0, verb: 'readTable', as: s.readTable.as, table: { columns, rows, rowCount: rows.length } });
+  return candidate;
+};
+
+/** The runner's table.read answer, checked: text headers and rows of text, within the limits the runner keeps. */
+function tableAnswer(a: unknown, maxRows: number): { columns: string[]; rows: string[][] } {
+  const r = a as { columns?: unknown; rows?: unknown } | null;
+  const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  if (!r || !texts(r.columns) || !Array.isArray(r.rows) || !r.rows.every(texts)) throw new Error(TABLE_ANSWER_MALFORMED);
+  const width = Math.max(r.columns.length, ...r.rows.map((row) => row.length));
+  if (r.rows.length > maxRows || width > MAX_TABLE_COLUMNS) throw new Error(TABLE_ANSWER_MALFORMED);
+  let bytes = 0;
+  for (const row of r.rows) for (const cell of row) bytes += Buffer.byteLength(cell, 'utf8');
+  if (bytes > MAX_TABLE_TEXT_BYTES) throw new Error(TABLE_ANSWER_MALFORMED);
+  // Headers for every column a row has (a grid without headers names none).
+  return { columns: [...r.columns, ...Array<string>(width - r.columns.length).fill('')], rows: r.rows };
+}
+
+/** The runner answered table.read with something other than a table within the step's limits. */
+export const TABLE_ANSWER_MALFORMED = 'the desktop runner answered the table read with something other than a table within its limits';
+
 const expectFile: Handler = async (ctx, step, state, timeout) => {
   const e = (step as unknown as D<'expectFile'>).expectFile;
   const s = desktopOf(ctx);
@@ -225,5 +273,5 @@ const expectFile: Handler = async (ctx, step, state, timeout) => {
 
 registerHandlers('desktop', {
   click: recorded(click), doubleClick: recorded(doubleClick), fill: recorded(fill), select: recorded(select), check: recorded(check), key: recorded(key),
-  waitFor: recorded(waitFor), read: recorded(read), expectFile: recorded(expectFile),
+  waitFor: recorded(waitFor), read: recorded(read), readTable: recorded(readTable), expectFile: recorded(expectFile),
 });

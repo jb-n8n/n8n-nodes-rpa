@@ -163,7 +163,8 @@
                       + v
                   ).concat(
                     s.expectFile ? ['returns a file'] : [],
-                    s.read && s.read.as ? ['gives its text to n8n as ' + s.read.as] : []
+                    s.read && s.read.as ? ['gives its text to n8n as ' + s.read.as] : [],
+                    s.readTable && s.readTable.as ? ['gives every row to n8n as ' + s.readTable.as] : []
                   )
                 )
                 + tag(i)

@@ -127,6 +127,11 @@ function maskedLocator(loc: Locator, masker: Masker): Locator {
 function logOutput(state: RunState, verb: AnyVerb, outputsBefore: number, downloadsBefore: number): StepLogEntry['output'] | undefined {
   // A desktop expectFile returns its file the way a download does.
   if ((verb === 'download' || verb === 'expectFile') && state.downloads.length > downloadsBefore) return { binary: state.downloads[state.downloads.length - 1].binaryName };
+  // A table's counts only: its cells go to the run outputs, never to the log.
+  if (verb === 'readTable' && state.outputs.length > outputsBefore) {
+    const t = state.outputs[state.outputs.length - 1].table;
+    return t ? { table: { rows: t.rowCount, columns: t.columns.length } } : undefined;
+  }
   if ((verb === 'screenshot' || verb === 'pdf' || verb === 'read') && state.outputs.length > outputsBefore) {
     const o = state.outputs[state.outputs.length - 1];
     return {
