@@ -1,9 +1,10 @@
 # RPA Control
 
-The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package so far holds
-its Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`):
-two listeners with `/healthz` and `/metrics`, enrollment, the machine leg and the admin API. The worker leg and the
-queue API are added to it in later releases.
+The service that holds machine enrollment, pools, work queues and the audit outbox for RPA. This package holds its
+Postgres schema (`migrations/`), the migration runner (`src/db.mjs`) and the service process (`src/server.mjs`): two
+listeners with `/healthz` and `/metrics`, enrollment, the machine leg, the worker leg (n8n's runs on a machine or a
+pool) and the admin API. The work queue API is added in a later release. To install it with the compose stack and run
+a first bot through it: [Desktop bots through RPA Control](../../docs/install/rpa-control.md).
 
 ## Running the service
 

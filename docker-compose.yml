@@ -93,7 +93,7 @@ services:
     networks: [browser]
     # No published port: n8n reaches it on the compose network. docker-compose.dev.yml publishes it on 127.0.0.1.
 
-  # The `desktop` profile adds exactly these two services, for desktop bots through RPA Control (docs/guides/desktop-bot.md):
+  # The `desktop` profile adds exactly these two services, for desktop bots through RPA Control (docs/install/rpa-control.md):
   #   docker compose --profile desktop up -d
   # Without the profile neither starts. The browser service above and RPA Control are separate containers on separate
   # networks: a page that took over the browser cannot reach RPA Control or its database.

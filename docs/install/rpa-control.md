@@ -1,0 +1,219 @@
+# Desktop bots through RPA Control: install
+
+RPA Control is the service your Windows machines dial out to. n8n asks it for a free machine of a pool, and the run
+goes through it, so nothing on the network has to reach a Windows machine. This page takes you from nothing to a first
+run through RPA Control, with the compose stack of this repository: RPA Control and its database run beside n8n on
+one Docker host. Run the shell commands in the repository folder on that host.
+
+**One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `RPA_CONTROL_PUBLIC_HOSTS`, which
+the stack makes from `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT`) and the RPA Control credential in n8n
+(**RPA Control URL**) use the same `https://host[:port]`, for example `https://rpa.example.com`. Write the port only
+when it is not 443. There is no `http://` address for the machines or for n8n. On this page, put your own name in place
+of `rpa.example.com`.
+
+## 1. What you need
+
+- **Docker with Compose**, and `openssl`, on the Docker host.
+- **A DNS name for the Docker host**, such as `rpa.example.com`. The Windows machines must find the Docker host by that
+  name, and reach it on TCP port 443: open that port in the host's firewall (or cloud security group). n8n reaches
+  the same name inside Docker and needs no DNS record.
+- **A certificate for that name**, with its private key, as PEM files: from a public certificate authority or from
+  your own. Who must trust it: every Windows machine (in Windows' trusted root certificates) and n8n (it trusts the
+  public authorities; for your own, you paste the authority's certificate into the credential).
+- **A Windows Server 2019 or later machine** with an administrator account ([Windows guide](windows.md#1-before-you-start)).
+
+## 2. The secret files and .env
+
+Get the repository and make the keys n8n needs, as in the [Quick start](../../README.md#quick-start):
+
+```sh
+git clone https://github.com/jb-n8n/n8n-nodes-rpa && cd n8n-nodes-rpa
+test -f .env || printf 'BROWSER_TOKEN=%s\nN8N_ENCRYPTION_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+```
+
+RPA Control reads its secrets from files in the folder `control-secrets` (`RPA_CONTROL_SECRETS_DIR` in `.env` names
+another). Make the folder and the database password:
+
+```sh
+mkdir -m 755 control-secrets
+openssl rand -hex 32 | tr -d '\n' > control-secrets/database_password
+```
+
+Copy your certificate (the certificate first, then the authorities' certificates between it and the root) and its key:
+
+```sh
+cp <your certificate chain file> control-secrets/tls_cert.pem
+cp <your private key file> control-secrets/tls_key.pem
+```
+
+No certificate yet? For a trial, make your own certificate authority, outside the repository, and a certificate for
+the name with it. Keep `ca.key` to yourself, and use this authority for nothing else:
+
+```sh
+mkdir -m 700 ~/rpa-trial-ca
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=RPA trial CA" -addext basicConstraints=critical,CA:TRUE -keyout ~/rpa-trial-ca/ca.key -out ~/rpa-trial-ca/ca.pem
+openssl req -newkey rsa:2048 -nodes -subj "/CN=rpa.example.com" -keyout control-secrets/tls_key.pem -out ~/rpa-trial-ca/rpa.csr
+printf 'subjectAltName=DNS:rpa.example.com\nextendedKeyUsage=serverAuth\n' > ~/rpa-trial-ca/rpa.ext
+openssl x509 -req -in ~/rpa-trial-ca/rpa.csr -CA ~/rpa-trial-ca/ca.pem -CAkey ~/rpa-trial-ca/ca.key -CAcreateserial -days 365 -extfile ~/rpa-trial-ca/rpa.ext -out control-secrets/tls_cert.pem
+```
+
+The files are read by two users in the containers (RPA Control's and the database's):
+
+```sh
+chmod 644 control-secrets/database_password control-secrets/tls_cert.pem control-secrets/tls_key.pem
+```
+
+Add the name to `.env`. The two lines after it are optional:
+
+```
+RPA_CONTROL_HOST=rpa.example.com
+# RPA_CONTROL_PORT=443                  the port the machines dial (default 443)
+# RPA_CONTROL_BIND_ADDRESS=192.0.2.10   publish it on this address of the host only (default: every address)
+```
+
+## 3. Start it
+
+```sh
+docker compose --profile desktop up --build -d
+docker compose ps control control-db
+```
+
+After a minute both show `(healthy)`. When one is missing, restarting or `unhealthy`, read why:
+
+```sh
+docker compose logs control control-db
+```
+
+RPA Control stops at start with one line that names the setting or the file that is wrong. A missing
+`database_password` shows in the log of `control-db`. Open http://localhost:5678 and create n8n's owner account, if
+this n8n is new.
+
+## 4. Turn the admin key on
+
+The admin key lets the `control` commands below make tokens and keys. It always has an end: it is for the time you
+work, so a key left behind stops working by itself. Make it:
+
+```sh
+printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" > control-secrets/admin_key
+chmod 644 control-secrets/admin_key
+```
+
+Add these two lines to `.env`, with a time a few hours from now, in UTC:
+
+```
+RPA_CONTROL_ADMIN_KEY_FILE=/run/secrets/rpa-control/admin_key
+RPA_CONTROL_ADMIN_KEY_EXPIRES=2027-01-31T18:00:00Z
+```
+
+Then start RPA Control again with the new settings (an `exec` alone still says `The admin key is off`):
+
+```sh
+docker compose --profile desktop up -d
+```
+
+After that time the commands are refused: set a later time and run `up -d` again.
+
+## 5. Make an enrollment token
+
+A token lets one machine join a pool. Pick a pool name, here `erp`:
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh control token --pool erp
+```
+
+It prints the token (`rpa_et_…`) once. It works for one machine, for 24 hours (`--uses` and `--hours` change that).
+
+## 6. Make a client key for n8n
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh control key create --pools erp
+```
+
+It prints the key once, as `rpa_ck_…@rpa.example.com`: the key, and the one address it belongs to. n8n sends it to that
+address only. Keep it for the next step, and nowhere else.
+
+## 7. The RPA Control credential in n8n
+
+In n8n, **+ → New credential → RPA Control**:
+
+- **RPA Control URL**: `https://rpa.example.com`, the one address.
+- **Client Key**: the whole line of step 6, `rpa_ck_…@rpa.example.com`.
+- **CA Certificate**: with your own certificate authority, its certificate (`cat ~/rpa-trial-ca/ca.pem` for the trial
+  one). Empty with a public one.
+
+Save it: n8n tests it and says `Connection tested successfully`.
+
+Or let the setup command make it. It reads the key from a file where it runs: in this stack, inside n8n's container,
+as in the Quick start. Make the key of step 6 straight into that file instead (it is then never shown), copy the
+authority's certificate there too, run the setup command, and remove the key file:
+
+```sh
+docker compose exec -T control /opt/rpa-control/entrypoint.sh control key create --pools erp | tail -n 1 | docker compose exec -T n8n sh -c 'umask 077 && cat > /tmp/rpa-control.key'
+docker compose exec -T n8n sh -c 'cat > /tmp/rpa-ca.pem' < ~/rpa-trial-ca/ca.pem
+docker compose exec n8n node /home/node/.n8n/nodes/node_modules/n8n-nodes-rpa/dist/setup.mjs setup --control https://rpa.example.com --control-key-file /tmp/rpa-control.key --control-ca-file /tmp/rpa-ca.pem
+docker compose exec n8n rm /tmp/rpa-control.key
+```
+
+## 8. Install the Windows machine
+
+In an administrator Windows PowerShell on the machine:
+
+1. **Trust the certificate**, with your own certificate authority: copy its certificate (`ca.pem`) to the machine as
+   `rpa-ca.cer`, then `Import-Certificate -FilePath .\rpa-ca.cer -CertStoreLocation Cert:\LocalMachine\Root`.
+2. **The name.** For a trial without a DNS record, point the name at the Docker host's address in the machine's
+   hosts file: `Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value '192.0.2.10 rpa.example.com'`.
+   Check that the machine reaches RPA Control: `Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz`
+   answers `{"status":"ok"}`. Do not check with `curl.exe`: it fails on a certificate from your own authority without
+   a revocation list, which Windows PowerShell and RPA accept.
+3. **Install.** Get `Get-Rpa.ps1` and check it ([Windows guide, section 2](windows.md#2-install)). Save the token of
+   step 5 as the one line of `token.txt` beside it (`notepad token.txt`), then:
+
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass -Force
+   .\Get-Rpa.ps1 -ControlUrl https://rpa.example.com -EnrollmentTokenFile .\token.txt
+   Remove-Item .\token.txt
+   ```
+
+Type `YES` when it asks. The machine enrolls under the computer's name (add `-Name <name>` for another one), and the
+install ends with `This machine is enrolled with RPA Control as <name> in pool erp (machine id <id>).` A machine that
+has RPA already (installed with `-Unattended`): upgrade it ([Windows guide, section 9](windows.md#9-upgrade-and-uninstall)),
+then run `& "C:\Program Files\RPA Runner\rpa.cmd" enroll -ControlUrl https://rpa.example.com`, which asks for the
+token. The rest of the machine's side, and what to do when the enrollment is refused:
+[Through RPA Control](windows.md#through-rpa-control).
+
+## 9. See it online
+
+```sh
+docker compose exec control /opt/rpa-control/entrypoint.sh control machines
+```
+
+The machine's line reads `<name>  erp  active  online  <time>`.
+
+## 10. Run a bot through it
+
+1. On the Windows machine, allow ERP Demo, the sample app ([Allow ERP Demo](windows.md#7-run-the-sample)).
+2. In n8n, import [`erp-demo.workflow.json`](samples/erp-demo.workflow.json) (**⋯ → Import → From File**).
+3. On **Export ERP Demo line items**, set **Desktop Connection** to **Through RPA Control**, **Machine or Pool** to
+   **A Pool** and **Pool Name** to `erp`, and pick your RPA Control credential.
+4. Click **Execute workflow**. The output has `values`, `line-items.csv` and `machine`, the machine that ran it.
+
+The fields: [Run Steps](../reference/operations.md#through-rpa-control). The errors a run can end with:
+[Through RPA Control](../reference/errors.md#through-rpa-control).
+
+## 11. Afterwards
+
+- **Turn the admin key off**: remove its two lines from `.env`, run `docker compose --profile desktop up -d`, and
+  `rm control-secrets/admin_key`. Step 4 turns it on again.
+- **A machine you no longer trust**: `control revoke <name>` refuses it and its key from now on.
+- **A machine you reinstall**: `control release <name>` frees its name, so it can enroll again with a token of the
+  same pool.
+- **A client key that leaked**: `control key list` shows the ids, `control key revoke <id>` turns that key off at once.
+  Make a new one (step 6) and paste it into the credential.
+- **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
+  reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
+  health check validates it, as the machines and n8n do.
+- **A machine that does not answer**: RPA Control counts each time a machine did not open its data channel for a run,
+  in `rpa_control_data_channel_open_timeouts_total`, and logs `machine did not open its data channel`. Read the count:
+  `docker compose exec control node -e "fetch('http://127.0.0.1:8081/metrics').then((r) => r.text()).then(console.log)"`.
+
+Each command runs as in step 5: `docker compose exec control /opt/rpa-control/entrypoint.sh control <command>`.
