@@ -58,8 +58,13 @@ const TABLE_NOT_EXACT = (lost: string) => `its target may not be one table: ${lo
  */
 const TABLE_NOTE = 'it became a readTable step that reads every column and at most 5000 rows: UiPath\'s own column selection (ExtractMetadata) and row limit are not imported. The step needs the Windows package 0.3.0 or later';
 const TABLE_HIDDEN_NOTE = '. Columns whose names look like credentials come back empty, and the step\'s hiddenColumns lists them';
-/** Column, field or header names in an ExtractMetadata text, for the credential check only (never kept, never shown). */
-const METADATA_NAME = /<(?:column|field|header)\b[^>]*?\bname\s*=\s*(['"])([^'"]{0,200})\1/gi;
+/**
+ * Column, field or header names in an ExtractMetadata text, for the credential check only (never kept, never shown).
+ * Every span is bounded (a name at most 500 characters into its tag), so a hostile text cannot make the scan quadratic.
+ */
+const METADATA_NAME = /<(?:column|field|header)\b[^>]{0,500}?\bname\s{0,20}=\s{0,20}(['"])([^'"]{0,200})\1/gi;
+/** The most of an ExtractMetadata text the credential check reads; a longer text gets the credential sentence. */
+const METADATA_SCAN_CHARS = 64 * 1024;
 /** Marks where one browser sequence ends and the next begins while stripSecrets runs over all of them at once. */
 const BOUNDARY = 'urn:n8n-rpa:uipath-sequence-boundary';
 
@@ -278,9 +283,12 @@ function extractPages(el: XmlNode): boolean {
 }
 /**
  * Whether an ExtractMetadata text names a column the engine's credential rules (hidesValue) take for one. Only the
- * names are matched, and only for this answer: no name or sample value goes into the step or the note.
+ * names are matched, and only for this answer: no name or sample value goes into the step or the note. A text longer
+ * than METADATA_SCAN_CHARS is not read and the answer is yes: the sentence holds whatever the columns are, and when in
+ * doubt the note says more, not less.
  */
 function credentialColumns(metadata: string): boolean {
+  if (metadata.length > METADATA_SCAN_CHARS) return true;
   for (const m of metadata.matchAll(METADATA_NAME)) if (hidesValue([m[2]])) return true;
   return false;
 }

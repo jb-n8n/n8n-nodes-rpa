@@ -71,6 +71,20 @@ describe('UiPath Extract Table Data on the desktop becomes a readTable step', ()
     expect(seen).not.toContain('extract-table');
   });
 
+  it('an ExtractMetadata text over 64 KiB is not scanned: the import completes and the note carries the credential sentence', () => {
+    // 200 KiB once decoded: "<column " 25,600 times with no ">", each of which would scan to the end without the bounds.
+    // The Vendors grid's own columns name no credential: the sentence comes from the cap alone.
+    const classic = /ExtractMetadata="&lt;extract-table get_columns_name='1' get_empty_columns='1'&gt;[^"]*"/;
+    expect(MAIN).toMatch(classic);
+    const r = run(MAIN.replace(classic, `ExtractMetadata="${'&lt;column '.repeat(25_600)}"`));
+    expect(about(r, 'Vendors')).toEqual([{ kind: 'converted', reason: `ExtractData: ${NOTE}${HIDDEN}` }]);
+  });
+
+  it('a name attribute more than 500 characters into its column tag is not matched', () => {
+    const r = run(changed('exact=\'1\' name=\'PIN\'', `exact='1' pad='${'x'.repeat(600)}' name='PIN'`));
+    expect(about(r, 'Accounts')).toEqual([{ kind: 'converted', reason: `NExtractData: ${NOTE}` }]);
+  });
+
   it('the steps parse, each readTable is in the digest, and the review shows it', () => {
     const s = script(run());
     expect(() => parseDesktopScript(s)).not.toThrow();
