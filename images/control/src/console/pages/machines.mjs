@@ -22,6 +22,17 @@ export const MACHINE_STATES = Object.freeze([
 ]);
 const ACTION_PATH = /^\/console\/machines\/([A-Za-z0-9][A-Za-z0-9._-]{0,62})\/(approve|release|revoke)$/;
 
+/**
+ * The console's first page: one line with how many machines wait for approval, as a link to that filter; nothing
+ * when none does. One count query.
+ */
+export async function waitingLine(pool) {
+  const { rows } = await pool.query("SELECT count(*)::int AS n FROM machines WHERE status = 'pending'");
+  const n = rows[0].n;
+  if (n === 0) return '';
+  return html`<p class="waiting"><a href="${BASE}?state=pending">${n} ${n === 1 ? 'machine waits' : 'machines wait'} for approval</a></p>`;
+}
+
 /** A machine's state in words (and a class for the stylesheet; the word alone says it). */
 export function machineState(m) {
   if (m.status === 'revoked') return { word: 'Revoked', tone: 'bad' };
@@ -66,11 +77,11 @@ ${canChange || canRevoke ? html`<td class="actions">${actions.length > 0 ? actio
   const filtered = query.prefix !== '' || query.state !== undefined;
   const table = machines.length === 0
     ? empty(filtered, 'No machine has enrolled yet. Make an enrollment token on the Enrollment tokens page and install the RPA runner with it.', 'No machine matches this search.', total)
-    : html`<table>
+    : html`<div class="scroll"><table>
 <caption>Machines, by name${filtered ? ', matching the search' : ''}</caption>
 <thead><tr><th scope="col">Name</th><th scope="col">Pool</th><th scope="col">State</th><th scope="col">Version</th><th scope="col">Last seen</th><th scope="col">Run in progress</th>${canChange || canRevoke ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
-</table>`;
+</table></div>`;
   const roleNote = canChange ? '' : html`<p class="muted">You can look; approving, releasing and revoking machines needs the operator or admin role.</p>`;
   return html`${filters({ action: BASE, prefix: query.prefix, state: query.state, states: MACHINE_STATES, label: 'Name starts with' })}${roleNote}${table}${pager({ action: BASE, page: query.page, total, params })}`;
 }
@@ -120,7 +131,7 @@ export function machinePages({ route, pool, log, registry, workerLeg }) {
       return ctx.page(409, title, problem(html`<p>${it.machine.name} is ${it.machine.status} already; there is nothing to do.</p><p><a href="${BASE}">Back to machines</a></p>`), { current: BASE });
     }
     return ctx.page(200, title, html`${machineConsequences(action, it.machine, it)}
-<p>${postButton({ action: `${BASE}/${encodeURIComponent(it.machine.name)}/${action}`, label: action === 'revoke' ? `Revoke ${it.machine.name}` : `Release ${it.machine.name}`, csrf: ctx.session.csrf, danger: true })} <a href="${BASE}">Cancel</a></p>`, { current: BASE });
+<div class="buttons">${postButton({ action: `${BASE}/${encodeURIComponent(it.machine.name)}/${action}`, label: action === 'revoke' ? `Revoke ${it.machine.name}` : `Release ${it.machine.name}`, csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
   });
 
   route('POST', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS['machines.approve'] }, async (req, res, ctx) => {

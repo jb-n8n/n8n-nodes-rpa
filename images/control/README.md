@@ -465,6 +465,11 @@ runtime role's. The owner needs `CREATEDB`: some tests create and drop their own
 with both URLs pointing at PgBouncer in transaction mode (set `auth_dbname` to `rpa_control` so the pooler's own lookup
 connection does not stay in the databases the tests drop). Set `RPA_CONTROL_TEST_POOLED=1` for that run: the teardown then does not wait for the pooler's idle server connections. `setup-roles.sql` also grants the owner `pg_signal_backend`, which dropping a test database needs when an autovacuum worker is in it.
 
+`test/console-browser.test.js` runs the console in Chromium as well: it also needs `RPA_CONTROL_TEST_PLAYWRIGHT_CORE`
+set to the folder of a playwright-core (for example the engine's, `packages/engine/node_modules/playwright-core`, with
+its browser from `npx playwright install chromium`; `RPA_CONTROL_TEST_BROWSER_CHANNEL=chrome` uses an installed Google
+Chrome instead). RPA Control itself never depends on playwright-core. CI runs it on the Postgres 17 leg only.
+
 The tests of a database that stops answering, refuses or hangs at start use `test/pg-stub.js`, a stand-in Postgres
 server in the test process, and need no database. The signal and exit-code tests run the service in a child process
 (POSIX signals: skipped on Windows).

@@ -86,11 +86,11 @@ ${canChange ? html`<td class="actions">${t.ended ? html`<span class="muted">none
   const filtered = query.prefix !== '' || query.state !== undefined;
   const table = tokens.length === 0
     ? empty(filtered, 'There are no enrollment tokens yet.', 'No token matches this search.', total)
-    : html`<table>
+    : html`<div class="scroll"><table>
 <caption>Enrollment tokens, newest first${filtered ? ', matching the search' : ''}. A token itself is never shown here.</caption>
 <thead><tr><th scope="col">ID</th><th scope="col">Pool</th><th scope="col">Uses left</th><th scope="col">Expires</th><th scope="col">Made</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
-</table>`;
+</table></div>`;
   const make = canChange ? tokenForm({ csrf: session.csrf }) : html`<p class="muted">You can look; making and ending tokens needs the admin role.</p>`;
   return html`${make}<h2>Tokens</h2>${filters({ action: BASE, prefix: query.prefix, state: query.state, states: TOKEN_STATES, label: 'Pool starts with' })}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix, state: query.state } })}`;
 }

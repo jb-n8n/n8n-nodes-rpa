@@ -49,7 +49,7 @@ copy it, end it and make a new one.
 
 | Job | Clicks |
 |---|---|
-| Approve a machine that waits for approval | **Machines** (filter **Pending approval** when there are many), then **Approve** on its row: 2 clicks. |
+| Approve a machine that waits for approval | The console's first page says how many wait, as a link to them (or **Machines**, filter **Pending approval**), then **Approve** on its row: 2 clicks. |
 | Make an enrollment token | **Enrollment tokens**, fill in pool, uses and hours, then **Make token**: 2 clicks. Copy the token from the page that follows. |
 | Revoke a client key | **Client keys**, **End this key** on its row, then **End** on the page that says what happens: 3 clicks. |
 
@@ -66,7 +66,10 @@ list shows no open connection for the old value, **End this value** on it and co
   HttpOnly, Secure, SameSite=Lax, this host only); the database holds only its SHA-256. Every sign-in makes a new one.
 - A session ends after **30 minutes** without a request, or **8 hours** after sign-in, whichever comes first. Sign-out
   deletes it.
-- Every request that changes something needs the session's CSRF token, and a request from another site is refused.
+- Every request that changes something needs the session's CSRF token, and a request from another site is refused,
+  as is one whose `Origin` is `null` (it does not say where the request came from). The pages send
+  `Referrer-Policy: same-origin`, so the browser sends their own origin with a form; a proxy in front that replaces it
+  with `no-referrer` makes every button fail with "This request did not come from a console page".
 - Pages allow no script and nothing from another site, cannot be framed and are never cached.
 - Sign-in, a refused sign-in (with the reason), sign-out, a refused request and ending a person's sessions are
   [audit events](../reference/audit-events.md): `console.sign-in`, `console.sign-in-refused`, `console.sign-out`,
@@ -153,7 +156,8 @@ metrics scraper off that port; never n8n, which runs user code. RPA Control call
 HTTPS, with no outbound proxy, so its host or pod must be allowed to reach the provider.
 
 Open `https://rpa-admin.example.com/console`: it sends you to the provider and back, then shows who you are signed in
-as, with which role, the four pages and a **Sign out** button.
+as, with which role, the four pages and a **Sign out** button; when machines wait for approval, a line says how many,
+as a link to them.
 
 The compose stack keeps the admin listener on the container's own loopback and does not offer the console. Use the
 chart, or run the image behind your own proxy.

@@ -30,11 +30,11 @@ ${canEnd ? html`<td class="actions"><a href="${BASE}/end?subject=${encodeURIComp
   const filtered = query.prefix !== '' || query.state !== undefined;
   const table = sessions.length === 0
     ? empty(filtered, 'Nobody is signed in.', 'No session matches this search.', total)
-    : html`<table>
+    : html`<div class="scroll"><table>
 <caption>Console sessions that have not ended, the most recently used first${filtered ? ', matching the search' : ''}. A session ends after 30 minutes without a request, or 8 hours after sign-in.</caption>
 <thead><tr><th scope="col">Name</th><th scope="col">Subject</th><th scope="col">Role</th><th scope="col">Signed in</th><th scope="col">Last used</th>${canEnd ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
-</table>`;
+</table></div>`;
   const note = canEnd ? '' : html`<p class="muted">You can look; ending a person's sessions needs the admin role.</p>`;
   return html`${filters({ action: BASE, prefix: query.prefix, state: query.state, states: SESSION_ROLES, label: 'Name starts with' })}${note}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix, state: query.state } })}`;
 }
@@ -68,7 +68,7 @@ export function sessionPages({ route, pool, log }) {
     const subject = subjects[0];
     const { count, name } = await userSessions(pool, subject);
     return ctx.page(200, `End the sessions of ${name}?`, html`${sessionsConsequences({ name, subject, count, self: subject === ctx.session.subject })}
-<p>${postButton({ action: `${BASE}/end`, label: `End ${count === 1 ? 'the session' : 'the sessions'} of ${name}`, csrf: ctx.session.csrf, fields: { subject }, danger: true })} <a href="${BASE}">Cancel</a></p>`, { current: BASE });
+<div class="buttons">${postButton({ action: `${BASE}/end`, label: `End ${count === 1 ? 'the session' : 'the sessions'} of ${name}`, csrf: ctx.session.csrf, fields: { subject }, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
   });
 
   route('POST', `${BASE}/end`, { role: CONSOLE_RIGHTS['sessions.end'] }, async (req, res, ctx) => {

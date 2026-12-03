@@ -17,7 +17,7 @@ import { createRegistry } from '../src/registry.mjs';
 import { createControl, createPool } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
-import { htmlText } from '../src/console/html.mjs';
+import { htmlText, STYLESHEET } from '../src/console/html.mjs';
 import { keyConsequences, keysBody, valueConsequences } from '../src/console/pages/keys.mjs';
 import { machineConsequences, machinesBody, machineState } from '../src/console/pages/machines.mjs';
 import { sessionsBody, sessionsConsequences } from '../src/console/pages/sessions.mjs';
@@ -178,6 +178,30 @@ test('a viewer sees every list and no button; an operator approves and releases;
   assert.deepEqual(actions.map((a) => CONSOLE_RIGHTS[a]), ['operator', 'operator', ...Array(8).fill('admin')]);
 });
 
+test('a narrow screen: every list scrolls in a box of its own, so the page (and its dark header) stays as wide as the screen', () => {
+  const machine = { machineId: 'm-1', name: 'PC-01', pool: 'finance', status: 'active', version: '1.0', online: true, busy: false, lastSeen: '2026-12-03T09:00:00.000Z' };
+  const token = { id: '00000000-0000-0000-0000-000000000001', pool: 'finance', usesLeft: 1, createdAt: '2026-12-03T09:00:00.000Z', expiresAt: '2026-12-04T09:00:00.000Z', createdBy: 'admin-key', ended: false };
+  const person = { subject: 's-1', name: 'Ada', role: 'admin', since: '2026-12-03T09:00:00.000Z', lastUsed: '2026-12-03T09:05:00.000Z', current: false };
+  for (const [what, body] of [
+    ['machines', machinesBody({ machines: [machine], total: 1, runs: new Map(), query: firstPage, session: admin })],
+    ['tokens', tokensBody({ tokens: [token], total: 1, query: firstPage, session: admin })],
+    ['keys', keysBody({ keys: [twoValueKey()], total: 1, query: firstPage, session: admin, connections: () => 0 })],
+    ['sessions', sessionsBody({ sessions: [person], total: 1, query: firstPage, session: admin })],
+  ]) {
+    const text = htmlText(body);
+    assert.equal(text.match(/<table>/g).length, 1, what);
+    assert.match(text, /<div class="scroll"><table>[\s\S]*<\/table><\/div>/, what);
+  }
+  // position:relative keeps the visually hidden labels in the table (position:absolute) inside the box too.
+  assert.match(STYLESHEET, /\.scroll\{overflow-x:auto;max-width:100%;position:relative\}/);
+  // Links and buttons side by side keep apart: the Actions column, and a confirm page's button and Cancel.
+  assert.match(STYLESHEET, /td\.actions>:is\(a,form\)\+:is\(a,form\)\{margin-left:1rem\}/);
+  assert.match(STYLESHEET, /\.buttons\{display:flex;[^}]*gap:/);
+  // The search row: the field, the select and the button one height, their bottoms in line, so one baseline.
+  assert.match(STYLESHEET, /form\.filters input,form\.filters select,form\.filters button\{box-sizing:border-box;height:2\.25rem/);
+  assert.match(STYLESHEET, /form\.filters,form\.make\{[^}]*align-items:flex-end/);
+});
+
 test('the confirm pages say exactly what will happen', () => {
   const m = { name: 'PC-01', pool: 'finance' };
   const connected = htmlText(machineConsequences('revoke', m, { connected: true, run: { bot: 'Invoices', version: 3, since: new Date() } }));
@@ -322,10 +346,18 @@ test('machines: approve and release by an operator, revoke by an admin after a c
     assertPage(await post(base, '/console/machines/PC-01/approve', o, {}, { csrf: null }), 403, 'no CSRF token');
     assertPage(await post(base, '/console/machines/PC-01/approve', o, {}, { csrf: 'x'.repeat(43) }), 403, 'a wrong CSRF token');
     assert.equal(await status(), 'pending', 'nothing changed');
+    // The first page says how many wait for approval, as a link to that filter; nothing once none does.
+    const home = await page(base, '/console', v);
+    assertPage(home, 200, 'the first page');
+    assert.match(home.body, /<a href="\/console\/machines\?state=pending">1 machine waits for approval<\/a>/);
+    await addMachine(pool, 'PC-02', 'pending');
+    assert.match((await page(base, '/console', v)).body, />2 machines wait for approval</);
+    await pool.query("DELETE FROM machines WHERE name = 'PC-02'");
     const approved = await post(base, '/console/machines/PC-01/approve', o);
     assertPage(approved, 200, 'an operator approves');
     assert.match(approved.body, /PC-01 \(pool finance\) is approved/);
     assert.equal(await status(), 'active');
+    assert.doesNotMatch((await page(base, '/console', v)).body, /wait(s)? for approval/, 'none waits: no line');
     const [event] = await events(pool, 'machine.approve');
     assert.equal(event.actor, 'user:op-1');
     assert.deepEqual(event.user, { subject: 'op-1', name: 'Otto <ops>', role: 'operator' });
@@ -349,6 +381,7 @@ test('machines: approve and release by an operator, revoke by an admin after a c
     assertPage(confirm, 200, 'the confirm page');
     assert.match(confirm.body, /It is connected now: its connection to RPA Control is closed\. Its run in progress \(bot Invoices version 2\) ends/);
     assert.match(confirm.body, /<button type="submit" class="danger">Revoke PC-01<\/button>/);
+    assert.match(confirm.body, /<div class="buttons"><form class="inline" method="post" action="\/console\/machines\/PC-01\/revoke">.*<\/form><a href="\/console\/machines">Cancel<\/a><\/div>/, 'the button and Cancel in one row, apart');
     assert.equal(await status(), 'active', 'the confirm page changes nothing');
     assertPage(await post(base, '/console/machines/PC-01/revoke', a), 200, 'an admin revokes');
     assert.equal(await status(), 'revoked');
@@ -451,10 +484,10 @@ test('client keys: a key and a second value made and shown once; ending a value 
     workerLeg.connections.set(oldValue, 2);
     assert.match((await page(base, '/console/client-keys', a)).body, new RegExp(`<code>${oldValue}</code>, made .*no expiry; 2 open connections`), 'its value, with its open connections');
 
-    // The only value cannot end on its own: the module's sentence, and the way to end the key.
+    // The only value cannot end on its own: the refusal in the console's words, and the way to end the key.
     const last = await page(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a);
     assertPage(last, 409, 'the last value');
-    assert.match(last.body, /This is the only value of the client key: to turn the key off, revoke the key itself\./);
+    assert.match(last.body, /This is the only value of this key: to turn the key off, end the key itself\./);
     assert.match(last.body, new RegExp(`href="/console/client-keys/${id}/revoke">End n8n-prod`));
     assertPage(await post(base, `/console/client-keys/${id}/values/${oldValue}/revoke`, a), 409, 'the last value, sent anyway');
 
@@ -480,7 +513,8 @@ test('client keys: a key and a second value made and shown once; ending a value 
     assert.ok(newValue);
     const third = await page(base, `/console/client-keys/${id}/rotate`, a);
     assertPage(third, 409, 'no third value');
-    assert.match(third.body, /The client key has two values already/);
+    assert.match(third.body, /This key has two values already: use End this value on the one n8n no longer uses, then Add a second value again\./);
+    assert.doesNotMatch(third.body, /revoke|rotate again/i, 'the console\'s words, not the admin API\'s');
     const [rotateEvent] = await events(pool, 'client-key.rotate');
     assert.deepEqual([rotateEvent.actor, rotateEvent.via, rotateEvent.value.id, rotateEvent.oldValue.id], ['user:admin-1', 'console', newValue, oldValue]);
     const listed = (await page(base, '/console/client-keys', a)).body;

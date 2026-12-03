@@ -455,6 +455,10 @@ jobs:
       KEYCLOAK_IMAGE: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
       # "true" unless `changes` succeeded and said control_db=false: a failed `changes`, or a missing or empty output, runs.
       CONTROL_DB_NEEDED: ${{ needs.changes.result != 'success' || needs.changes.outputs.control_db != 'false' }}
+      # The console in a real browser (test/console-browser.test.js), on the Postgres 17 leg only: the engine's
+      # playwright-core (installed below, never a dependency of RPA Control) drives the runner's own Chrome.
+      RPA_CONTROL_TEST_PLAYWRIGHT_CORE: ${{ matrix.postgres == 17 && format('{0}/packages/engine/node_modules/playwright-core', github.workspace) || '' }}
+      RPA_CONTROL_TEST_BROWSER_CHANNEL: chrome
     steps:
       - name: Not needed by this change
         if: env.CONTROL_DB_NEEDED != 'true'
@@ -488,6 +492,9 @@ jobs:
           cache: pnpm
       - if: env.CONTROL_DB_NEEDED == 'true'
         run: pnpm install --frozen-lockfile --filter n8n-rpa-control...
+      - name: Install the engine's playwright-core for the console browser test (Postgres 17 leg)
+        if: env.CONTROL_DB_NEEDED == 'true' && matrix.postgres == 17
+        run: pnpm install --frozen-lockfile --filter n8n-rpa-control... --filter n8n-rpa-engine
       - name: Create the owner and runtime roles and the database
         if: env.CONTROL_DB_NEEDED == 'true'
         run: psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f images/control/test/setup-roles.sql

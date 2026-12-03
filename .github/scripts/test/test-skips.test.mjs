@@ -62,6 +62,7 @@ const SKIPS = [
   ['images/control/test/connect.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/console-auth.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
   ['images/control/test/console-pages.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],
+  ['images/control/test/console-browser.test.js', 'browserSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_PLAYWRIGHT_CORE', "${{ matrix.postgres == 17 && format('{0}/packages/engine/node_modules/playwright-core', github.workspace) || '' }}"] }],
   // Skipped without a Keycloak, and otherwise without a database (dbSkip): the job starts one and sets both.
   ['images/control/test/console-keycloak.test.js', 'keycloakSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_KEYCLOAK_URL', 'https://localhost:8443'] }],
   ['images/control/test/connect-named.test.js', 'dbSkip', { job: 'ci.yml control-db', env: ['RPA_CONTROL_TEST_DATABASE_URL', CONTROL_DB_URL('owner')] }],

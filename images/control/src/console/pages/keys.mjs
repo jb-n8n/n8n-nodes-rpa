@@ -25,7 +25,7 @@
 //   POST /console/client-keys/<id>/revoke                       ends the key (admin)
 import { consoleActor, endClientKeyConnections } from '../../admin.mjs';
 import {
-  boundClientKey, ClientKeyError, ClientKeyRequestError, CLIENT_KEY_ERRORS, createClientKey, findClientKey, MAX_KEY_SCOPE, pageClientKeys,
+  boundClientKey, ClientKeyError, ClientKeyRequestError, createClientKey, findClientKey, MAX_KEY_SCOPE, pageClientKeys,
   revokeClientKey, revokeClientKeyValue, rotateClientKey,
 } from '../../client-keys.mjs';
 import { html } from '../html.mjs';
@@ -33,6 +33,18 @@ import { CONSOLE_RIGHTS, hasRole, newFormId, spendFormId } from '../session.mjs'
 import { PAGE_SIZE, counted, empty, filters, listQuery, notice, pager, postButton, problem, time } from './ui.mjs';
 
 const BASE = '/console/client-keys';
+
+/**
+ * client-keys.mjs's refusals in the console's words: the admin API and the command line revoke and rotate, the console
+ * ends and adds a second value (its buttons say so).
+ */
+const REFUSALS = Object.freeze({
+  not_found: 'There is no such client key, or no such value of it (a value ended before is gone).',
+  key_revoked: 'This client key is ended: make a new one.',
+  two_values: 'This key has two values already: use End this value on the one n8n no longer uses, then Add a second value again.',
+  last_value: 'This is the only value of this key: to turn the key off, end the key itself.',
+});
+const refusal = (err) => REFUSALS[err.code] ?? err.message;
 export const KEY_STATES = Object.freeze([
   ['active', 'Active'],
   ['expired', 'Expired'],
@@ -121,11 +133,11 @@ ${canChange ? html`<td class="actions">${keyActions(k, session, nowMs)}</td>` : 
   const filtered = query.prefix !== '' || query.state !== undefined;
   const table = keys.length === 0
     ? empty(filtered, 'There are no client keys yet. n8n needs one to run desktop bots through RPA Control.', 'No client key matches this search.', total)
-    : html`<table>
+    : html`<div class="scroll"><table>
 <caption>Client keys, newest first${filtered ? ', matching the search' : ''}. A key itself is never shown here: only the ids of its values.</caption>
 <thead><tr><th scope="col">Name</th><th scope="col">ID</th><th scope="col">Pools</th><th scope="col">Queues</th><th scope="col">Made</th><th scope="col">Values</th><th scope="col">State</th>${canChange ? html`<th scope="col">Actions</th>` : ''}</tr></thead>
 <tbody>${rows}</tbody>
-</table>`;
+</table></div>`;
   const make = canChange ? keyForm({ csrf: session.csrf }) : html`<p class="muted">You can look; making client keys, adding and ending their values and ending them needs the admin role.</p>`;
   return html`${make}<h2>Keys</h2>${filters({ action: BASE, prefix: query.prefix, state: query.state, states: KEY_STATES, label: 'Name starts with' })}${table}${pager({ action: BASE, page: query.page, total, params: { q: query.prefix, state: query.state } })}`;
 }
@@ -176,9 +188,9 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
   const connections = (valueId) => workerLeg.valueConnections(valueId);
   const keyConnections = (k) => k.values.reduce((n, v) => n + connections(v.id), 0);
   const back = html`<p><a href="${BASE}">Back to client keys</a></p>`;
-  const refused = (ctx, title, err) => ctx.page(err.status, title, problem(html`<p>${err.message} Nothing was changed.</p>${back}`), { current: BASE });
+  const refused = (ctx, title, err) => ctx.page(err.status, title, problem(html`<p>${refusal(err)} Nothing was changed.</p>${back}`), { current: BASE });
   const sentAlready = (ctx, what) => ctx.page(409, 'This form was sent already', problem(html`<p>This form made its ${what} already (the page was reloaded, or the button pressed twice), so nothing else was made. It was shown once, then; RPA Control cannot show it again.</p><p>If you did not copy it, end it on the list and make a new one.</p>${back}`), { current: BASE });
-  const notFound = (ctx) => ctx.page(404, 'No such client key', problem(html`<p>${CLIENT_KEY_ERRORS.not_found.message}</p>${back}`), { current: BASE });
+  const notFound = (ctx) => ctx.page(404, 'No such client key', problem(html`<p>${REFUSALS.not_found}</p>${back}`), { current: BASE });
 
   route('GET', BASE, { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const query = listQuery(ctx.query, { states: KEY_STATES.map(([v]) => v) });
@@ -214,7 +226,7 @@ export function keyPages({ route, pool, config, log, workerLeg, now }) {
     if (k.revokedAt !== null) return refused(ctx, `${k.name} is ended`, new ClientKeyError('key_revoked'));
     if (p.action === 'revoke') {
       return ctx.page(200, `End ${k.name}?`, html`${keyConsequences(k, keyConnections(k))}
-<p>${postButton({ action: `${BASE}/${k.id}/revoke`, label: `End ${k.name}`, csrf: ctx.session.csrf, danger: true })} <a href="${BASE}">Cancel</a></p>`, { current: BASE });
+<div class="buttons">${postButton({ action: `${BASE}/${k.id}/revoke`, label: `End ${k.name}`, csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
     }
     if (p.action === 'rotate') {
       if (k.values.length === 2) return refused(ctx, `Add a second value to ${k.name}?`, new ClientKeyError('two_values'));
@@ -224,11 +236,11 @@ ${rotateForm({ csrf: ctx.session.csrf, k })}<p><a href="${BASE}">Cancel</a></p>`
     if (!k.values.some((v) => v.id === p.valueId)) return notFound(ctx);
     if (k.values.length === 1) return lastValue(ctx, k);
     return ctx.page(200, `End this value of ${k.name}?`, html`${valueConsequences(k, p.valueId, connections(p.valueId))}
-<p>${postButton({ action: `${BASE}/${k.id}/values/${p.valueId}/revoke`, label: 'End this value', csrf: ctx.session.csrf, danger: true })} <a href="${BASE}">Cancel</a></p>`, { current: BASE });
+<div class="buttons">${postButton({ action: `${BASE}/${k.id}/values/${p.valueId}/revoke`, label: 'End this value', csrf: ctx.session.csrf, danger: true })}<a href="${BASE}">Cancel</a></div>`, { current: BASE });
   });
 
-  /** The only value of a key cannot end on its own: the module's sentence, and the way to end the key. */
-  const lastValue = (ctx, k) => ctx.page(409, `End this value of ${k.name}?`, problem(html`<p>${CLIENT_KEY_ERRORS.last_value.message} Nothing was changed.</p><p><a href="${BASE}/${k.id}/revoke">End ${k.name}</a> or <a href="${BASE}">go back to client keys</a>.</p>`), { current: BASE });
+  /** The only value of a key cannot end on its own: the refusal, and the way to end the key. */
+  const lastValue = (ctx, k) => ctx.page(409, `End this value of ${k.name}?`, problem(html`<p>${REFUSALS.last_value} Nothing was changed.</p><p><a href="${BASE}/${k.id}/revoke">End ${k.name}</a> or <a href="${BASE}">go back to client keys</a>.</p>`), { current: BASE });
 
   route('POST', { prefix: `${BASE}/` }, { role: CONSOLE_RIGHTS['client-keys.revoke'] }, async (req, res, ctx) => {
     const p = keyPath(ctx.path);

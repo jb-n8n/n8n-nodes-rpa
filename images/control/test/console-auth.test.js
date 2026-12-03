@@ -14,7 +14,7 @@ import { createLeader, NotLeaderError } from '../src/leader.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
 import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS } from '../src/console/console.mjs';
-import { csrfToken } from '../src/console/csrf.mjs';
+import { csrfAllowed, csrfToken } from '../src/console/csrf.mjs';
 import { localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
 import { CONSOLE_RIGHTS, hasRole, IDLE_MS, ABSOLUTE_MS, SESSION_COOKIE } from '../src/console/session.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
@@ -508,6 +508,21 @@ test('escaping: every value written into a page is escaped', () => {
   assert.equal(htmlText(page), '<p title="&quot;&gt;&lt;script&gt;">&lt;img src=x onerror=1&gt;<b>&amp;</b></p>');
 });
 
+test('the request origin check: the console\'s own origin or none passes; Origin: null is refused, and the pages send Referrer-Policy: same-origin so a browser never needs it', () => {
+  const secret = 'rpa_cs_' + 'a'.repeat(43);
+  const csrf = csrfToken(secret);
+  const request = (headers) => ({ headers, rawHeaders: Object.entries(headers).flat() });
+  const allowed = (headers) => csrfAllowed(request(headers), new URLSearchParams({ csrf }), secret, CONSOLE_URL);
+  assert.equal(allowed({ origin: CONSOLE_URL, 'sec-fetch-site': 'same-origin' }), true);
+  assert.equal(allowed({}), true, 'a client that sends neither header (not a browser) is judged by the token');
+  // null is what a sandboxed frame, a data: or file: page, or a redirect from another origin sends: it does not say
+  // the request came from the console, so it is refused even with the right token and Sec-Fetch-Site: same-origin.
+  assert.equal(allowed({ origin: 'null', 'sec-fetch-site': 'same-origin' }), false, 'Origin: null');
+  assert.equal(allowed({ origin: 'null' }), false, 'Origin: null without Sec-Fetch-Site');
+  // A browser sends null with a form when the page's Referrer-Policy is no-referrer; the console's pages say same-origin.
+  assert.equal(CONSOLE_HEADERS['Referrer-Policy'], 'same-origin');
+});
+
 // ---- With a database: sessions
 
 /** The console wired into a whole control on a migrated database: fn({ base, pool, control, mem }). */
@@ -610,6 +625,7 @@ test('no CSRF token, a wrong one, another session\'s, or a request from another 
         [{ csrf: 'x'.repeat(43) }, {}, 'a wrong token'],
         [{ csrf: csrfToken(other.session) }, {}, "another session's token"],
         [{ csrf: token, ...{} }, { origin: 'https://evil.example.com' }, 'another origin'],
+        [{ csrf: token }, { origin: 'null', 'sec-fetch-site': 'same-origin' }, 'an opaque origin (null)'],
         [{ csrf: token }, { 'sec-fetch-site': 'cross-site' }, 'a cross-site request'],
         [{ csrf: token }, { 'sec-fetch-site': 'same-site' }, 'a request from a sibling site'],
       ]) {
@@ -620,7 +636,7 @@ test('no CSRF token, a wrong one, another session\'s, or a request from another 
       const twice = await get(base, '/console/test', withSession(admin.session, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `csrf=${token}&csrf=${token}` }));
       assert.equal(twice.status, 403);
       assert.equal(changed(), 0);
-      const refusals = await until(async () => (await events(pool, 'console.refused')).length >= 7 && events(pool, 'console.refused'), 5000, 'the refusal events');
+      const refusals = await until(async () => (await events(pool, 'console.refused')).length >= 8 && events(pool, 'console.refused'), 5000, 'the refusal events');
       assert.ok(refusals.every((e) => e.reason === 'csrf'));
       // With the token, from the console's own origin, as the form, or as the header: allowed.
       assert.equal((await post(base, '/console/test', admin.session, { csrf: token }, { origin: CONSOLE_URL, 'sec-fetch-site': 'same-origin' })).status, 303);

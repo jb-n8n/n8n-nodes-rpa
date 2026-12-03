@@ -41,16 +41,22 @@ import { addressBucket } from '../http.mjs';
 import { SAFE_METHODS, csrfAllowed, csrfToken } from './csrf.mjs';
 import { STYLESHEET, html, renderPage } from './html.mjs';
 import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, VERIFIED_REASONS, createOidc, localReturnPath } from './oidc.mjs';
+import { waitingLine } from './pages/machines.mjs';
 import { consolePages } from './pages/pages.mjs';
 import { ABSOLUTE_MS, CONSOLE_RIGHTS, SESSION_COOKIE, cookieValue, createSession, deleteSession, hasRole, hostCookie, loadSession } from './session.mjs';
 
 export { escapeHtml, html, htmlText, renderPage } from './html.mjs';
 
-/** The headers of every console answer. */
+/**
+ * The headers of every console answer. Referrer-Policy is same-origin, not no-referrer: under no-referrer a browser
+ * sends `Origin: null` with a form posted from the page, and csrf.mjs refuses that (it cannot tell it from a sandboxed
+ * or opaque origin). same-origin sends the console's own origin to the console and nothing, not even the address, to
+ * any other site.
+ */
 export const CONSOLE_HEADERS = Object.freeze({
   'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'same-origin',
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -327,9 +333,9 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 
   // ---- Pages
 
-  route('GET', '/console', { role: CONSOLE_RIGHTS.view }, (req, res, ctx) => {
+  route('GET', '/console', { role: CONSOLE_RIGHTS.view }, async (req, res, ctx) => {
     const s = ctx.session;
-    return ctx.page(200, 'Console', html`<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
+    return ctx.page(200, 'Console', html`${await waitingLine(pool)}<dl><dt>Signed in as</dt><dd>${s.name}</dd><dt>Role</dt><dd>${s.role}</dd></dl>
 <ul>
 <li><a href="/console/machines">Machines</a>: approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
