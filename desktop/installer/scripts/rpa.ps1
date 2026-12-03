@@ -758,8 +758,8 @@ if ($Command -eq 'diag' -and -not $File -and $given.Count -eq 0 -and -not $enrol
   $supervisorDir = Join-Path $dataDir 'supervisor'
   # This machine's tokens, to take out of every text wherever they are.
   $known = @()
-  foreach ($name in 'token', 'browser-token') {
-    $read = Read-RpaDiagFile (Join-Path $dataDir $name) 4096
+  foreach ($tokenFile in 'token', 'browser-token') {
+    $read = Read-RpaDiagFile (Join-Path $dataDir $tokenFile) 4096
     if ($read -and $read.Text) { $known += $read.Text.Trim() }
   }
   $notes = New-Object Collections.Generic.List[string]
@@ -793,14 +793,14 @@ if ($Command -eq 'diag' -and -not $File -and $given.Count -eq 0 -and -not $enrol
       catch { $notes.Add(('{0}: not read: {1}' -f $set.Folder, $_.Exception.GetBaseException().Message)); continue }
       $names = @($all | Where-Object { $_ -match $set.Names } | Sort-Object)
       if ($set.Earlier) { $names += @($all | Where-Object { $_ -match $set.Earlier } | Sort-Object -Descending | Select-Object -First 3) }
-      foreach ($name in $names) {
-        $read = Read-RpaDiagFile (Join-Path $set.Folder $name) (51MB)
+      foreach ($logName in $names) {
+        $read = Read-RpaDiagFile (Join-Path $set.Folder $logName) (51MB)
         if (-not $read) { continue }
-        if ($read.Problem) { $notes.Add(('{0}\{1}: not read: {2}' -f $set.Folder, $name, $read.Problem)); continue }
-        if ($read.Cut) { $notes.Add(('{0}\{1}: cut to its last 51 MB, from the first whole line in them' -f $set.Folder, $name)) }
+        if ($read.Problem) { $notes.Add(('{0}\{1}: not read: {2}' -f $set.Folder, $logName, $read.Problem)); continue }
+        if ($read.Cut) { $notes.Add(('{0}\{1}: cut to its last 51 MB, from the first whole line in them' -f $set.Folder, $logName)) }
         $clean = Protect-RpaDiagText $read.Text $known
         $redacted += $clean.Count
-        Add-RpaDiagEntry ('{0}/{1}' -f $set.Into, $name) $clean.Text
+        Add-RpaDiagEntry ('{0}/{1}' -f $set.Into, $logName) $clean.Text
         if ($set.Into -eq 'supervisor' -and -not $lastFailure) {
           $fail = @($clean.Text -split "`r?`n" | Where-Object { $_ -cmatch '^\S+ FAIL ' } | Select-Object -Last 1)
           if ($fail.Count -gt 0) { $lastFailure = $fail[0] }
@@ -810,23 +810,25 @@ if ($Command -eq 'diag' -and -not $File -and $given.Count -eq 0 -and -not $enrol
 
     # The JSON files, each with only the fields named in its ConvertTo-RpaDiag function.
     $connection = $null
-    $files = @(
-      @{ Path = Join-Path $installDir 'install.json'; Name = 'install.json'; Convert = 'ConvertTo-RpaDiagInstall' }
-      @{ Path = Join-Path $dataDir 'connection.json'; Name = 'connection.json'; Convert = 'ConvertTo-RpaDiagConnection' }
-      @{ Path = Join-Path $dataDir 'policy.json'; Name = 'policy.json'; Convert = 'ConvertTo-RpaDiagPolicy' }
-      @{ Path = Join-Path $supervisorDir 'supervisor-state.json'; Name = 'supervisor-state.json'; Convert = 'ConvertTo-RpaDiagState' }
+    # (No loop variable here is named like a parameter of this script, such as $File or $Name: it would be that
+    # [string] variable, and a hashtable put in it would become the text System.Collections.Hashtable.)
+    $jsonFiles = @(
+      @{ Path = Join-Path $installDir 'install.json'; Entry = 'install.json'; Convert = 'ConvertTo-RpaDiagInstall' }
+      @{ Path = Join-Path $dataDir 'connection.json'; Entry = 'connection.json'; Convert = 'ConvertTo-RpaDiagConnection' }
+      @{ Path = Join-Path $dataDir 'policy.json'; Entry = 'policy.json'; Convert = 'ConvertTo-RpaDiagPolicy' }
+      @{ Path = Join-Path $supervisorDir 'supervisor-state.json'; Entry = 'supervisor-state.json'; Convert = 'ConvertTo-RpaDiagState' }
     )
     $state = $null
-    foreach ($file in $files) {
-      $read = Read-RpaDiagFile $file.Path (1MB)
-      if (-not $read) { $notes.Add(('{0}: not there' -f $file.Path)); continue }
-      if ($read.Problem) { $notes.Add(('{0}: not read: {1}' -f $file.Path, $read.Problem)); continue }
+    foreach ($json in $jsonFiles) {
+      $read = Read-RpaDiagFile $json.Path (1MB)
+      if (-not $read) { $notes.Add(('{0}: not there' -f $json.Path)); continue }
+      if ($read.Problem) { $notes.Add(('{0}: not read: {1}' -f $json.Path, $read.Problem)); continue }
       $parsed = $null
       try { $parsed = $read.Text | ConvertFrom-Json } catch { }
-      if (-not $parsed) { $notes.Add(('{0}: not JSON, so nothing of it was copied' -f $file.Path)); continue }
-      if ($file.Name -eq 'connection.json') { $connection = $parsed }
-      if ($file.Name -eq 'supervisor-state.json') { $state = $parsed }
-      Add-RpaDiagEntry $file.Name ((& $file.Convert $parsed $known) | ConvertTo-Json -Depth 6)
+      if (-not $parsed) { $notes.Add(('{0}: not JSON, so nothing of it was copied' -f $json.Path)); continue }
+      if ($json.Entry -eq 'connection.json') { $connection = $parsed }
+      if ($json.Entry -eq 'supervisor-state.json') { $state = $parsed }
+      Add-RpaDiagEntry $json.Entry ((& $json.Convert $parsed $known) | ConvertTo-Json -Depth 6)
     }
 
     # rpa-diag.txt: the machine, the last error and what was left out.

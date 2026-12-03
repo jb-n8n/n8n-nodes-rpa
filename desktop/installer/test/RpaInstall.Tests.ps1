@@ -5868,7 +5868,7 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       }
 
       $script:DiagBefore = Get-RpaTestTree
-      $script:DiagSaid = Invoke-RpaDiag @($script:DiagOut)
+      $script:DiagSaid = @(Invoke-RpaDiag @($script:DiagOut))
       $script:DiagCode = $LASTEXITCODE
       $script:DiagZip = @(Get-ChildItem -LiteralPath $script:DiagOut -Filter '*.zip')
       # Once: the zip holds 51 MB of the cut file.
@@ -5996,7 +5996,8 @@ function Set-RpaBotPassword([hashtable]$Layout, [Security.SecureString]$Password
       New-Item -ItemType Directory -Force -Path (Join-Path $script:RpaRoot 'diag-refused') | Out-Null
       $before = Get-RpaTestTree
       if ($NotAdmin) { $env:RPA_TEST_NOT_ADMIN = '1' }
-      try { $said = Invoke-RpaDiag @($folder) } finally { $env:RPA_TEST_NOT_ADMIN = $null }
+      # @(): a function's one line comes back as a string, not as a list of one.
+      try { $said = @(Invoke-RpaDiag @($folder)) } finally { $env:RPA_TEST_NOT_ADMIN = $null }
       $LASTEXITCODE | Should -Be 1
       $said.Count | Should -Be 1
       $said[0] | Should -Match $Expected
