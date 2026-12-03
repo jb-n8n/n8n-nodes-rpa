@@ -175,9 +175,16 @@ export function createLeader({ pool, leasePool = pool, log, holder = replicaName
 
   const giveUp = (e) => leasePool.query({ text: SQL.release, values: [e, holder], query_timeout: times.renewMs });
 
-  /** Fences when the monotonic clock has passed the lease (the timer calls it; tests call it after moving the clock). */
+  /**
+   * Fences when the monotonic clock has passed the lease (the timer calls it; tests call it after moving the clock).
+   * A timer can fire a moment before its time on that clock: Node counts a timer in whole milliseconds of the event
+   * loop's own time. Then this waits out the rest with a new timer. Without that the fence would be left to the next
+   * renewal round, which can sit in a connection attempt to an unreachable database for seconds, past the takeover.
+   */
   function check() {
-    if (leading && now() >= validUntil) lose('fenced');
+    if (!leading) return;
+    if (now() >= validUntil) lose('fenced');
+    else armFence();
   }
 
   function unreachable(err) {
