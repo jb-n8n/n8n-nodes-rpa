@@ -58,6 +58,61 @@ public sealed class RpcClient : IAsyncDisposable
         return ws;
     }
 
+    /// <summary>
+    /// Connects as an n8n worker does through RPA Control: the worker leg (GET /v1/connect?pool=…) with the client key
+    /// as a bearer and the run metadata, RPA Control's certificate checked against this machine's trust store (which
+    /// holds the test CA). After RPA Control's one ready message, the connection is the pass-through to the runner of
+    /// the machine it chose.
+    /// </summary>
+    public static async Task<RpcClient> ConnectThroughControlAsync(Uri control, string clientKey, string pool)
+    {
+        var ws = CreateForControl(clientKey);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+        await ws.ConnectAsync(ConnectUrl(control, pool), cts.Token);
+        var client = new RpcClient(ws);
+        var ready = await client.ReceiveAsync(cts.Token);
+        if (ready["type"]?.GetValue<string>() != "ready") throw new InvalidOperationException("RPA Control's first message is not ready");
+        Console.WriteLine($"    RPA Control: ready, machine {ready["machine"]}, channel {ready["channel"]}");
+        return client;
+    }
+
+    /// <summary>Tries the worker leg with this key (none: no Authorization) and returns the HTTP status of the refusal.</summary>
+    public static async Task<HttpStatusCode> RefusedThroughControlAsync(Uri control, string? clientKey, string pool)
+    {
+        using var ws = CreateForControl(clientKey);
+        try
+        {
+            await ws.ConnectAsync(ConnectUrl(control, pool), CancellationToken.None);
+            return HttpStatusCode.SwitchingProtocols;
+        }
+        catch (WebSocketException)
+        {
+            return ws.HttpStatusCode;
+        }
+    }
+
+    private static Uri ConnectUrl(Uri control, string pool) =>
+        new UriBuilder(control) { Scheme = "wss", Port = control.Port, Path = "/v1/connect", Query = $"pool={pool}&waitMs=120000" }.Uri;
+
+    // The run metadata a worker declares (X-RPA-Run): JSON in base64url without padding.
+    private static readonly string RunMetadata = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        workflowId = "rpa-scenario",
+        executionId = "1",
+        mode = "run",
+        bot = "ERP Demo scenario",
+        hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("ERP Demo scenario"))).ToLowerInvariant(),
+    })).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    private static ClientWebSocket CreateForControl(string? clientKey)
+    {
+        var ws = new ClientWebSocket();
+        ws.Options.CollectHttpResponseDetails = true;
+        if (clientKey is not null) ws.Options.SetRequestHeader("Authorization", $"Bearer {clientKey}");
+        ws.Options.SetRequestHeader("X-RPA-Run", RunMetadata);
+        return ws;
+    }
+
     public static string Fingerprint(byte[] der) => string.Join(':', SHA256.HashData(der).Select(b => b.ToString("X2")));
 
     public async Task<JsonNode> CallAsync(string method, object? @params = null, int timeoutSeconds = 120)
