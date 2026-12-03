@@ -180,6 +180,39 @@ changes. An upgrade keeps the machine's route; to change it, run `rpa set-route`
   refuses a file another user could change or replace, since it picks the CA the machine trusts. The machine keeps a
   copy, so the file can go afterwards.
 
+### Post-quantum key exchange
+
+The connection from each machine to RPA Control (the enrollment, the machine's own connection and each run's data
+channel) is TLS. With a post-quantum hybrid group, its key exchange joins ML-KEM to a classical curve: traffic recorded
+now cannot be decrypted later by someone who breaks the classical curve alone, with a quantum computer for example.
+RPA Control's certificate and how the machine checks it stay as they are.
+
+On the machine, the connection uses Windows TLS (Schannel), whose groups are one setting for every program on the
+machine. The installer, the MSI and `rpa set-route` never change it: that choice is yours.
+
+- **Which Windows has it**: the hybrid groups `x25519_mlkem768`, `secp256r1_mlkem768` and `secp384r1_mlkem1024` are
+  in Windows TLS 1.3 from the builds Microsoft lists on
+  [TLS supported groups](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later):
+  Windows Server 2025 and Windows 11. Microsoft lists only those, so on Windows Server 2022 and 2019 the connection
+  stays classical (Windows Server 2019 has no TLS 1.3).
+- **Off by default**: Windows has these groups turned off.
+- **Turning it on**: the group policy **ECC Curve Order** (**Computer Configuration > Administrative Templates >
+  Network > SSL Configuration Settings**), enabled, with the priority list of every group the machine may use
+  ([Manage TLS](https://learn.microsoft.com/en-us/windows-server/security/tls/manage-tls#manage-tls-ecc-order)).
+  Put `x25519_mlkem768` first, then the groups Windows uses by default, `curve25519`, `nistP256` and `nistP384`. A
+  group the list leaves out is off for every program on the machine: without the classical groups after the hybrid
+  one, software that connects to servers without post-quantum support stops working. The new list takes effect at the
+  machine's next restart.
+- **Checking it**: `rpa status` on the machine says
+  `Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)`, or
+  `off, or this Windows build does not have it`. It reads the list with `Get-TlsEccCurve`, from Windows's TLS PowerShell
+  module, and changes nothing: check after the restart. That `Get-TlsEccCurve` shows the policy's list, and that the RPA
+  Supervisor then uses the hybrid group, are not verified by this project's tests. The proof is RPA Control with `RPA_CONTROL_TLS_POST_QUANTUM=require`: its listener
+  then accepts only TLS 1.3 with a hybrid group, so a machine that connects to it uses one, and a machine that cannot is
+  refused. Try it with one machine first.
+- **RPA Control's side**: by default it offers the hybrid group first and still accepts a classical machine, so a
+  machine can be turned on, or not, on its own.
+
 ## 8. Application control and checking the package
 
 The package is not code-signed: the MSI has no Authenticode signature, and neither have the programs and scripts in

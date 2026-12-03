@@ -5710,6 +5710,51 @@ Describe 'Show-RpaConnection.ps1' {
   }
 }
 
+# rpa status on a machine enrolled with RPA Control: one line on whether Windows TLS has a post-quantum hybrid group on,
+# read with Get-TlsEccCurve (mocked here) and never changed: the setting is the machine's, and the operator's choice.
+Describe 'The post-quantum line of rpa status' {
+  BeforeAll {
+    $script:ShowSource = Join-Path (Join-Path $script:InstallerDir 'scripts') 'Show-RpaConnection.ps1'
+    $ast = [Management.Automation.Language.Parser]::ParseFile($script:ShowSource, [ref]$null, [ref]$null)
+    $script:PostQuantumFunction = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PostQuantumLine' }, $true))[0].Extent.Text
+  }
+
+  It 'says <Expected> when Windows lists <Why>' -ForEach @(
+    @{ Why = 'x25519_mlkem768 first'; Groups = @('x25519_mlkem768', 'curve25519', 'NistP256', 'NistP384'); Expected = 'Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)' }
+    @{ Why = 'secp384r1_mlkem1024 first'; Groups = @('secp384r1_mlkem1024', 'NistP384'); Expected = 'Post-quantum key exchange (Windows TLS): on (secp384r1_mlkem1024 first)' }
+    @{ Why = 'objects with a Name, x25519_mlkem768 first'; Groups = @([pscustomobject]@{ Name = 'x25519_mlkem768' }, [pscustomobject]@{ Name = 'curve25519' }); Expected = 'Post-quantum key exchange (Windows TLS): on (x25519_mlkem768 first)' }
+    @{ Why = 'a hybrid group after a classical one'; Groups = @('curve25519', 'x25519_mlkem768', 'NistP256'); Expected = 'Post-quantum key exchange (Windows TLS): on, but x25519_mlkem768 comes after curve25519, which Windows offers first' }
+    @{ Why = 'its default groups only'; Groups = @('curve25519', 'NistP256', 'NistP384'); Expected = 'Post-quantum key exchange (Windows TLS): off, or this Windows build does not have it' }
+    @{ Why = 'nothing'; Groups = @(); Expected = 'Post-quantum key exchange (Windows TLS): off, or this Windows build does not have it' }
+  ) {
+    . ([scriptblock]::Create($script:PostQuantumFunction))
+    # A stand-in where Windows's TLS module is not there, so that the mock has a command to replace.
+    function Get-TlsEccCurve { }
+    $script:TlsGroups = $Groups
+    Mock Get-TlsEccCurve { $script:TlsGroups }
+    Get-PostQuantumLine | Should -BeExactly $Expected
+    Should -Invoke Get-TlsEccCurve -Times 1 -Exactly
+  }
+
+  It 'says the list could not be read, with the reason, when Get-TlsEccCurve fails' {
+    . ([scriptblock]::Create($script:PostQuantumFunction))
+    function Get-TlsEccCurve { }
+    Mock Get-TlsEccCurve { throw 'made-up failure' }
+    Get-PostQuantumLine | Should -BeExactly 'Post-quantum key exchange (Windows TLS): could not be read (Get-TlsEccCurve: made-up failure)'
+  }
+
+  It 'is shown by rpa status for an enrolled machine, after the route, and no script changes the TLS groups' {
+    $source = Get-Content -Raw -LiteralPath $script:ShowSource
+    @([regex]::Matches($source, [regex]::Escape('Write-Output (Get-PostQuantumLine)'))).Count | Should -Be 1
+    $source.IndexOf('Write-Output (Get-PostQuantumLine)') | Should -BeGreaterThan $source.IndexOf('The way to RPA Control could not be found')
+    $source.IndexOf('Write-Output (Get-PostQuantumLine)') | Should -BeLessThan $source.IndexOf("elseif (`$install.connection -eq 'outbound')")
+    $tests = Join-Path $script:InstallerDir 'test'
+    $files = @(Get-ChildItem -LiteralPath $script:InstallerDir -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1', '.psd1', '.cmd' -and -not $_.FullName.StartsWith($tests) })
+    $files.Count | Should -BeGreaterThan 5
+    foreach ($file in $files) { Get-Content -Raw -LiteralPath $file.FullName | Should -Not -Match '(Enable|Disable)-TlsEccCurve' -Because $file.FullName }
+  }
+}
+
 # The short commands: rpa.cmd in the install folder runs scripts\rpa.ps1, which runs Show-RpaConnection.ps1 or
 # RpaPolicy.exe. In a made-up install both are stand-ins that print what they were given, one argument per line.
 Describe 'The rpa command' {
