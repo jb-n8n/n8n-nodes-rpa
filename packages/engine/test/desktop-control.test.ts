@@ -491,12 +491,13 @@ describe('a desktop run through RPA Control', () => {
     expect(runners[0].methods()).toEqual(['hello']);
   });
 
-  it('backs off from 503 not_leader: a Retry-After longer than the backoff decides the wait, then connects', async () => {
-    const { control } = await service(['win-01'], { notLeaderTimes: 2 });
+  it('connects again 250 ms after each 503 not_leader, without waiting for its Retry-After: k refusals cost k × 250 ms', async () => {
+    const { control } = await service(['win-01'], { notLeaderTimes: 3 });
     const { clock, delays } = manualClock(0);
     const t = new ControlTransport(endpoint(control), { hash: 'a'.repeat(64) }, clock);
     const client = await connectRunner(t, { timeoutMs: 60_000 });
-    expect(delays).toEqual([1000, 1000]);
+    expect(delays).toEqual([250, 250, 250]);
+    expect(t.attempts).toBe(4);
     expect(t.ready?.machine).toBe('win-01');
     expect((await client.hello()).protocol).toBe(1);
     await client.close();
@@ -668,8 +669,8 @@ function workerWrites(port: number) {
 describe('the worker leg against a scripted RPA Control', () => {
   it('reads Retry-After of any length up to 3,600 s, ignores any other form, and stops once the wait for a machine is over', async () => {
     const s = await scripted((u) => {
-      if (u.n === 1) refuse(u, 503, 'Retry-After: 1.5\r\n', controlErrorAnswer('not_leader', 'not here'));
-      else refuse(u, 503, 'Retry-After: 99999999999\r\n', controlErrorAnswer('not_leader', 'not here'));
+      if (u.n === 1) refuse(u, 429, 'Retry-After: 1.5\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
+      else refuse(u, 429, 'Retry-After: 99999999999\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
     });
     const { clock, delays } = manualClock(0);
     const err = await openError(transportFor(s, clock, { waitMs: 3_600_000 }), 10_000_000);
@@ -677,7 +678,7 @@ describe('the worker leg against a scripted RPA Control', () => {
     // exactly when the wait for a machine does, so no third attempt.
     expect(delays).toEqual([3_600_000]);
     expect(s.upgrades).toHaveLength(2);
-    expect(err).toMatchObject({ action: 'stop', detail: { code: 'not_leader', retryAfterSeconds: 3600 } });
+    expect(err).toMatchObject({ action: 'stop', detail: { code: 'rate_limited', retryAfterSeconds: 3600 } });
     expect(err.message).toContain('the wait for a free machine (3600 s) was over');
     expect(s.upgrades.map((q) => /waitMs=(\d+)/.exec(q.url ?? '')?.[1])).toEqual(['3600000', '3600000']);
     expect(s.upgrades.every((q) => !(q.url ?? '').includes('resume'))).toBe(true);
@@ -685,8 +686,8 @@ describe('the worker leg against a scripted RPA Control', () => {
 
   it('takes two Retry-After headers as none: the backoff alone decides', async () => {
     const s = await scripted((u) => {
-      if (u.n === 1) refuse(u, 503, 'Retry-After: 5\r\nRetry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
-      else if (u.n === 2) refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      if (u.n === 1) refuse(u, 429, 'Retry-After: 5\r\nRetry-After: 5\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
+      else if (u.n === 2) refuse(u, 429, 'Retry-After: 5\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
       else { accept(u); send(u, OPCODE.text, READY); }
     });
     const { clock, delays } = manualClock(0.5);
@@ -698,8 +699,8 @@ describe('the worker leg against a scripted RPA Control', () => {
 
   it('sends the wait for a machine that is left on each later attempt, not the whole wait again', async () => {
     const s = await scripted((u) => {
-      if (u.n === 1) refuse(u, 503, 'Retry-After: 10\r\n', controlErrorAnswer('not_leader', 'not here'));
-      else if (u.n === 2) refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here'));
+      if (u.n === 1) refuse(u, 429, 'Retry-After: 10\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
+      else if (u.n === 2) refuse(u, 429, 'Retry-After: 5\r\n', controlErrorAnswer('rate_limited', 'over a cap'));
       else { accept(u); send(u, OPCODE.text, READY); }
     });
     const { clock, delays } = manualClock(0);
@@ -711,12 +712,60 @@ describe('the worker leg against a scripted RPA Control', () => {
   });
 
   it('does not wait past the wait for a machine: a Retry-After that ends after it stops at once', async () => {
-    const s = await scripted((u) => refuse(u, 503, 'Retry-After: 60\r\n', controlErrorAnswer('not_leader', 'not here')));
+    const s = await scripted((u) => refuse(u, 429, 'Retry-After: 60\r\n', controlErrorAnswer('rate_limited', 'over a cap')));
     const { clock, delays } = manualClock(0);
     const err = await openError(transportFor(s, clock, { waitMs: 30_000 }), 600_000);
     expect(delays).toEqual([]);
     expect(s.upgrades).toHaveLength(1);
+    expect(err).toMatchObject({ action: 'stop', detail: { code: 'rate_limited' } });
+  });
+
+  it('after four 503 not_leader in a row, waits by the leader backoff: at most 5 s, its Retry-After the floor', async () => {
+    const s = await scripted((u) => {
+      if (u.n <= 9) refuse(u, 503, '', controlErrorAnswer('not_leader', 'not here'));
+      else { accept(u); send(u, OPCODE.text, READY); }
+    });
+    const { clock, delays } = manualClock(0.99);
+    const opened = await transportFor(s, clock, { waitMs: 600_000 }).open({ timeoutMs: 600_000 });
+    opened.socket.destroy();
+    // Four times 250 ms plus 0.99 of its random half; then 0.99 of 0.5 s, 1 s, 2 s, 4 s and 5 s (the cap) from there on.
+    expect(delays).toEqual([373, 373, 373, 373, 495, 990, 1980, 3960, 4950]);
+    expect(s.upgrades).toHaveLength(10);
+    const floor = await scripted((u) => (u.n <= 6 ? refuse(u, 503, 'Retry-After: 1\r\n', controlErrorAnswer('not_leader', 'not here')) : (accept(u), send(u, OPCODE.text, READY))));
+    const low = manualClock(0);
+    (await transportFor(floor, low.clock, { waitMs: 600_000 }).open({ timeoutMs: 600_000 })).socket.destroy();
+    expect(low.delays).toEqual([250, 250, 250, 250, 1000, 1000]);
+  });
+
+  it('another refusal ends a row of not_leader and backs off as before; not_leader does not lengthen that back off', async () => {
+    const s = await scripted((u) => {
+      if (u.n === 5) refuse(u, 429, '', controlErrorAnswer('rate_limited', 'over a cap'));
+      else if (u.n <= 6) refuse(u, 503, 'Retry-After: 1\r\n', controlErrorAnswer('not_leader', 'not here'));
+      else { accept(u); send(u, OPCODE.text, READY); }
+    });
+    const { clock, delays } = manualClock(0.5);
+    (await transportFor(s, clock, { waitMs: 600_000 }).open({ timeoutMs: 600_000 })).socket.destroy();
+    // Four quick tries (250 ms plus half of its random half); the 429 at the back off's attempt 0 (half of 1 s); the
+    // not_leader after it starts a new row.
+    expect(delays).toEqual([312, 312, 312, 312, 500, 312]);
+  });
+
+  it('stops a row of not_leader at the wait for a free machine and at the run\'s time', async () => {
+    const notLeader = (u: Upgrade) => refuse(u, 503, 'Retry-After: 1\r\n', controlErrorAnswer('not_leader', 'not here'));
+    const waited = await scripted(notLeader);
+    const a = manualClock(0);
+    const err = await openError(transportFor(waited, a.clock, { waitMs: 2_500 }), 600_000);
+    // 4 × 250 ms and 1 s bring it to 2 s; one more second would end past the 2.5 s wait.
+    expect(a.delays).toEqual([250, 250, 250, 250, 1000]);
+    expect(waited.upgrades).toHaveLength(6);
     expect(err).toMatchObject({ action: 'stop', detail: { code: 'not_leader' } });
+    expect(err.message).toContain('the wait for a free machine (3 s) was over');
+    const timed = await scripted(notLeader);
+    const b = manualClock(0);
+    const late = await openError(transportFor(timed, b.clock, { waitMs: 600_000 }), 1_100);
+    expect(b.delays).toEqual([250, 250, 250, 250]);
+    expect(timed.upgrades).toHaveLength(5);
+    expect(late.message).toContain('the run\'s time was up');
   });
 
   it('goes by the status when the body is not RPA Control\'s: a proxy\'s 502 is retried, its 404 stops', async () => {
@@ -1111,7 +1160,7 @@ describe('cancelling the wait for a machine', () => {
   });
 
   it('while it backs off: rejects and connects no more', async () => {
-    const s = await scripted((u) => refuse(u, 503, 'Retry-After: 5\r\n', controlErrorAnswer('not_leader', 'not here')));
+    const s = await scripted((u) => refuse(u, 429, 'Retry-After: 5\r\n', controlErrorAnswer('rate_limited', 'over a cap')));
     const { clock, timers } = manualClock(0);
     const slept: number[] = [];
     const waiting: ControlClock = {
