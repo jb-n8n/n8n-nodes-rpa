@@ -27,6 +27,7 @@ const PAGES = {
   moveBot: 'docs/guides/move-a-bot.md',
   windows: 'docs/install/windows.md',
   rpaControl: 'docs/install/rpa-control.md',
+  fleet: 'docs/install/windows-fleet.md',
   operations: 'docs/reference/operations.md',
   steps: 'docs/reference/steps.md',
   errors: 'docs/reference/errors.md',
@@ -260,6 +261,43 @@ describe('the desktop bot guide and the Windows guide', () => {
     for (const text of ['rpa connection', 'rpa status', 'rpa policy apply', '-Unattended', '-AutoSignIn', 'No sign-in mode was given, so this install is unattended']) {
       expect(doc.windows, text).toContain(text);
     }
+  });
+});
+
+describe('the fleet guide (the MSI)', () => {
+  const wxs = read('desktop/installer/msi/Rpa.wxs');
+  const build = read('desktop/installer/msi/Build-Msi.ps1');
+
+  it('lists exactly the public properties the MSI declares, the hidden ones as hidden', () => {
+    const declared = [...wxs.matchAll(/<Property Id="([A-Z_]+)" Secure="yes"( Hidden="yes")? \/>/g)];
+    expect(declared.map((m) => m[1])).toEqual(['CONTROL_URL', 'MACHINENAME', 'BOTUSER', 'SIGNINMODE', 'WITHBROWSER', 'ENROLLMENT_TOKEN', 'BOTPASSWORD']);
+    const rows = [...doc.fleet.matchAll(/^\| `([A-Z_]+)` \| (.+) \|$/gm)];
+    expect(rows.map((m) => m[1]).sort()).toEqual(declared.map((m) => m[1]).sort());
+    for (const m of declared) expect(rows.find((r) => r[1] === m[1])![2].includes('Hidden'), m[1]).toBe(Boolean(m[2]));
+  });
+
+  it('gives the push command, the exit codes and the version rule the build uses', () => {
+    expect(doc.fleet).toContain('msiexec /i rpa-windows-x64.msi /qn /norestart /l*v C:\\Windows\\Temp\\rpa-msi.log CONTROL_URL=https://rpa.example.com ENROLLMENT_TOKEN=<token>');
+    for (const text of ['**0**', '**3010**', '1603', '`0.3.0-beta.2` is\n`0.2.9002`', 'X.(Y-1).(9000+N)']) expect(doc.fleet, text).toContain(text);
+    expect(build).toContain('0.3.0-beta.1 is 0.2.9001');
+    expect(wxs).toContain('<MajorUpgrade AllowSameVersionUpgrades="yes"');
+  });
+
+  it("states RPA Control's token limits and commands as they are", () => {
+    const limits = JSON.parse(read('images/control/protocol/fixtures/constants.json')) as Record<string, Record<string, number>>;
+    const found = Object.values(limits).find((v) => v && typeof v === 'object' && 'enrollmentTokenMaxUses' in v)!;
+    expect(doc.fleet).toContain(`at most ${found.enrollmentTokenMaxUses}\nmachines and ${found.enrollmentTokenMaxHours} hours`);
+    const usage = read('images/control/src/admin-cli.mjs');
+    for (const text of ['token list | token revoke <id>', 'approve | release | revoke <machine name>']) expect(usage, text).toContain(text);
+    expect(read('images/control/src/config.mjs')).toContain('RPA_CONTROL_APPROVE_NEW_MACHINES');
+    for (const text of ['RPA_CONTROL_APPROVE_NEW_MACHINES=1', 'control token revoke <id>', 'control approve <name>', 'control release <name>']) expect(doc.fleet, text).toContain(text);
+  });
+
+  it('covers Intune, Configuration Manager, application control, imaging, upgrades, the proxy and the certificate', () => {
+    for (const h of ['## 2. Intune: a Win32 app', '## 3. Configuration Manager: an application', '## 4. Enrollment tokens', '## 5. Enroll at first boot, never image an enrolled machine',
+      '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Signed packages and application control', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
+    for (const text of ['Detection rule', 'Supersedence', 'AppLocker', 'WDAC', 'bypass list', 'CONTROL_CA']) expect(doc.fleet, text).toContain(text);
+    expect(doc.windows).toContain('[the MSI](windows-fleet.md)');
   });
 });
 
