@@ -71,18 +71,21 @@ public sealed partial class DataChannels
         lock (_gate) channel = _held;
         if (channel is null || channel.Id != request.Channel || !channel.Held) return;
         _log.Info($"RPA Control asked to resume the data channel {request.Channel}.");
-        if (await ConnectAsync(request, "resume", ct) is not { } socket) return;
+        if (await ConnectAsync(request, "resume", ct, channel.Ending) is not { } socket) return;
         await channel.ResumeOnAsync(socket, ct);
     }
 
-    // The data channel's WebSocket, or null when it did not open (logged).
-    private async Task<WebSocket?> ConnectAsync(DataChannelRequest request, string after, CancellationToken ct)
+    // The data channel's WebSocket (OpenAsync: within OpenLimit, a 503 tried again), or null when it did not open
+    // (logged), or when the channel it resumes ended meanwhile (stop; the channel logged its end).
+    private async Task<WebSocket?> ConnectAsync(DataChannelRequest request, string after, CancellationToken ct, CancellationToken stop = default)
     {
         try
         {
-            using var limit = new CancellationTokenSource(OpenLimit, _time);
-            using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
-            return await _control.ConnectAsync(request, connecting.Token);
+            return await OpenAsync(request, ct, stop);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return null;
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {

@@ -31,6 +31,7 @@
     "authTimeoutMs": 10000,
     "welcomeTimeoutMs": 30000,
     "openTimeoutMs": 10000,
+    "dataOpenRetryMs": 250,
     "maxChannelAttemptsPerMinute": 10,
     "rememberedChannelIds": 1024,
     "maxUnauthenticatedPerAddress": 64,

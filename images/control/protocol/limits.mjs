@@ -58,6 +58,11 @@ export const CONTROL_LIMITS = Object.freeze({
   welcomeTimeoutMs: 30_000,
   /** A machine has this long to open the data channel after an `open`. */
   openTimeoutMs: 10_000,
+  /**
+   * A machine opens a data channel again on a new connection this long (plus up to retryJitterPercent of it) after an
+   * answer 503 (`not_leader`: the connection reached the replica that does not lead), within the open's time.
+   */
+  dataOpenRetryMs: 250,
   /** A machine tries at most this many data channels in any minute; it ignores an `open` beyond that. */
   maxChannelAttemptsPerMinute: 10,
   /**

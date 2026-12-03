@@ -30,7 +30,7 @@ public sealed class ControlMessagesTests
 
     private static readonly string[] Files =
     [
-        "audience.json", "connect-request.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
+        "audience.json", "connect-request.json", "data-open.json", "data-request.json", "enroll-answer.json", "enroll-request.json", "error-answer.json",
         "from-machine.json", "from-service.json", "reconnect.json", "run-metadata.json", "secrets.json", "signatures.json",
         "worker-message.json",
     ];
@@ -113,6 +113,12 @@ public sealed class ControlMessagesTests
         "secrets.json" => Outcome(() => JsonValue.Create(ControlSignatures.SecretHash(ControlSignatures.ParseSecret(c["kind"]!.GetValue<string>(), StringOrNull(c["secret"]))))),
         "signatures.json" => Signature(c),
         "reconnect.json" => Outcome(() => Reconnect(c)),
+        "data-open.json" => Outcome(() =>
+        {
+            var input = c["input"]!.AsObject();
+            return JsonValue.Create(ControlReconnect.DataOpenAgainMs(input["status"]!.GetValue<int>(), input["elapsedMs"]!.GetValue<long>(),
+                input["limitMs"]!.GetValue<long>(), input["random"]!.GetValue<double>()))!;
+        }),
         _ => throw new InvalidOperationException($"no runner for {file}"),
     };
 
@@ -208,6 +214,7 @@ public sealed class ControlMessagesTests
                 ["authTimeoutMs"] = ControlProtocol.AuthTimeoutMs,
                 ["welcomeTimeoutMs"] = ControlProtocol.WelcomeTimeoutMs,
                 ["openTimeoutMs"] = ControlProtocol.OpenTimeoutMs,
+                ["dataOpenRetryMs"] = ControlProtocol.DataOpenRetryMs,
                 ["maxChannelAttemptsPerMinute"] = ControlProtocol.MaxChannelAttemptsPerMinute,
                 ["rememberedChannelIds"] = ControlProtocol.RememberedChannelIds,
                 ["maxUnauthenticatedPerAddress"] = ControlProtocol.MaxUnauthenticatedPerAddress,

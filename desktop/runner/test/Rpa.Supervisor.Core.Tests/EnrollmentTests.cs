@@ -100,6 +100,21 @@ public sealed class EnrollmentTests : IDisposable
     }
 
     [Fact]
+    public async Task A_503_not_leader_ends_the_enrollment_after_its_one_request_and_names_the_code()
+    {
+        // Today an enrollment that reaches the replica that does not lead is not tried again: rpa enroll and the
+        // installers fail with this, and enrolling again may reach the leader.
+        var handler = new FakeHandler(HttpStatusCode.ServiceUnavailable, "{\"error\":\"not_leader\",\"message\":\"This replica does not lead.\"}");
+
+        var e = await Assert.ThrowsAsync<EnrollmentException>(() => EnrollAsync(handler));
+
+        Assert.Equal(1, handler.Requests);
+        Assert.Equal(503, e.Status);
+        Assert.Equal("not_leader", e.Code);
+        Assert.Equal("RPA Control at rpa.example.com:443 refused the enrollment as BOTPC-01: HTTP 503 not_leader.", e.Message);
+    }
+
+    [Fact]
     public async Task An_answer_that_is_not_RPA_Controls_is_refused_by_its_status()
     {
         var e = await Assert.ThrowsAsync<EnrollmentException>(() => EnrollAsync(new FakeHandler(HttpStatusCode.BadGateway, "<html>proxy</html>")));
@@ -242,8 +257,12 @@ public sealed class EnrollmentTests : IDisposable
         public string? ContentType { get; private set; }
         public string? Body { get; private set; }
 
+        /// <summary>How many requests it took.</summary>
+        public int Requests { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests++;
             Method = request.Method;
             Url = request.RequestUri;
             ContentType = request.Content?.Headers.ContentType?.MediaType;

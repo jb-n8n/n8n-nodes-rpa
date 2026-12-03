@@ -1,0 +1,95 @@
+{
+  "description": "What a machine does when it opens a data channel (after open or after resume) and RPA Control answers with an HTTP status instead of the upgrade: dataOpenAgainMs(input) is how long it waits before it opens the channel again on a new connection, or null when it stops trying. status: the answer's HTTP status; elapsedMs: the time since the open (or the resume) on the machine's monotonic clock; limitMs: the time the open has (openTimeoutMs); random: the injected random number (0 <= random < 1). Only 503 (not_leader, the only error of this protocol with that status) is tried again: after dataOpenRetryMs plus up to retryJitterPercent of it, while the next attempt starts before limitMs. Retry-After is not waited for. Any other status stops.",
+  "cases": [
+    {
+      "name": "503 at once: again after 250 ms",
+      "input": { "status": 503, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": 250 }
+    },
+    {
+      "name": "503: the random part adds at most half of 250 ms, rounded down",
+      "input": { "status": 503, "elapsedMs": 0, "limitMs": 10000, "random": 0.9999 },
+      "expect": { "value": 374 }
+    },
+    {
+      "name": "503 halfway through the open time: again after 250 ms plus the random part",
+      "input": { "status": 503, "elapsedMs": 5000, "limitMs": 10000, "random": 0.5 },
+      "expect": { "value": 312 }
+    },
+    {
+      "name": "503: the next attempt would start just before the open time is over, so it is made",
+      "input": { "status": 503, "elapsedMs": 9749, "limitMs": 10000, "random": 0 },
+      "expect": { "value": 250 }
+    },
+    {
+      "name": "503: the next attempt would start as the open time is over, so it stops",
+      "input": { "status": 503, "elapsedMs": 9750, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "503: the random part counts when the end of the open time is near",
+      "input": { "status": 503, "elapsedMs": 9700, "limitMs": 10000, "random": 0.5 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "503 after the open time is over: it stops",
+      "input": { "status": 503, "elapsedMs": 10000, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "401 (not this machine's channel, or not in time): it stops at once",
+      "input": { "status": 401, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "400: it stops",
+      "input": { "status": 400, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "429: it stops",
+      "input": { "status": 429, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "500: it stops",
+      "input": { "status": 500, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "502: it stops",
+      "input": { "status": 502, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "504: it stops",
+      "input": { "status": 504, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "value": null }
+    },
+    {
+      "name": "a status that is not an HTTP status is refused",
+      "input": { "status": 99, "elapsedMs": 0, "limitMs": 10000, "random": 0 },
+      "expect": { "error": { "code": "invalid_message", "field": "status" } }
+    },
+    {
+      "name": "a time before the open is refused",
+      "input": { "status": 503, "elapsedMs": -1, "limitMs": 10000, "random": 0 },
+      "expect": { "error": { "code": "invalid_message", "field": "elapsedMs" } }
+    },
+    {
+      "name": "an open time of nothing is refused",
+      "input": { "status": 503, "elapsedMs": 0, "limitMs": 0, "random": 0 },
+      "expect": { "error": { "code": "invalid_message", "field": "limitMs" } }
+    },
+    {
+      "name": "random 1 is refused",
+      "input": { "status": 503, "elapsedMs": 0, "limitMs": 10000, "random": 1 },
+      "expect": { "error": { "code": "invalid_message", "field": "random" } }
+    },
+    {
+      "name": "a negative random is refused",
+      "input": { "status": 503, "elapsedMs": 0, "limitMs": 10000, "random": -0.5 },
+      "expect": { "error": { "code": "invalid_message", "field": "random" } }
+    }
+  ]
+}

@@ -64,6 +64,10 @@ public static class ControlProtocol
     public const int WelcomeTimeoutMs = 30_000;
     /// <summary>A machine has this long to open the data channel after an open.</summary>
     public const int OpenTimeoutMs = 10_000;
+    /// <summary>A machine opens a data channel again on a new connection this long (plus up to RetryJitterPercent of it)
+    /// after an answer 503 (not_leader: the connection reached the replica that does not lead), within the open's
+    /// time (ControlReconnect.DataOpenAgainMs).</summary>
+    public const int DataOpenRetryMs = 250;
     /// <summary>A machine tries at most this many data channels in any minute; it ignores an open beyond that.</summary>
     public const int MaxChannelAttemptsPerMinute = 10;
     /// <summary>A machine remembers at least this many channel ids it acted on (across machine legs and minutes) and
@@ -1230,6 +1234,23 @@ public static class ControlReconnect
         };
         long asked = retryAfterSeconds is > 0 ? Math.Min(retryAfterSeconds.Value, ControlProtocol.MaxRetryAfterSeconds) * 1000L : 0;
         return asked > wait ? Jittered(asked, random) : wait;
+    }
+
+    /// <summary>A data channel's open (after open or resume) that RPA Control answered with HTTP status instead of the
+    /// upgrade, elapsedMs after the open on the machine's monotonic clock, with limitMs for the open (OpenTimeoutMs): how
+    /// long to wait before opening it again on a new connection, or null to stop. Only 503 is tried again (not_leader, the
+    /// only error of the protocol with that status: the connection reached the replica that does not lead, and a new one
+    /// may reach the leader), after DataOpenRetryMs plus up to RetryJitterPercent of it, while the next attempt starts
+    /// before limitMs; Retry-After is not waited for. Any other status stops.</summary>
+    public static long? DataOpenAgainMs(int status, long elapsedMs, long limitMs, double random)
+    {
+        if (status is < 100 or > 599) throw ControlMessages.Invalid("status");
+        if (elapsedMs < 0) throw ControlMessages.Invalid("elapsedMs");
+        if (limitMs <= 0) throw ControlMessages.Invalid("limitMs");
+        if (!(random >= 0 && random < 1)) throw ControlMessages.Invalid("random");
+        if (status != 503) return null;
+        var wait = Jittered(ControlProtocol.DataOpenRetryMs, random);
+        return elapsedMs + wait < limitMs ? wait : null;
     }
 
     /// <summary>ms lengthened by a random 0 to RetryJitterPercent of it: from ms up to (not including) 1.5 times ms.</summary>

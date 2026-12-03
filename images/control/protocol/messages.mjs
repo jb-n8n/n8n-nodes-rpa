@@ -599,6 +599,24 @@ export function retryAfterSeconds(values) {
   return significant.length > 4 ? CONTROL_LIMITS.maxRetryAfterSeconds : Math.min(Number(significant), CONTROL_LIMITS.maxRetryAfterSeconds);
 }
 
+/**
+ * A machine's data channel open (after `open` or `resume`) that RPA Control answered with HTTP `status` instead of the
+ * upgrade, `elapsedMs` after the open on the machine's monotonic clock, with `limitMs` for the open (openTimeoutMs):
+ * how long to wait before opening it again on a new connection, or null to stop. Only 503 is tried again (`not_leader`,
+ * the only error of this protocol with that status: the connection reached the replica that does not lead, and a new
+ * one may reach the leader), after dataOpenRetryMs plus up to retryJitterPercent of it, while the next attempt starts
+ * before limitMs; Retry-After is not waited for. Any other status stops.
+ */
+export function dataOpenAgainMs({ status, elapsedMs, limitMs, random }) {
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw invalid('status');
+  if (!Number.isInteger(elapsedMs) || elapsedMs < 0) throw invalid('elapsedMs');
+  if (!Number.isInteger(limitMs) || limitMs <= 0) throw invalid('limitMs');
+  if (typeof random !== 'number' || !(random >= 0 && random < 1)) throw invalid('random');
+  if (status !== 503) return null;
+  const wait = jittered(CONTROL_LIMITS.dataOpenRetryMs, random);
+  return elapsedMs + wait < limitMs ? wait : null;
+}
+
 // ---- builders: each makes the text and reads it back with its parser, so nothing invalid leaves
 
 const checked = (parse, obj, ...args) => {

@@ -69,8 +69,10 @@ const RUNNERS: Record<string, (c: Case) => unknown> = {
 
 const KEY = `rpa_ck_${'A'.repeat(43)}`;
 const OTHER_KEY = `rpa_ck_${'Q'.repeat(42)}A`;
-// audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience.
-const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && f !== 'constants.json' && f !== 'audience.json').sort();
+// audience.json is RPA Control's and the RPA Supervisor's: a worker never derives an audience. data-open.json is a
+// machine's: a worker never opens a data channel.
+const NOT_A_WORKERS = ['constants.json', 'audience.json', 'data-open.json'];
+const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json') && !NOT_A_WORKERS.includes(f)).sort();
 
 describe('rpa-control/1 fixtures', () => {
   it('every fixture file has a runner, and every runner a file', () => {

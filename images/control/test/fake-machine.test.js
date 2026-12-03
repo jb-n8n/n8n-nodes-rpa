@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { CONTROL_LIMITS, CONTROL_PATHS } from '../protocol/limits.mjs';
 import { ControlProtocolError } from '../protocol/errors.mjs';
 import {
-  audienceOf, closeFor, message, newChannelId, newNonce, newSecret, parseDataRequest, parseEnrollRequest, parseMachineMessage, secretHash,
+  audienceOf, closeFor, errorAnswer, message, newChannelId, newNonce, newSecret, parseDataRequest, parseEnrollRequest, parseMachineMessage, secretHash,
   signedText, verifySignature,
 } from '../protocol/messages.mjs';
 import { acceptKey, acceptUpgrade, encodeFrame, OPCODE, openWebSocket, refuseUpgrade } from '../protocol/ws.mjs';
@@ -884,6 +884,102 @@ test('a data channel refusal that trickles in ends at the connect timeout, and t
   assert.match(e.message, /no answer to the WebSocket handshake within 200 ms/);
   const { channel } = await service.open();
   assert.ok(await until(() => machine.channel === channel), 'the next open is acted on');
+});
+
+/** dataAnswer for startService: the data channel upgrades `answer(n)` names get that status, with not_leader's body for 503. */
+const refuseData = (answer) => (n, _req, socket) => {
+  const status = answer(n);
+  if (status === undefined) return false;
+  if (status === 503) refuseUpgrade(socket, 503, errorAnswer('not_leader', 'This replica does not lead.'), { 'Retry-After': '1' });
+  else refuseUpgrade(socket, status, errorAnswer('unauthorized', 'Refused.'));
+  return true;
+};
+
+test('a data channel answered 503 not_leader is opened again on a new connection 250 ms later, not after Retry-After, and served', async () => {
+  const clock = fakeClock();
+  const { machine, service } = await setup({ clock, random: () => 0 }, { dataAnswer: refuseData((n) => (n < 2 ? 503 : undefined)) });
+  await machine.connect(service.url);
+  const retries = [];
+  machine.on('dataOpenRetry', (r) => retries.push(r));
+
+  const opening = service.open();
+  assert.ok(await until(() => retries.length === 1));
+  clock.advance(249);
+  await sleep(20);
+  assert.equal(service.dataUpgrades, 1, 'no new connection before 250 ms');
+  clock.advance(1);
+  assert.ok(await until(() => retries.length === 2));
+  assert.equal(service.dataUpgrades, 2);
+  clock.advance(250);
+  const { channel, conn } = await opening;
+
+  assert.equal(service.dataUpgrades, 3);
+  assert.deepEqual(retries, [{ channel, status: 503, waitMs: 250, attempt: 1 }, { channel, status: 503, waitMs: 250, attempt: 2 }]);
+  assert.ok(await until(() => machine.channel === channel));
+  const reply = await call(conn, 1, 'hello', {});
+  assert.equal(reply.id, 1);
+});
+
+test('a data channel answered 503 until the open time is over stops after 40 attempts 250 ms apart (27 at the most jitter)', async () => {
+  for (const [random, waitMs, attempts] of [[0, 250, 40], [JUST_UNDER_1, 374, 27]]) {
+    const clock = fakeClock();
+    const { machine, service } = await setup({ clock, random: () => random }, { dataAnswer: refuseData(() => 503) });
+    await machine.connect(service.url);
+    const retries = [];
+    machine.on('dataOpenRetry', (r) => retries.push(r));
+    const failed = once(machine, 'channelError');
+
+    service.machine.sendText(message.open(newChannelId(), newNonce()));
+    for (let i = 1; i < attempts; i++) {
+      assert.ok(await until(() => retries.length === i), `wait ${i}`);
+      clock.advance(waitMs);
+    }
+    const [e] = await failed;
+
+    assert.equal(e.status, 503);
+    assert.equal(service.dataUpgrades, attempts);
+    assert.deepEqual(retries.map((r) => r.waitMs), Array(attempts - 1).fill(waitMs));
+    assert.ok((attempts - 1) * waitMs < CONTROL_LIMITS.openTimeoutMs && attempts * waitMs >= CONTROL_LIMITS.openTimeoutMs);
+  }
+});
+
+test('a data channel refusal other than 503 is not tried again, also after a 503', async () => {
+  for (const status of [400, 401, 404, 429, 500, 502, 504]) {
+    const clock = fakeClock();
+    const { machine, service } = await setup({ clock, random: () => 0 }, { dataAnswer: refuseData((n) => (n === 0 ? 503 : status)) });
+    await machine.connect(service.url);
+    const retries = [];
+    machine.on('dataOpenRetry', (r) => retries.push(r));
+    const failed = once(machine, 'channelError');
+
+    service.machine.sendText(message.open(newChannelId(), newNonce()));
+    assert.ok(await until(() => retries.length === 1));
+    clock.advance(250);
+    const [e] = await failed;
+
+    assert.equal(e.status, status);
+    assert.equal(service.dataUpgrades, 2, `${status}: two attempts`);
+    assert.equal(retries.length, 1);
+  }
+});
+
+test('a data channel that waits to open again stops when its machine leg closes', async () => {
+  const clock = fakeClock();
+  const { machine, service } = await setup({ clock, random: () => 0 }, { dataAnswer: refuseData(() => 503) });
+  await machine.connect(service.url);
+  const retries = [];
+  machine.on('dataOpenRetry', (r) => retries.push(r));
+  const failed = once(machine, 'channelError');
+
+  service.machine.sendText(message.open(newChannelId(), newNonce()));
+  assert.ok(await until(() => retries.length === 1));
+  service.machine.close(1012, 'not_leader');
+  assert.ok(await until(() => !machine.connected));
+  clock.advance(250);
+  const [e] = await failed;
+
+  assert.equal(e.status, 503);
+  assert.equal(service.dataUpgrades, 1);
 });
 
 test('a service that sends a close frame and holds the connection is cut off, and the machine dials again', { timeout: 10_000 }, async () => {

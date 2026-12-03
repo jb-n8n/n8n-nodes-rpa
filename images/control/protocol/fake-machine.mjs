@@ -2,7 +2,8 @@
 // software P-256 key, and the model the RPA Supervisor's connector follows. It answers the service's one challenge,
 // sends heartbeats, opens a data channel when the service sends `open` (signing the open's nonce), and answers the
 // JSON-RPC that comes through it with an in-process runner that, like the real one, holds one run at a time and
-// refuses run.begin as busy while it does. connect() makes one attempt; start() keeps the machine connected, backing
+// refuses run.begin as busy while it does. A data channel's open answered 503 (the replica that does not lead) is
+// opened again on a new connection within the open's time (dataOpenAgainMs). connect() makes one attempt; start() keeps the machine connected, backing
 // off, waiting and parking as the protocol's reconnect table says (nothing RPA Control sends stops it for good).
 //
 // The resumable data channel, as far as RPA Control's tests need it: a machine created with `features:
@@ -23,7 +24,7 @@ import { EventEmitter } from 'node:events';
 import { ControlProtocolError } from './errors.mjs';
 import { CONTROL_ERRORS, CONTROL_LIMITS, CONTROL_PATHS, MACHINE_CLOSES } from './limits.mjs';
 import {
-  audienceOf, dataAuthorization, dataPath, matchesFormat, message, parseErrorAnswer, parseSecret, parseServiceMessage, publicKeyText,
+  audienceOf, dataAuthorization, dataOpenAgainMs, dataPath, matchesFormat, message, parseErrorAnswer, parseSecret, parseServiceMessage, publicKeyText,
   reconnectAction, reconnectDelayMs, retryAfterSeconds, secretHash, signedText, signText,
 } from './messages.mjs';
 import {
@@ -1087,18 +1088,45 @@ export class FakeMachine extends EventEmitter {
     this.emit('heartbeat', hb);
   }
 
+  /**
+   * The data channel's connection. An answer 503 (not_leader: the connection reached the replica that does not lead)
+   * is tried again on a new connection after dataOpenAgainMs, while the next attempt starts within openTimeoutMs of the
+   * open (or the resume) and the machine leg that asked is up; Retry-After is not waited for. Emits `dataOpenRetry`
+   * ({ channel, status, waitMs, attempt }) before each wait. Any other refusal or failure rejects at once.
+   */
+  async #dialChannel(channel, authorization) {
+    const { clock } = this;
+    const leg = this.#leg;
+    const started = clock.now();
+    const legGone = () => this.stopped !== undefined || this.#leg !== leg || leg.closed;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { conn } = await openWebSocket(new URL(dataPath(channel), this.#baseUrl).href, {
+          headers: { Authorization: authorization },
+          tls: this.tls,
+          maxMessageBytes: CONTROL_LIMITS.maxDataMessageBytes,
+          // A refusal that never ends must not keep #opening set: every later open would be ignored.
+          handshakeTimeoutMs: this.connectTimeoutMs,
+        });
+        return conn;
+      } catch (e) {
+        if (!(e instanceof UpgradeRefusedError) || !Number.isInteger(e.status) || e.status < 100 || e.status > 599) throw e;
+        const elapsedMs = Math.max(0, Math.floor(clock.now() - started));
+        const waitMs = dataOpenAgainMs({ status: e.status, elapsedMs, limitMs: CONTROL_LIMITS.openTimeoutMs, random: this.random() });
+        if (waitMs === null || legGone()) throw e;
+        this.emit('dataOpenRetry', { channel, status: e.status, waitMs, attempt });
+        await new Promise((resolve) => clock.setTimeout(resolve, waitMs));
+        if (legGone()) throw e;
+      }
+    }
+  }
+
   async #openChannel(channel, nonce, { resumable = false, resume = false, secret } = {}) {
     this.#opening = true;
     let conn;
     try {
       const signature = signText(this.privateKey, signedText('data', { audience: this.#audience, machineId: this.machineId, channel, nonce }));
-      ({ conn } = await openWebSocket(new URL(dataPath(channel), this.#baseUrl).href, {
-        headers: { Authorization: dataAuthorization(this.machineId, signature) },
-        tls: this.tls,
-        maxMessageBytes: CONTROL_LIMITS.maxDataMessageBytes,
-        // A refusal that never ends must not keep #opening set: every later open would be ignored.
-        handshakeTimeoutMs: this.connectTimeoutMs,
-      }));
+      conn = await this.#dialChannel(channel, dataAuthorization(this.machineId, signature));
     } finally {
       this.#opening = false;
     }
