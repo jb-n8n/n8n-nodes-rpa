@@ -19,7 +19,9 @@
 #                  of RPA Control serves it). The machine then dials out to RPA Control, which carries n8n's runs to
 #                  it: the install makes no inbound firewall rule, the runner and the RPA Supervisor listen on 127.0.0.1
 #                  only, and its last step enrolls the machine (RpaSupervisor.exe enroll, as rpa enroll does) under this
-#                  computer's name, or -Name. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
+#                  computer's name, or -Name. Before the first step it checks that RPA Control answers at
+#                  <address>/healthz with a certificate this machine trusts (it sends no token), and refuses when it
+#                  does not. It is unattended (-Unattended, Windows Server 2019 or later; the default there for a
 #                  new bot user) and has no browser; -AllowFrom, -AllowFromAnyAddress and -WithBrowser are refused. On a
 #                  machine with RPA installed it is refused: there rpa enroll switches the install. An upgrade keeps a
 #                  machine dialing out without -ControlUrl.
@@ -404,7 +406,14 @@ catch {
   try { Add-RpaInstallLog $layout (Get-RpaInstallLog -Plan $plan -Version $version -Time ([DateTimeOffset]::Now) -Failure $_.Exception.Message -FailedStep ([string]$_.Exception.Data['Step'])) } catch { }
   $notPutBack = @($_.Exception.Data['NotPutBack'] | Where-Object { $_ })
   $userKept = $_.Exception.Data['UserKept']
-  if ($notPutBack.Count -eq 0) {
+  $dataDirCreated = [bool]$_.Exception.Data['DataDirCreated']
+  $left = @($_.Exception.Data['Left'] | Where-Object { $_ })
+  if ($notPutBack.Count -eq 0 -and $left.Count -gt 0) {
+    # The run's user and what it made for that user are what the next run would refuse.
+    Write-Host 'The install did not finish. The undo could not remove what is listed here, and the next run would refuse it:'
+    foreach ($line in $left) { Write-Host ('  - {0}' -f $line) }
+    Write-Host '  What to do: remove what is listed, fix the cause, and run Install-Rpa.ps1 again with the same parameters.'
+  } elseif ($notPutBack.Count -eq 0) {
     Write-Host 'The install did not finish. Fix the cause and run Install-Rpa.ps1 again with the same parameters.'
     # A move from automatic sign-in that had signed the bot user out: automatic sign-in is back, for the next start.
     if ($_.Exception.Data['SignedOut']) { Write-Host ('  {0} stays signed out until this machine starts again, when Windows signs it in, or until someone signs in as {0}.' -f $User) }
@@ -415,9 +424,15 @@ catch {
     Write-Host '  Uninstall-Rpa.ps1 and the next run of Install-Rpa.ps1 use that record.'
     if ($plan.Unattended) { Write-Host '  The set-up of -Unattended did not finish. What the earlier steps installed is left in place.' }
     else { Write-Host '  The set-up of automatic sign-in did not finish. What the earlier steps installed is left in place.' }
-    if ($userKept) {
+    if ($userKept -and $dataDirCreated) {
+      # Once that user is gone, what it owns in the data directory this run made would be refused.
       Write-Host ('  The user {0}, which this run created, is kept. Its password is known to nobody.' -f $userKept)
-      Write-Host ('  What to do: fix the cause, remove the user {0}, and run Install-Rpa.ps1 again with the same parameters.' -f $userKept)
+      Write-Host ('  What to do: fix the cause, run Uninstall-Rpa.ps1 -RemoveData, remove the user {0}, and run Install-Rpa.ps1' -f $userKept)
+      Write-Host '  again with the same parameters.'
+    } elseif ($userKept) {
+      Write-Host ('  The user {0}, which this run created, is kept. Its password is known to nobody.' -f $userKept)
+      Write-Host ('  What to do: fix the cause, remove the user {0} and what it owns in {1}, and run Install-Rpa.ps1 again' -f $userKept, $layout.DataDir)
+      Write-Host '  with the same parameters.'
     } else {
       Write-Host '  What to do: fix the cause and run Install-Rpa.ps1 again with the same parameters.'
     }

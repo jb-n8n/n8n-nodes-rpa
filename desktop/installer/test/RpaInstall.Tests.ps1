@@ -1807,6 +1807,29 @@ Describe 'Get-RpaInstallPlan' {
       $plan.Steps.Count | Should -Be 0
     }
 
+    # Before the first step the installer asks RPA Control's /healthz (Get-RpaControlProblem): an address that does not
+    # answer would fail the enrollment, the last step, after everything else was done.
+    It 'refuses an address that did not answer before anything changes, with the port it tried: <Url>' -ForEach @(
+      @{ Url = 'https://rpa.example.com'; Problem = "The remote name could not be resolved: 'rpa.example.com'"; Expected = "RPA Control could not be reached at https://rpa.example.com (The remote name could not be resolved: 'rpa.example.com'). Check the name, that this machine can reach port 443 there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing https://rpa.example.com/healthz shows the same." }
+      @{ Url = 'https://127.0.0.1:8443/'; Problem = 'The underlying connection was closed: Could not establish trust relationship for the SSL/TLS secure channel'; Expected = "RPA Control could not be reached at https://127.0.0.1:8443 (The underlying connection was closed: Could not establish trust relationship for the SSL/TLS secure channel). Check the name, that this machine can reach port 8443 there, and that it trusts the authority that issued RPA Control's certificate. Invoke-WebRequest -UseBasicParsing https://127.0.0.1:8443/healthz shows the same." }
+    ) {
+      $plan = Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ ControlUrl = $Url }) -Facts (New-TestFacts @{ ControlProblem = $Problem })
+      $plan.Refusals | Should -BeExactly @($Expected)
+      $plan.Steps.Count | Should -Be 0
+    }
+
+    It 'asks an address that does not answer within its time limit, and sends no token' {
+      $started = Get-Date
+      $problem = InModuleScope RpaInstall { Get-RpaControlProblem 'https://127.0.0.1:1' }
+      $problem | Should -Not -BeNullOrEmpty
+      ((Get-Date) - $started).TotalSeconds | Should -BeLessThan 30
+      $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'RpaInstall.Machine.ps1')) -replace "`r`n", "`n"
+      $function = $source.Substring($source.IndexOf('function Get-RpaControlProblem'))
+      $function = $function.Substring(0, $function.IndexOf("`n}`n"))
+      $function | Should -Match ([regex]::Escape("Invoke-WebRequest -UseBasicParsing -Uri (`$Url.TrimEnd('/') + '/healthz') -TimeoutSec 10"))
+      $function | Should -Not -Match '-Body|-Headers|-Method|EnrollmentToken'
+    }
+
     It 'takes an https address, with a port or a slash after it, as the RPA Supervisor connects to it' {
       foreach ($url in 'https://rpa.example.com:8443', 'https://RPA.example.com/', 'https://10.0.0.7', 'https://127.0.0.1:8443') {
         (Get-RpaInstallPlan -Parameters (New-OutboundParameters @{ ControlUrl = $url }) -Facts (New-TestFacts)).Refusals | Should -BeNullOrEmpty
@@ -3472,14 +3495,118 @@ Describe 'A failed install' {
 
   It 'removes the user it created and install.json when everything it changed is put back' {
     Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
+    Mock -ModuleName RpaInstall Stop-RpaRunUser { }
     Mock -ModuleName RpaInstall Remove-RpaUser { }
+    Mock -ModuleName RpaInstall Remove-RpaRunUserData { }
     $file = Join-Path $TestDrive 'undone.json'
     $run = New-FailedRun $file
     $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
     @($result.NotPutBack).Count | Should -Be 0
     $result.UserKept | Should -BeNullOrEmpty
+    @($result.Left).Count | Should -Be 0
+    # Its sessions end before it is removed, and what the run made for it in the data directory goes with it.
+    Should -Invoke -ModuleName RpaInstall Stop-RpaRunUser -Times 1 -Exactly
     Should -Invoke -ModuleName RpaInstall Remove-RpaUser -Times 1 -Exactly
+    Should -Invoke -ModuleName RpaInstall Remove-RpaRunUserData -Times 1 -Exactly
     $file | Should -Not -Exist
+  }
+
+  It 'names what it could not remove, with how to remove it, for the closing lines' {
+    Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
+    Mock -ModuleName RpaInstall Stop-RpaRunUser { }
+    Mock -ModuleName RpaInstall Remove-RpaUser { throw 'The user is in use.' }
+    Mock -ModuleName RpaInstall Remove-RpaRunUserData { 'C:\ProgramData\RPA Runner, which this run created: Could not remove it. Uninstall-Rpa.ps1 -RemoveData removes it.' }
+    $run = New-FailedRun (Join-Path $TestDrive 'left-behind.json')
+    $result = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+    @($result.NotPutBack).Count | Should -Be 0
+    $result.Left | Should -BeExactly @(
+      'the user rpa-runner, which this run created (The user is in use). Remove it with Remove-LocalUser -Name rpa-runner.'
+      'C:\ProgramData\RPA Runner, which this run created: Could not remove it. Uninstall-Rpa.ps1 -RemoveData removes it.'
+    )
+  }
+
+  It 'does not sign out or remove a user it did not create, nor anything in the data directory' {
+    Mock -ModuleName RpaInstall Restore-RpaSignInChanges { @() }
+    Mock -ModuleName RpaInstall Stop-RpaRunUser { }
+    Mock -ModuleName RpaInstall Remove-RpaUser { }
+    Mock -ModuleName RpaInstall Remove-RpaRunUserData { }
+    $run = New-FailedRun (Join-Path $TestDrive 'existing-user.json')
+    $run.CreatedUser = $false
+    $null = InModuleScope RpaInstall -Parameters @{ Run = $run } { Undo-RpaFailedRun $Run 6>$null }
+    Should -Invoke -ModuleName RpaInstall Stop-RpaRunUser -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Remove-RpaUser -Times 0 -Exactly
+    Should -Invoke -ModuleName RpaInstall Remove-RpaRunUserData -Times 0 -Exactly
+  }
+
+  Context 'what the run made in the data directory for the user it created' {
+    BeforeAll {
+      $script:Me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+      # A file or folder whose owner is the account -Sid (an elevated administrator may give its own account or
+      # Administrators).
+      function Set-TestOwner([string]$Path, [string]$Sid) {
+        $owner = New-Object Security.Principal.SecurityIdentifier $Sid
+        if (Test-Path -LiteralPath $Path -PathType Container) {
+          $security = New-Object Security.AccessControl.DirectorySecurity
+          $security.SetOwner($owner)
+          [IO.Directory]::SetAccessControl($Path, $security)
+        } else {
+          $security = New-Object Security.AccessControl.FileSecurity
+          $security.SetOwner($owner)
+          [IO.File]::SetAccessControl($Path, $security)
+        }
+      }
+      # A data directory as a failed first install leaves it: what Administrators own (policy.json, the token, logs\)
+      # and what the bot user made (exports\ with a file in it, the runner's certificate, a log file).
+      function New-TestDataDir([string]$Sid) {
+        $dir = Join-Path $TestDrive ('data-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $dir 'logs'), (Join-Path $dir 'exports') | Out-Null
+        foreach ($name in 'policy.json', 'token', 'logs\start-runner.log', 'runner-certificate.pfx.bin', 'exports\report.csv', 'logs\runner.out.log') {
+          Set-Content -LiteralPath (Join-Path $dir $name) -Value 'x'
+        }
+        Set-TestOwner $dir 'S-1-5-32-544'
+        foreach ($name in 'logs', 'policy.json', 'token', 'logs\start-runner.log') { Set-TestOwner (Join-Path $dir $name) 'S-1-5-32-544' }
+        foreach ($name in 'exports\report.csv', 'exports', 'runner-certificate.pfx.bin', 'logs\runner.out.log') { Set-TestOwner (Join-Path $dir $name) $Sid }
+        $dir
+      }
+      function Invoke-RemoveRunData([hashtable]$Run) { InModuleScope RpaInstall -Parameters @{ Run = $Run } { Remove-RpaRunUserData $Run 6>$null } }
+    }
+
+    It 'on Windows: removes a data directory that this run created, as a whole' -Skip:($env:OS -ne 'Windows_NT') {
+      $dir = New-TestDataDir $script:Me
+      $left = Invoke-RemoveRunData @{ Layout = @{ DataDir = $dir }; DataDirBefore = $false; Sid = $script:Me; Account = @{ Display = 'rpa-runner' } }
+      $left | Should -BeNullOrEmpty
+      $dir | Should -Not -Exist
+    }
+
+    # An account the run created owned nothing before the run: what it owns is the run's, and the rest stays.
+    It 'on Windows: in a data directory that was there before, removes only what the user of the run owns' -Skip:($env:OS -ne 'Windows_NT') {
+      $dir = New-TestDataDir $script:Me
+      $left = Invoke-RemoveRunData @{ Layout = @{ DataDir = $dir }; DataDirBefore = $true; Sid = $script:Me; Account = @{ Display = 'rpa-runner' } }
+      $left | Should -BeNullOrEmpty
+      foreach ($name in 'policy.json', 'token', 'logs\start-runner.log') { Join-Path $dir $name | Should -Exist }
+      foreach ($name in 'exports', 'runner-certificate.pfx.bin', 'logs\runner.out.log') { Join-Path $dir $name | Should -Not -Exist }
+      # And nothing at all for an account that owns nothing there.
+      $left = Invoke-RemoveRunData @{ Layout = @{ DataDir = $dir }; DataDirBefore = $true; Sid = 'S-1-5-21-1-2-3-1001'; Account = @{ Display = 'rpa-runner' } }
+      $left | Should -BeNullOrEmpty
+      @(Get-ChildItem -LiteralPath $dir -Recurse -Force).Count | Should -Be 4
+    }
+
+    It 'names what is left, without the advice to run it again, and the command that removes it' {
+      Mock -ModuleName RpaInstall Get-RpaPathState { @{ Exists = $true; IsLink = $false; OwnerTrusted = $true } }
+      Mock -ModuleName RpaInstall Remove-RpaTree { throw 'Could not remove C:\ProgramData\RPA Runner\logs\runner.out.log (The process cannot access the file because it is being used by another process). Close what is using it and run this again.' }
+      $left = Invoke-RemoveRunData @{ Layout = @{ DataDir = 'C:\ProgramData\RPA Runner' }; DataDirBefore = $false; Sid = $script:BotSid; Account = @{ Display = 'rpa-runner' } }
+      $left | Should -BeExactly 'C:\ProgramData\RPA Runner, which this run created: Could not remove C:\ProgramData\RPA Runner\logs\runner.out.log (The process cannot access the file because it is being used by another process). Uninstall-Rpa.ps1 -RemoveData removes it.'
+      Mock -ModuleName RpaInstall Get-RpaEntriesOwnedBy { @(@{ Path = 'C:\ProgramData\RPA Runner\exports'; IsLink = $false; IsFolder = $true }) }
+      $left = Invoke-RemoveRunData @{ Layout = @{ DataDir = 'C:\ProgramData\RPA Runner' }; DataDirBefore = $true; Sid = $script:BotSid; Account = @{ Display = 'rpa-runner' } }
+      $left | Should -BeExactly 'what this run made for rpa-runner in C:\ProgramData\RPA Runner: Could not remove C:\ProgramData\RPA Runner\logs\runner.out.log (The process cannot access the file because it is being used by another process). Remove it, or the data directory with Uninstall-Rpa.ps1 -RemoveData.'
+    }
+  }
+
+  It 'Install-Rpa.ps1 names what the undo left, and says to remove it, before it says to run it again' {
+    $source = (Get-Content -Raw -LiteralPath (Join-Path $script:InstallerDir 'Install-Rpa.ps1')) -replace "`r`n", "`n"
+    $source | Should -Match ([regex]::Escape("`$left = @(`$_.Exception.Data['Left'] | Where-Object { `$_ })"))
+    $source | Should -Match ([regex]::Escape("'The install did not finish. The undo could not remove what is listed here, and the next run would refuse it:'"))
+    $source | Should -Match ([regex]::Escape("'  What to do: remove what is listed, fix the cause, and run Install-Rpa.ps1 again with the same parameters.'"))
   }
 
   It 'keeps the user it created and the record of what it could not put back' {

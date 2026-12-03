@@ -415,6 +415,7 @@ function Get-RpaMachineFacts {
     InstalledUnattendedChanges = $false
     SupervisorDir              = $layout.SupervisorDir
     SupervisorDirState         = $null
+    ControlProblem             = $null
   }
   $package = Get-RpaBrowserPackageFacts $SourceDir
   foreach ($name in $package.Keys) { $facts[$name] = $package[$name] }
@@ -450,6 +451,10 @@ function Get-RpaMachineFacts {
     $facts.InstalledSupervisorSecret = [bool]($records | Where-Object { $_.kind -eq 'secret' })
     $facts.InstalledUnattendedChanges = $records.Count -gt 0
   }
+  # A first install through RPA Control: whether its address answers, before anything changes (the plan refuses an
+  # upgrade with -ControlUrl, and an address it does not take, by themselves).
+  $controlUrl = ([string]$Parameters.ControlUrl).Trim()
+  if ($controlUrl -and -not $install -and (Test-RpaControlUrl $controlUrl)) { $facts.ControlProblem = Get-RpaControlProblem $controlUrl }
   # Nobody signed in: whether the runner only waits for the RPA Supervisor to sign its session out. Whatever cannot be
   # read leaves it false, which the plan takes as a run in progress.
   if ($facts.RunnerRunning -and $facts.InstalledMode -eq 'unattended') {
@@ -2150,6 +2155,25 @@ function Wait-RpaFirstSignIn([hashtable]$Run, [int]$Port) {
   }
 }
 
+# Whether RPA Control answers at -Url (one Test-RpaControlUrl accepted), before the install changes anything: a GET of
+# <-Url>/healthz within 10 s, its certificate checked against this machine's trusted roots and its name, as the RPA
+# Supervisor checks them. Nothing else is sent: no token. Returns why it did not answer 200, or nothing.
+function Get-RpaControlProblem([string]$Url) {
+  $ProgressPreference = 'SilentlyContinue'
+  # Windows PowerShell 5.1 does not always offer TLS 1.2 by itself.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  try {
+    $answer = Invoke-WebRequest -UseBasicParsing -Uri ($Url.TrimEnd('/') + '/healthz') -TimeoutSec 10 -ErrorAction Stop
+    if ([int]$answer.StatusCode -eq 200) { return $null }
+    return ('/healthz answered HTTP {0}' -f [int]$answer.StatusCode)
+  } catch {
+    $response = $null
+    try { $response = $_.Exception.Response } catch { }
+    if ($response -and $response.StatusCode) { return ('/healthz answered HTTP {0}' -f [int]$response.StatusCode) }
+    return $_.Exception.Message.Trim().TrimEnd('.')
+  }
+}
+
 # Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` with the
 # enrollment token as the one line of its input, and waits for it, 120 s at most. The token is plain text only inside this function, for the
 # write to the program's input: it is never an argument of the program, a parameter of a command or part of a
@@ -2327,13 +2351,15 @@ function Restore-RpaModeBefore([hashtable]$Run) {
   }
 }
 
-# After a failed step: puts back the sign-in changes this run made and removes a user this run created, so that the
-# installer can be run again with the same parameters. A first install that got as far as install.json loses it again;
-# an upgrade keeps it, without this run's sign-in records and with the mode it had before.
+# After a failed step: puts back the sign-in changes this run made and removes a user this run created, with what the
+# run made for that user in the data directory (Remove-RpaRunUserData), so that the installer can be run again with the
+# same parameters. A first install that got as far as install.json loses it again; an upgrade keeps it, without this
+# run's sign-in records and with the mode it had before.
 # When a change cannot be put back, nothing more is removed: install.json stays and keeps the records of what could
 # not be put back (and says that automatic sign-in is not on), so that Uninstall-Rpa.ps1 and a later run still know
 # what was there before; and a user this run created stays, because those records and what is left in Windows name it.
-# Returns the lines that name what could not be put back (NotPutBack) and the user that was kept (UserKept).
+# Returns the lines that name what could not be put back (NotPutBack), the user that was kept (UserKept), and what the
+# undo could not remove and the next run would refuse, each with how to remove it (Left).
 function Undo-RpaFailedRun([hashtable]$Run) {
   $failed = @()
   # A failure while what -Unattended changed was being put back keeps what this run set up before (automatic sign-in
@@ -2349,7 +2375,7 @@ function Undo-RpaFailedRun([hashtable]$Run) {
   if (-not $keepNew) { $newIds = @($Run.NewChanges | ForEach-Object { Get-RpaChangeId $_ }) }
   # A run that moved from automatic sign-in turns it on again, with the password it kept in memory.
   if ($Run.AutoSignInTurnedOff) { $failed += @(Enable-RpaAutoSignInAgain $Run) }
-  $result = @{ NotPutBack = @($failed | ForEach-Object { $_.Text }); UserKept = $null }
+  $result = @{ NotPutBack = @($failed | ForEach-Object { $_.Text }); UserKept = $null; Left = @() }
   if ($failed.Count -gt 0) {
     $leftIds = @($failed | Where-Object { $_.Change } | ForEach-Object { Get-RpaChangeId $_.Change })
     $Run.Install.signInChanges = @($Run.Install.signInChanges | Where-Object { $id = Get-RpaChangeId $_; ($newIds -notcontains $id) -or ($leftIds -contains $id) })
@@ -2373,17 +2399,96 @@ function Undo-RpaFailedRun([hashtable]$Run) {
     }
   }
   if ($Run.CreatedUser) {
+    # The RPA Supervisor signed the user in during the run. Its sessions end first, so that no program of it holds a
+    # file in the data directory open and its profile can go with it.
+    try { Stop-RpaRunUser $Run } catch { Write-Host ('    could not sign {0} out: {1}' -f $Run.Account.Display, $_.Exception.Message) }
     Write-Host ('  undo: remove the user {0}, which this run created' -f $Run.Account.Display)
-    try { Remove-RpaUser $Run.Account $Run.Sid } catch { Write-Host ('    could not remove {0}: {1}' -f $Run.Account.Display, $_.Exception.Message) }
+    try { Remove-RpaUser $Run.Account $Run.Sid } catch {
+      Write-Host ('    could not remove {0}: {1}' -f $Run.Account.Display, $_.Exception.Message)
+      $result.Left += 'the user {0}, which this run created ({1}). Remove it with Remove-LocalUser -Name {2}.' -f $Run.Account.Display, $_.Exception.Message.Trim().TrimEnd('.'), $Run.Account.Name
+    }
+    # What the run made for that user in the data directory: the next run would refuse it as another account's.
+    $data = Remove-RpaRunUserData $Run
+    if ($data) {
+      Write-Host ('    could not remove: {0}' -f $data)
+      $result.Left += $data
+    }
   }
   $result
+}
+
+# After a failed run that created its user, before the user is removed: signs every session of that user out (the
+# stop of the RPA Supervisor in the undo ended its own) and waits up to 30 s until no process of the user is left.
+function Stop-RpaRunUser([hashtable]$Run) {
+  Close-RpaBotSessions $Run
+  for ($try = 0; $try -lt 60; $try++) {
+    if (@((Get-RpaProcessOwners).Sids) -notcontains $Run.Sid) { return }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+# What in -DataDir the account -Sid owns, read without entering a link: Path, IsLink and IsFolder of each, and of a
+# folder it owns not what is inside it (that goes with the folder).
+function Get-RpaEntriesOwnedBy([string]$DataDir, [string]$Sid) {
+  $found = @()
+  $pending = New-Object Collections.Generic.Stack[string]
+  $pending.Push($DataDir)
+  while ($pending.Count -gt 0) {
+    $directory = $pending.Pop()
+    foreach ($entry in @((New-Object IO.DirectoryInfo ('\\?\' + $directory)).EnumerateFileSystemInfos())) {
+      $path = Join-Path $directory $entry.Name
+      $isLink = [bool]($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)
+      $isFolder = [bool]($entry.Attributes -band [IO.FileAttributes]::Directory)
+      if ($isFolder) { $security = [IO.Directory]::GetAccessControl('\\?\' + $path, 'Owner') } else { $security = [IO.File]::GetAccessControl('\\?\' + $path, 'Owner') }
+      if ($security.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $Sid) { $found += @{ Path = $path; IsLink = $isLink; IsFolder = $isFolder } }
+      elseif ($isFolder -and -not $isLink) { $pending.Push($path) }
+    }
+  }
+  $found
+}
+
+# After a failed run that created its user, once that user has no session left: removes what the run made in the data
+# directory, so that the same command run again is a first install. A data directory the run created goes as a whole:
+# everything in it is the run's work. In one that was there before, only what that user owns goes (an account the run
+# created owned nothing before it): a link as the link itself, a folder through handles (Remove-RpaTree). What an
+# earlier install left there stays. Returns a line that names what is left, and why, or nothing.
+function Remove-RpaRunUserData([hashtable]$Run) {
+  $dataDir = $Run.Layout.DataDir
+  try {
+    if (-not $Run.DataDirBefore) {
+      # Only a folder that is no link and that Administrators or SYSTEM own: one that someone else made there
+      # meanwhile failed the step 'protect the data directory', is not the run's work, and stays.
+      $state = Get-RpaPathState $dataDir
+      if (-not $state.Exists -or $state.IsLink -or -not $state.OwnerTrusted) { return $null }
+      Write-Host ('  undo: remove {0}, which this run created' -f $dataDir)
+      Remove-RpaTree $dataDir
+      return $null
+    }
+    if (-not $Run.Sid) { return $null }
+    $owned = @(Get-RpaEntriesOwnedBy $dataDir $Run.Sid)
+    if ($owned.Count -eq 0) { return $null }
+    Write-Host ('  undo: remove what this run made for {0} in {1}' -f $Run.Account.Display, $dataDir)
+    foreach ($entry in $owned) {
+      if ($entry.IsLink -and $entry.IsFolder) { [IO.Directory]::Delete('\\?\' + $entry.Path) }
+      elseif ($entry.IsFolder) { Remove-RpaTree $entry.Path -From $dataDir }
+      else { [IO.File]::Delete('\\?\' + $entry.Path) }
+    }
+    $null
+  } catch {
+    # The reason without the advice to run again: the next run would refuse what is left.
+    $why = ($_.Exception.Message -replace '\s+[^.]*\brun this again\.$', '').Trim()
+    if (-not $why.EndsWith('.')) { $why += '.' }
+    if (-not $Run.DataDirBefore) { return ('{0}, which this run created: {1} Uninstall-Rpa.ps1 -RemoveData removes it.' -f $dataDir, $why) }
+    'what this run made for {0} in {1}: {2} Remove it, or the data directory with Uninstall-Rpa.ps1 -RemoveData.' -f $Run.Account.Display, $dataDir, $why
+  }
 }
 
 # Runs exactly the steps of the plan, in order, and names each as it starts. -SourceDir is the unpacked package (the
 # folder Install-Rpa.ps1 is in). What can be checked without changing anything is checked first: the plan, every step
 # name, the package and the user. When a step fails, the sign-in changes and the user of this run are undone, and the
-# error that is thrown carries, in its Data, what could not be put back (NotPutBack) and a user that was kept for that
-# reason (UserKept).
+# error that is thrown carries, in its Data, what could not be put back (NotPutBack), a user that was kept for that
+# reason (UserKept), what the undo could not remove (Left), and whether this run created the data directory
+# (DataDirCreated).
 function Invoke-RpaInstallPlan {
   param(
     [Parameter(Mandatory = $true)][hashtable]$Plan,
@@ -2427,6 +2532,9 @@ function Invoke-RpaInstallPlan {
     Install          = $null
     NewChanges       = @()
     CreatedUser      = $false
+    # Whether the data directory was there before this run: when it was not, a failed run that created its user
+    # removes it again.
+    DataDirBefore    = (Get-RpaPathState $layout.DataDir).Exists
     WroteInstallFile = $false
     LeftoversRead    = $false
   }
@@ -2517,6 +2625,8 @@ function Invoke-RpaInstallPlan {
       if ($run.Stopped) { Resume-RpaAfterFailedRun $run }
       $failure.Data['NotPutBack'] = [string[]]@($undone.NotPutBack)
       $failure.Data['UserKept'] = $undone.UserKept
+      $failure.Data['Left'] = [string[]]@($undone.Left)
+      $failure.Data['DataDirCreated'] = -not $run.DataDirBefore
       $failure.Data['SignedOut'] = [bool]$run.SignedOut
       $failure.Data['Step'] = $step
       throw $failure
