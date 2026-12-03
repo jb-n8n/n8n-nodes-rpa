@@ -13,8 +13,27 @@
 #   client inside them would count as a proxy, and the hops it wrote itself would be read. Nothing else reaches 8080.
 # Terraform removes the default allow-all outbound rule from the security groups it creates: the rules below are all.
 
+# The VPC of the subnets given: the task's, the load balancer's and (with rds) the database's, which must all be in one.
+# A vpc_id given is used as it is (so a plan does not wait on the subnets) and must be theirs.
+data "aws_subnet" "given" {
+  for_each = toset(concat(var.subnet_ids, local.lb_subnet_ids, var.rds == null ? [] : coalesce(var.rds.subnet_ids, var.subnet_ids)))
+  id       = each.value
+}
+
+locals {
+  subnet_vpc_ids = distinct([for s in data.aws_subnet.given : s.vpc_id])
+  vpc_id         = var.vpc_id != null ? var.vpc_id : local.subnet_vpc_ids[0]
+}
+
 data "aws_vpc" "this" {
-  id = var.vpc_id
+  id = local.vpc_id
+
+  lifecycle {
+    precondition {
+      condition     = length(local.subnet_vpc_ids) == 1 && (var.vpc_id == null || var.vpc_id == local.subnet_vpc_ids[0])
+      error_message = "subnet_ids, load_balancer.subnet_ids and rds.subnet_ids must all be in one VPC, and vpc_id, when set, must be that VPC."
+    }
+  }
 }
 
 data "aws_subnet" "lb" {
@@ -37,14 +56,14 @@ locals {
 resource "aws_security_group" "lb" {
   name        = "${var.name}-lb"
   description = "RPA Control load balancer: 443 from the machines and n8n"
-  vpc_id      = var.vpc_id
+  vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-lb" })
 }
 
 resource "aws_security_group" "task" {
   name        = "${var.name}-task"
   description = "RPA Control task: 8080 from the load balancer, database, platform and DNS out"
-  vpc_id      = var.vpc_id
+  vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-task" })
 }
 
@@ -221,7 +240,7 @@ resource "aws_lb" "this" {
 
 resource "aws_lb_target_group" "this" {
   name        = var.name
-  vpc_id      = var.vpc_id
+  vpc_id      = local.vpc_id
   port        = 8080
   protocol    = local.tls_in_task ? "TCP" : "HTTP"
   target_type = "ip"

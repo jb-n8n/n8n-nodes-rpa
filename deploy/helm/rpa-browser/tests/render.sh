@@ -114,7 +114,8 @@ must_fail 'KEDA with the metrics port closed by the NetworkPolicy' 'metrics.from
 CONTROL=(-f "$HERE/values/control-pod.yaml")
 PROXY=(-f "$HERE/values/control-proxy.yaml")
 must_fail 'control: no image repository' 'control.image.repository is required' "${CONTROL[@]}" --set control.image.repository=
-must_fail 'control: neither image tag nor digest' 'control.image.tag or control.image.digest' "${CONTROL[@]}" --set control.image.tag=
+must_fail 'control: neither image tag nor digest, and no browser tag to take' 'control.image.tag or control.image.digest' "${CONTROL[@]}" --set control.image.tag= \
+  --set image.tag= --set image.digest=sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
 must_fail 'control: three replicas (one leads; a third adds no capacity)' 'control.replicas' "${CONTROL[@]}" --set control.replicas=3
 must_fail 'control: three replicas past the schema (the template refuses it too)' 'control.replicas must be 1 or 2' "${CONTROL[@]}" \
   --skip-schema-validation --set control.replicas=3
@@ -152,8 +153,18 @@ must_fail 'control: TLS at a proxy with the plain listener on a load balancer' '
 must_fail 'control: an Ingress while the pod serves TLS' 'control.ingress.enabled .*tls.mode proxy' "${CONTROL[@]}" --set control.ingress.enabled=true
 must_fail 'control: no database peers behind the NetworkPolicy' 'control.networkPolicy.database.to is required' "${CONTROL[@]}" \
   --set control.networkPolicy.database.to=null
-must_fail 'control: no service listener peers behind the NetworkPolicy' 'control.networkPolicy.service.from is required' "${CONTROL[@]}" \
-  --set control.networkPolicy.service.from=null
+# An empty service.from is taken from the load balancer's source ranges only where the two are one rule (TLS in the pod,
+# LoadBalancer, externalTrafficPolicy Local); everywhere else it stays empty and is refused.
+must_fail 'control: no service listener peers behind the NetworkPolicy, and no source ranges' 'control.networkPolicy.service.from is required' \
+  "${CONTROL[@]}" --set control.networkPolicy.service.from=null --set control.service.loadBalancerSourceRanges=null
+must_fail 'control: no service listener peers, with externalTrafficPolicy Cluster (the pod sees node addresses)' 'control.networkPolicy.service.from is required' \
+  "${CONTROL[@]}" --set control.networkPolicy.service.from=null --set control.service.externalTrafficPolicy=Cluster
+must_fail 'control: no service listener peers, with a ClusterIP Service' 'control.networkPolicy.service.from is required' \
+  "${CONTROL[@]}" --set control.networkPolicy.service.from=null --set control.service.type=ClusterIP
+must_fail 'control: no service listener peers, with TLS at the proxy' 'control.networkPolicy.service.from is required' \
+  "${PROXY[@]}" --set control.networkPolicy.service.from=null --set 'control.service.loadBalancerSourceRanges={198.51.100.0/24}'
+must_fail 'control: a source range that is not a CIDR, taken for the service listener' 'not an IPv4 or IPv6 CIDR' \
+  "${CONTROL[@]}" --set control.networkPolicy.service.from=null --set 'control.service.loadBalancerSourceRanges={198.51.100.0}'
 must_fail 'control: an address range on the admin listener' 'control.networkPolicy.admin.from' "${CONTROL[@]}" \
   --set 'control.networkPolicy.admin.from[0].ipBlock.cidr=10.0.0.0/8'
 must_fail 'control: an empty selector on the admin listener (every namespace)' 'control.networkPolicy.admin.from.*empty' "${CONTROL[@]}" \
@@ -180,6 +191,10 @@ must_fail "control: no switch to skip the collector's certificate check" 'contro
   --set control.audit.insecureSkipVerify=true
 must_fail 'control: an audit address behind the NetworkPolicy without the collector' 'control.networkPolicy.audit.to is required' "${CONTROL[@]}" \
   --set control.networkPolicy.audit.to=null
+must_fail 'control: the whole internet as the identity provider (it holds the metadata ranges)' 'control.console.identityProviderTo: 0.0.0.0/0 overlaps the metadata range' \
+  "${CONTROL[@]}" --set 'control.console.identityProviderTo[0].ipBlock.cidr=0.0.0.0/0'
+must_fail 'control: a metadata range as the identity provider' 'control.console.identityProviderTo.*metadata' "${CONTROL[@]}" \
+  --set 'control.console.identityProviderTo[0].ipBlock.cidr=168.63.129.16/32'
 must_fail 'control: a metadata range as the audit collector' 'control.networkPolicy.audit.to.*metadata' "${CONTROL[@]}" \
   --set 'control.networkPolicy.audit.to[0].ipBlock.cidr=169.254.169.254/32'
 
@@ -226,6 +241,21 @@ helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.audit.u
 grep -A6 'The audit collector, on the port' "$WORK/control-audit443.yaml" | grep -q 'port: 443$' \
   || { echo "render.sh: an audit address without a port must open egress on 443" >&2; exit 1; }
 echo "ok: audit delivery renders nothing without its address, and its egress port follows the address"
+# RPA Control's image takes the browser's tag when it has neither tag nor digest of its own; one it has wins.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.image.tag= >"$WORK/control-tag.yaml"
+[ "$(grep -c 'image: "ghcr.io/example/rpa-control:1.63.0"$' "$WORK/control-tag.yaml")" = 2 ] \
+  || { echo "render.sh: an empty control.image.tag must take image.tag, in the Deployment and the migration Job" >&2; exit 1; }
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.image.tag= \
+  --set control.image.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef >"$WORK/control-digest.yaml"
+grep -q 'image: "ghcr.io/example/rpa-control@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"$' "$WORK/control-digest.yaml" \
+  || { echo "render.sh: a control.image.digest without a tag must stay digest only" >&2; exit 1; }
+echo "ok: control.image.tag defaults to image.tag; a tag or digest of its own wins"
+# An empty service.from behind a LoadBalancer with externalTrafficPolicy Local is the Service's source ranges.
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" >"$WORK/control-from-given.yaml"
+helm template rpa "$CHART" --namespace rpa "${CONTROL[@]}" --set control.networkPolicy.service.from=null >"$WORK/control-from-derived.yaml"
+cmp -s "$WORK/control-from-given.yaml" "$WORK/control-from-derived.yaml" \
+  || { echo "render.sh: an empty service.from must render as the load balancer's source ranges given as service.from" >&2; exit 1; }
+echo "ok: control.networkPolicy.service.from defaults to the load balancer's source ranges where they are one rule"
 
 echo "== assert.mjs"
 node "$HERE/assert.mjs" "$WORK"

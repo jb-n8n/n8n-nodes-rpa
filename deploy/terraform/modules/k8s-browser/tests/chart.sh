@@ -60,7 +60,9 @@ for vars in "$HERE"/values/*.tfvars; do
     none) refuse "a scaler" '^kind: (ScaledObject|HorizontalPodAutoscaler)$'; expect "2 fixed replicas" '^  replicas: 2$' ;;
     control) expect "the RPA Control Deployment" '^  name: rpa-browser-control$'; expect "the migration Job" '^kind: Job$'
       expect "the ServiceMonitor" '^kind: ServiceMonitor$'; expect "TLS in the pod" 'RPA_CONTROL_TLS_CERT_FILE'
-      expect "the collector's Authorization value as a file" 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE'; expect "the console" 'RPA_CONTROL_OIDC_ISSUER' ;;
+      expect "the collector's Authorization value as a file" 'RPA_CONTROL_AUDIT_AUTHORIZATION_FILE'; expect "the console" 'RPA_CONTROL_OIDC_ISSUER'
+      expect "RPA Control by the browser's tag" 'image: "ghcr.io/jb-n8n/rpa-control:1.63.0"$'
+      expect "the source ranges as the service listener's peers" 'cidr: 198.51.100.0/24' ;;
     *) refuse "RPA Control without control" 'rpa-control' ;;
   esac
 done

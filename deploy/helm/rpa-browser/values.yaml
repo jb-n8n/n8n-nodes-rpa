@@ -168,7 +168,9 @@ control:
   image:
     # The published image, released with rpa-browser under the same version; set it for a mirror of your own.
     repository: ghcr.io/jb-n8n/rpa-control
-    # At least one of tag and digest, as for image above.
+    # Empty tag and digest (the default): the tag is image.tag, the browser service's, since the two are released
+    # under one version. A change of image.tag then also upgrades RPA Control, and the upgrade runs its migration Job
+    # (database.migrate). Set tag or digest to pin RPA Control on its own; set, it wins.
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
@@ -288,8 +290,10 @@ control:
     caConfigMap:
       name: ""
       key: ca.crt
-    # Required while networkPolicy.enabled: where the identity provider is (egress on 443), for example
-    # [{ipBlock: {cidr: 0.0.0.0/0}}] for a provider on the internet such as Entra ID, or a podSelector for one in the cluster.
+    # Required while networkPolicy.enabled: where the identity provider is (egress on 443): for a provider on the
+    # internet the address ranges it publishes for its sign-in endpoints, each an ipBlock, or a podSelector for one in
+    # the cluster. As for database.to and audit.to, a range that overlaps a cloud metadata range (networkPolicy above),
+    # 0.0.0.0/0 among them, is refused.
     identityProviderTo: []
   # A newly enrolled machine waits for an admin to approve it (RPA_CONTROL_APPROVE_NEW_MACHINES).
   approveNewMachines: false
@@ -317,8 +321,11 @@ control:
   networkPolicy:
     service:
       # Required: who else may reach the service listener (8080). tls.mode pod: n8n's pods (n8n.podSelector) are
-      # always admitted; list the machines' or the load balancer's ranges here. tls.mode proxy: only the proxy (your
-      # ingress controller's pods); n8n reaches RPA Control through it, at the one address.
+      # always admitted; list the machines' or the load balancer's ranges here. Empty with tls.mode pod, service.type
+      # LoadBalancer and service.externalTrafficPolicy Local (the pod then sees each machine's own address): the ranges
+      # of service.loadBalancerSourceRanges, the same rule. A load balancer that does not pass the client's address on
+      # (one that proxies TCP) needs its own ranges listed here. tls.mode proxy: only the proxy (your ingress
+      # controller's pods); n8n reaches RPA Control through it, at the one address.
       from: []
     admin:
       # Who may reach the admin listener (8081: admin API, /metrics): named namespaces and pods only (no ipBlock, no

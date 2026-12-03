@@ -640,6 +640,61 @@ run "control_with_tls_at_an_ingress" {
   }
 }
 
+run "control_takes_the_browser_tag_and_the_source_ranges_when_not_given" {
+  command = plan
+
+  variables {
+    control = {
+      public_hosts                = ["rpa.example.com"]
+      tls_secret_name             = "rpa-control-tls"
+      database_url                = { secret_name = "rpa-control-db" }
+      migrate                     = false
+      service_type                = "LoadBalancer"
+      load_balancer_source_ranges = ["198.51.100.0/24"]
+      database_to                 = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.this.values[0]).control.image == { repository = "ghcr.io/jb-n8n/rpa-control", tag = "", digest = "" } &&
+      yamldecode(helm_release.this.values[0]).control.networkPolicy.service == { from = [] }
+    )
+    error_message = "Without control.image and service_from the module writes empty values: the chart takes image.tag and the load balancer's source ranges."
+  }
+}
+
+run "refuses_control_without_service_from_where_the_source_ranges_do_not_serve" {
+  command = plan
+  variables {
+    control = {
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_type    = "ClusterIP"
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
+run "refuses_control_without_an_image_tag_when_the_browser_has_none" {
+  command = plan
+  variables {
+    image = { repository = "ghcr.io/example/rpa-browser", digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+    control = {
+      public_hosts    = ["rpa.example.com"]
+      tls_secret_name = "rpa-control-tls"
+      database_url    = { secret_name = "rpa-control-db" }
+      migrate         = false
+      service_from    = [{ cidr = "198.51.100.0/24" }]
+      database_to     = [{ cidr = "10.20.0.0/24" }]
+    }
+  }
+  expect_failures = [var.control]
+}
+
 run "control_audit_maps_to_the_chart_values" {
   command = plan
 
@@ -774,7 +829,7 @@ run "control_console_passes_the_chart_values_through" {
         client_secret        = { secret_name = "rpa-console-oidc" }
         url                  = "https://rpa-admin.example.com"
         role_map             = "admin=g1,viewer=g2"
-        identity_provider_to = [{ cidr = "0.0.0.0/0" }]
+        identity_provider_to = [{ cidr = "203.0.113.0/24" }]
       }
     }
   }
@@ -788,7 +843,7 @@ run "control_console_passes_the_chart_values_through" {
       rolesClaim         = ""
       roleMap            = "admin=g1,viewer=g2"
       caConfigMap        = { name = "", key = "ca.crt" }
-      identityProviderTo = [{ ipBlock = { cidr = "0.0.0.0/0" } }]
+      identityProviderTo = [{ ipBlock = { cidr = "203.0.113.0/24" } }]
     }
     error_message = "control.console maps to the chart's console values as they are: the client secret by Secret name and key only, the provider as a NetworkPolicy peer."
   }

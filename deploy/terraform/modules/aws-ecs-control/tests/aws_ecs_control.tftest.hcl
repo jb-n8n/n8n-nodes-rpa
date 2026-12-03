@@ -14,6 +14,10 @@ mock_provider "aws" {
     target = data.aws_subnet.lb
     values = { cidr_block = "10.20.1.0/24" }
   }
+  override_data {
+    target = data.aws_subnet.given
+    values = { vpc_id = "vpc-0123456789abcdef0" }
+  }
   override_resource {
     target = aws_security_group.lb
     values = { id = "sg-0aaaaaaaaaaaaaaaa" }
@@ -59,7 +63,6 @@ mock_provider "aws" {
 }
 
 variables {
-  vpc_id                     = "vpc-0123456789abcdef0"
   subnet_ids                 = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2"]
   cluster_arn                = "arn:aws:ecs:eu-west-1:123456789012:cluster/automation"
   image                      = "ghcr.io/example/rpa-control:0.3.0"
@@ -737,4 +740,44 @@ run "refuses_a_given_database_without_its_ranges" {
     database_cidrs = []
   }
   expect_failures = [var.database_cidrs]
+}
+
+run "the_vpc_is_the_subnets" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_security_group.task.vpc_id == "vpc-0123456789abcdef0" && aws_security_group.lb.vpc_id == "vpc-0123456789abcdef0" &&
+      data.aws_vpc.this.id == "vpc-0123456789abcdef0"
+    )
+    error_message = "Without vpc_id the module takes the VPC of subnet_ids."
+  }
+}
+
+run "a_vpc_id_given_is_used_when_it_is_the_subnets" {
+  command = plan
+  variables {
+    vpc_id = "vpc-0123456789abcdef0"
+  }
+  assert {
+    condition     = aws_security_group.task.vpc_id == "vpc-0123456789abcdef0"
+    error_message = "A vpc_id that is the subnets' VPC plans as before."
+  }
+}
+
+run "refuses_a_vpc_id_that_is_not_the_subnets" {
+  command = plan
+  variables {
+    vpc_id = "vpc-0fedcba9876543210"
+  }
+  expect_failures = [data.aws_vpc.this]
+}
+
+run "refuses_subnets_in_two_vpcs" {
+  command = plan
+  override_data {
+    target = data.aws_subnet.given["subnet-0aaaaaaaaaaaaaaa2"]
+    values = { vpc_id = "vpc-0fedcba9876543210" }
+  }
+  expect_failures = [data.aws_vpc.this]
 }

@@ -94,17 +94,22 @@ ConfigMap and its key, never given, so none enters Terraform state:
 
 ```hcl
   control = {
-    image           = { tag = "<version>" }
-    public_hosts    = ["rpa.example.com"]
-    tls_mode        = "pod"
-    tls_secret_name = "rpa-control-tls"
-    database_url    = { secret_name = "rpa-control-database" }
-    migrate_url     = { secret_name = "rpa-control-database-owner" }
-    service_type    = "LoadBalancer"
-    service_from    = [{ cidr = "192.0.2.0/24" }]
-    database_to     = [{ cidr = "10.0.20.0/24" }]
+    public_hosts                = ["rpa.example.com"]
+    tls_mode                    = "pod"
+    tls_secret_name             = "rpa-control-tls"
+    database_url                = { secret_name = "rpa-control-database" }
+    migrate_url                 = { secret_name = "rpa-control-database-owner" }
+    service_type                = "LoadBalancer"
+    load_balancer_source_ranges = ["192.0.2.0/24"]
+    database_to                 = [{ cidr = "10.0.20.0/24" }]
   }
 ```
+
+RPA Control's image takes the browser's `image.tag` (both are released under one version), so changing that tag also
+upgrades RPA Control and runs its migration; `control.image` with a tag or digest pins it on its own. With TLS in the
+pod behind a `LoadBalancer` Service, the Service keeps each machine's address, and `load_balancer_source_ranges` are
+also the ranges the NetworkPolicy admits to the service listener; give `service_from` instead when the load balancer
+proxies TCP and the pod sees the load balancer's own addresses.
 
 Audit delivery to your SIEM is `control.audit`: the collector's `https://` address, the Secret with the HMAC key that
 signs every delivery, and where the collector is (the NetworkPolicy's egress, on the address's port). A collector that
@@ -131,7 +136,7 @@ the client secret named by its Secret; the chart checks them, and it needs `netw
       client_id            = "<application (client) id>"
       client_secret        = { secret_name = "rpa-console-oidc" }
       url                  = "https://rpa-admin.example.com"
-      identity_provider_to = [{ cidr = "0.0.0.0/0" }]
+      identity_provider_to = [{ cidr = "<a range the provider publishes>" }]
     }
 ```
 

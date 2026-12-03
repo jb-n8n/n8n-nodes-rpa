@@ -54,7 +54,7 @@ These are the statements of `images/control/migrations/0001_init.sql`, with the 
 ## Requirements
 
 - Terraform 1.11 or later; AWS provider `>= 5.89.0, < 7.0.0`; random provider `>= 3.7.1, < 4.0.0`.
-- An existing ECS cluster with Fargate, n8n in the same VPC, private subnets with a route to the image registry, Secrets Manager and CloudWatch Logs (`platform_egress_cidrs`, `platform_egress_prefix_list_ids`).
+- An existing ECS cluster with Fargate, n8n in the same VPC (the module takes the VPC from `subnet_ids`, so `vpc_id` is optional), private subnets with a route to the image registry, Secrets Manager and CloudWatch Logs (`platform_egress_cidrs`, `platform_egress_prefix_list_ids`).
 - A DNS name for the one address, pointed at `load_balancer_dns_name`, and a certificate for it (in Secrets Manager for `network`, in ACM for `application`).
 - With `rds`: the region's RDS certificate bundle as `database_ca_pem`. RPA Control connects with `sslmode=verify-full`.
 - With a database you run: `database_url_secret_arn` (the runtime role's whole `postgres://` URL), `database_cidrs`, and for TLS `?sslmode=verify-full&sslrootcert=/tmp/rpa-secrets/database_ca.pem` in the URL with `database_ca_pem`.

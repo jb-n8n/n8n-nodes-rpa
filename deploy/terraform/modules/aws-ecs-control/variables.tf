@@ -13,11 +13,12 @@ variable "name" {
 }
 
 variable "vpc_id" {
-  description = "The VPC n8n runs in. RPA Control, its load balancer, its security groups and (with rds) its database go here."
+  description = "Optional: the module takes the VPC from subnet_ids (every subnet given, the load balancer's and the database's included, must be in one VPC). Set, it must be that VPC. RPA Control, its load balancer, its security groups and (with rds) its database go there."
   type        = string
+  default     = null
 
   validation {
-    condition     = can(regex("^vpc-[0-9a-f]+$", var.vpc_id))
+    condition     = var.vpc_id == null || can(regex("^vpc-[0-9a-f]+$", var.vpc_id))
     error_message = "vpc_id must be a VPC ID (vpc-...)."
   }
 }

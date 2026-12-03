@@ -336,7 +336,9 @@ variable "control" {
     replicas: 1 (the default), or 2 of which one leads and the other takes over when it stops or is lost (needs
     network_policy_enabled: the admin hop between them runs behind it). More than 2 is refused: one replica serves at a
     time, so a third adds no capacity.
-    image: the rpa-control image: tag and/or digest; repository defaults to ghcr.io/jb-n8n/rpa-control.
+    image: the rpa-control image: repository defaults to ghcr.io/jb-n8n/rpa-control; without a tag or digest the tag is
+    image.tag, the browser's (one release, one version), so a change of image.tag also upgrades RPA Control and runs
+    its migration. Set tag or digest to pin RPA Control on its own.
     public_hosts: the host names the machines dial; the first is the one address, https://<first>.
     tls_mode: pod (RPA Control serves TLS with the kubernetes.io/tls Secret tls_secret_name) or proxy (TLS ends at an
     ingress or load balancer in front; ingress renders an Ingress). trusted_proxies: with proxy, the proxy's own
@@ -346,7 +348,8 @@ variable "control" {
     Job (required while migrate is true). database_ca: a ConfigMap with the database server's CA certificate.
     admin_key: the Secret holding the break-glass admin key, and when it expires (RFC 3339). Null: the admin key is off.
     service_from: who may reach the service listener besides n8n's pods (tls_mode pod: the machines' or the load
-    balancer's ranges; proxy: only the proxy). admin_from: named namespaces and pods (no cidr) that may reach the admin
+    balancer's ranges; proxy: only the proxy). Empty with tls_mode pod and service_type LoadBalancer: the
+    load_balancer_source_ranges (the Service keeps each machine's address), unless the load balancer proxies TCP. admin_from: named namespaces and pods (no cidr) that may reach the admin
     listener. database_to: where the database is. Each is { pod_selector, namespace_selector } or { cidr }.
     service_monitor: a Prometheus Operator ServiceMonitor on /metrics (needs admin_from).
     audit: delivery of the audit events to your SIEM. url: the collector's https:// address (no query, user name or
@@ -363,11 +366,11 @@ variable "control" {
   EOT
   type = object({
     replicas = optional(number, 1)
-    image = object({
+    image = optional(object({
       repository = optional(string, "ghcr.io/jb-n8n/rpa-control")
       tag        = optional(string, "")
       digest     = optional(string, "")
-    })
+    }), {})
     public_hosts    = list(string)
     tls_mode        = optional(string, "pod")
     tls_secret_name = optional(string, "")
@@ -476,10 +479,10 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0) &&
+      length(var.control.image.repository) > 0 && (length(var.control.image.tag) > 0 || length(var.control.image.digest) > 0 || length(var.image.tag) > 0) &&
       (var.control.image.digest == "" || can(regex("^sha256:[a-f0-9]{64}$", var.control.image.digest)))
     )
-    error_message = "control.image needs a repository and a tag or a digest (sha256:<64 hex characters>)."
+    error_message = "control.image needs a repository, and a tag or a digest (sha256:<64 hex characters>) unless image has a tag, which it then takes."
   }
   validation {
     condition = var.control == null ? true : (
@@ -529,9 +532,11 @@ variable "control" {
   }
   validation {
     condition = var.control == null ? true : (
-      !var.network_policy_enabled || (length(var.control.service_from) > 0 && length(var.control.database_to) > 0)
+      !var.network_policy_enabled || (length(var.control.database_to) > 0 && (length(var.control.service_from) > 0 || (
+        var.control.tls_mode == "pod" && var.control.service_type == "LoadBalancer" && length(var.control.load_balancer_source_ranges) > 0
+      )))
     )
-    error_message = "control needs service_from (who reaches the service listener) and database_to (where the database is) while network_policy_enabled."
+    error_message = "control needs service_from (who reaches the service listener; with tls_mode pod and service_type LoadBalancer, load_balancer_source_ranges serves for it) and database_to (where the database is) while network_policy_enabled."
   }
   validation {
     condition = var.control == null ? true : (
