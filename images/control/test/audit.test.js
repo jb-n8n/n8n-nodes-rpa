@@ -320,7 +320,7 @@ async function withLive(fn, env = {}) {
 async function clientKey(admin, name = 'n8n-prod', pools = ['finance']) {
   const made = await call(admin, 'POST', '/v1/admin/client-keys', { body: { name, pools } });
   assert.equal(made.status, 201);
-  return { id: made.json.id, key: made.json.clientKey.split('@')[0], bound: made.json.clientKey };
+  return { id: made.json.id, valueId: made.json.valueId, key: made.json.clientKey.split('@')[0], bound: made.json.clientKey };
 }
 
 /** X-RPA-Run as a worker could send it: any JSON object, unchecked by this side. */
@@ -413,7 +413,7 @@ test('every data channel yields two bot.run events whatever the worker sends, ea
     const [start1, end1] = await twoRecords(ready1.channel);
     assert.deepEqual([start1.phase, end1.phase], ['start', 'end']);
     for (const e of [start1, end1]) {
-      assert.deepEqual(e.clientKey, { id: k.id, name: 'n8n-prod' });
+      assert.deepEqual(e.clientKey, { id: k.id, name: 'n8n-prod', value: k.valueId });
       assert.equal(e.actor, `client-key:${k.id}`);
       assert.deepEqual(e.machine, { id: m.machineId, name: 'PC-01', pool: 'finance' });
       assert.deepEqual(e.run, declared, 'kept as declared');
@@ -434,7 +434,7 @@ test('every data channel yields two bot.run events whatever the worker sends, ea
     await w2.closed;
     const [start2, end2] = await twoRecords(ready2.channel);
     for (const e of [start2, end2]) {
-      assert.deepEqual(e.clientKey, { id: k.id, name: 'n8n-prod' });
+      assert.deepEqual(e.clientKey, { id: k.id, name: 'n8n-prod', value: k.valueId });
       assert.deepEqual(e.run, { workflowId: 'wf2', executionId: 'ex2', mode: 'proof', hash: 'd'.repeat(64) });
       assert.equal(e.source, AUDIT_SOURCE);
       assert.equal(e.policyHash, undefined);
@@ -446,7 +446,7 @@ test('every data channel yields two bot.run events whatever the worker sends, ea
     const ready3 = await w3.ready();
     w3.conn.destroy(); // the worker just goes away
     const [start3, end3] = await twoRecords(ready3.channel);
-    assert.deepEqual(start3.clientKey, { id: k2.id, name: 'n8n-two' });
+    assert.deepEqual(start3.clientKey, { id: k2.id, name: 'n8n-two', value: k2.valueId });
     assert.equal(start3.run.bot, '[redacted]');
     assert.equal(end3.endedBy, 'worker');
     assert.ok(!JSON.stringify(await outbox(pool)).includes(lookalike));
@@ -766,6 +766,10 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       clone.close();
       const spare = (await call(admin, 'POST', '/v1/admin/tokens', { body: { pool: 'finance', uses: 3 } })).json;
       assert.equal((await call(admin, 'POST', `/v1/admin/tokens/${spare.id}/revoke`)).status, 200);
+      // A rotation and the end of the old value: the new value is a secret like the first.
+      const rotated = (await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/rotate`, { body: {} })).json;
+      const next = rotated.clientKey.split('@')[0];
+      assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/values/${rotated.oldValue.id}/revoke`)).status, 200);
       assert.equal((await call(admin, 'POST', `/v1/admin/client-keys/${k.id}/revoke`)).status, 200);
       assert.equal((await call(admin, 'POST', '/v1/admin/machines/PC-01/revoke')).status, 200);
       assert.equal((await call(admin, 'POST', '/v1/admin/machines/PC-01/release')).status, 200);
@@ -783,7 +787,7 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       // The console's events need an identity provider: console-auth.test.js has their masking test.
       const kinds = Object.keys(AUDIT_EVENTS).filter((e) => !e.startsWith('console.'));
       assert.deepEqual([...new Set(events.map((e) => e.event))].sort(), kinds.sort(), 'every kind of event was written');
-      const secrets = [ADMIN_KEY, token, spare.token, k.key, k.bound, HMAC_KEY, AUTHORIZATION, TEST_PASSWORD];
+      const secrets = [ADMIN_KEY, token, spare.token, k.key, k.bound, next, rotated.clientKey, HMAC_KEY, AUTHORIZATION, TEST_PASSWORD];
       for (const s of [...secrets]) secrets.push(secretHash(s));
       const check = (text, where) => {
         for (const s of secrets) assert.ok(!text.includes(s), `${where} holds no secret`);

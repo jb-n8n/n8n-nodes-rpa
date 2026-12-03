@@ -243,8 +243,11 @@ test('client keys are looked up by the SHA-256 of the whole key and compared tim
   assert.deepEqual(queries[0].params, [secretHash(key)]);
   assert.match(queries[0].sql, /revoked_at IS NULL/);
   assert.match(queries[0].sql, /expires_at IS NULL OR expires_at > now\(\)/);
-  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(key), pools: ['finance'], queues: ['q'] }];
-  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'] });
+  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(key), value_id: 'v1', expires_at: null, next_hash: null, pools: ['finance'], queues: ['q'] }];
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], valueId: 'v1', expiresAt: null });
+  // The key's second value (a rotation) is found too, as itself.
+  pool.rows = [{ id: 'k1', name: 'team-a', hash: secretHash(OTHER_KEY), value_id: 'v1', expires_at: null, next_hash: secretHash(key), next_value_id: 'v2', next_expires_at: new Date(0), pools: ['finance'], queues: ['q'] }];
+  assert.deepEqual(await lookup(key), { id: 'k1', name: 'team-a', pools: ['finance'], queues: ['q'], valueId: 'v2', expiresAt: '1970-01-01T00:00:00.000Z' });
   // A row that is not the key's hash (a stand-in that answers anything) is not taken.
   pool.rows = [{ id: 'k1', hash: secretHash(OTHER_KEY), pools: ['finance'], queues: [] }];
   assert.equal(await lookup(key), undefined);
@@ -1398,13 +1401,14 @@ test('database: a client key is found by its hash while it is neither revoked no
     const live = newSecret('clientKey');
     const revoked = newSecret('clientKey');
     const expired = newSecret('clientKey');
-    const insert = 'INSERT INTO client_keys (hash, name, pools, created_by, created_at, expires_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id::text';
+    const insert = 'INSERT INTO client_keys (hash, name, pools, created_by, created_at, expires_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id::text, value_id::text';
     const t = (h) => new Date(Date.now() + h * 3600_000);
-    const id = (await pool.query(insert, [secretHash(live), 'live', ['Finance'], 'admin', t(-2), t(1), null])).rows[0].id;
+    const expiresAt = t(1);
+    const { id, value_id: valueId } = (await pool.query(insert, [secretHash(live), 'live', ['Finance'], 'admin', t(-2), expiresAt, null])).rows[0];
     await pool.query(insert, [secretHash(revoked), 'revoked', ['finance'], 'admin', t(-2), null, t(-1)]);
     await pool.query(insert, [secretHash(expired), 'expired', ['finance'], 'admin', t(-2), t(-1), null]);
     const lookup = (k) => lookupClientKey(pool, k);
-    assert.deepEqual(await lookup(live), { id, name: 'live', pools: ['Finance'], queues: [] });
+    assert.deepEqual(await lookup(live), { id, name: 'live', pools: ['Finance'], queues: [], valueId, expiresAt: expiresAt.toISOString() });
     assert.equal(await lookup(revoked), undefined);
     assert.equal(await lookup(expired), undefined);
     assert.equal(await lookup(newSecret('clientKey')), undefined);

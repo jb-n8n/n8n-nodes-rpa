@@ -72,6 +72,8 @@ export const AUDIT_EVENTS = Object.freeze({
   'token.revoke': 'an admin ended an enrollment token',
   'client-key.create': 'an admin made a client key',
   'client-key.revoke': 'an admin revoked a client key',
+  'client-key.rotate': 'an admin made the second value of a client key',
+  'client-key.revoke-value': 'an admin ended one value of a client key',
   'key.use': 'a request to the admin API with the admin key (outcome ok), or refused without a valid one (outcome refused, counted per minute)',
   'control.failover': 'a replica took the lead: the lease was given up (reason released) or ran out (reason expired, an alert)',
   'console.sign-in': 'a user signed in to the console with single sign-on and got a session',

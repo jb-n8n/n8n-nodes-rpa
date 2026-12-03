@@ -210,6 +210,10 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   same pool.
 - **A client key that leaked**: `control key list` shows the ids, `control key revoke <id>` turns that key off at once.
   Make a new one (step 6) and paste it into the credential.
+- **A new value for a client key, with no downtime**: `control key rotate <id>` prints a second value; paste it into
+  the credential; once `control key list` shows 0 open connections for the old value, end it with the command
+  `key rotate` printed (`control key revoke <id> --value <value id>`). The steps:
+  [Changing a client key](../../images/control/README.md#changing-a-client-key-with-no-downtime).
 - **A new certificate**: replace `tls_cert.pem` and `tls_key.pem`, then `docker compose restart control`. RPA Control
   reads them at start only. Once the certificate has expired, `docker compose ps control` shows `unhealthy`: the
   health check validates it, as the machines and n8n do.

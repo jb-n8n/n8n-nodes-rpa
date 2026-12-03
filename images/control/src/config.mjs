@@ -54,7 +54,8 @@ export const SETTINGS = Object.freeze({
     'addresses or CIDR ranges of the proxies whose X-Forwarded-For the per-address limits believe (IPv4 /8 or narrower, IPv6 /16 or narrower); default none (the connection address counts)',
   RPA_CONTROL_REQUIRE_POLICY: '1 to refuse a worker that sends no policy hash (X-RPA-Policy-Hash); default 0',
   RPA_CONTROL_APPROVE_NEW_MACHINES: '1 to make each newly enrolled machine (and each move to a new key) wait for an admin to approve it; default 0',
-  RPA_CONTROL_ADMIN_KEY_FILE: 'a file holding the break-glass admin key (rpa_ak_...) for the admin API; without it the admin key is off',
+  RPA_CONTROL_ADMIN_KEY_FILE:
+    'a file holding the break-glass admin key (rpa_ak_...) for the admin API, or two keys on two lines while the key is changed; without it the admin key is off',
   RPA_CONTROL_ADMIN_KEY_EXPIRES: 'when the admin key stops working, an RFC 3339 time such as 2027-01-31T00:00:00Z; required with RPA_CONTROL_ADMIN_KEY_FILE',
   RPA_CONTROL_AUDIT_URL:
     'the https:// address audit events are delivered to (JSON lines, signed with X-RPA-Signature); without it events are stored and not delivered',
@@ -343,24 +344,46 @@ function rfc3339(text) {
   return Number.isNaN(at.getTime()) ? undefined : at;
 }
 
+/** The admin keys a file may hold at once: the one in use and, while it is changed, the next one. */
+export const MAX_ADMIN_KEYS = 2;
+
 /**
- * The admin key itself, read from RPA_CONTROL_ADMIN_KEY_FILE by the same rules as the service (for the admin command
- * line inside the image, which sends it to the admin listener). Undefined when the file is not set.
+ * The admin keys of RPA_CONTROL_ADMIN_KEY_FILE: one per line, one or two (blank lines and spaces at either end of a
+ * line are ignored). Two let the key be changed with two replicas, one restart after the other, without a moment where
+ * one replica refuses what the other accepts: add the new key as a second line and restart each replica, then remove
+ * the old line and restart each again. Errors never hold a value or a path.
  */
-export function adminKeyText(env = process.env, { readFile = readSecretFile } = {}) {
-  if (value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') === '') return undefined;
-  const key = secretFile(env, 'RPA_CONTROL_ADMIN_KEY_FILE', readFile);
-  try {
-    parseSecret('adminKey', key);
-  } catch {
-    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_FILE must hold an admin key: rpa_ak_ and 32 random bytes in base64url (43 characters)');
+function adminKeyLines(env, readFile) {
+  const name = 'RPA_CONTROL_ADMIN_KEY_FILE';
+  const lines = settingFile(env, name, readFile).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
+  const rule = `${name} must hold an admin key (rpa_ak_ and 32 random bytes in base64url, 43 characters), or two of them on two lines while the key is changed`;
+  if (lines.length > MAX_ADMIN_KEYS) throw new ConfigError(rule);
+  for (const line of lines) {
+    // A file saved as UTF-16 (Windows PowerShell 5.1's > and Out-File) holds NUL bytes; a control character is a mistake.
+    if (/[\u0000-\u001f\u007f]/.test(line)) throw new ConfigError(`${name} must hold UTF-8 text, one admin key per line`);
+    try {
+      parseSecret('adminKey', line);
+    } catch {
+      throw new ConfigError(rule);
+    }
   }
-  return key;
+  return lines;
+}
+
+/**
+ * The admin keys themselves, read from RPA_CONTROL_ADMIN_KEY_FILE by the same rules as the service (for the admin
+ * command line inside the image, which sends one to the admin listener): one or two, in the file's order. Undefined
+ * when the file is not set.
+ */
+export function adminKeyTexts(env = process.env, { readFile = readSecretFile } = {}) {
+  if (value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') === '') return undefined;
+  return adminKeyLines(env, readFile);
 }
 
 /**
  * The break-glass admin key: off (undefined) unless RPA_CONTROL_ADMIN_KEY_FILE is set, and then only with
- * RPA_CONTROL_ADMIN_KEY_EXPIRES. Only the key's hash is kept, as a property JSON, logs and util.inspect do not show.
+ * RPA_CONTROL_ADMIN_KEY_EXPIRES, which holds for every key of the file. Only the keys' hashes are kept, as a property
+ * JSON, logs and util.inspect do not show.
  */
 function adminKey(env, readFile) {
   const fileSet = value(env, 'RPA_CONTROL_ADMIN_KEY_FILE') !== '';
@@ -376,15 +399,10 @@ function adminKey(env, readFile) {
   if (at === undefined) {
     throw new ConfigError('RPA_CONTROL_ADMIN_KEY_EXPIRES must be an RFC 3339 time with a time zone, such as 2027-01-31T00:00:00Z');
   }
-  const key = secretFile(env, 'RPA_CONTROL_ADMIN_KEY_FILE', readFile);
-  try {
-    parseSecret('adminKey', key);
-  } catch {
-    throw new ConfigError('RPA_CONTROL_ADMIN_KEY_FILE must hold an admin key: rpa_ak_ and 32 random bytes in base64url (43 characters)');
-  }
-  const settings = { expiresAt: at.toISOString() };
-  Object.defineProperty(settings, 'hash', { value: secretHash(key), enumerable: false });
-  Object.defineProperty(settings, inspect.custom, { value: () => `{ expiresAt: ${settings.expiresAt}, hash: [hidden] }` });
+  const keys = adminKeyLines(env, readFile);
+  const settings = { expiresAt: at.toISOString(), keys: keys.length };
+  Object.defineProperty(settings, 'hashes', { value: Object.freeze(keys.map((k) => secretHash(k))), enumerable: false });
+  Object.defineProperty(settings, inspect.custom, { value: () => `{ expiresAt: ${settings.expiresAt}, keys: ${settings.keys}, hashes: [hidden] }` });
   return Object.freeze(settings);
 }
 

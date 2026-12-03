@@ -29,21 +29,30 @@ export function sameHash(a, b) {
 }
 
 /**
- * The client key a worker presented (the bare rpa_ck_… of `Authorization: Bearer`), looked up by its hash: its id,
- * name and scopes (`pools` and `queues`, the names as stored; compare them without ASCII case, names.mjs), or
- * undefined when it is malformed, unknown, revoked or expired. A malformed key is refused without a query.
+ * The client key a worker presented (the bare rpa_ck_… of `Authorization: Bearer`), looked up by its hash among both
+ * values a key may have (client-keys.mjs): the key's id, name and scopes (`pools` and `queues`, the names as stored;
+ * compare them without ASCII case, names.mjs), and which value it was (`valueId`, and its `expiresAt` as an RFC 3339
+ * time or null), or undefined when it is malformed, unknown, revoked, or a value past its expiry (one answer for all).
+ * A malformed key is refused without a query.
  * @param {{ query: Function }} db the pool (or a client in a transaction)
  * @param {unknown} presentedKey
- * @returns {Promise<{ id: string, name: string, pools: string[], queues: string[] } | undefined>}
+ * @returns {Promise<{ id: string, name: string, pools: string[], queues: string[], valueId: string, expiresAt: string | null } | undefined>}
  */
 export async function lookupClientKey(db, presentedKey) {
   if (!isSecret('clientKey', presentedKey)) return undefined;
   const hash = secretHash(presentedKey);
   const { rows } = await db.query(
-    'SELECT id, hash, name, pools, queues FROM client_keys WHERE hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())',
+    `SELECT id, name, pools, queues, hash, value_id, expires_at, next_hash, next_value_id, next_expires_at FROM client_keys
+      WHERE revoked_at IS NULL
+        AND ((hash = $1 AND (expires_at IS NULL OR expires_at > now()))
+          OR (next_hash = $1 AND (next_expires_at IS NULL OR next_expires_at > now())))`,
     [hash],
   );
   const row = rows[0];
-  if (row === undefined || !sameHash(row.hash, hash)) return undefined;
-  return { id: row.id, name: row.name, pools: [...row.pools], queues: [...row.queues] };
+  if (row === undefined) return undefined;
+  const key = { id: row.id, name: row.name, pools: [...row.pools], queues: [...row.queues] };
+  const at = (d) => (d === null ? null : d.toISOString());
+  if (sameHash(row.hash, hash)) return { ...key, valueId: row.value_id, expiresAt: at(row.expires_at) };
+  if (sameHash(row.next_hash, hash)) return { ...key, valueId: row.next_value_id, expiresAt: at(row.next_expires_at) };
+  return undefined;
 }
