@@ -389,7 +389,7 @@ describe('the RPA Control install page', () => {
     // Any other bold name the page sets is a field, an option, the sample's node, or n8n's own words.
     const sample = JSON.parse(read('docs/install/samples/erp-demo.workflow.json')) as { nodes: { name: string }[] };
     const known = new Set([...desktopConnectionProperties.flatMap((p) => [p.displayName, ...((p.options ?? []) as { name: string }[]).map((o) => o.name)]),
-      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
+      ...fields, ...sample.nodes.map((n) => n.name), 'Execute workflow', 'Approve and sign', '⋯ → Import → From File', `+ → New credential → ${new RpaControlApi().displayName}`]);
     const inline = [...prose(page).matchAll(/(?<!^\s*(?:-|\d+\.) )\*\*([^*\n]+)\*\*/gm)].map((m) => m[1]).filter((b) => !b.endsWith('.'));
     for (const b of inline) expect(known, b).toContain(b);
   });

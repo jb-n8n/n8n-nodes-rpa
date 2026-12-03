@@ -1,10 +1,13 @@
 # Desktop bots through RPA Control: install
 
+**For:** the platform operator who runs RPA Control. **What:** the one page for RPA Control's server side with the compose stack, from nothing to a first signed bot.
+
 RPA Control is the service your Windows machines dial out to. n8n asks it for a free machine of a pool, and the run
 goes through it, so nothing on the network has to reach a Windows machine. This page takes you from nothing to a first
 run through RPA Control, with the compose stack of this repository: RPA Control and its database run beside n8n on
 one Docker host. Run the shell commands in the repository folder on that host. To run it on Kubernetes or on Amazon
-ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md).
+ECS instead, follow [RPA Control on Kubernetes and Amazon ECS](rpa-control-kubernetes.md). The Windows guide
+([Through RPA Control](windows.md#through-rpa-control)) covers the machine's side and links back here for the server's.
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `RPA_CONTROL_PUBLIC_HOSTS`, which
 the stack makes from `RPA_CONTROL_HOST` and `RPA_CONTROL_PORT`) and the RPA Control credential in n8n
@@ -201,6 +204,22 @@ The machine's line reads `<name>  erp  active  online  <time>`.
 The fields: [Run Steps](../reference/operations.md#through-rpa-control). The errors a run can end with:
 [Through RPA Control](../reference/errors.md#through-rpa-control).
 
+### A signed bot of your own
+
+The sample above runs unsigned. A bot you import runs only after you approve and sign its steps. This needs the import
+form, which the setup command of step 7 makes ([Set up n8n with one command](../guides/desktop-bot.md#2-set-up-n8n-with-one-command)).
+
+1. Open the form's address, which the setup command prints and which ends in `/form/rpa-import` (in this stack,
+   http://localhost:5678/form/rpa-import). Upload the bot file, name the steps and submit; then review the steps and
+   choose **Approve and sign** ([Import and approve](../guides/desktop-bot.md#4-import-and-approve)). The browser
+   downloads `<name>.workflow.json`.
+2. In n8n, import that file (**⋯ → Import → From File**). The import form hands over a workflow set to the direct
+   connection, so change four fields on its RPA node, the one named after your bot: set **Desktop Connection** to
+   **Through RPA Control**, pick your RPA Control credential, check that **Machine or Pool** is **A Pool** (its default),
+   and set **Pool Name** to `erp`.
+3. Click **Execute workflow**. If the bot types a password, the last page of the import form says which RPA Secret
+   Variables credential to make ([Run it](../guides/desktop-bot.md#5-run-it)).
+
 ## 11. Afterwards
 
 - **Turn the admin key off**: remove its two lines from `.env`, run `docker compose --profile desktop up -d`, and
@@ -245,9 +264,9 @@ The fields: [Run Steps](../reference/operations.md#through-rpa-control). The err
   no run gets through until you fix the setting (the log says which) and run `docker compose --profile desktop up -d`
   again. `control audit` shows the backlog and the last delivery error. The events, their fields and how to check
   their signature: [Audit events](../reference/audit-events.md).
-- **Sign administrators in with your identity provider**: the console on the admin listener, with single sign-on and
-  the roles admin, operator and viewer, is off until you give RPA Control four settings. Setting it up with Entra ID or
-  Keycloak: [The RPA Control console with single sign-on](rpa-control-console.md).
+- **Sign administrators in with your identity provider**: the console, with single sign-on and the roles admin,
+  operator and viewer, comes with the Helm chart ([The RPA Control console with single sign-on](rpa-control-console.md)).
+  The compose stack of this page does not offer it, and the Amazon ECS module has no console settings.
 - **A workflow that still reaches a machine directly**: [Moving from a direct runner](../reference/operations.md#moving-from-a-direct-runner)
   switches its nodes to RPA Control, and the List Machines operation ([operations](../reference/operations.md#list-machines)) lists
   the machines a client key sees.
