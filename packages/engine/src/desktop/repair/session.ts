@@ -160,11 +160,12 @@ export function stepTarget(step: DesktopStep): DesktopLocator | undefined {
   if ('check' in step) return step.check.field;
   if ('waitFor' in step) return step.waitFor.target;
   if ('read' in step) return 'target' in step.read ? step.read.target : undefined;
+  if ('readTable' in step) return step.readTable.target;
   if ('key' in step) return step.key.target;
   return undefined;
 }
 
-/** The runner action a step's handler sends, or undefined for a step that sends none (waitFor, expectFile). */
+/** The runner action a step's handler sends, or undefined for a step that sends none (waitFor, readTable, expectFile). */
 function actionOf(step: DesktopStep): RunnerAction | undefined {
   if ('click' in step) return 'click';
   if ('doubleClick' in step) return 'doubleClick';

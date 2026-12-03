@@ -37,6 +37,7 @@ public static class RpcErrors
     public const int ExpectedFileMissingCode = -32006;
     public const int TimeoutCode = -32007;
     public const int NoRunCode = -32008;
+    public const int LimitCode = -32009;
 
     public static RpcException RunnerBusy() =>
         new(RunnerBusyCode, "runner_busy", "runner_busy: another run holds the lock");
@@ -82,6 +83,10 @@ public static class RpcErrors
 
     public static RpcException NoRun() =>
         new(NoRunCode, "no_run", "no_run: missing or wrong runId (no active run with that id)");
+
+    /// <summary>A table read reached one of its limits: what was reached and the ways out, for a person.</summary>
+    public static RpcException Limit(string why) =>
+        new(LimitCode, "limit", $"limit: {why}");
 
     public static RpcException InvalidParamsError(string why) =>
         new(InvalidParams, "invalid_params", $"invalid params: {why}");

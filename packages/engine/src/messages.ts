@@ -475,6 +475,8 @@ export const runnerTooOld = (shown: string | undefined, oldest: string) =>
   `the desktop runner on that machine reports ${shown === undefined ? 'no version' : `version ${shown}`}; this node needs the Windows package ${oldest} or later: upgrade the Windows package on that machine to this node's version`;
 /** clipboard.read answered "method not found": the runner predates clipboard reads. */
 export const RUNNER_TOO_OLD_FOR_CLIPBOARD = 'the desktop runner is older than clipboard reads (clipboard.read): update the runner to read the clipboard';
+/** table.read answered "method not found": the runner predates readTable steps (a 0.2 Windows package). */
+export const RUNNER_TOO_OLD_FOR_TABLE = "the desktop runner is older than readTable steps (table.read): upgrade the Windows package on that machine to this node's version";
 /** app.launch answered not_found: the allowed app is not installed where the runner's policy says. */
 export const runnerAppMissing = (exe: string) =>
   `the desktop runner could not start ${exe}: it is not installed at the path the runner's policy names (allowedApps[].path). Install it there or correct the policy`;

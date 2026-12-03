@@ -20,7 +20,8 @@ import { createServer, type Server, type TLSSocket } from 'node:tls';
 import { acceptKey, encodeFrame, FrameReader, OPCODE } from '../src/desktop/ws.js';
 import { RUNNER_ERROR_CODES as E, type RunnerNode, type RunnerTarget, type Segment } from '../src/desktop/protocol.js';
 import type { UiaCond, WindowSel } from '../src/types.js';
-import { noWriteControlRefusal } from './runner-text.js';
+import { hidesValue } from '../src/secrets/credential-field.js';
+import { gridText, noWriteControlRefusal } from './runner-text.js';
 import { selfSignedCert } from './fake-runner-cert.js';
 
 export const RUNNER_TOKEN = 'tok-5d8e3a71';
@@ -53,6 +54,10 @@ export const CLIPBOARD_FRESHNESS_MS = 10_000;
 export const RUNNER_MAX_FILE_BYTES = 36 * 1024 * 1024;
 const INVALID_PARAMS = -32602;
 const METHOD_NOT_FOUND = -32601;
+/** RpcErrors.LimitCode, and GridReader.MaxRows and MaxTextBytes. */
+const RUNNER_LIMIT_CODE = -32009;
+const TABLE_MAX_ROWS = 10_000;
+const TABLE_MAX_TEXT_BYTES = 8 * 1024 * 1024;
 /** RunnerService.RepairRefusal: a repair-mode action or key the floor never allows. */
 const REPAIR_REFUSAL = 'policy_refused: repair mode allows only expand, read, Escape without a target, and click on tabs, list items and tree items';
 const REPAIR_ACTIONS = ['expand', 'read', 'click', 'key'];
@@ -134,6 +139,8 @@ interface El {
   onType?: () => void;
   /** What ExpandCollapse.Expand does; an element without it (and not a ComboBox) cannot expand. */
   onExpand?: () => void;
+  /** A grid's column headers (UIA's Table pattern): an element with them is a grid table.read reads. */
+  columns?: string[];
 }
 /** A top-level window. `onCancel`: what Escape does to it (a form's CancelButton, a dialog's IDCANCEL). */
 interface Win { title: string; exe: string; automationId: string; className: string; root: El; owner?: Win; onCancel?: () => void }
@@ -192,7 +199,7 @@ class DemoApp implements AppModel {
 
   private mainWindow(): Win {
     const search = el('Edit', 'txtSearch', 'Search');
-    const grid = el('DataGrid', 'gridResults', 'Results');
+    const grid = el('DataGrid', 'gridResults', 'Results', { columns: ['Order', 'Customer', 'Status', 'Amount'] });
     const count = el('Text', 'lblCount', '');
     const openOnly = el('CheckBox', 'chkOpenOnly', 'Open orders only', { value: 'Off' });
     const status = el('ComboBox', 'cmbStatus', 'Status', { value: 'All', items: ['All', 'Open', 'Closed'] });
@@ -366,6 +373,13 @@ export class FakeRunner {
   clockOffsetMs = 0;
   /** Another application's window holds the foreground (clipboard.read is refused). */
   foregroundElsewhere = false;
+  /**
+   * What table.read finds in any grid instead of its own rows (a test's list): its headers, every row, the count it
+   * states (default: its row count; null: none), and whether it numbers its rows. `changing`: the list changes at every
+   * read, as one the app keeps refreshing (the runner reads it again until its timeout). `passwordCells`: cells (row,
+   * column) that are password fields.
+   */
+  table: { columns: string[]; rows: string[][]; stated?: number | null; unnumbered?: boolean; changing?: boolean; passwordCells?: [number, number][] } | undefined;
   /** Answers every request of a method with this error (a test's copy of a text the real runner sends). */
   errorFor: Record<string, { code: number; message: string } | undefined> = {};
   /** The exe the no-write-control refusal names (null: the runner's "this app" fallback); default the window's own. */
@@ -873,9 +887,49 @@ export class FakeRunner {
         if (text.length > MAX_CLIPBOARD_CHARS) throw new RpcError(E.policy_refused, `policy_refused: the clipboard holds more than ${MAX_CLIPBOARD_CHARS} characters`);
         return { text };
       }
+      case 'table.read':
+        return this.tableRead(this.requireRun(p), p);
       default:
         throw new RpcError(-32601, `unknown method ${method}`);
     }
+  }
+
+  /**
+   * RunnerService.TableRead and GridReader: the grid's headers and every row, in the runner's limit sentences
+   * (gridText reads them from GridReader.cs). Sends no input: the run's last act and focus stay as they were.
+   */
+  private async tableRead(run: Run, p: Record<string, unknown>): Promise<unknown> {
+    const maxRows = p.maxRows;
+    if (typeof maxRows !== 'number' || !Number.isInteger(maxRows)) throw new RpcError(INVALID_PARAMS, 'invalid params: maxRows must be an integer');
+    if (maxRows < 1 || maxRows > TABLE_MAX_ROWS) throw new RpcError(INVALID_PARAMS, `invalid params: maxRows must be between 1 and ${TABLE_MAX_ROWS}`);
+    const target = p.target as RunnerTarget;
+    const { el: e } = await this.findWithin(run, target, p.timeoutMs as number);
+    if (e.isPassword) throw new RpcError(E.policy_refused, 'policy_refused: reading a password or credential field is not allowed');
+    if (!e.columns) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('NoRows')}`);
+    if (this.table?.changing) throw new RpcError(E.timeout, `timeout: the list changed while it was read (${describeTarget(target)})`);
+    if (this.table?.unnumbered) throw new RpcError(INVALID_PARAMS, `invalid params: ${gridText('Unnumbered')}`);
+    const columns = this.table?.columns ?? e.columns;
+    // GridReader's hidden-value rule: a column headed like a credential, or a password cell, comes back empty.
+    const hiddenColumns = new Set(columns.flatMap((c, i) => (hidesValue([c]) ? [i] : [])));
+    const passwordCells = new Set((this.table?.passwordCells ?? []).map(([r, c]) => `${r},${c}`));
+    const rows = (this.table?.rows ?? e.children.map((r) => r.children.map((c) => c.value ?? c.name))).map((row, r) => row.map((cell, c) => {
+      if (!hiddenColumns.has(c) && !passwordCells.has(`${r},${c}`)) return cell;
+      hiddenColumns.add(c);
+      return '';
+    }));
+    const stated = this.table && this.table.stated !== undefined ? this.table.stated : rows.length;
+    // A count the list states is named until more rows than it states were read (GridReader's trusted count).
+    const tooMany = (says: number | null) => new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText(maxRows >= TABLE_MAX_ROWS ? 'TooManyRowsAtMost' : 'TooManyRows', maxRows, says === null ? '' : gridText('RowsItSays', says))}`);
+    if (columns.length > 200) throw new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText('TooManyColumns', columns.length)}`);
+    if (stated !== null && stated > maxRows) throw tooMany(stated);
+    let bytes = 0;
+    rows.forEach((row, i) => {
+      if (row.length > 200) throw new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText('TooManyColumns', row.length)}`);
+      if (i >= maxRows) throw tooMany(stated !== null && stated >= i ? stated : null);
+      for (const cell of row) bytes += Buffer.byteLength(cell, 'utf8');
+      if (bytes > TABLE_MAX_TEXT_BYTES) throw new RpcError(RUNNER_LIMIT_CODE, `limit: ${gridText('TooMuchText', i + 1)}`);
+    });
+    return { columns, rows, ...(hiddenColumns.size ? { hiddenColumns: [...hiddenColumns].sort((a, b) => a - b) } : {}) };
   }
 
   /** The ERP Demo's changes for this launch: `--ui v1|v2` in the args, else the runner's erpUi; then erpChanges. */
@@ -1137,10 +1191,10 @@ class ErpApp implements AppModel {
     const from = el('Edit', 'txtDateFrom', 'Date from', { value: '2026-01-01' });
     const to = el('Edit', 'txtDateTo', 'Date to', { value: '2026-12-31' });
     const count = el('Text', 'lblResultCount', '');
-    const grid = el('Table', 'gridResults', 'Results');
+    const columns = ['Document', 'Date', 'Company', 'Vendor', 'Amount', 'Currency', 'Status'];
+    const grid = el('Table', 'gridResults', 'Results', { columns });
     const detail = el('Edit', 'txtDetail', 'Detail', { value: '' });
     const status = el('Text', 'lblStatus', 'Signed in as clerk');
-    const columns = ['Document', 'Date', 'Company', 'Vendor', 'Amount', 'Currency', 'Status'];
     const search = () => {
       if (!company.value) { count.name = 'Choose a company code.'; return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from.value ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(to.value ?? '')) { count.name = 'Dates must be YYYY-MM-DD.'; return; }

@@ -144,6 +144,12 @@ public interface IDesktop
     /// never log the text.
     /// </summary>
     string? ReadClipboardText(int maxChars, Action<ClipboardState> check);
+
+    /// <summary>
+    /// The element as a grid whose rows a table read can take (<see cref="GridReader"/>): UI Automation's Grid pattern,
+    /// read and scrolled through patterns only. Null when the element has no such pattern.
+    /// </summary>
+    IUiGrid? OpenGrid(IUiNode element);
 }
 
 /// <summary>Who owns the clipboard and its sequence number, read while the clipboard is open.</summary>

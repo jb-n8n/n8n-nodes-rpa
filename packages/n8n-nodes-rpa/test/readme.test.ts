@@ -106,9 +106,9 @@ describe('the README', () => {
   });
 
   it('counts the operations the node has, as the operations reference does', () => {
-    expect(OPERATION_OPTIONS).toHaveLength(15);
-    expect(doc.readme).toContain('eight credentials, fifteen operations and the RPA Queue Trigger');
-    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+    expect(OPERATION_OPTIONS).toHaveLength(16);
+    expect(doc.readme).toContain('eight credentials, sixteen operations and the RPA Queue Trigger');
+    expect(doc.operations).toContain('The **RPA** node has sixteen operations.');
   });
   it('counts eight credentials', () => {
     expect(doc.readme).toContain('eight credentials');
@@ -310,7 +310,7 @@ describe('the fleet guide (the MSI)', () => {
 
   it('covers Intune, Configuration Manager, application control, imaging, upgrades, the proxy and the certificate', () => {
     for (const h of ['## 2. Intune: a Win32 app', '## 3. Configuration Manager: an application', '## 4. Enrollment tokens', '## 5. Enroll at first boot, never image an enrolled machine',
-      '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Signed packages and application control', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
+      '## 6. Upgrade', '## 7. Network: the proxy and RPA Control\'s certificate', '## 8. Application control and checking the package', '## 9. Uninstall']) expect(doc.fleet, h).toContain(`\n${h}\n`);
     for (const text of ['Detection rule', 'Supersedence', 'AppLocker', 'WDAC', 'bypass list', 'CONTROL_CA']) expect(doc.fleet, text).toContain(text);
     expect(doc.windows).toContain('[the MSI](windows-fleet.md)');
   });
@@ -635,7 +635,7 @@ describe('the work queues in the docs', () => {
       expect(doc.operations, o.name).toMatch(new RegExp(`^### ${o.name}$`, 'm'));
     }
     expect(doc.operations).toMatch(/^## RPA Queue Trigger$/m);
-    expect(doc.operations).toContain('The **RPA** node has fifteen operations.');
+    expect(doc.operations).toContain('The **RPA** node has sixteen operations.');
   });
 
   it('says every item must reach Complete Queue Item, on the queue operations and on the trigger, as the node says it', () => {

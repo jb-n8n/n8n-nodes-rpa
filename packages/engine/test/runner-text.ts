@@ -13,3 +13,16 @@ export function noWriteControlRefusal(exe: string | null): string {
   if (!literal) throw new Error('the runner no longer says "the policy lists no write control of": update the engine\'s NO_WRITE_CONTROL_REFUSAL');
   return `policy_refused: ${literal.replace('{exe ?? "this app"}', exe ?? 'this app')}`;
 }
+
+const GRID_READER = new URL('../../../desktop/runner/src/Rpa.Runner.Core/Ui/GridReader.cs', import.meta.url);
+
+/**
+ * One of GridReader's sentences (TooManyRows, RowsItSays, TooManyColumns, TooMuchText, NoRows, Unnumbered …) with its
+ * {0}, {1} … filled in, as the runner formats it: the fake runner's table.read answers with the runner's own words.
+ */
+export function gridText(name: string, ...args: (string | number)[]): string {
+  const source = readFileSync(GRID_READER, 'utf8');
+  const one = new RegExp(`public const string ${name} =\\s*"((?:[^"\\\\]|\\\\.)*)";`).exec(source)?.[1];
+  if (one === undefined) throw new Error(`GridReader.cs no longer has the sentence ${name}`);
+  return one.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)]));
+}

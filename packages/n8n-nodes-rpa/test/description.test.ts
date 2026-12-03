@@ -54,6 +54,7 @@ const SPEC_OPERATIONS = [
   { value: 'completeQueueItem', action: 'Complete a claimed queue item' },
   { value: 'extendQueueItem', action: 'Extend the lock of a claimed queue item' },
   { value: 'deferQueueItem', action: 'Give a claimed queue item back until a later time' },
+  { value: 'listReviewItems', action: 'List the work queue items waiting for a person' },
 ];
 const operationValues = (OPERATIONS.options as INodePropertyOptions[]).map((o) => String(o.value));
 const optionEntries = (d.properties.find((p) => p.name === 'options')?.options ?? []) as INodeProperties[];
@@ -607,7 +608,7 @@ describe('quick operations', () => {
     ['importSteps', 'Import steps from a recording, code or a UiPath bot'], ['listMachines', 'List the Windows machines of RPA Control'],
     ['addQueueItems', 'Add items to an RPA Control work queue'], ['getNextQueueItem', 'Claim the next items of a work queue'],
     ['completeQueueItem', 'Complete a claimed queue item'], ['extendQueueItem', 'Extend the lock of a claimed queue item'],
-    ['deferQueueItem', 'Give a claimed queue item back until a later time'],
+    ['deferQueueItem', 'Give a claimed queue item back until a later time'], ['listReviewItems', 'List the work queue items waiting for a person'],
   ];
 
   it('lists the operations in menu order with their actions; Screenshot is first and the default', () => {

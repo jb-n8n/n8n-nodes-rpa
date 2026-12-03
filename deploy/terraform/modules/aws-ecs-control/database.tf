@@ -7,6 +7,11 @@
 #   are generated as aws-ecs-browser's token is: an ephemeral random_password written with the write-only
 #   secret_string_wo, so neither enters plan or state. To rotate one, change its secret_string_wo_version, apply,
 #   ALTER ROLE ... PASSWORD to match, and restart the service.
+# - Post-quantum key exchange on the task's link to the database: from PostgreSQL 18, a parameter group sets ssl_groups
+#   to the hybrid X25519MLKEM768 first, then the classical groups (dynamic, no reboot; ML-KEM needs TLS 1.3, which
+#   RPA Control's client and RDS both speak). PostgreSQL 16 and 17 cannot select a hybrid group: they keep RDS's
+#   default parameter group, and the link stays classical. RDS's default rds.force_ssl (1 from PostgreSQL 15) applies
+#   either way, as this group sets nothing else.
 # - The database's security group admits the database port from the task's security group (the service and the
 #   migration task) and rds.admin_security_group_ids only.
 
@@ -43,6 +48,32 @@ resource "aws_vpc_security_group_ingress_rule" "db_from_admin" {
   tags                         = var.tags
 }
 
+locals {
+  rds_major = var.rds == null ? null : tonumber(split(".", var.rds.engine_version)[0])
+  # PostgreSQL 18 and later: the hybrid post-quantum group first, the classical ones for clients without it.
+  rds_ssl_groups = local.rds_major == null ? false : local.rds_major >= 18
+}
+
+resource "aws_db_parameter_group" "this" {
+  count = local.rds_ssl_groups ? 1 : 0
+
+  name_prefix = "${var.name}-"
+  family      = "postgres${local.rds_major}"
+  description = "RPA Control database: post-quantum (hybrid ML-KEM) TLS key exchange first"
+  tags        = var.tags
+
+  parameter {
+    name         = "ssl_groups"
+    value        = "X25519MLKEM768:X25519:prime256v1"
+    apply_method = "immediate"
+  }
+
+  # A new family (a major upgrade) makes a new group before the instance leaves the old one.
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "aws_db_subnet_group" "this" {
   count = var.rds == null ? 0 : 1
 
@@ -67,6 +98,7 @@ resource "aws_db_instance" "this" {
   manage_master_user_password = true
   port                        = var.database_port
   db_subnet_group_name        = aws_db_subnet_group.this[0].name
+  parameter_group_name        = local.rds_ssl_groups ? aws_db_parameter_group.this[0].name : null
   vpc_security_group_ids      = [aws_security_group.db[0].id]
   publicly_accessible         = false
   multi_az                    = var.rds.multi_az

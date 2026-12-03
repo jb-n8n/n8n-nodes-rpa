@@ -20,6 +20,7 @@ import { createControl, createPool, runMain, start } from '../src/server.mjs';
 import { dbSkip, withDatabase } from './helpers.js';
 import { startPgStub } from './pg-stub.js';
 import { fakePool, get, LOOPBACK, memoryLog, raw, TEST_PASSWORD, testConfig, upgradeRequest } from './service-helpers.js';
+import { testCertificate } from './tls-helpers.js';
 
 const SERVER = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 const POSIX = process.platform !== 'win32';
@@ -284,6 +285,41 @@ test('main: unknown settings are logged at error level and the start goes on', a
   assert.deepEqual(entries().map((e) => [e.level, e.msg]), [['error', 'RPA_CONTROL_QUEUE_SWEEP_SECONDS is not a setting of this version and is ignored']]);
   proc.emit('SIGTERM', 'SIGTERM');
   assert.equal(await proc.exited, 0);
+});
+
+test('main: with RPA_CONTROL_TLS_POST_QUANTUM=require one line at start says so; with prefer nothing is said', async () => {
+  const served = testCertificate('rpa.example.com');
+  const linesAtStart = async (mode) => {
+    const { log, entries } = memoryLog();
+    const proc = fakeProcess();
+    let started = false;
+    runMain({
+      env: {
+        RPA_CONTROL_PUBLIC_HOSTS: 'rpa.example.com',
+        RPA_CONTROL_DATABASE_URL: 'postgres://u@127.0.0.1/d',
+        RPA_CONTROL_TLS_CERT_FILE: served.certFile,
+        RPA_CONTROL_TLS_KEY_FILE: served.keyFile,
+        ...(mode === undefined ? {} : { RPA_CONTROL_TLS_POST_QUANTUM: mode }),
+      },
+      log,
+      proc,
+      startControl: async () => {
+        started = true;
+        return { close: async () => {} };
+      },
+    });
+    await sleep(10);
+    assert.equal(started, true, String(mode));
+    proc.emit('SIGTERM', 'SIGTERM');
+    assert.equal(await proc.exited, 0);
+    return entries().filter((e) => e.msg !== 'stopping').map((e) => [e.level, e.msg]);
+  };
+  assert.deepEqual(await linesAtStart('require'), [[
+    'info',
+    'the service listener accepts only TLS 1.3 with a hybrid post-quantum key exchange (RPA_CONTROL_TLS_POST_QUANTUM=require: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) and refuses every other client',
+  ]]);
+  assert.deepEqual(await linesAtStart('prefer'), []);
+  assert.deepEqual(await linesAtStart(undefined), []);
 });
 
 /** Opens an upgraded connection: resolves with the socket and a promise of its close, once the 101 arrived. */

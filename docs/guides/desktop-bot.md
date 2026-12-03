@@ -116,7 +116,12 @@ values. It uses your project's **RPA Step Signing** credential whatever its name
 `RPA Step Signing account`), and names it in the `Signing key:` line. With several, it asks which at a terminal, or
 takes `--signing-key "<its name>"`: bots signed with one key do not run with another. The same goes for **RPA Browser**.
 A signing key it finds is kept as it is, also an HMAC key (0.2): the line says so, and `--replace-signing-key` makes a
-key pair in its place. The private key stays in n8n and is never shown, so there is no copy to keep: a key-pair approval holds on this n8n only, and on another n8n, or after a lost one, the bots are approved again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
+key pair in its place. It overwrites an HMAC key, which nothing shows again: have that key at hand first, as
+[From 0.2 to key-pair approvals](../reference/security.md#from-02-to-key-pair-approvals) says. There is no copy of
+the private key to keep: it is only in RPA Step Signing, the setup command never prints it, and the file
+`keys rotate --out` writes is deleted once pasted. n8n's own backup protects it, n8n's database with
+`N8N_ENCRYPTION_KEY` kept apart from it: without that backup, a lost n8n means a new key pair and every bot approved
+again ([sign it again](move-a-bot.md#change-an-approved-bot-or-sign-it-again)).
 Run the command again at any time: it reuses only what your own project owns, and asks first about what it finds in
 another project. A form it made, or RPA 0.1.0 made, that differs from this version's template, for example after an
 upgrade, is listed by what differs, with the question `Update this form to this version? (y/N)`. `--form-login basic` serves approvers with
@@ -138,7 +143,7 @@ this way.
 
 1. In n8n, make an API key: **Settings → n8n API → Create API key**. Leave **Scopes** on **All**, and set
    **Expiration** to **7 days**, the shortest in its list. The stricter way: under **Scopes**, choose **Custom** and
-   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`.
+   tick only `workflow:create`, `workflow:read`, `workflow:update`, `workflow:delete`, `workflow:list`, `workflow:activate`, `credential:create`, `credential:read`, `credential:update`, `credential:delete`, `credential:list`, `user:read`, `dataTable:list`, `dataTableRow:read` (the last two only check a 0.2 signing key against the stored approvals when `--replace-signing-key` replaces it).
 2. Run the command and paste the key when it asks `n8n API key (not shown):`.
 3. Revoke the key when the command is done: **Settings → n8n API**, the key's **⋯**, **Revoke**. Its last lines say so.
 

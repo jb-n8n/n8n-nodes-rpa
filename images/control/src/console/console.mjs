@@ -1,5 +1,5 @@
 // The admin console on the admin listener: sign-in with single sign-on, the session, the role check and CSRF
-// protection, the home page, and the pages (pages/: Machines, Enrollment tokens, Client keys, Sessions; each file lists
+// protection, the home page, and the pages (pages/: Machines, Enrollment tokens, Client keys, Queues, Sessions; each file lists
 // its paths and roles). The console exists only when single sign-on is configured
 // (config.console, the RPA_CONTROL_OIDC_* settings and RPA_CONTROL_CONSOLE_URL); otherwise no /console path is
 // registered and every one answers 404. It is never on the service listener (http.mjs keeps /console off it).
@@ -135,12 +135,13 @@ const userOf = (s) => ({ subject: s.subject, name: s.name, role: s.role });
  * (nothing is registered), else { route, close }.
  * @param {{ route: Function }} admin the admin listener (http.mjs)
  * @param {{ pool: any, config: ReturnType<typeof import('../config.mjs').loadConfig>, log: any,
- *   audit: { emit: Function }, registry?: any, workerLeg?: any, now?: () => number }} options pool: where the console
+ *   audit: { emit: Function }, registry?: any, workerLeg?: any, queues?: any, now?: () => number }} options pool: where the console
  *   writes, the same handle as the admin API (in the service the leader's checked writes, leader.mjs fenced: query and
  *   connect); registry and workerLeg: the machine leg's registry and the worker leg, which the pages read live state
- *   from and whose connections an action ends (pages/pages.mjs)
+ *   from and whose connections an action ends (pages/pages.mjs); queues: the work queues (queues.mjs createQueues),
+ *   whose resolve the Queues page calls (without them there is no Queues page)
  */
-export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, now = Date.now }) {
+export function consoleRoutes(admin, { pool, config, log, audit, registry, workerLeg, queues, now = Date.now }) {
   const settings = config.console;
   if (settings === undefined) return undefined;
   const oidc = createOidc({ settings, now });
@@ -340,11 +341,12 @@ export function consoleRoutes(admin, { pool, config, log, audit, registry, worke
 <li><a href="/console/machines">Machines</a>: approve, release and revoke machines, and see what they run.</li>
 <li><a href="/console/tokens">Enrollment tokens</a>: make a token for new machines of a pool, or end one.</li>
 <li><a href="/console/client-keys">Client keys</a>: the keys n8n uses to reach RPA Control.</li>
-<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
+${queues === undefined ? '' : html`<li><a href="/console/queues">Queues</a>: the work queues, their items in each status, and the items in review.</li>
+`}<li><a href="/console/sessions">Sessions</a>: who is signed in to the console.</li>
 </ul>`);
   });
 
-  consolePages({ route, pool, config, log, registry, workerLeg, now });
+  consolePages({ route, pool, config, log, registry, workerLeg, queues, now });
 
   admin.route('GET', '/console/console.css', (req, res) => send(res, 200, STYLESHEET, { type: 'text/css; charset=utf-8' }));
 

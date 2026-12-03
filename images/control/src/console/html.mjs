@@ -38,6 +38,7 @@ export const SECTIONS = Object.freeze([
   { path: '/console/machines', label: 'Machines' },
   { path: '/console/tokens', label: 'Enrollment tokens' },
   { path: '/console/client-keys', label: 'Client keys' },
+  { path: '/console/queues', label: 'Queues' },
   { path: '/console/sessions', label: 'Sessions' },
 ]);
 
@@ -111,5 +112,6 @@ td.actions{white-space:nowrap}
 .pager{display:flex;gap:1.5rem;align-items:center;margin:1rem 0}
 .empty{background:#fff;border:1px dashed #9a9aa0;padding:1.25rem}
 ul.values{margin:0;padding-left:1.1rem}ul.values li{margin:.15rem 0}
+ul.choices{list-style:none;margin:1rem 0;padding:0}ul.choices li{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem 1rem;margin:0 0 1rem}ul.choices form{flex:0 0 11rem}ul.choices form button{width:100%}ul.choices span{flex:1 1 20rem}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 `;

@@ -11,7 +11,7 @@
     "./server": "./src/server.mjs"
   },
   "engines": {
-    "node": ">=22.14"
+    "node": ">=22.20"
   },
   "scripts": {
     "start": "node --disable-sigusr1 src/server.mjs",

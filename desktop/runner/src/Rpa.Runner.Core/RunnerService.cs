@@ -102,6 +102,7 @@ public sealed class RunnerService
         "screenshot" => WithRun(p, ct, Screenshot),
         "look" => WithRun(p, ct, Look),
         "clipboard.read" => WithRun(p, ct, ClipboardRead),
+        "table.read" => WithRun(p, ct, TableRead),
         _ => throw new RpcException(RpcErrors.MethodNotFound, "method_not_found", "method not found"),
     };
 
@@ -926,6 +927,81 @@ public sealed class RunnerService
             throw RpcErrors.PolicyRefused($"the clipboard holds more than {MaxClipboardChars} characters");
         _log.Info($"clipboard.read chars={text.Length}");
         return new JsonObject { ["text"] = text };
+    }
+
+    /// <summary>
+    /// Every row of a grid, a table or a list in details view, with its headers (<see cref="GridReader"/>): read by row
+    /// index through UI Automation patterns only, scrolling a list that virtualizes its rows and putting its scroll
+    /// position back. Sends no input, selects and focuses nothing, and leaves the foreground as it is. A list that changes
+    /// while it is read is read again from the top until the timeout. More rows than maxRows, more than
+    /// <see cref="GridReader.MaxColumns"/> columns or more than <see cref="GridReader.MaxTextBytes"/> of cell text end
+    /// the read with a <c>limit:</c> error: never part of a list. The cell text is never logged, only the counts.
+    /// </summary>
+    private JsonNode TableRead(RunState run, Params p, CancellationToken ct)
+    {
+        var target = p.ReqTarget("target");
+        var maxRows = (int)p.ReqLong("maxRows", 1, GridReader.MaxRows);
+        var timeout = TimeSpan.FromMilliseconds(p.OptLong("timeoutMs", 0, MaxTimeoutMs) ?? DefaultActTimeoutMs);
+        var deadline = _time.GetUtcNow() + timeout;
+        RequireSession();
+        var what = target.Describe();
+
+        const string NotWhole = "the list was not read whole within the step's timeout";
+        void CheckTime()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_time.GetUtcNow() >= deadline) throw new RetryableActionException(NotWhole);
+        }
+
+        // Why the last attempt failed. When the time runs out, the timeout says that reason, wherever the deadline fell
+        // (between attempts, or inside the next one): a list that kept changing is reported as changing.
+        string? lastWhy = null;
+        while (true)
+        {
+            if (lastWhy is not null && _time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
+            var res = _resolver.Resolve(run, target, Remaining(deadline), ct);
+            if (Redaction.HidesValue(res.Element))
+                throw RpcErrors.PolicyRefused("reading a password or credential field is not allowed");
+            var grid = _desktop.OpenGrid(res.Element) ?? throw RpcErrors.InvalidParamsError(GridReader.NoRows);
+            try
+            {
+                var table = GridReader.Read(grid, maxRows, CheckTime);
+                _log.Info($"table.read candidate={res.Candidate} rows={table.Rows.Count} columns={table.Columns.Count} hiddenColumns={table.HiddenColumns.Count}");
+                var rows = new JsonArray();
+                foreach (var row in table.Rows) rows.Add(Texts(row));
+                var answer = new JsonObject { ["columns"] = Texts(table.Columns), ["rows"] = rows };
+                // The columns in which a password or credential-like cell came back empty (GridReader): only when there are any.
+                if (table.HiddenColumns.Count > 0)
+                {
+                    var hidden = new JsonArray();
+                    foreach (var c in table.HiddenColumns) hidden.Add((JsonNode?)JsonValue.Create(c));
+                    answer["hiddenColumns"] = hidden;
+                }
+                return answer;
+            }
+            catch (RetryableActionException e)
+            {
+                // Out of time inside an attempt that followed a failed one: the earlier reason is the one to give.
+                if (e.Message != NotWhole || lastWhy is null) lastWhy = e.Message;
+                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(TargetResolver.PollInterval);
+            }
+            catch (ElementGoneException)
+            {
+                lastWhy = "the list went away while it was read";
+                if (_time.GetUtcNow() >= deadline) throw RpcErrors.Timeout($"{lastWhy} ({what})");
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(TargetResolver.PollInterval);
+            }
+        }
+    }
+
+    private static JsonArray Texts(IEnumerable<string> texts)
+    {
+        var a = new JsonArray();
+        foreach (var t in texts) a.Add((JsonNode?)JsonValue.Create(t));
+        return a;
     }
 
     private TimeSpan Remaining(DateTimeOffset deadline)

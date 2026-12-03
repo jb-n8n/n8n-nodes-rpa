@@ -1,8 +1,8 @@
 # Operations reference
 
-The **RPA** node has fifteen operations. The six quick ones take a URL and one or two fields, open a public page and
+The **RPA** node has sixteen operations. The six quick ones take a URL and one or two fields, open a public page and
 need no login. Three advanced ones run, sign and import step lists, **List Machines** reads the Windows machines of RPA
-Control, and five work with RPA Control's [work queues](#work-queues), beside a trigger node of their own, the
+Control, and six work with RPA Control's [work queues](#work-queues), beside a trigger node of their own, the
 [RPA Queue Trigger](#rpa-queue-trigger).
 
 | Operation | What it does | Credentials |
@@ -22,6 +22,7 @@ Control, and five work with RPA Control's [work queues](#work-queues), beside a 
 | **Complete Queue Item** | Complete a claimed queue item | RPA Control |
 | **Extend Queue Item Lock** | Extend the lock of a claimed queue item | RPA Control |
 | **Defer Queue Item** | Give a claimed queue item back until a later time | RPA Control |
+| **List Review Items** | List the work queue items waiting for a person | RPA Control |
 
 Each input item is one run in a fresh browser context. Nothing (cookies, storage, the open page) carries over between
 items, nodes or executions. Failures and their codes are in [Errors](errors.md).
@@ -443,7 +444,7 @@ than the node ([Errors](errors.md#list-machines)).
 
 RPA Control keeps work queues: named lists of items, each with a payload, that bots work one at a time, each item under
 a lock that runs out ([protocol](rpa-control-protocol.md#work-queues)). One workflow adds items; another gets one
-execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The five
+execution per item from the [RPA Queue Trigger](#rpa-queue-trigger), runs its bot, and completes the item. The six
 operations and the trigger use the **RPA Control** credential only, and no browser: **Options** do not apply. Its
 client key must name each queue it uses (`control key create --queues invoices,payroll`); a queue the key does not name
 and a queue that does not exist both fail `forbidden`. When an [instance policy](instance-policy.md#the-keys) has
@@ -489,7 +490,7 @@ add again only after RPA Control answered that its replicas are changing over (`
 Claims up to **Max Items** (1 to 50) items of a queue at once, without waiting, for a workflow that claims on its own
 schedule; the [RPA Queue Trigger](#rpa-queue-trigger) is the usual way. Each claimed item comes out as its own item.
 An empty queue gives no item, and the nodes after it do not run. **Lock Time (Seconds)** (30 to 3,600, **900** by
-default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 900 seconds unless
+default) is how long each item stays locked: RPA Control grants at most its queue's lock setting, 3,600 seconds unless
 set otherwise, and the item says what was granted in `lockSeconds`. The claim's `watcher` is the workflow's id and the
 node's id. A claim whose answer was lost is not sent again: the items it took go to review when their lock runs out.
 
@@ -541,6 +542,29 @@ Gives a claimed item back, not to be claimed before **Defer Until** (30 seconds 
 system it needs is closed. Its attempt is given back: its next claim has the same `attempt` number. It comes out with
 `id`, `status` (`deferred`), `attempt` and `deferUntil`. A defer is sent once: when its answer was lost it fails
 `outcome_unknown`, and an item that was not deferred goes to review when its lock runs out.
+
+### List Review Items
+
+Lists the items in `review` of the queues the **RPA Control** credential's client key names, one item per queue item:
+the ones a person must decide. An item goes to review when its claimer reported a system failure after a write may
+have gone out, or when its lock ran out with no result. It asks RPA Control once, however many items come in, and has
+no field of its own: the queues come from the key. It reads the oldest 100 at most; none in review gives no item, and
+the nodes after it do not run. No item holds a payload, a result or an error text. **RPA: Operations** uses it to
+mail each item once when it goes to review ([RPA: Operations](templates.md#rpa-operations)).
+
+| Field | What it is |
+|---|---|
+| `queue` | The item's queue, as RPA Control names it. |
+| `id` | The item's id. |
+| `reference` | The item's reference, or `null` when it has none. |
+| `attempt` | The attempt the item was on. |
+| `reason` | `submitted`: its claimer reported a system failure after a write may have gone out, so running it again may make that write twice. `lock_expired`: its lock ran out before its claimer reported a result. |
+| `since` | When the item went to review, or when its claimer last reported on it since (UTC). |
+| `total` | How many items of the key's queues are in review, listed or not. |
+
+A person decides each one: on the console's **Queues** page, or with `control item resolve <id> --to new|done|failed`
+(in the RPA Control image, or `npx n8n-nodes-rpa control` from another computer). `new` runs the item again, `done`
+and `failed` end it. The errors are List Machines' ([Errors](errors.md#list-review-items)).
 
 ## RPA Queue Trigger
 

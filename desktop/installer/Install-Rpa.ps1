@@ -404,6 +404,19 @@ $parameters = @{
   Proxy = $proxySecure; ProxyCredential = $ProxyCredential; ProxyCredentialGiven = $proxyCredentialGiven
   ProxyCredentialFile = $ProxyCredentialFile; ControlCa = $null; FromMsi = [bool]$FromMsi
 }
+# The CA, the proxy's credentials and the enrollment token are taken from their files only where an administrator put
+# them: a file someone else could have put or changed there would pick the CA this machine trusts for RPA Control,
+# the pool it enrolls in, or the proxy's account (Get-RpaFilePlaceProblem).
+foreach ($given in @($ControlCa, $ProxyCredentialFile, $EnrollmentTokenFile)) {
+  if (-not $given) { continue }
+  try { $placeProblem = Get-RpaFilePlaceProblem $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($given) }
+  catch { $placeProblem = '{0} cannot be used: {1}' -f $given, $_.Exception.Message }
+  if ($placeProblem) {
+    Write-Host $placeProblem
+    Write-Host 'Nothing was changed.'
+    exit 1
+  }
+}
 # The CA file as a full path (a relative one from the current folder), and the proxy's credentials from their file,
 # before the check that RPA Control answers, which uses both as the RPA Supervisor will.
 if ($ControlCa) { $parameters.ControlCa = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ControlCa) }

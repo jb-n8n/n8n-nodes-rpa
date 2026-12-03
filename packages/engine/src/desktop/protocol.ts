@@ -105,6 +105,16 @@ export interface RunnerMethods {
    * than 1000 characters. -32601 from an older runner.
    */
   'clipboard.read': { params: { runId: string }; result: { text: string } };
+  /**
+   * Every row of the grid or list the target resolves to, scrolled through when it virtualizes its rows, each row keyed
+   * on its index in the list (never on its text): `columns` are the headers as the control shows them, each row one
+   * text per column. Sends no input and selects nothing, and puts the scroll position back. `limit` (RUNNER_LIMIT) at
+   * more rows than `maxRows`, more than 200 columns or more than 8 MiB of cell text; `timeout` when the list kept
+   * changing while it was read; invalid params ("the element does not ...") for an element that holds no rows or does
+   * not number them. A cell of a password field or of a credential-like field or column comes back empty, and
+   * `hiddenColumns` (only when there are any; a 0.2 runner never sends it) lists those columns. -32601 from an older runner.
+   */
+  'table.read': { params: { runId: string; target: RunnerTarget; maxRows: number; timeoutMs: number }; result: { columns: string[]; rows: string[][]; hiddenColumns?: number[] } };
 }
 export type RunnerMethod = keyof RunnerMethods;
 
@@ -119,7 +129,13 @@ export const RUNNER_ERROR_CODES = {
   timeout: -32007,
   no_run: -32008,
 } as const;
-export type RunnerErrorKind = keyof typeof RUNNER_ERROR_CODES | 'cannot_act' | 'runner_error';
+export type RunnerErrorKind = keyof typeof RUNNER_ERROR_CODES | 'cannot_act' | 'limit' | 'runner_error';
+/**
+ * A runner's answer that a table read reached one of its limits (rows, columns, cell text): the message is a `limit:`
+ * sentence for a person. Not in RUNNER_ERROR_CODES, so the sentence keeps its `limit:` and fails the run as incomplete,
+ * as the browser's limits do.
+ */
+export const RUNNER_LIMIT = -32009;
 /** JSON-RPC's invalid params: the runner's answer to a malformed request, and its driver's to a control that cannot take the action. */
 export const INVALID_PARAMS = -32602;
 /** JSON-RPC's method not found: a runner older than the method. */
@@ -150,6 +166,8 @@ export class ElementNotUniqueError extends RunnerError { override readonly kind 
 export class ExpectedFileMissingError extends RunnerError { override readonly kind = 'expected_file_missing'; override name = 'ExpectedFileMissingError'; }
 export class RunnerTimeoutError extends RunnerError { override readonly kind = 'timeout'; override name = 'RunnerTimeoutError'; }
 export class NoRunError extends RunnerError { override readonly kind = 'no_run'; override name = 'NoRunError'; }
+/** A table read reached a limit (RUNNER_LIMIT): the message is the runner's `limit:` sentence. */
+export class RunnerLimitError extends RunnerError { override readonly kind = 'limit'; override name = 'RunnerLimitError'; }
 /** The element the target matched cannot take the action (a fill on a button, a check on a text field): drift. */
 export class ElementCannotActError extends RunnerError { override readonly kind = 'cannot_act'; override name = 'ElementCannotActError'; }
 
@@ -162,6 +180,7 @@ const BY_CODE: Record<number, new (code: number, message: string) => RunnerError
   [RUNNER_ERROR_CODES.expected_file_missing]: ExpectedFileMissingError,
   [RUNNER_ERROR_CODES.timeout]: RunnerTimeoutError,
   [RUNNER_ERROR_CODES.no_run]: NoRunError,
+  [RUNNER_LIMIT]: RunnerLimitError,
 };
 
 /** The longest runner message an error keeps. */

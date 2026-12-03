@@ -48,11 +48,15 @@ internal sealed partial class Scenario
         [("wpf", Probe_FarRow)] = ([Not], ""),
         [("wpf", Probe_ComboRead)] = ([Works], ""),
         [("wpf", Probe_CheckRead)] = ([Works], ""),
+        [("wpf", Probe_CheckCheck)] = ([Works], ""),
+        [("wpf", Probe_Uncheck)] = ([Works], ""),
         [("wpf", Probe_DateIso)] = ([Works], ""),
         // Depends on the image's culture: 3/15/2026 is 15 March only with US English.
         [("wpf", Probe_DateUs)] = ([Works, Not], ""),
         [("wpf", Probe_Scroll)] = ([Works], ""),
         [("wpf", Probe_Screenshot)] = ([Works], ""),
+        [("wpf", Probe_ReadTable)] = ([Works], ""),                // All 500 rows, by scrolling the virtualized grid.
+        [("wpf", Probe_ReadTableLimit)] = ([Works], ""),
 
         [("webview2", Probe_RowsInTree)] = ([Not], ""),            // Only the rows in view are in the tree.
         [("webview2", Probe_CellByOwnText)] = ([Works], ""),
@@ -71,6 +75,8 @@ internal sealed partial class Scenario
         [("webview2", Probe_DateReadAfterParts)] = ([Works], "#247"),
         [("webview2", Probe_Scroll)] = ([Works], ""),
         [("webview2", Probe_Screenshot)] = ([Works], ""),
+        [("webview2", Probe_ReadTable)] = ([Works], ""),
+        [("webview2", Probe_ReadTableLimit)] = ([Works], ""),
     };
 
     // Rows recorded in the findings table without a verdict: what the runner returned is written down, and the scenario
@@ -100,6 +106,12 @@ internal sealed partial class Scenario
     private const string Probe_DateParts = "date input: type each part into its own field";
     private const string Probe_Scroll = "grid: scroll to a row far down with PageDown";
     private const string Probe_Screenshot = "screenshot of the window";
+    private const string Probe_ReadTable = "grid: read every row (readTable)";
+    private const string Probe_ReadTableLimit = "grid: readTable with maxRows 100 fails at the limit and says why";
+
+    private const int TableTimeoutMs = 60_000;
+    private static readonly string[] WpfColumns = ["Id", "Name", "Company", "Status", "Balance"];
+    private static readonly string[] WebColumns = ["Id", "Name", "Company", "Status"];
 
     private readonly List<(string Kind, Verdict Verdict)> _findings = [];
 
@@ -154,6 +166,8 @@ internal sealed partial class Scenario
                     await Call("resolve", new { runId = _runId, target = main(new { automationId = "txtSearch" }), timeoutMs = SignInTimeoutMs });
                 })) return;
             await SaveSnapshot($"snapshot-{kind}-main.json", new { title = s.MainTitle }, 3000);
+
+            await TableProbes(s);
 
             await Step($"{s.Tech}: search Granite: type, click Search, read the count", async () =>
             {
@@ -321,6 +335,17 @@ internal sealed partial class Scenario
         var box = TW(s.MainTitle, new { automationId = "chkVip" });
         if (s.Wpf)
         {
+            // The first check and the first uncheck are probes: each is read back at once. The sample's box has two states
+            // (it is not three-state), so there is no indeterminate probe. The step after it makes the state right for the
+            // Save, whatever the probe saw.
+            if (firstTime)
+                await Probe(s, on ? Probe_CheckCheck : Probe_Uncheck, async () =>
+                {
+                    await Act(box, on ? "check" : "uncheck");
+                    var shown = await Read(box);
+                    Expect(shown == (on ? "on" : "off"), $"the step succeeded and a read returns \"{shown}\", not \"{(on ? "on" : "off")}\"");
+                    return $"a read after it returned \"{shown}\"";
+                });
             await Step($"WPF: {(on ? "check" : "uncheck")} the VIP box (the file after the next Save tells)", () => Act(box, on ? "check" : "uncheck"));
             return;
         }
@@ -439,6 +464,47 @@ internal sealed partial class Scenario
         {
             await Call("resolve", new { runId = _runId, target = TW(s.MainTitle, grid, s.FarRow), timeoutMs = ReadTimeoutMs });
             return $"{s.FarRowName} was found";
+        });
+    }
+
+    /// <summary>
+    /// table.read before the search: every customer (500 in WPF's grid, which virtualizes its rows, 300 in the web table),
+    /// each row by its index, the scroll position put back; and with maxRows 100 the read fails with the limit sentence.
+    /// </summary>
+    private async Task TableProbes(Sample s)
+    {
+        var grid = TW(s.MainTitle, new { automationId = s.GridId });
+        var total = s.Wpf ? 500 : 300;
+        await Probe(s, Probe_ReadTable, async () =>
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var t = await Call("table.read", new { runId = _runId, target = grid, maxRows = 10000, timeoutMs = TableTimeoutMs });
+            var columns = t["columns"]!.AsArray().Select(c => c!.GetValue<string>()).ToArray();
+            var rows = t["rows"]!.AsArray().Select(r => r!.AsArray().Select(c => c!.GetValue<string>()).ToArray()).ToList();
+            Expect(columns.SequenceEqual(s.Wpf ? WpfColumns : WebColumns), $"the headers are {string.Join(", ", columns)}");
+            Expect(rows.Count == total, $"{rows.Count} of {total} rows were read");
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var id = (i + 1).ToString(CultureInfo.InvariantCulture);
+                var name = $"Customer {(i + 1).ToString("0000", CultureInfo.InvariantCulture)}";
+                Expect(rows[i].Length == columns.Length && rows[i][0] == id && rows[i][1] == name, $"row {i + 1} reads {string.Join(" | ", rows[i])}");
+            }
+            Expect(await Shows(TW(s.MainTitle, new { automationId = s.GridId }, s.FirstRow), ReadTimeoutMs), $"{s.FirstRowName} is in view again (the scroll position was put back)");
+            return $"{rows.Count} rows, {columns.Length} columns in {watch.ElapsedMilliseconds} ms";
+        });
+        await Probe(s, Probe_ReadTableLimit, async () =>
+        {
+            var want = $"limit: the list has more than 100 rows (it says {total}). Raise maxRows (up to 10000), or narrow the list with the app's own search or filter first";
+            try
+            {
+                await Call("table.read", new { runId = _runId, target = grid, maxRows = 100, timeoutMs = TableTimeoutMs });
+            }
+            catch (RunnerError e) when (e.Code == -32009)
+            {
+                Expect(e.RunnerMessage == want, $"the runner said \"{e.RunnerMessage}\"");
+                return e.RunnerMessage;
+            }
+            throw new ExpectationFailed("the read returned rows past maxRows instead of failing");
         });
     }
 

@@ -116,12 +116,19 @@ test('the image declares a health check on /healthz', { skip, timeout: TIMEOUT }
   assert.equal(down.status, 1);
 });
 
-test('the image\'s Node is 22.9 or later: the health check pins the TLS certificate with allowPartialTrustChain', { skip, timeout: TIMEOUT }, (t) => {
-  const version = shell('node -p process.versions.node');
+test('the image\'s Node is 22.20 or later with OpenSSL 3.5 or later, and the service finds the hybrid post-quantum key exchange in it', { skip, timeout: TIMEOUT }, (t) => {
+  // 22.9 for the health check's allowPartialTrustChain; 22.20 for OpenSSL 3.5 (X25519MLKEM768 and the other hybrids).
+  const version = shell('node -p "process.versions.node + \' \' + process.versions.openssl"');
   assert.equal(version.status, 0, version.stderr);
-  t.diagnostic(`node ${version.stdout}`);
-  const [major, minor] = version.stdout.split('.').map(Number);
-  assert.ok(major > 22 || (major === 22 && minor >= 9), version.stdout);
+  t.diagnostic(`node and openssl: ${version.stdout}`);
+  const [node, openssl] = version.stdout.split(' ');
+  const [major, minor] = node.split('.').map(Number);
+  assert.ok(major > 22 || (major === 22 && minor >= 20), version.stdout);
+  const [sslMajor, sslMinor] = openssl.split('.').map((n) => Number.parseInt(n, 10));
+  assert.ok(sslMajor > 3 || (sslMajor === 3 && sslMinor >= 5), version.stdout);
+  // The service's own check, as it runs at start (config.mjs postQuantumRuntime).
+  const ready = shell('node --input-type=module -e "const m = await import(\'/opt/rpa-control/src/config.mjs\'); process.exit(m.postQuantumRuntime() ? 0 : 1)"');
+  assert.equal(ready.status, 0, ready.stderr);
 });
 
 test('it writes only /tmp: the code is root-owned, and a read-only root file system still lets it run', { skip, timeout: TIMEOUT }, () => {

@@ -13,7 +13,8 @@
     "queues": "/v1/queues/",
     "items": "/v1/items/",
     "machines": "/v1/machines",
-    "audit": "/v1/audit"
+    "audit": "/v1/audit",
+    "review": "/v1/review"
   },
   "secretPrefixes": {
     "enrollmentToken": "rpa_et_",
@@ -807,7 +808,7 @@
     "minLockSeconds": 30,
     "maxLockSeconds": 3600,
     "maxLimit": 100,
-    "defaultLockSeconds": 900,
+    "defaultLockSeconds": 3600,
     "maxWaitingClaims": 100
   },
   "queueLimits": {
@@ -820,7 +821,8 @@
     "maxReferenceChars": 256,
     "maxPriority": 100,
     "minDeferSeconds": 30,
-    "maxDeferSeconds": 2592000
+    "maxDeferSeconds": 2592000,
+    "maxReviewItems": 100
   },
   "auditLimits": {
     "maxEventBytes": 65536,
@@ -846,7 +848,8 @@
       "paths.queues",
       "paths.items",
       "paths.machines",
-      "paths.audit"
+      "paths.audit",
+      "paths.review"
     ]
   }
 }

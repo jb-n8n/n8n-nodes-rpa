@@ -13,9 +13,14 @@ import desktopCode from '../template-src/patterns/desktop-bot/workflow.js?raw';
 import desktopJson from '../template-src/patterns/desktop-bot/workflow.json?raw';
 import repairCode from '../template-src/patterns/bot-with-repair/workflow.js?raw';
 import repairJson from '../template-src/patterns/bot-with-repair/workflow.json?raw';
+import queueAddCode from '../template-src/patterns/queue-add-items/workflow.js?raw';
+import queueAddJson from '../template-src/patterns/queue-add-items/workflow.json?raw';
+import queueWorkCode from '../template-src/patterns/queue-work-items/workflow.js?raw';
+import queueWorkJson from '../template-src/patterns/queue-work-items/workflow.json?raw';
 import { readArgs, usageAnswer, writeNewFile } from './command.mjs';
 import { usageError, type Outcome } from './envelope.mjs';
 import { WORKFLOW_NEW_USAGE } from './options.mjs';
+import { PAYLOAD_HINT } from '../nodes/Playwright/description/queues.js';
 import { nameAndWas, SHIPPED_WORKFLOWS } from '../nodes/Playwright/shipped-workflows.js';
 
 const COMMAND = 'workflow new';
@@ -87,6 +92,16 @@ const approvedSteps = (node: 'Get active steps' | 'Get pending'): Fill => ({
   why: `${SHIPPED_WORKFLOWS.approvedSteps.name}, which the setup command made and published: its id from the entry's doctor (the item ${SHIPPED_WORKFLOWS.approvedSteps.name}, its id), as { __rl: true, mode: 'id', value: '<its id>' }. search_workflows lists it only when your n8n user may open its project, which it should not. Never replace this node with a read of playwright_steps.`,
   decidedBy: 'agent',
 });
+
+/** The work queue both queue patterns use: the same name on each. */
+const QUEUE = (other: string, node = 'Add queue items'): Fill => ({
+  node,
+  field: 'queue',
+  why: `The work queue's name in RPA Control, the same as on the bot's ${other} workflow: 1 to 63 letters, digits, dots, underscores or hyphens. The person names it; the RPA Control credential's client key must name it too.`,
+  decidedBy: 'person',
+});
+/** The RPA Control credential of a queue pattern. */
+const CONTROL = (node: string, what: string): Fill => ({ node, field: 'credentials.rpaControlApi', why: bindById('rpaControlApi', what), decidedBy: 'agent' });
 
 export const PATTERNS: readonly Pattern[] = [
   {
@@ -178,6 +193,79 @@ export const PATTERNS: readonly Pattern[] = [
         field: 'workflowId',
         why: `${nameAndWas('approveByEmail')}, which the person imports and publishes with the same RPA Site Login on its Sign steps: its id from search_workflows, as { __rl: true, mode: 'id', value: '<its id>' }. Never run it yourself. ${APPROVALS_ELSEWHERE}`,
         decidedBy: 'agent',
+      },
+    ],
+  },
+  {
+    name: 'queue-add-items',
+    summary: 'reads the work of one bot from a table on a schedule and adds one RPA Control queue item per row, never twice for the same reference; queue-work-items works the queue.',
+    code: queueAddCode,
+    json: queueAddJson,
+    fill: [
+      { ...SCHEDULE, why: 'When the work is read: every day at 6:00 as it comes. Set the time the person asked for.' },
+      {
+        node: 'Get work',
+        field: 'dataTableId',
+        why: 'The table with one row per unit of work, each with its own reference column, or the person\'s own node in its place (a sheet, a database); then the node is turned on. The person picks it.',
+        decidedBy: 'person',
+      },
+      QUEUE('queue-work-items'),
+      {
+        node: 'Add queue items',
+        field: 'reference',
+        why: 'Each row\'s own key, unique in the queue, such as an invoice number: {{ $json.reference }} as it comes, or the column that holds it. RPA Control skips a row whose reference the queue holds already (added false, with the id of the item that holds it), so a second run adds nothing twice. A row without a reference is added every time.',
+        decidedBy: 'agent',
+      },
+      {
+        node: 'Add queue items',
+        field: 'payload',
+        why: `What the bot needs from the row, as a JSON object: the whole row as it comes, or only its columns the bot reads. ${PAYLOAD_HINT}`,
+        decidedBy: 'agent',
+      },
+      CONTROL('Add queue items', 'The RPA Control credential whose client key names the queue.'),
+    ],
+  },
+  {
+    name: 'queue-work-items',
+    summary:
+      'one Windows desktop bot through RPA Control that works the items of a queue, one execution per item from the RPA Queue Trigger, and completes each: done, a business failure, or a system failure. '
+      + 'The item runs again only when the run says nothing was written; a bot that writes before it can fail sends it to review instead.',
+    code: queueWorkCode,
+    json: queueWorkJson,
+    fill: [
+      QUEUE('queue-add-items', 'RPA Queue Trigger'),
+      CONTROL('RPA Queue Trigger', 'The RPA Control credential whose client key names the queue and the pool. Bind the same one on Extend lock, Run steps, Complete done, Complete business failure and Complete system failure.'),
+      {
+        node: 'RPA Queue Trigger',
+        field: 'itemsAtOnce',
+        why: 'How many items of the queue run at the same time: 1 as it comes, often the number of machines in the pool. Ask the person.',
+        decidedBy: 'agent',
+      },
+      approvedSteps('Get active steps'),
+      {
+        node: 'Run steps',
+        field: 'pool',
+        why: 'The pool of Windows machines in RPA Control the bot runs on, typed in, never an expression (the RPA node\'s List Machines shows the machines of each pool). Ask the person which.',
+        decidedBy: 'person',
+      },
+      VERIFY,
+      {
+        node: 'Run steps',
+        field: 'options.variables',
+        why: 'One variable per {{var.name}} the steps use, read from the item\'s payload, such as {{ $(\'RPA Queue Trigger\').first().json.payload.amount }}. Never a secret: a secret goes in an RPA Secret Variables credential that the person makes, bound on Run steps by its id (rpaSecretVariablesApi).',
+        decidedBy: 'agent',
+      },
+      {
+        node: 'Refused by a business rule?',
+        field: 'conditions',
+        why: 'The business rule, as a condition on what the steps read ($json): true is a business failure, final and never tried again. It is false until then, so every run that worked is Done. The person says what the rule is.',
+        decidedBy: 'person',
+      },
+      {
+        node: 'Complete system failure',
+        field: 'submitted',
+        why: 'A Write May Have Gone Out. As it comes, a failed run that says nothing was written sends the item back to run again. If the steps write (save, send, submit) before they can fail, set it to true: the item then goes to review, where a person decides, instead of a second run that could write twice. The person decides.',
+        decidedBy: 'person',
       },
     ],
   },

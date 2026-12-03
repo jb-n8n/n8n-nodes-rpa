@@ -797,6 +797,19 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       assert.equal((await call(admin, 'GET', '/v1/admin/tokens', { key: issueSecret('adminKey').secret })).status, 401);
       await until(async () => (await outbox(pool, "event->>'event' = 'machine.disconnect'")).length > 0, 5000, 'the disconnect');
       await control.audit.flushRefused();
+      // The work queues: a business failure, a system failure after a write (review), an admin's resolve, a peek.
+      assert.equal((await call(admin, 'POST', '/v1/admin/queues', { body: { name: 'invoices' } })).status, 201);
+      const queueKey = await call(admin, 'POST', '/v1/admin/client-keys', { body: { name: 'n8n-queues', queues: ['invoices'] } });
+      assert.equal(queueKey.status, 201);
+      const qk = queueKey.json.clientKey.split('@')[0];
+      assert.equal((await call(service, 'POST', '/v1/queues/invoices/items', { key: qk, body: { items: [{ payload: {} }, { payload: {} }] } })).status, 200);
+      const claim = { max: 2, waitMs: 0, lockSeconds: 60, watcher: 'w1', limit: 2 };
+      const [one, two] = (await call(service, 'POST', '/v1/queues/invoices/next', { key: qk, body: claim })).json.items;
+      assert.equal((await call(service, 'POST', `/v1/items/${one.id}/complete`, { key: qk, body: { lockToken: one.lockToken, outcome: 'business' } })).status, 200);
+      assert.equal((await call(service, 'POST', `/v1/items/${two.id}/complete`, { key: qk, body: { lockToken: two.lockToken, outcome: 'system', submitted: true } })).status, 200);
+      assert.equal((await call(admin, 'POST', `/v1/admin/items/${two.id}/resolve`, { body: { to: 'failed' } })).status, 200);
+      assert.equal((await call(service, 'POST', '/v1/queues/invoices/next', { key: qk, body: { ...claim, peek: true } })).status, 200);
+      await until(async () => (await outbox(pool, "event->>'event' = 'queue.peek'")).length > 0, 5000, 'the peek');
       // A replica takes the lease (control.failover), then gives it up.
       const lead = createLeader({ pool, log: memoryLog().log });
       await lead.tick();
@@ -807,7 +820,7 @@ test('masking: no event of any kind holds a secret, a key, a token, a password o
       // The console's events need an identity provider: console-auth.test.js has their masking test.
       const kinds = Object.keys(AUDIT_EVENTS).filter((e) => !e.startsWith('console.'));
       assert.deepEqual([...new Set(events.map((e) => e.event))].sort(), kinds.sort(), 'every kind of event was written');
-      const secrets = [ADMIN_KEY, token, spare.token, k.key, k.bound, next, rotated.clientKey, HMAC_KEY, AUTHORIZATION, TEST_PASSWORD];
+      const secrets = [ADMIN_KEY, token, spare.token, k.key, k.bound, next, rotated.clientKey, qk, queueKey.json.clientKey, one.lockToken, two.lockToken, HMAC_KEY, AUTHORIZATION, TEST_PASSWORD];
       for (const s of [...secrets]) secrets.push(secretHash(s));
       const check = (text, where) => {
         for (const s of secrets) assert.ok(!text.includes(s), `${where} holds no secret`);

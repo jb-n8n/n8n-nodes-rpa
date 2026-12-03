@@ -68,10 +68,12 @@ with `runner_unavailable`, and the RPA Desktop Runner credential's test fails wi
 
 **Upgrade order.** Upgrade the node in n8n first, then the Windows machines, one by one when it suits you. A machine
 you have not upgraded yet keeps running its bots. A Windows package newer than the node is not tested. From 0.2 to 0.3
-that order works too, because the runner's protocol and methods did not change, but do not count on it for later
-versions.
+that order works too, because the runner's protocol did not change and its one new method serves only a new step
+(`readTable`), but do not count on it for later versions.
 
 What a 0.2 machine does not do under a 0.3 node:
+- It cannot run a `readTable` step. The step fails `runner_unavailable` with "the desktop runner is older than readTable
+  steps (table.read): upgrade the Windows package on that machine …"; the steps before it ran as usual.
 - It does not connect through RPA Control. n8n reaches it directly, with the RPA Desktop Runner credential. Machines
   that connect through RPA Control are new in 0.3, so none of them runs an older version.
 - Its runner knows the English write and destructive words only. AI repair does not depend on that: before it opens,
@@ -84,8 +86,9 @@ A 0.3 runner needs a token of at least 32 characters. The installer writes 48, s
 wrote yourself.
 
 A test runs the node on a fake runner that has only the 0.2.0 runner's methods and parameters
-(`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, and the refusals above.
-The same test fails when the runner gains a method, so that a fallback for older machines and a row here come with it.
+(`packages/engine/test/desktop-previous-minor.test.ts`): a plain bot, AI repair with its proof, a `readTable` step, and
+the refusals above. The same test fails when the runner gains a method it does not list, so that a fallback for older
+machines and a row here come with it.
 
 ## Node.js
 

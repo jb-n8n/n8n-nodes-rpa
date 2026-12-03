@@ -80,10 +80,16 @@ export const OPERATION_OPTIONS: INodePropertyOptions[] = [
     description: "List the machines of the pools the RPA Control credential's client key may use: their state, version and when they were last seen",
   },
   ...QUEUE_OPERATION_OPTIONS,
+  {
+    name: 'List Review Items',
+    value: 'listReviewItems',
+    action: 'List the work queue items waiting for a person',
+    description: "List the items in review of the work queues the RPA Control credential's client key names, where a person decides each: their queue, id, reference, attempt and why",
+  },
 ];
 
-/** The operations that talk only to RPA Control (no browser, no Options): List Machines and the work queue operations. */
-export const RPA_CONTROL_OPERATIONS: string[] = ['listMachines', ...QUEUE_OPERATIONS];
+/** The operations that talk only to RPA Control (no browser, no Options): List Machines, the work queue operations and List Review Items. */
+export const RPA_CONTROL_OPERATIONS: string[] = ['listMachines', ...QUEUE_OPERATIONS, 'listReviewItems'];
 
 export const OPERATIONS: INodeProperties = {
   displayName: 'Operation',

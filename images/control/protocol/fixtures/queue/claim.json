@@ -1,5 +1,5 @@
 {
-  "description": "POST /v1/queues/<queue>/next: the request body. parseQueueClaim(text). Up to max items, waiting up to waitMs for one; each locked for lockSeconds (RPA Control grants at most the queue's own lock setting, 900 seconds unless set otherwise). limit: how many items this watcher may hold in progress at once, counted by RPA Control. peek: answer at once with up to max items that are new, unlocked and unchanged (audited); a peek ignores waitMs, lockSeconds and limit, which must still be valid, and is not counted among the key's waiting claims.",
+  "description": "POST /v1/queues/<queue>/next: the request body. parseQueueClaim(text). Up to max items, waiting up to waitMs for one; each locked for lockSeconds (RPA Control grants at most the queue's own lock setting, 3,600 seconds unless set otherwise). limit: how many items this watcher may hold in progress at once, counted by RPA Control. peek: answer at once with up to max items that are new, unlocked and unchanged (audited); a peek ignores waitMs, lockSeconds and limit, which must still be valid, and is not counted among the key's waiting claims.",
   "cases": [
     {
       "name": "a claim",

@@ -30,7 +30,8 @@
 # In unattended mode (Install-Rpa.ps1 -Unattended) it also shows whether the service RPA Supervisor runs, the bot
 # user's sessions (quser.exe), the supervisor's last failure from supervisor-state.json and whether that failure blocks
 # sign-ins until the service is restarted (the service then still shows as running), and where its log is. Its folder
-# can be read by administrators only.
+# can be read by administrators only. On a machine enrolled with RPA Control, -Status also shows whether Windows TLS has a
+# post-quantum hybrid group turned on (Get-TlsEccCurve; read only: it never changes that machine-wide setting).
 param([switch]$ShowTokens, [string]$Address, [switch]$Status, [switch]$Short)
 $ErrorActionPreference = 'Stop'
 $installDir = Split-Path -Parent $PSScriptRoot
@@ -227,6 +228,23 @@ if ($install.browser) {
   }
 }
 
+# Whether Windows TLS (Schannel, which the RPA Supervisor's connection to RPA Control uses) has a post-quantum hybrid
+# group turned on, as one line. Read only, with Get-TlsEccCurve of Windows's TLS module, which lists the groups the
+# machine's TLS may use (each a name, or an object with a Name); the first one listed is taken as the one Windows offers
+# first. A hybrid group that is not listed is off, or the Windows build does not have it: the read tells the two apart
+# no further.
+function Get-PostQuantumLine {
+  $prefix = 'Post-quantum key exchange (Windows TLS): '
+  $hybrid = @('x25519_mlkem768', 'secp256r1_mlkem768', 'secp384r1_mlkem1024')
+  try {
+    $groups = @(Get-TlsEccCurve -ErrorAction Stop | ForEach-Object { if ($_ -isnot [string] -and $_.PSObject.Properties['Name']) { [string]$_.Name } else { "$_" } } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  } catch { return ('{0}could not be read (Get-TlsEccCurve: {1})' -f $prefix, $_.Exception.Message) }
+  $listed = @($groups | Where-Object { $hybrid -contains $_ })
+  if ($listed.Count -eq 0) { return ('{0}off, or this Windows build does not have it' -f $prefix) }
+  if ($hybrid -contains $groups[0]) { return ('{0}on ({1} first)' -f $prefix, $groups[0]) }
+  '{0}on, but {1} comes after {2}, which Windows offers first' -f $prefix, $listed[0], $groups[0]
+}
+
 # The bot user's sessions (quser.exe lists them, whoever made them; it exits with 1 when there is none). What it writes
 # to its error stream must not end this script.
 function Write-Sessions([string]$User) {
@@ -357,6 +375,7 @@ if ($Status) {
       if ($LASTEXITCODE -eq 0) { foreach ($line in $said) { Write-Output $line } }
       else { Write-Output ('The way to RPA Control could not be found: {0}' -f ($said -join ' ')) }
     }
+    Write-Output (Get-PostQuantumLine)
   }
   elseif ($install.connection -eq 'outbound') { Write-Output 'RPA Control: this machine is not enrolled. Run: rpa enroll -ControlUrl <RPA Control''s URL>' }
 }

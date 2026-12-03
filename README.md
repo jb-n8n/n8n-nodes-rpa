@@ -190,7 +190,7 @@ option, the token gate, TLS and version matching: [Operator guide](docs/referenc
 | [No internet access](docs/install/offline-mirror.md) | Installing and upgrading from your own mirror: which files and images, how to check them, how each installer takes them |
 | [Audit events](docs/reference/audit-events.md) | What RPA Control and the node record, and how to send it to your SIEM |
 | [Instance policy](docs/reference/instance-policy.md) | For whoever runs n8n: the approval keys and services every RPA run on the instance may use |
-| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, fifteen operations and the RPA Queue Trigger |
+| [Operations](docs/reference/operations.md) | The node's operations and their fields: eight credentials, sixteen operations and the RPA Queue Trigger |
 | [Steps](docs/reference/steps.md) | Every browser and desktop step, locators, conditions, sign-in, AI repair |
 | [Templates](docs/reference/templates.md) | The workflow templates and the Data Tables |
 | [Errors](docs/reference/errors.md) | Error codes and messages, and what to do |

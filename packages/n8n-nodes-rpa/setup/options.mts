@@ -52,8 +52,12 @@ const OWN_NAMES = [FORM.name, SIGNING.name, VERIFY.name, RUNNER.name, BROWSER.na
 export const WHERE_LINE = 'The installer offers the Connection Line at its end. Or, on the Windows machine, in an administrator PowerShell: & "C:\\Program Files\\RPA Runner\\rpa.cmd" connection -ShowTokens';
 
 export const WHERE_KEYS = 'Make an API key in n8n: Settings → n8n API → Create API key (as the owner or an admin), with Scopes All and the shortest expiry, and revoke it when the setup is done.';
-/** The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. */
-const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read';
+/**
+ * The stricter key: only the scopes this command uses, as n8n names them under Scopes → Custom. The two Data Table
+ * scopes: --replace-signing-key checks a 0.2 key against the stored approvals (replace-key.mts: GET /data-tables and
+ * GET /data-tables/{id}/rows); without them it says so and uses the key as pasted.
+ */
+const SCOPES = 'workflow:create, workflow:read, workflow:update, workflow:delete, workflow:list, workflow:activate, credential:create, credential:read, credential:update, credential:delete, credential:list, user:read, dataTable:list, dataTableRow:read';
 export const USAGE = [
   'Usage: npx n8n-nodes-rpa setup [--url <n8n address>] [--approver <email>] [options]',
   '',
@@ -77,7 +81,10 @@ export const USAGE = [
   '  --show-signing-key     also print the public key of the key pair this run makes. No private key is ever printed.',
   '  --replace-signing-key  make a new key pair in place of the signing key. A bot signed with the old key runs only while',
   '                         RPA Step Verification still holds that key\'s public key (an HMAC key: its Legacy HMAC Key);',
-  '                         else approve it again. It asks you to type REPLACE, at a terminal only.',
+  '                         else approve it again. It asks you to type REPLACE, at a terminal only. Before the new key is',
+  '                         written, every Run Steps node that holds the old one gets RPA Step Verification in its place',
+  '                         (with an API key only), and an HMAC (0.2) key is asked for, hidden, as the Legacy HMAC Key of',
+  '                         the RPA Step Verification the run makes.',
   '  --signing-key <name>   the RPA Step Signing credential to use when your project has several (bots signed with one key',
   '                         do not run with another). Without it, the only one your project has is used, whatever its name;',
   '                         with several it asks at a terminal, and stops elsewhere.',
@@ -201,6 +208,10 @@ export const WORKFLOW_NEW_USAGE = [
   '                                                    Workflow, optional exports and each file written to disk',
   '                           desktop-bot              one Windows desktop bot on a schedule',
   '                           bot-with-repair          one browser bot that repairs itself with AI, for approval',
+  '                           queue-add-items          adds one RPA Control queue item per row of work, never twice for',
+  '                                                    the same reference',
+  '                           queue-work-items         one desktop bot that works the queue item by item and completes',
+  '                                                    each one: done, a business failure or a system failure',
   "  --bot <name>           the name the bot's steps were imported under (letters and digits of any script, spaces and _ . -).",
   '  --format code|json     Workflow SDK code (the default) or workflow JSON.',
   '  --out <file>           write it to this new file (never over one) instead of printing it.',
@@ -253,6 +264,11 @@ export const CONTROL_USAGE = [
   '                         turns a client key off at once (the id is in control key list): workers that use it are',
   '                         refused, and its connections on the replica that answers are ended. With --value, only that',
   '                         value (as control key rotate and control key list show it) and the connections it opened.',
+  '  control queue create <name>',
+  '                         makes a work queue. A client key reaches it once it names it (control key create --queues).',
+  '  control item resolve <id> --to new|done|failed',
+  '                         decides an item in review (the id is in the review mail and List Review Items): new runs it',
+  '                         again, so a write that went out may be made twice; done and failed end it.',
   '  control audit          shows the audit outbox: where events are delivered (the host), how many wait and since when,',
   '                         how many were abandoned, and the last delivery and the last delivery error.',
   '',
@@ -363,8 +379,9 @@ export const CHECK_LAYOUT_USAGE = [
   '',
   '  --fix                  lists every change, asks once, at a terminal (type CHANGE), then makes them, each read again',
   '                         just before and read back after: on every Run Steps node that holds RPA Step Signing, the RPA',
-  "                         Step Verification of the workflow's project in its place (refused when the signing key is not",
-  '                         HMAC (0.2), the project has no or several RPA Step Verification, or it has no Legacy HMAC Key);',
+  "                         Step Verification of the workflow's project in its place (refused when the project has no or",
+  '                         several RPA Step Verification, or it has no Legacy HMAC Key for an HMAC (0.2) signing key, or',
+  "                         does not hold a key pair's public key as a This Instance key);",
   '                         and each workflow that calls RPA: Approved steps and is not let in, on its list of callers',
   '                         (This workflow can be called by: the workflows in a list, with every workflow that calls it and',
   '                         was let in before). It never chooses any workflow, never takes a caller off, adds only',

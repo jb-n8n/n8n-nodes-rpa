@@ -210,6 +210,16 @@ words. No message holds the client key.
 | `This client key belongs to` ... `not to` ... `(the RPA Control URL)` | The address after `@` in the Client Key is not the RPA Control URL. Nothing was sent. | Give both the one address of RPA Control, or the client key made for the URL's address. |
 | `is not a client key` | The Client Key is not one: before the `@` it must start with `rpa_ck_` and have 50 characters, and what follows the `@` is its address, not part of the count. | Copy the key again from where RPA Control showed it (once), and write it as `rpa_ck_…@rpa.example.com`. |
 
+### List Review Items
+
+List Review Items ([operations](operations.md#list-review-items)) fails with a configuration error, in List Machines'
+words ([above](#list-machines)), and two of its own. No message holds the client key.
+
+| The message has | What it means | What to do |
+|---|---|---|
+| `has no review list (not_found)` | The RPA Control is older than the node and has no review list. | Update RPA Control to the version of the node. |
+| `refused the client key for the review list (forbidden)` | The RPA Control credential holds an audit key, which only posts audit events. | Use a client key that names the queues (`control key create --queues …`). |
+
 ### The machine's route to RPA Control
 
 A Windows machine behind a proxy, or with RPA Control's CA pinned ([Proxies and the pinned CA](../install/windows-proxy.md)),
@@ -237,6 +247,7 @@ changed nothing, by running it again with the setting. `rpa enroll` on an enroll
 | `could not be reached by the route given` | `rpa set-route`: RPA Control did not answer by the new route (the reason follows). Nothing was written, and the machine keeps its route and its connection. | Act on the reason, and run `rpa set-route` again. |
 | `refused the enrollment as <name>: HTTP 409 name_taken`, and `This machine is enrolled with RPA Control already` | `rpa enroll` on an enrolled machine: a new key for the name it holds. Nothing changed, and the key that enrollment made is removed again. | To change the proxy or the CA, use `rpa set-route`. To enroll the machine anew, run `control release <name>` first: it gets a new machine id. |
 | `RPA Control accepted this machine as <name>`, `but connection.json could not be written` | `rpa enroll`: RPA Control took the enrollment, and the machine could not keep it. The name is now held in RPA Control. | Run `control release <name>`, then `rpa enroll` again once the reason given is fixed. |
+| `cannot be used: <account> can change or replace` or `it is not on a local drive` | The installer, `Get-Rpa.ps1`, `rpa enroll` or `rpa set-route` refused the file of `-ControlCa` (`CONTROL_CA`), `-EnrollmentTokenFile` or `-ProxyCredentialFile`: someone other than an administrator could put another one there. Nothing was changed. | Move the file to a folder on a local drive that only administrators can change, and run the command again. |
 
 ## Work queues
 

@@ -1,10 +1,12 @@
 // Certificates for the tests of RPA Control's own TLS (RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE): a
 // self-signed P-256 certificate for a host name and 127.0.0.1, made with the openssl command line, and certificates
 // issued by a test CA with chosen dates, built with node:crypto; each written into a new temporary folder. Test
-// material only: nothing here is a real secret.
+// material only: nothing here is a real secret. Also a relay that reads the key exchange group a server chose from
+// its ServerHello on the wire.
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,6 +25,92 @@ export function testCertificate(host = 'rpa.example.com') {
     { stdio: ['ignore', 'ignore', 'pipe'] },
   );
   return { dir, certFile, keyFile, cert: readFileSync(certFile, 'utf8'), key: readFileSync(keyFile, 'utf8') };
+}
+
+// ---- The key exchange group a server chose, read on the wire ----
+
+/** The TLS Supported Groups the tests name, by code point (IANA registry). */
+const GROUP_NAMES = new Map([
+  [0x0017, 'secp256r1'], [0x0018, 'secp384r1'], [0x001d, 'X25519'],
+  [0x11eb, 'SecP256r1MLKEM768'], [0x11ec, 'X25519MLKEM768'], [0x11ed, 'SecP384r1MLKEM1024'],
+]);
+
+/**
+ * The group of the key_share extension of a ServerHello at the start of `bytes` (what the server sends first, in the
+ * clear): its name, or 0x and its code point for one the tests do not name. null while more bytes are needed;
+ * 'none' for a ServerHello without key_share (TLS 1.2); undefined when the server sent something else first (an alert).
+ * A HelloRetryRequest names the group it asks for, which is the one chosen too.
+ */
+export function serverHelloGroup(bytes) {
+  if (bytes.length < 5) return null;
+  if (bytes[0] !== 0x16) return undefined;
+  const end = 5 + bytes.readUInt16BE(3);
+  if (bytes.length < end) return null;
+  const hello = bytes.subarray(5, end);
+  if (hello[0] !== 0x02) return undefined;
+  // type (1), length (3), legacy_version (2), random (32), session id, cipher suite (2), compression (1), extensions.
+  let at = 4 + 2 + 32;
+  at += 1 + hello[at];
+  at += 2 + 1;
+  if (at + 2 > hello.length) return 'none';
+  const extensionsEnd = Math.min(hello.length, at + 2 + hello.readUInt16BE(at));
+  at += 2;
+  while (at + 4 <= extensionsEnd) {
+    const type = hello.readUInt16BE(at);
+    const length = hello.readUInt16BE(at + 2);
+    if (type === 0x0033) {
+      const code = hello.readUInt16BE(at + 4);
+      return GROUP_NAMES.get(code) ?? `0x${code.toString(16).padStart(4, '0')}`;
+    }
+    at += 4 + length;
+  }
+  return 'none';
+}
+
+/**
+ * A TCP relay on 127.0.0.1 in front of a TLS server on 127.0.0.1:`port`: it passes every byte on both ways and reads the
+ * group the server chose from its ServerHello (serverHelloGroup). This is what the server negotiated, whatever the client
+ * runtime reports about it. `group` settles with the first connection's group (undefined when the server sent no
+ * ServerHello, such as a handshake it refused).
+ * @returns {Promise<{ port: number, group: Promise<string | undefined>, close: () => Promise<void> }>}
+ */
+export async function serverHelloRelay(port) {
+  let settle;
+  const group = new Promise((resolve) => (settle = resolve));
+  const sockets = new Set();
+  const relay = createServer((client) => {
+    const server = connect(port, '127.0.0.1');
+    for (const s of [client, server]) {
+      sockets.add(s);
+      s.on('error', () => {});
+      s.on('close', () => {
+        sockets.delete(s);
+        client.destroy();
+        server.destroy();
+        settle(undefined);
+      });
+    }
+    let seen = Buffer.alloc(0);
+    const read = (chunk) => {
+      seen = Buffer.concat([seen, chunk]);
+      const found = serverHelloGroup(seen);
+      if (found === null) return;
+      server.off('data', read);
+      settle(found);
+    };
+    server.on('data', read);
+    client.pipe(server);
+    server.pipe(client);
+  });
+  await new Promise((resolve) => relay.listen(0, '127.0.0.1', resolve));
+  return {
+    port: relay.address().port,
+    group,
+    close: () => {
+      for (const s of sockets) s.destroy();
+      return new Promise((resolve) => relay.close(() => resolve()));
+    },
+  };
 }
 
 // ---- Certificates with chosen dates, issued by a CA of their own: built in DER with node:crypto (openssl cannot

@@ -34,7 +34,8 @@ Every event has these fields, then the fields of its kind ([Events](#events)):
 | `event` | The kind, from the table below. |
 | `actor` | Who did it: `admin-key`, `token:<token id>`, `client-key:<client key id>`, `machine:<machine id>`, `replica:<replica>` (an RPA Control replica: its host name and process instance), `user:<subject>` (a user of the console, by the `sub` claim of the identity provider), or `unknown` (a refused request). |
 
-Names of machines, pools and client keys, ids, the run metadata a worker declares and network addresses are in events.
+Names of machines, pools, queues and client keys, ids, a work queue item's reference, the run metadata a worker declares
+and network addresses are in events. No event holds a work queue item's payload, result or error text.
 **No event holds a secret**: no enrollment token, client key, admin key, password, HMAC key, hash of one of them, or a
 value a bot types or reads. As a second guard, every string RPA Control puts into an event is checked for the shape of
 its own secrets (`rpa_et_…`, `rpa_ck_…`, `rpa_ak_…`, `rpa_cs_…`, `rpa_ch_…`), bearer values and URL passwords, and
@@ -65,6 +66,10 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 | `console.sign-out` | A user signed out of the console: the session was deleted. | `user` (`subject`, `name`, `role`), `address` |
 | `console.refused` | A console request of a signed-in user was refused: for the user's role (`reason: "role"`) or for a missing or wrong CSRF token, or a request from another site (`reason: "csrf"`). | `user` (`subject`, `name`, `role`), `reason`, `need` (the role the page needs), `method`, `path`, `address` |
 | `console.sessions-end` | An admin ended every console session of a person on the console's Sessions page: they are signed out at their next request. | `user` (`subject`, `name`, `role`: the admin), `via: "console"`, `target` (`subject`, `name`: the person), `count` (the sessions ended), `address` |
+| `queue.item.failed` | A claimer completed a work queue item as failed: a business failure, or a system failure with no attempt left. | `queue`, `item` (`id`, `reference` when it has one), `status: "failed"`, `failureKind` (`business` or `system`), `attempt` |
+| `queue.item.review` | A work queue item went to `review`, where a person decides: a system failure after a write may have gone out (`reason: "submitted"`), or its lock ran out with no result (`reason: "lock_expired"`, written by the replica that leads). An alert. | `queue`, `item`, `status: "review"`, `attempt`, `reason`, `failureKind: "system"` for `submitted`, `alert: true` |
+| `queue.item.resolve` | A work queue item left `review`: an admin decided it with the admin key (`reason: "admin"`) or on the console's Queues page (`reason: "console"`, the actor the person, with `user` and `via: "console"`), or the claimer whose lock ran out completed it after all (`reason: "late_complete"`, the actor its client key). A late complete that is a system failure after a write keeps the item in `review` and adds no event. | `queue`, `item`, `from: "review"`, `to` (`new`, `done` or `failed`), `attempt`, `reason`; through the console also `user` (`subject`, `name`, `role`) and `via` |
+| `queue.peek` | A client key read the ready items of a work queue without claiming them (a manual test in the editor). | `queue`, `watcher`, `items` (the ids it returned) |
 
 `machine.approve`, `machine.release`, `machine.revoke`, `token.create`, `token.revoke`, `client-key.create`,
 `client-key.rotate`, `client-key.revoke-value` and `client-key.revoke` are the same event whether the change came through the admin API (or the `control` command line,
@@ -338,9 +343,10 @@ explained.
 stops (a restart, a worker scaled down) are lost, on either route, unless `required` covers that action, which then did
 not happen without its event accepted.
 
-**What sends no event.** Sign Steps' Check Only and List Machines, which only read; an n8n process whose policy is not
-valid (it runs nothing) or that has no policy (put the same policy on every process: a process without it carries no
-`policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
+**What sends no event.** Sign Steps' Check Only, List Machines and List Review Items, which only read; the work queue
+operations, since the work queue events (`queue.*`, see [Events](#events)) come from RPA Control alone; an n8n process
+whose policy is not valid (it runs nothing) or that has no policy (put the same policy on every process: a process
+without it carries no `policyHash` on its Run Steps items). Changes a workflow editor makes in n8n itself are not events of the RPA node: a
 workflow, a credential (such as an RPA Browser that points at another service), or a row of the `playwright_steps` or
 `playwright_runs` Data Table edited by hand (such as an older approved version set back to `active`). n8n keeps its own
 history of workflows and executions. What such a change leads to is recorded: an edited row whose signature no longer
