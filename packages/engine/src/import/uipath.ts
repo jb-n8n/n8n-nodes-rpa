@@ -4,7 +4,7 @@
 // else becomes the flow around them, or a report item. Expressions are kept as text and never evaluated,
 // and no typed value, SecureText or credential asset is ever imported beyond the asset's name as a slot.
 import { IMPORT_EMPTY } from '../messages.js';
-import { CREDENTIAL_FIELD } from '../secrets/credential-field.js';
+import { CREDENTIAL_FIELD, hidesValue } from '../secrets/credential-field.js';
 import { createMasker } from '../secrets/mask.js';
 import { readZipEntries, type ZipCaps } from '../steps/zip.js';
 import { buildDraft, cleanLabel, clickModifiers, describeEvent, MIN_SECRET_LENGTH } from './draft.js';
@@ -46,6 +46,20 @@ const WHAT = 'UiPath project';
 const DESKTOP_NOTE = "rebuild in SAP's web GUI";
 const DESKTOP_HEADING_REASON = "the bot drives SAP GUI for Windows (or another desktop application), which the browser cannot: rebuild these in SAP's web GUI, in this order";
 const DATA_NOTE = 'reading a value or rows needs an extract step with an ID Pattern and a field mapping, which this release does not infer: add an extract step';
+/** The control types a desktop Extract Table Data may target: what a readTable step reads (a grid, a table, a list in details view). */
+const TABLE_CONTROL_TYPES: ReadonlySet<string> = new Set(['DataGrid', 'Table', 'List']);
+const TABLE_PAGES = 'it reads more than one page (a next page link or Max Pages): a readTable step reads one table and cannot page, and a partial read that looks complete would be worse than none, so it was not imported: narrow the list to one page with the app\'s own search or filter, and add a readTable step by hand';
+const TABLE_NOT_ONE = 'its target is not one table, grid or list element, which is what a readTable step reads, so it was not imported: add a readTable step on the table by hand';
+/** A table selector that lost a condition (`lost`, the selector reader's sentence) may find another table. */
+const TABLE_NOT_EXACT = (lost: string) => `its target may not be one table: ${lost}, so it could read another table and it was not imported: add a readTable step on the table by hand`;
+/**
+ * The note on every readTable step a desktop Extract Table Data became, and its sentence for credential-like columns.
+ * Text only: the runner leaves such cells empty whatever the note says.
+ */
+const TABLE_NOTE = 'it became a readTable step that reads every column and at most 5000 rows: UiPath\'s own column selection (ExtractMetadata) and row limit are not imported. The step needs the Windows package 0.3.0 or later';
+const TABLE_HIDDEN_NOTE = '. Columns whose names look like credentials come back empty, and the step\'s hiddenColumns lists them';
+/** Column, field or header names in an ExtractMetadata text, for the credential check only (never kept, never shown). */
+const METADATA_NAME = /<(?:column|field|header)\b[^>]*?\bname\s*=\s*(['"])([^'"]{0,200})\1/gi;
 /** Marks where one browser sequence ends and the next begins while stripSecrets runs over all of them at once. */
 const BOUNDARY = 'urn:n8n-rpa:uipath-sequence-boundary';
 
@@ -236,6 +250,41 @@ function propertiesOf(el: XmlNode): string[] {
   return [...new Set(names.map((n) => n.slice(0, 60)))].slice(0, 20);
 }
 
+/** A value XAML leaves unset: empty, or {x:Null}. */
+const unset = (v: string): boolean => v.trim() === '' || v.trim() === '{x:Null}';
+/** Whether an element or anything under it holds a value: text, or an attribute without a namespace prefix (x:TypeArguments is one). */
+function holdsValue(n: XmlNode): boolean {
+  if (!unset(n.text)) return true;
+  if (Object.entries(n.attrs).some(([k, v]) => !k.includes(':') && k !== 'xmlns' && !unset(v))) return true;
+  return n.children.some(holdsValue);
+}
+const MAX_PAGES = /^\s*max\s*_?pages\s*$/i;
+/**
+ * Whether an Extract Table Data reads more than one page: a property named for the next page (Next button, next link,
+ * its selector) that is set, or Max Pages as the extraction limit. Read over the whole activity, so a next-page target
+ * in any of its property elements counts; when in doubt it pages, and the activity is not imported.
+ */
+function extractPages(el: XmlNode): boolean {
+  const walk = (n: XmlNode): boolean => {
+    for (const [k, v] of Object.entries(n.attrs)) {
+      if (!k.includes(':') && /next/i.test(k) && !unset(v)) return true;
+      if (MAX_PAGES.test(v)) return true;
+    }
+    if (MAX_PAGES.test(n.text)) return true;
+    if (isProperty(n) && /next/i.test(propertyName(n)) && holdsValue(n)) return true;
+    return n.children.some(walk);
+  };
+  return walk(el);
+}
+/**
+ * Whether an ExtractMetadata text names a column the engine's credential rules (hidesValue) take for one. Only the
+ * names are matched, and only for this answer: no name or sample value goes into the step or the note.
+ */
+function credentialColumns(metadata: string): boolean {
+  for (const m of metadata.matchAll(METADATA_NAME)) if (hidesValue([m[2]])) return true;
+  return false;
+}
+
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /**
  * A one-time code activity (a TOTP package's Generate TOTP, Get OTP, Generate One-Time Password), by the
@@ -245,7 +294,7 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TOTP_ACTIVITY = /(^|[a-z])(Totp|TOTP|Otp|OTP|OneTimePassword)([A-Z]|$)/;
 /** A TOTP activity's inputs (its secret), never its output. */
 const TOTP_INPUT = /secret|key|seed/i;
-const VERBS = ['type secure text', 'type into', 'select item', 'check/uncheck', 'double click', 'click', 'check', 'uncheck', 'get text', 'hover'];
+const VERBS = ['extract structured data', 'extract table data', 'extract data', 'type secure text', 'type into', 'select item', 'check/uncheck', 'double click', 'click', 'check', 'uncheck', 'get text', 'hover'];
 const QUOTES: Record<string, string> = { "'": "'", '"': '"', '‘': '’', '“': '”' };
 
 /** The label an intent shows for a UiPath DisplayName: the default verb and quotes removed (`Click 'Log On'` → `Log On`, classic `'BUTTON  Find'` → `Find`). */
@@ -761,6 +810,7 @@ function uiNames(items: Item[]): string[] {
       else if (e.kind === 'check') out.push(`${e.checked ? 'Check' : 'Uncheck'} ${name}`);
       else if (e.kind === 'key') out.push(`Press ${e.chord}`);
       else if (e.kind === 'read') out.push(`Read ${name}`);
+      else if (e.kind === 'readTable') out.push(`Read every row of ${name}`);
     } else if (i.t === 'if') append(out, [...uiNames(i.then), ...uiNames(i.else)]);
     else if (i.t === 'forEach') append(out, uiNames(i.body));
   }
@@ -1610,8 +1660,40 @@ class Walker {
   }
 
   /**
+   * A desktop Extract Table Data (NExtractData, classic ExtractData) on one table, grid or list as a readTable event:
+   * its own target (the table) in its window, `as` from its output variable. No row limit is written (the step's
+   * default, 5000) and UiPath's column selection is not imported; the note says both. Paging was refused before.
+   * ExtractMetadata is read only to say in the note that credential-like columns come back empty; none of it is kept.
+   */
+  private desktopTable(el: XmlNode, ctx: Ctx, target: UiaTarget, issues: string[]): Item[] {
+    const name = local(el.name);
+    const displayName = displayOf(el);
+    const at = this.at(el, ctx);
+    const label = intentLabel(el.attrs.DisplayName ?? '');
+    const own = target.path[target.path.length - 1];
+    if (!own?.controlType || !TABLE_CONTROL_TYPES.has(own.controlType)) {
+      this.add(at, 'untranslated', displayName, `${name}: ${TABLE_NOT_ONE}`);
+      return [];
+    }
+    // The table's own conditions as UiPath wrote them, or no step: a condition left out (an idx, a wildcard, a
+    // variable) may let the step read another table. What the window lost is reported as for every step.
+    const lost = issues.find((i) => !i.startsWith('the window'));
+    if (lost) {
+      this.add(at, 'untranslated', displayName, `${name}: ${TABLE_NOT_EXACT(lost)}`);
+      return [];
+    }
+    for (const issue of issues) this.add(at, 'converted', label || displayName, issue);
+    const out = ['ExtractedData', 'DataTable'].map((k) => this.arg(el, k, ctx)).find((v) => v && 'expr' in v && IDENT.test(v.expr));
+    const as = out && 'expr' in out ? out.expr : '';
+    const hidden = credentialColumns(this.lit(el, 'ExtractMetadata', ctx) ?? '');
+    this.add(at, 'converted', label || displayName, `${name}: ${TABLE_NOTE}${hidden ? TABLE_HIDDEN_NOTE : ''}`);
+    return [{ t: 'desktop', event: { at, kind: 'readTable', target, label, as }, scope: ctx.app?.name ?? displayName }];
+  }
+
+  /**
    * One desktop activity (Click, Type Into, Type Secure Text, Select Item, Check, Send Hotkey, Get Text) as a desktop
-   * event. Anything it cannot translate is a report item and no step, so the desktop sequence around it stays whole.
+   * event, and an Extract Table Data as a readTable event (desktopTable). Anything it cannot translate is a report item
+   * and no step, so the desktop sequence around it stays whole.
    */
   private desktopUi(el: XmlNode, ctx: Ctx): Item[] {
     const name = local(el.name);
@@ -1631,16 +1713,20 @@ class Walker {
     const isCheck = name === 'NCheck' || name === 'Check';
     const isHotkey = HOTKEYS.has(name);
     const isRead = name === 'NGetText' || name === 'GetText' || name === 'GetValue' || name === 'GetFullText' || name === 'GetVisibleText';
-    if (!isClick && !isType && !isSelect && !isCheck && !isHotkey && !isRead) {
+    const isTable = name === 'NExtractData' || name === 'ExtractData';
+    if (!isClick && !isType && !isSelect && !isCheck && !isHotkey && !isRead && !isTable) {
       const inner = this.body(el).length;
       return skip('untranslated', `this activity has no desktop step equivalent in this release${inner ? `: the ${inner === 1 ? '1 activity' : `${inner} activities`} inside ${inner === 1 ? 'was' : 'were'} not imported` : ''}`);
     }
     const hasTarget = el.children.some((c) => isProperty(c) && propertyName(c) === 'Target') || el.attrs.Selector !== undefined;
     const t = isHotkey && !hasTarget ? { issues: [], hints: [] as string[] } : this.desktopTarget(el, ctx);
     if ('sap' in t && t.sap) return this.desktopActivity(el, ctx);
-    if ('problem' in t && t.problem) return skip(/image|computer vision|Java|remote desktop|mixes/.test(t.problem) ? 'untranslated' : 'dropped', t.problem);
-    for (const issue of t.issues) this.add(at, 'converted', label || displayName, issue);
+    // A table read that cannot be one readTable step stays untranslated, whatever the reason: never a partial read.
+    if (isTable && extractPages(el)) return skip('untranslated', TABLE_PAGES);
+    if ('problem' in t && t.problem) return skip(isTable || /image|computer vision|Java|remote desktop|mixes/.test(t.problem) ? 'untranslated' : 'dropped', t.problem);
     const target = 'target' in t ? t.target : undefined;
+    if (isTable) return target ? this.desktopTable(el, ctx, target, t.issues) : skip('untranslated', 'the activity has no target the import can read');
+    for (const issue of t.issues) this.add(at, 'converted', label || displayName, issue);
 
     if (isHotkey) {
       const read = this.chords(el, ctx);

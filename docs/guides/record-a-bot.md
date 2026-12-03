@@ -95,6 +95,9 @@ holds no step, no typed value and no file name. It starts again at 200 KB.
 - **Not recorded:** a right click and its menu (unless you then left-click a menu item), the mouse wheel, dragging,
   Ctrl+Alt with a letter or digit (on many keyboards that types characters, which may be part of a password), keys that
   belong to Windows (the Windows key, Alt+Tab, Alt+Esc, Ctrl+Esc), and choosing an empty item.
+- **No table reads.** A click in a grid or list is recorded as a click on that cell or row; nothing reads the whole
+  table. To return every row, add a [`readTable`](../reference/steps.md) step on the table in the step editor or the
+  step document.
 - **A file saved through a Save dialog** comes back to n8n, whether you typed its name or kept the name the dialog
   offers. The step saves it into the run's own export folder. When the name box holds a path or nothing, the
   file stays where the app saves it, and the bar says so.

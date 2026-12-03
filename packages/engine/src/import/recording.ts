@@ -67,8 +67,11 @@ import type { ImportItem, ImportOptions, ImportReport, ImportResult, UiPathFlow 
 import { buildDesktopDraft, DRAFT_NAMES_SIGN_IN_VALUE, signInValueCheck, type DesktopEvent } from './desktop-draft.js';
 
 export const RECORDING_FORMAT = 'rpa-recording/1';
-/** One recorded event: a desktop event, `secret` on a fill typed into a secret field, `positional` on a target found by its position. */
-export type RecordedEvent = DesktopEvent & { secret?: true; positional?: true };
+/**
+ * One recorded event: a desktop event, `secret` on a fill typed into a secret field, `positional` on a target found by
+ * its position. Never a table read: the recorder records none (EVENT_KEYS refuses the kind).
+ */
+export type RecordedEvent = Exclude<DesktopEvent, { kind: 'readTable' }> & { secret?: true; positional?: true };
 /** A recording file, as the RPA recorder saves it (the format above). */
 export interface RecordingFile {
   format: typeof RECORDING_FORMAT; name: string; app: DesktopApp; events: RecordedEvent[]; secretVariables: string[]; variables?: Record<string, string>;
