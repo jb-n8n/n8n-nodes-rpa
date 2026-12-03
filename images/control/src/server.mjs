@@ -32,12 +32,16 @@ import { inspect } from 'node:util';
 import pg from 'pg';
 import { ConfigError, loadConfig } from './config.mjs';
 import { verifySchema } from './db.mjs';
+import { enrollRoute } from './enroll.mjs';
+import { adminRoutes } from './admin.mjs';
 import { healthRoute, createHealth } from './health.mjs';
 import { createListener, proxyList } from './http.mjs';
 import { createLogger } from './log.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createRegistry } from './registry.mjs';
+import { lookupClientKey } from './secrets.mjs';
+import { createWorkerLeg } from './worker-leg.mjs';
 
 /** Time limits on the database, in milliseconds. */
 export const DATABASE_TIMEOUTS = Object.freeze({
@@ -176,6 +180,7 @@ export function createControl({
   metrics.provide({ leader: () => true });
 
   service.route('GET', '/healthz', healthRoute(health));
+  service.route('POST', '/v1/enroll', enrollRoute({ pool, config, log }));
   admin.route('GET', '/healthz', healthRoute(health));
   admin.route('GET', '/metrics', metricsRoute(metrics));
 
@@ -184,8 +189,17 @@ export function createControl({
   const registry = createRegistry({ pool, log });
   const machineLeg = createMachineLeg({ registry, log, publicHosts: config.publicHosts });
   service.upgrade('/v1/machine', machineLeg.upgrade);
+  adminRoutes(admin, { pool, config, log, registry });
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
+  // The worker leg and the data channels.
+  const workerLeg = createWorkerLeg({
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key),
+  });
+  service.upgrade('/v1/connect', workerLeg.connect);
+  service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
+  metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting });
+  closers.push(() => workerLeg.close());
   const servers = { service: service.server, admin: admin.server };
   let closing;
 

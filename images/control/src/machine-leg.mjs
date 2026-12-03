@@ -213,7 +213,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
           existing.leg.end('machine_duplicate');
         }
       }
-      return welcome(row, dropCount);
+      return welcome(row, dropCount, key);
     }
 
     /** The machine was dropped while its sign-in waited: the leg ends as the stored status now says. */
@@ -229,7 +229,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
       return end(STATUS_CLOSE[row?.status] ?? 'unauthorized');
     }
 
-    function welcome(row, dropCount) {
+    function welcome(row, dropCount, key) {
       let text;
       try {
         text = message.welcome({ machineId: row.id, name: row.name, pool: row.pool });
@@ -238,7 +238,7 @@ export function createMachineLeg({ registry, log, publicHosts, limits = {}, now 
         return end('internal_error');
       }
       // Attached first, and only when the machine was not dropped since this sign-in read its row.
-      entry = registry.attach({ machineId: row.id, name: row.name, pool: row.pool, leg }, dropCount);
+      entry = registry.attach({ machineId: row.id, name: row.name, pool: row.pool, key, leg }, dropCount);
       if (!entry) return endDropped(row.id);
       state = 'welcomed';
       conn.maxMessageBytes = L.maxControlMessageBytes;
