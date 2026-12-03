@@ -101,8 +101,8 @@ and the selected item, and a step that reported a success it did not have now fa
 | WPF | `Button`: `click` | Works | A **Save** button the policy lists as a write control needs `write: true`. |
 | WPF | `ComboBox`: `select` an item by its text | Works | |
 | WPF | `ComboBox`: `read` the selection | Works | `read` returns the selected item's text. |
-| WPF | `CheckBox`: `check`, uncheck | Works | The saved file shows the state. |
-| WPF | `CheckBox`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
+| WPF | `CheckBox`: `check`, uncheck | Works | A `read` right after `check` returns `on`, and right after uncheck `off`. The saved file shows the state. |
+| WPF | `CheckBox`: `read` whether it is checked | Works | `read` returns `on` for a checked box and `off` for an unchecked one. |
 | WPF | `DatePicker`: `fill` a date | Works | Fill `2026-03-15`; see [Dates](#dates). |
 | WPF | `DataGrid`: `click` a row | Works | When the row's text is unique; see [Rows and grids](#rows-and-grids). |
 | WPF | `DataGrid`: see all rows | Does not work | A virtualizing grid exists for UI Automation only where it shows: 12 of 100 matching rows in the test. A locator sees only those; a `readTable` step reads every row (last row of this table). |
