@@ -58,6 +58,10 @@ const load = (file: string): Template =>
   JSON.parse(readFileSync(new URL(`../../n8n-nodes-rpa/templates/${file}`, import.meta.url), 'utf8')) as Template;
 const DATA_FEED = load('example-scheduled-bot.json');
 const APPROVE = load('approve-by-email.json');
+const READER = load('approved-steps.json');
+/** A template expression as n8n evaluates it, with `scope` as its variables (only for the reader's Answer). */
+const evaluate = (expression: string, scope: Record<string, unknown>): unknown =>
+  new Function(...Object.keys(scope), `return (${expression.replace(/^=?\{\{/, '').replace(/\}\}$/, '')});`)(...Object.values(scope)) as unknown;
 function byName(t: Template, name: string): TemplateNode {
   const node = t.nodes.find((n) => n.name === name);
   if (!node) throw new Error(`${t.name} has no node "${name}"`);
@@ -74,6 +78,8 @@ const AI_REPAIR_OPTION = 'Allowed. When a step no longer finds what it needs a c
 const PICTURES_OPTION = 'Allowed. An AI repair may send screenshots of the app windows to the chat model with secrets covered; browser steps never send any';
 const EXPRESSIONS: Record<string, (s: Scope) => unknown> = {
   "={{ $('Settings').item.json.name }}": (s) => s.settings.name,
+  // Get active steps runs once: the name of the first item.
+  "={{ $('Settings').first().json.name }}": (s) => s.settings.name,
   "={{ $('Settings').item.json.approvalTimeoutHours }}": (s) => s.settings.approvalTimeoutHours,
   // The approval-by-email workflow's Settings holds the approver once: Sign steps' Approved By and the rejection's
   // approvedBy read it.
@@ -214,6 +220,28 @@ function tableNode(t: Template, name: string, table: MemoryTable, s: Scope): IDa
   if (p.operation === 'update') return table.update(conditions, p.columns.value);
   throw new Error(`${name}: the emulator does not implement the Data Table operation ${p.operation}`);
 }
+/**
+ * An Execute Workflow node that calls RPA: Approved steps (the example's Get pending and Get active steps): the reader as
+ * shipped, on the same table. Its Rows of the name reads the rows of the name; its Answer, the template's own expression
+ * evaluated, picks what the call's `want` returns; its Rows gives one empty item when there is none (Always Output Data).
+ */
+function approvedStepsNode(t: Template, name: string, table: MemoryTable, s: Scope): IDataObject[] {
+  const node = byName(t, name);
+  const p = node.parameters as { source?: string; workflowId?: { cachedResultName?: string }; workflowInputs?: { value?: Record<string, unknown> } };
+  if (node.type !== 'n8n-nodes-base.executeWorkflow' || p.source !== 'database' || p.workflowId?.cachedResultName !== READER.name) {
+    throw new Error(`${name} is not a call of ${READER.name}`);
+  }
+  const { name: bot, want } = resolve(p.workflowInputs?.value ?? {}, s) as { name?: unknown; want?: unknown };
+  if (want === 'list') throw new Error(`${name}: the emulator implements the reads of one name only`);
+  const rowsOfName = table.get([{ keyName: 'name', condition: 'eq', keyValue: String(bot ?? '') }], {});
+  const answer = byName(READER, 'Answer').parameters.jsonOutput;
+  const { rows } = evaluate(String(answer), {
+    $: (n: string) => (n === 'Called'
+      ? { first: () => ({ json: { name: bot, want } }) }
+      : { isExecuted: n === 'Rows of the name', all: () => (n === 'Rows of the name' ? rowsOfName : []).map((json) => ({ json })) }),
+  }) as { rows: IDataObject[] };
+  return rows.length === 0 ? [{}] : rows;
+}
 /** Edit Fields: manual assignments, or raw mode (a resolvable that yields an object is JSON-stringified, then parsed, by n8n). */
 function setNode(t: Template, name: string, s: Scope): IDataObject {
   const p = byName(t, name).parameters as { mode?: string; jsonOutput?: unknown; assignments?: { assignments: { name: string; value: unknown }[] } };
@@ -296,8 +324,8 @@ async function feedRun(table: MemoryTable, feed: Feed, o: {
   const t = feed.template;
   const s = emptyScope(o.now);
   s.settings = setNode(t, 'Settings', s);
-  s.pending = tableNode(t, 'Get pending', table, s);
-  s.active = tableNode(t, 'Get active steps', table, s)[0] ?? {}; // Execute Once, limit 1, Always Output Data: exactly one item
+  s.pending = approvedStepsNode(t, 'Get pending', table, s);
+  s.active = approvedStepsNode(t, 'Get active steps', table, s)[0] ?? {}; // Execute Once: the newest active row, or one empty item
   const node = byName(t, 'Run steps');
   const raw: Record<string, unknown> = {
     ...node.parameters,
