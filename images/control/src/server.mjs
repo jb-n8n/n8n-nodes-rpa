@@ -37,7 +37,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import pg from 'pg';
-import { ConfigError, loadConfig } from './config.mjs';
+import { ConfigError, loadConfig, POST_QUANTUM_GROUPS } from './config.mjs';
 import { verifySchema } from './db.mjs';
 import { enrollRoute } from './enroll.mjs';
 import { adminRoutes, MAX_ADMIN_BODY_BYTES } from './admin.mjs';
@@ -449,6 +449,11 @@ export function runMain({ env = process.env, log = createLogger(), startControl 
     return;
   }
   for (const warning of config.warnings) log.error(warning);
+  if (config.tls?.postQuantum === 'require') {
+    log.info(
+      `the service listener accepts only TLS 1.3 with a hybrid post-quantum key exchange (RPA_CONTROL_TLS_POST_QUANTUM=require: ${POST_QUANTUM_GROUPS.join(', ')}) and refuses every other client`,
+    );
+  }
   const started = startControl(config, { log });
   started.then(
     () => {
