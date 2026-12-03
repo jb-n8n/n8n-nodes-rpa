@@ -12,7 +12,7 @@ import { createAudit } from '../src/audit.mjs';
 import { migrate } from '../src/db.mjs';
 import { createListener, proxyList } from '../src/http.mjs';
 import { createControl } from '../src/server.mjs';
-import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText } from '../src/console/console.mjs';
+import { consoleRoutes, CONSOLE_HEADERS, escapeHtml, html, htmlText, SIGN_IN_FAILURE_LIMIT, SIGN_IN_FAILURE_WINDOW_MS } from '../src/console/console.mjs';
 import { csrfToken } from '../src/console/csrf.mjs';
 import { localReturnPath, newSignIn, parseSignIn, roleOf, signInSecrets, SIGN_IN_COOKIE } from '../src/console/oidc.mjs';
 import { CONSOLE_RIGHTS, hasRole, IDLE_MS, ABSOLUTE_MS, SESSION_COOKIE } from '../src/console/session.mjs';
@@ -63,10 +63,10 @@ function setCookies(res) {
 }
 
 /** The console on an admin listener of its own, with an extra page that needs the operator role (POST /console/test). */
-async function withConsole(fn, { pool = fakePool(), cfg = config() } = {}) {
+async function withConsole(fn, { pool = fakePool(), cfg = config(), audit: given } = {}) {
   const mem = memoryLog();
   const listener = createListener('admin', { log: mem.log, proxies: proxyList([]) });
-  const audit = createAudit({ pool, settings: cfg.audit, log: mem.log });
+  const audit = given ?? createAudit({ pool, settings: cfg.audit, log: mem.log });
   const ui = consoleRoutes(listener, { pool, config: cfg, log: mem.log, audit });
   let changed = 0;
   ui.route('POST', '/console/test', { role: 'operator' }, (req, res, ctx) => {
@@ -351,6 +351,46 @@ test('the provider refusing the sign-in (error=access_denied) is a refused sign-
     assert.match(mem.text(), /"reason":"idp_error","error":"access_denied"/);
     assert.ok(!r.body.includes('<script>'));
   });
+});
+
+test('refused callbacks without a verified user are counted, not written one by one, and an address past the limit gets 429 before the provider is called', async () => {
+  const emitted = [];
+  const audit = { emit: async (event, fields) => emitted.push({ event, ...fields }), close: async () => {} };
+  await withConsole(async ({ base, ui }) => {
+    issuer.user = { sub: 'user-1', name: 'Ada', roles: ['admin'] };
+    const tokenCalls = () => issuer.calls.filter((c) => c === 'POST /realm/token').length;
+    const before = tokenCalls();
+    /** A fresh sign-in cookie and its state, as anyone gets them from /console/login. */
+    const started = async () => {
+      const login = await get(base, '/console/login');
+      return { cookie: `${SIGN_IN_COOKIE}=${setCookies(login)[SIGN_IN_COOKIE].value}`, state: new URL(login.headers.get('location')).searchParams.get('state') };
+    };
+    for (let i = 0; i < SIGN_IN_FAILURE_LIMIT; i++) {
+      const { cookie, state } = await started();
+      const query = i % 2 === 0 ? `error=access_denied&state=${state}` : `code=junk-${i}&state=${state}`;
+      assert.equal((await get(base, `/console/callback?${query}`, { headers: { cookie } })).status, 400, `attempt ${i + 1}`);
+    }
+    assert.equal(tokenCalls() - before, SIGN_IN_FAILURE_LIMIT / 2, 'the junk codes went to the token endpoint');
+    // Past the limit: 429, with the console's headers, and the provider is not called, not even for a real sign-in.
+    const { cookie, state } = await started();
+    const over = await get(base, `/console/callback?code=junk&state=${state}`, { headers: { cookie } });
+    assert.equal(over.status, 429);
+    assertConsoleHeaders(over, 'the 429 page');
+    assert.ok(Number(over.headers.get('retry-after')) >= 1 && Number(over.headers.get('retry-after')) <= SIGN_IN_FAILURE_WINDOW_MS / 1000);
+    const real = await signIn(base);
+    assert.equal(real.callback.status, 429, 'a real sign-in from the address waits too');
+    assert.equal(tokenCalls() - before, SIGN_IN_FAILURE_LIMIT / 2, 'no token request past the limit');
+    assert.equal(emitted.length, 0, 'nothing written per request');
+    await ui.close();
+    const byReason = Object.fromEntries(emitted.map((e) => [e.reason, e]));
+    assert.deepEqual(Object.keys(byReason).sort(), ['idp_error', 'rate_limited', 'token_invalid']);
+    assert.equal(byReason.idp_error.count, SIGN_IN_FAILURE_LIMIT / 2);
+    assert.deepEqual(byReason.idp_error.errors, ['access_denied']);
+    assert.equal(byReason.token_invalid.count, SIGN_IN_FAILURE_LIMIT / 2);
+    assert.equal(byReason.rate_limited.count, 2);
+    assert.ok(emitted.every((e) => e.event === 'console.sign-in-refused' && e.actor === 'unknown' && e.user === undefined));
+    assert.deepEqual(byReason.token_invalid.addresses, ['127.0.0.1']);
+  }, { audit });
 });
 
 // ---- Roles

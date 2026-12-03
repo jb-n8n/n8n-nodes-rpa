@@ -20,12 +20,24 @@
 // Every answer of the console carries CONSOLE_HEADERS: a Content-Security-Policy that allows no script at all and
 // nothing from another origin, no framing, Cache-Control: no-store, no Referer. Every value written into a page is
 // escaped (html``). Audit events: console.sign-in, console.sign-in-refused, console.sign-out, console.refused. A
-// refused sign-in that never reached the identity provider (no sign-in cookie, too late, a state that does not match)
-// is counted and written as one event per reason per minute, so a flood of them cannot fill the outbox.
+// refused sign-in without a verified user (everything but no_role and claim_overage, which come after a checked ID
+// token) can be caused by anyone with a sign-in cookie from /console/login, as often as they like: it is counted and
+// written as one event per reason per minute, so a flood of them cannot fill the outbox.
+//
+// The callback is limited per address (http.mjs addressBucket): after SIGN_IN_FAILURE_LIMIT refused callbacks without
+// a verified user in SIGN_IN_FAILURE_WINDOW_MS, the address is answered 429 for the rest of the window before anything
+// is checked or sent to the identity provider, so nobody can make RPA Control hammer the provider's token endpoint
+// (a provider that throttles the client would lock real admins out). The counts are this replica's own (only the
+// replica that leads serves the console) and are not sign-in state: losing them on a restart loses nothing.
+//
+// Writes (the session, sign-out, the audit events in a transaction) go through the database handle the console is
+// given: in the service, the leader's checked writes (leader.mjs fenced), so a replica that stopped leading meanwhile
+// fails the write with not_leader, which the listener answers 503 like any request on a replica that does not lead.
 import { recordEvent } from '../audit.mjs';
 import { readBody, utf8 } from '../enroll.mjs';
+import { addressBucket } from '../http.mjs';
 import { SAFE_METHODS, csrfAllowed, csrfToken } from './csrf.mjs';
-import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, UNBOUND_REASONS, createOidc, localReturnPath } from './oidc.mjs';
+import { SIGN_IN_COOKIE, SIGN_IN_MS, SignInRefused, VERIFIED_REASONS, createOidc, localReturnPath } from './oidc.mjs';
 import { ABSOLUTE_MS, CONSOLE_RIGHTS, SESSION_COOKIE, cookieValue, createSession, deleteSession, hasRole, hostCookie, loadSession } from './session.mjs';
 
 /** The headers of every console answer. */
@@ -41,10 +53,15 @@ export const CONSOLE_HEADERS = Object.freeze({
 });
 /** The largest form a console page takes. */
 export const MAX_FORM_BYTES = 64 * 1024;
-/** Refused sign-ins that never reached the identity provider are written as one event per reason per this window. */
+/** Refused sign-ins without a verified user are written as one event per reason per this window. */
 export const REFUSED_WINDOW_MS = 60_000;
-/** Addresses one such event names at most. */
+/** Addresses, and provider error codes, one such event names at most. */
 const REFUSED_ADDRESSES = 10;
+/** Refused callbacks without a verified user one address may cause per window; more are answered 429. */
+export const SIGN_IN_FAILURE_LIMIT = 10;
+export const SIGN_IN_FAILURE_WINDOW_MS = 60_000;
+/** Addresses counted at once at most; past it, the oldest count is dropped. */
+const SIGN_IN_FAILURE_ADDRESSES = 10_000;
 
 // ---- Escaping ----
 
@@ -102,9 +119,9 @@ button{font:inherit;padding:.4rem 1rem;cursor:pointer}
 
 // ---- Answers ----
 
-function send(res, status, body, { type = 'text/html; charset=utf-8', cookies = [] } = {}) {
+function send(res, status, body, { type = 'text/html; charset=utf-8', cookies = [], extra = {} } = {}) {
   const bytes = Buffer.from(body, 'utf8');
-  const headers = { ...CONSOLE_HEADERS, 'Content-Type': type, 'Content-Length': bytes.length };
+  const headers = { ...extra, ...CONSOLE_HEADERS, 'Content-Type': type, 'Content-Length': bytes.length };
   if (cookies.length > 0) headers['Set-Cookie'] = cookies;
   res.writeHead(status, headers);
   res.end(bytes);
@@ -169,7 +186,7 @@ export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now 
   const clearSession = hostCookie(SESSION_COOKIE, '', 0);
   const clearSignIn = hostCookie(SIGN_IN_COOKIE, '', 0);
 
-  // Refused sign-ins that never reached the provider: counted per reason, one event per window.
+  // Refused sign-ins without a verified user: counted per reason, one event per window.
   const counted = new Map();
   function flushCounted(reason) {
     const c = counted.get(reason);
@@ -177,33 +194,61 @@ export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now 
     counted.delete(reason);
     clearTimeout(c.timer);
     return audit.emit('console.sign-in-refused', {
-      actor: 'unknown', reason, count: c.count, addresses: [...c.addresses], firstAt: new Date(c.firstAt).toISOString(), lastAt: new Date(c.lastAt).toISOString(),
+      actor: 'unknown',
+      reason,
+      count: c.count,
+      addresses: [...c.addresses],
+      ...(c.errors.size > 0 ? { errors: [...c.errors] } : {}),
+      firstAt: new Date(c.firstAt).toISOString(),
+      lastAt: new Date(c.lastAt).toISOString(),
     });
   }
   function refusedSignIn(err, address) {
-    log.info('console sign-in refused', { reason: err.reason, error: err.fields.error });
-    if (UNBOUND_REASONS.includes(err.reason)) {
-      const t = now();
-      let c = counted.get(err.reason);
-      if (c === undefined) {
-        c = { count: 0, addresses: new Set(), firstAt: t, lastAt: t };
-        c.timer = setTimeout(() => flushCounted(err.reason), REFUSED_WINDOW_MS);
-        c.timer.unref?.();
-        counted.set(err.reason, c);
-      }
-      c.count++;
-      c.lastAt = t;
-      if (c.addresses.size < REFUSED_ADDRESSES) c.addresses.add(address);
+    if (VERIFIED_REASONS.includes(err.reason)) {
+      log.info('console sign-in refused', { reason: err.reason });
+      const user = err.fields.user;
+      audit.emit('console.sign-in-refused', { actor: `user:${user.subject}`, reason: err.reason, user, address });
       return;
     }
-    const user = err.fields.user;
-    audit.emit('console.sign-in-refused', {
-      actor: user ? `user:${user.subject}` : 'unknown',
-      reason: err.reason,
-      ...(err.fields.error !== undefined ? { error: err.fields.error } : {}),
-      ...(user ? { user } : {}),
-      address,
-    });
+    // A 429 is not logged one by one either: the counted event says how many.
+    if (err.reason !== 'rate_limited') log.info('console sign-in refused', { reason: err.reason, error: err.fields.error });
+    const t = now();
+    let c = counted.get(err.reason);
+    if (c === undefined) {
+      c = { count: 0, addresses: new Set(), errors: new Set(), firstAt: t, lastAt: t };
+      c.timer = setTimeout(() => flushCounted(err.reason), REFUSED_WINDOW_MS);
+      c.timer.unref?.();
+      counted.set(err.reason, c);
+    }
+    c.count++;
+    c.lastAt = t;
+    if (c.addresses.size < REFUSED_ADDRESSES) c.addresses.add(address);
+    if (err.fields.error !== undefined && c.errors.size < REFUSED_ADDRESSES) c.errors.add(err.fields.error);
+  }
+
+  // Refused callbacks per address (addressBucket): { count, until }, in the order they were first counted.
+  const failures = new Map();
+  /** The seconds until the address may try again, or 0 when it is under the limit. */
+  function blockedFor(address) {
+    const f = failures.get(addressBucket(address));
+    const t = now();
+    if (f === undefined || f.until <= t || f.count < SIGN_IN_FAILURE_LIMIT) return 0;
+    return Math.max(1, Math.ceil((f.until - t) / 1000));
+  }
+  function noteFailure(address) {
+    const key = addressBucket(address);
+    const t = now();
+    let f = failures.get(key);
+    if (f === undefined || f.until <= t) {
+      failures.delete(key);
+      if (failures.size >= SIGN_IN_FAILURE_ADDRESSES) {
+        for (const [k, v] of failures) if (v.until <= t) failures.delete(k);
+        if (failures.size >= SIGN_IN_FAILURE_ADDRESSES) failures.delete(failures.keys().next().value);
+      }
+      f = { count: 0, until: t + SIGN_IN_FAILURE_WINDOW_MS };
+      failures.set(key, f);
+    }
+    f.count++;
   }
 
   function refused(session, reason, need, ctx, method) {
@@ -268,15 +313,23 @@ export function consoleRoutes(admin, { pool, config, log, audit, now = Date.now 
 
   admin.route('GET', '/console/callback', async (req, res, ctx) => {
     if (req.method !== 'GET') return send(res, 405, renderPage('Not accepted', html`<p>Open the console to sign in.</p>`));
+    const wait = blockedFor(ctx.address);
+    if (wait > 0) {
+      refusedSignIn(new SignInRefused('rate_limited'), ctx.address);
+      return send(res, 429, renderPage('Too many attempts', html`<p>Too many sign-ins from your address did not complete. Wait a minute, then <a href="/console/login">sign in again</a>.</p>`), {
+        cookies: [clearSignIn], extra: { 'Retry-After': String(wait) },
+      });
+    }
     let result;
     try {
       result = await oidc.complete(cookieValue(req, SIGN_IN_COOKIE), rawQuery(req.url));
     } catch (err) {
       if (!(err instanceof SignInRefused)) throw err;
       refusedSignIn(err, ctx.address);
+      if (!VERIFIED_REASONS.includes(err.reason)) noteFailure(ctx.address);
       const again = html`<p><a href="/console/login">Sign in again</a>.</p>`;
       const cookies = [clearSignIn];
-      if (err.reason === 'no_role' || err.reason === 'claim_overage') {
+      if (VERIFIED_REASONS.includes(err.reason)) {
         const why = err.reason === 'claim_overage'
           ? html`<p>The identity provider sent a reference instead of your groups (it does so for accounts in very many groups), so RPA Control cannot read your role. Whoever runs RPA Control can give you an app role instead.</p>`
           : html`<p>Your account has no role for RPA Control (admin, operator or viewer). Ask whoever runs RPA Control to give you one.</p>`;

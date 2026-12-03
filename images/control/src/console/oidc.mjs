@@ -45,7 +45,7 @@ export const SCOPES = 'openid profile email';
 export class SignInRefused extends Error {
   /**
    * @param {string} reason no_sign_in, expired, state_mismatch, idp_error, idp_unreachable, token_invalid, no_role,
-   *   claim_overage
+   *   claim_overage; rate_limited (console.mjs: too many refused callbacks from the address)
    * @param {Record<string, unknown>} [fields] what may be recorded: error (a code), user ({ subject, name })
    */
   constructor(reason, fields = {}) {
@@ -56,8 +56,11 @@ export class SignInRefused extends Error {
   }
 }
 
-/** The reasons that happen before the identity provider was involved: counted, not written one by one. */
-export const UNBOUND_REASONS = Object.freeze(['no_sign_in', 'expired', 'state_mismatch']);
+/**
+ * The reasons that come after a checked ID token, so with a user behind them: written one by one. Every other refusal
+ * has no verified user (anyone can cause it, as often as they like) and is counted instead.
+ */
+export const VERIFIED_REASONS = Object.freeze(['no_role', 'claim_overage']);
 
 // ---- The return path ----
 
