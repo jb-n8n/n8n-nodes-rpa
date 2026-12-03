@@ -5,7 +5,7 @@
 // Authentication. The client key (`Authorization: Bearer rpa_ck_…`) is looked up before anything else of the request is
 // read: a missing, malformed, unknown, expired or revoked key is 401 unauthorized, a key for pools or queues 403
 // forbidden (an audit key, made with `control key create --audit`, is the only key that posts, and it does nothing
-// else: client-keys.mjs, migration 0009).
+// else: client-keys.mjs, migration 0010).
 //
 // The body is JSON lines (`application/x-ndjson`): one event per line, each line ending with a line feed, at most
 // AUDIT_LIMITS.maxEvents events, maxBodyBytes in all and maxEventBytes per event (over any: 413 too_large). An event is
@@ -147,7 +147,7 @@ async function inTransaction(db, fn) {
 export async function storeAuditEvents(db, keyId, events, { maxUndelivered = AUDIT_INTAKE.maxUndeliveredPerKey } = {}) {
   const source = intakeSource(keyId);
   return inTransaction(db, async (client) => {
-    // Counted up to the bound only (the partial index of migration 0009), so the count costs the same however many wait.
+    // Counted up to the bound only (the partial index of migration 0010), so the count costs the same however many wait.
     const { rows: counted } = await client.query(
       `SELECT count(*)::int AS n FROM (
          SELECT 1 FROM audit_outbox WHERE source = $1 AND delivered_at IS NULL AND abandoned_at IS NULL LIMIT $2) AS waiting`,

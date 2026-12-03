@@ -417,7 +417,7 @@ export function createAudit({ pool, settings, log, now = Date.now, random = Math
       );
     }
     // The lanes with events waiting: rpa-control first, then by their oldest event. One index probe per source
-    // (migration 0009's index on source and seq), however many events wait.
+    // (migration 0010's index on source and seq), however many events wait.
     const { rows: waiting } = await db.query(
       `WITH RECURSIVE s AS (
          (SELECT source FROM audit_outbox WHERE delivered_at IS NULL AND abandoned_at IS NULL ORDER BY source LIMIT 1)

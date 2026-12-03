@@ -225,7 +225,7 @@ export function createWorkerLeg({ registry, log, publicHosts, requirePolicy, loo
       return refuse(socket, 'internal_error');
     }
     if (!client) return refuse(socket, 'unauthorized');
-    // An audit key reaches no pool (migration 0009): it only posts audit events.
+    // An audit key reaches no pool (migration 0010): it only posts audit events.
     if (client.audit) return refuse(socket, 'forbidden');
     if (overCap(client.id)) return refuse(socket, 'rate_limited');
 

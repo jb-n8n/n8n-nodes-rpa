@@ -1,4 +1,4 @@
--- RPA Control schema, part 9: audit keys, the client keys that post audit events (POST /v1/audit). Same rules as 0001
+-- RPA Control schema, part 10: audit keys, the client keys that post audit events (POST /v1/audit). Same rules as 0001
 -- (one transaction, never edited).
 --
 -- A client key is either for pools and queues or for audit events, never both: an audit key (audit = true) reaches no
