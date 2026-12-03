@@ -90,6 +90,16 @@ public static class InstallFile
         throw Wrong($"{Connection} must be \"{Outbound}\" or \"{Inbound}\".");
     }
 
+    /// <summary>install.json's text with connection set to outbound and every other field as it was (rpa enroll).
+    /// Throws InvalidDataException when the text is not a JSON object.</summary>
+    public static string WithOutbound(string json)
+    {
+        Parse(json);
+        if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject o) throw Wrong("the file is not a JSON object.");
+        o[Connection] = Outbound;
+        return o.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
     private static JsonElement Parse(string json)
     {
         JsonElement root;
