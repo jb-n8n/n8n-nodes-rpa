@@ -170,10 +170,12 @@ What `require` means for each client of the service listener:
 
 - **n8n** (the RPA node: runs and the credential test) offers `X25519MLKEM768` when n8n runs on Node 22.20 or later
   (24.5 or later on Node 24). On an older Node it is refused.
-- **Windows machines** use Windows' own TLS. It offers a hybrid ML-KEM group only on Windows 11 24H2 or later and
-  Windows Server 2025 with the July 2026 update, and only after an administrator turned the groups on
-  ([Windows fleet](../../docs/install/windows-fleet.md)). Every other Windows machine is refused, Windows Server 2019
-  (which has no TLS 1.3) included.
+- **Windows machines** use Windows' own TLS. It offers a hybrid ML-KEM group only on the Windows builds Microsoft lists
+  ([Windows 11 24H2 or later and Windows Server 2025](https://learn.microsoft.com/en-us/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later)),
+  and only after an administrator turned the groups on: they are off by default
+  ([Windows fleet](../../docs/install/windows-fleet.md), section Post-quantum key exchange; `rpa status` on the
+  machine says whether they are on). Every other Windows machine is refused, Windows Server 2019 (which has no TLS 1.3)
+  included.
 - **The image's health check** is a Node client of the image's own Node: it passes.
 - **Kubernetes probes** over HTTPS come from the kubelet, a client of your cluster's. We have not tested whether it
   offers a hybrid group; if it does not, the probes fail and the pods are never ready. The Helm chart has no value for

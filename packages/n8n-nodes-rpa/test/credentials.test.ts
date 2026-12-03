@@ -684,11 +684,13 @@ const unreachableAt = (at: string) => `Could not reach RPA Control at ${at}: is 
 /**
  * What a pass over TLS says of the key exchange between Node's default client and default server: both offer
  * X25519MLKEM768 first (OpenSSL 3.5, Node 22.20 and 24.5 on), and Node 24.19 and later name it in getEphemeralKeyInfo().
- * Node 22 returns {} for a hybrid group, and then the test says nothing about the key exchange.
+ * Node 22 returns {} for a hybrid group, and then the test says the runtime did not name it (written out here, as the
+ * operator reads it).
  */
 const [NODE_MAJOR, NODE_MINOR] = process.versions.node.split('.').map(Number);
 const NAMES_HYBRID_GROUP = NODE_MAJOR > 24 || (NODE_MAJOR === 24 && NODE_MINOR >= 19);
-const HYBRID_SENTENCE = NAMES_HYBRID_GROUP ? ' Key exchange: X25519MLKEM768 (post-quantum).' : '';
+const NOT_NAMED = ' Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).';
+const HYBRID_SENTENCE = NAMES_HYBRID_GROUP ? ' Key exchange: X25519MLKEM768 (post-quantum).' : NOT_NAMED;
 
 describe('RPA Control credential', () => {
   it('has the RPA Control URL, the client key with its address in a password-type field and an optional CA certificate, none of them an expression, and no authenticate block', () => {
@@ -1192,13 +1194,21 @@ describe('RPA Control credential test', () => {
     expect(hybrid).toBe(`${connected(portOf(hybrid))}${HYBRID_SENTENCE}`);
   });
 
-  it('keyExchangeSentence reads only a group name the runtime reports', () => {
-    const socket = (info: unknown) => ({ getEphemeralKeyInfo: () => info });
+  it('keyExchangeSentence reads only a group name the runtime reports; on TLS 1.3 without one it says the runtime did not name it', () => {
+    const socket = (info: unknown, protocol: unknown = 'TLSv1.3') => ({ getEphemeralKeyInfo: () => info, getProtocol: () => protocol });
     expect(keyExchangeSentence(socket({ type: 'TLSGroup', name: 'X25519MLKEM768' }))).toBe(' Key exchange: X25519MLKEM768 (post-quantum).');
     expect(keyExchangeSentence(socket({ type: 'TLSGroup', name: 'SecP256r1MLKEM768' }))).toBe(' Key exchange: SecP256r1MLKEM768 (post-quantum).');
     expect(keyExchangeSentence(socket({ type: 'ECDH', name: 'prime256v1', size: 256 }))).toBe(' Key exchange: prime256v1 (not post-quantum).');
-    for (const info of [{}, null, undefined, { type: 'DH', size: 2048 }, { name: 'X25519 MLKEM768' }, { name: 7 }]) expect(keyExchangeSentence(socket(info))).toBe('');
+    expect(keyExchangeSentence(socket({ type: 'ECDH', name: 'X25519', size: 253 }, 'TLSv1.2'))).toBe(' Key exchange: X25519 (not post-quantum).');
+    // No name: on TLS 1.3 (Node.js 22 and a hybrid group) the sentence says so; on TLS 1.2, or with no protocol, nothing.
+    for (const info of [{}, null, undefined, { type: 'DH', size: 2048 }, { name: 'X25519 MLKEM768' }, { name: 7 }]) {
+      expect(keyExchangeSentence(socket(info))).toBe(NOT_NAMED);
+      expect(keyExchangeSentence(socket(info, 'TLSv1.2'))).toBe('');
+      expect(keyExchangeSentence(socket(info, null))).toBe('');
+      expect(keyExchangeSentence({ getEphemeralKeyInfo: () => info })).toBe('');
+    }
     expect(keyExchangeSentence({ getEphemeralKeyInfo: () => { throw new Error('closed'); } })).toBe('');
+    expect(keyExchangeSentence({ getEphemeralKeyInfo: () => ({}), getProtocol: () => { throw new Error('closed'); } })).toBe('');
     // A plain http socket has no such method.
     expect(keyExchangeSentence({ remoteAddress: '127.0.0.1' })).toBe('');
     expect(keyExchangeSentence(undefined)).toBe('');

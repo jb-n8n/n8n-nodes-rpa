@@ -224,19 +224,28 @@ export interface RpaControlCheckOptions {
 
 interface Answer { status: number; retryAfter?: string; body: string; keyExchange: string }
 
+/** What a TLS 1.3 test says when the runtime names no group: Node.js 22 names classical groups only. */
+export const KEY_EXCHANGE_NOT_NAMED =
+  ' Key exchange: not named by this Node.js version (Node.js 22 names classical groups only; Node.js 24.19 or later names every group).';
+
 /**
  * The sentence a test adds about the key exchange of the TLS connection that carried a request, from Node's
  * getEphemeralKeyInfo() on its socket: the group's name, post-quantum when it is an ML-KEM group (X25519MLKEM768 and
- * the other hybrids). Empty when the runtime names no group: plain http, or Node.js 22, which names a classical group
- * but not a hybrid one (Node.js 24.19 and later name both). Never a guess.
+ * the other hybrids). On TLS 1.3 without a name, KEY_EXCHANGE_NOT_NAMED: Node.js 22 returns {} for a hybrid group
+ * (Node.js 24.19 and later name it), and nothing is inferred from that. Empty for plain http and for TLS 1.2 without a
+ * name.
  */
 export function keyExchangeSentence(socket: unknown): string {
-  const report = (socket as { getEphemeralKeyInfo?: () => unknown } | null | undefined)?.getEphemeralKeyInfo;
+  const tls = socket as { getEphemeralKeyInfo?: () => unknown; getProtocol?: () => unknown } | null | undefined;
+  const report = tls?.getEphemeralKeyInfo;
   if (typeof report !== 'function') return '';
   const info = attempt(() => report.call(socket));
   const name = typeof info === 'object' && info !== null ? (info as { name?: unknown }).name : undefined;
-  if (typeof name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return '';
-  return ` Key exchange: ${name} (${/MLKEM/i.test(name) ? 'post-quantum' : 'not post-quantum'}).`;
+  if (typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+    return ` Key exchange: ${name} (${/MLKEM/i.test(name) ? 'post-quantum' : 'not post-quantum'}).`;
+  }
+  const protocol = typeof tls?.getProtocol === 'function' ? attempt(() => tls.getProtocol?.call(socket)) : undefined;
+  return protocol === 'TLSv1.3' ? KEY_EXCHANGE_NOT_NAMED : '';
 }
 
 /**
