@@ -1399,7 +1399,8 @@ Describe 'Get-RpaInstallPlan' {
       $plan = Get-RpaInstallPlan -Parameters (New-TestParameters @{ Unattended = $true; User = 'CORP\bot'; UserPassword = New-TestPassword }) -Facts (New-TestFacts @{ UserIsDomain = $true; UserExists = $true })
       $plan.Refusals | Should -BeNullOrEmpty
       $plan.Steps | Should -Not -Contain 'create user'
-      foreach ($step in $script:UnattendedSteps) { $plan.Steps | Should -Contain $step }
+      # Remote Desktop is on in these facts, so 'turn on Remote Desktop' is not among them.
+      foreach ($step in 'allow the bot user to sign in through Remote Desktop', "store the bot user's password for the supervisor", 'register the supervisor service') { $plan.Steps | Should -Contain $step }
       $plan.Steps | Should -Contain 'protect the data directory'
       $plan.Steps | Should -Contain 'register the runner task'
       # The bot user is never made an administrator: no step adds it to any group but Remote Desktop Users.
@@ -4406,9 +4407,12 @@ Describe 'rpa set-password' {
   }
 
   It 'tries the password with one call of the check, and the check itself does not retry' {
-    $source = InModuleScope RpaInstall { ${function:Set-RpaBotPassword}.ToString() }
-    ([regex]::Matches($source, 'Test-RpaAccountPassword')).Count | Should -Be 1
-    $source | Should -Not -Match '\b(while|do|for)\b *[\({]'
+    $function = InModuleScope RpaInstall { ${function:Set-RpaBotPassword} }
+    @($function.Ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Test-RpaAccountPassword' }, $true)).Count | Should -Be 1
+    # Its only loop is the one over the secrets to store: no loop holds the check.
+    $loops = @($function.Ast.FindAll({ param($node) $node -is [Management.Automation.Language.LoopStatementAst] }, $true))
+    $loops.Count | Should -Be 1
+    $loops[0].Extent.Text | Should -Not -Match 'Test-RpaAccountPassword'
     (InModuleScope RpaInstall { ${function:Test-RpaAccountPassword}.ToString() }) | Should -Match ([regex]::Escape('[RpaAccounts]::CheckPassword($domain, $Account.Name, $Password)'))
   }
 
