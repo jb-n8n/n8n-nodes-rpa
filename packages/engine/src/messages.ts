@@ -463,6 +463,16 @@ export const runnerFingerprintMismatch = (where: string, presented: string) =>
 export const runnerTokenRefused = (where: string) => `The desktop runner at ${where} refused the token. Check the Token in the RPA Desktop Runner credential.`;
 export const RUNNER_DISCONNECTED = 'the desktop runner closed the connection';
 export const RUNNER_BUSY = 'the desktop runner is busy with another run';
+/**
+ * hello named another protocol than this node's (`shown`: the runner's value, cleaned). A higher one: the Windows package
+ * is newer than the node. Anything else: older.
+ */
+export const runnerOtherProtocol = (shown: string, needed: number, newer: boolean) => newer
+  ? `the desktop runner speaks protocol ${shown}, newer than this node's ${needed}: upgrade the RPA node (n8n-nodes-rpa) in n8n to the version of the Windows package on that machine`
+  : `the desktop runner speaks protocol ${shown}; this node needs ${needed}: upgrade the Windows package on that machine to this node's version`;
+/** hello named a runner version older than the oldest this node runs on, or none (`shown`: the runner's value, cleaned). */
+export const runnerTooOld = (shown: string, oldest: string) =>
+  `the desktop runner on that machine reports version ${shown}; this node needs the Windows package ${oldest} or later: upgrade the Windows package on that machine to this node's version`;
 /** clipboard.read answered "method not found": the runner predates clipboard reads. */
 export const RUNNER_TOO_OLD_FOR_CLIPBOARD = 'the desktop runner is older than clipboard reads (clipboard.read): update the runner to read the clipboard';
 /** app.launch answered not_found: the allowed app is not installed where the runner's policy says. */

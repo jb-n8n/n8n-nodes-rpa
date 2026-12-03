@@ -12,7 +12,7 @@ import { CANCELLED, clampBudget, laneFailure, type LaneSuccess } from '../lane/s
 import type { AgentActionSummary, TaskFailure } from '../lane/task.js';
 import { hasSignature, verifyApproval, type TrustInput, type TrustResult } from '../lane/trust.js';
 import {
-  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, secretAppNotListed,
+  DESKTOP_UNSIGNED_WRITES, desktopNotInteractive, desktopStepFailure, inputTooLong, nameMismatch, RUNNER_BUSY, runnerAppMissing, runnerAppNotAllowed, runnerOtherProtocol, runnerTooOld, secretAppNotListed,
   UNSIGNED_REQUIRED, UNSIGNED_SECRET_VARIABLE, versionMismatch, AGENT_OUT_OF_BUDGET, REPAIR_ALREADY_RAN, WENT_IN_CIRCLES, withCost,
 } from '../messages.js';
 import { createMasker, type Masker } from '../secrets/mask.js';
@@ -34,8 +34,8 @@ import { CONTROL_LIMITS } from './control-protocol.js';
 import type { ResumeBudget } from './resumable.js';
 import { peerText } from './peer-text.js';
 import {
-  DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, PolicyRefusedError, PROTOCOL_VERSION,
-  RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES,
+  DesktopUnavailableError, ElementCannotActError, ElementNotFoundError, ElementNotUniqueError, ExpectedFileMissingError, NoRunError, OLDEST_RUNNER_VERSION, PolicyRefusedError, PROTOCOL_VERSION,
+  RunnerBusyError, RunnerConnectError, RunnerDisconnectedError, RunnerError, RunnerTimeoutError, RUNNER_ERROR_CODES, runnerVersionTooOld,
 } from './protocol.js';
 import { createDesktopSurface, DesktopDriftError, MIN_MASKED_TYPED, RunnerTooOldError, type DesktopSurface } from './surface.js';
 import './handlers.js';
@@ -538,7 +538,13 @@ async function runDesktop(input: DesktopTaskInput, via: DesktopControlFacts, hel
     for (;;) {
       const hello = await greet(client);
       // The protocol number comes from the runner (through RPA Control, from a machine): shown cut and cleaned.
-      if (hello.protocol !== PROTOCOL_VERSION) return fail('runner_unavailable', `the desktop runner speaks protocol ${peerText(String(hello.protocol), 20)}; this node needs ${PROTOCOL_VERSION}`, ids);
+      if (hello.protocol !== PROTOCOL_VERSION) {
+        const newer = typeof hello.protocol === 'number' && hello.protocol > PROTOCOL_VERSION;
+        return fail('runner_unavailable', runnerOtherProtocol(peerText(String(hello.protocol), 20), PROTOCOL_VERSION, newer), ids);
+      }
+      // The node runs on the Windows package of its own minor version and of the one before: an older runner is refused.
+      const runnerVersion = hello.runner?.version;
+      if (runnerVersionTooOld(runnerVersion)) return fail('runner_unavailable', runnerTooOld(peerText(String(runnerVersion ?? 'none'), 40), OLDEST_RUNNER_VERSION), ids);
       const session = hello.runner?.session;
       if (!session?.interactive || session.locked) return fail('runner_unavailable', desktopNotInteractive(session?.locked === true), ids);
       try {

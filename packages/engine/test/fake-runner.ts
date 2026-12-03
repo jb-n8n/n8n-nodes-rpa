@@ -296,6 +296,15 @@ export interface FakeRunnerOptions {
   lookRefusal?: string;
   /** The authenticator's web view helper does not descend from the app (some other program started it). */
   helperOutsideRun?: boolean;
+  /** What hello reports: the runner's version (default 0.3.0-fake) and protocol (default 1). */
+  version?: string;
+  protocol?: number;
+  /**
+   * A runner of an earlier release: the methods it has, each with the params it reads. Any other method answers -32601,
+   * as that runner does. A param it does not read answers -32602 here: the real runner would ignore it without a word,
+   * so a test must see it.
+   */
+  release?: Record<string, readonly string[]>;
 }
 
 export interface Received { method: string; params: Record<string, unknown> }
@@ -340,6 +349,9 @@ export class FakeRunner {
   readonly noLookMethod: boolean;
   lookRefusal: string | undefined;
   readonly helperOutsideRun: boolean;
+  readonly version: string;
+  readonly protocol: number;
+  readonly release: Record<string, readonly string[]> | undefined;
   /** The clipboard's text (the authenticator's Copy buttons set it through copy(); tests may too). */
   clipboard: string | undefined;
   /** Whose window owns the clipboard: a process of the run, another application's, or none. */
@@ -389,6 +401,9 @@ export class FakeRunner {
     this.noLookMethod = opts.noLookMethod ?? false;
     this.lookRefusal = opts.lookRefusal;
     this.helperOutsideRun = opts.helperOutsideRun ?? false;
+    this.version = opts.version ?? '0.3.0-fake';
+    this.protocol = opts.protocol ?? 1;
+    this.release = opts.release;
     this.cert = selfSignedCert();
     this.fingerprint = this.cert.fingerprint;
   }
@@ -503,7 +518,7 @@ export class FakeRunner {
         continue; // a malformed frame fails the test that sent it, not the test process
       }
       this.requests.push({ method: msg.method, params: msg.params ?? {} });
-      void this.answer(msg.method, msg.params ?? {}).then(
+      void this.reply(msg.method, msg.params ?? {}).then(
         (result) => ({ jsonrpc: '2.0', id: msg.id, result }),
         (err: unknown) => {
           const e = err instanceof RpcError ? err : new RpcError(-32603, 'internal error');
@@ -682,12 +697,23 @@ export class FakeRunner {
     return this.policy.writeControls.some((w) => w.exe.toLowerCase() === win.exe.toLowerCase() && w.automationId === e.automationId);
   }
 
+  /** A request from the client: an earlier release's method set first (`release`), then the answer. */
+  private async reply(method: string, p: Record<string, unknown>): Promise<unknown> {
+    if (this.release) {
+      const params = Object.hasOwn(this.release, method) ? this.release[method] : undefined;
+      if (!params) throw new RpcError(METHOD_NOT_FOUND, 'method not found');
+      const unread = Object.keys(p).filter((k) => !params.includes(k));
+      if (unread.length) throw new RpcError(INVALID_PARAMS, `invalid params: this release does not read ${unread.join(', ')}`);
+    }
+    return this.answer(method, p);
+  }
+
   private async answer(method: string, p: Record<string, unknown>): Promise<unknown> {
     const forced = this.errorFor[method];
     if (forced) throw new RpcError(forced.code, forced.message);
     switch (method) {
       case 'hello':
-        return { protocol: 1, runner: { version: '0.0.0-fake', os: 'Windows Server 2022 (fake)', session: { ...this.session } } };
+        return { protocol: this.protocol, runner: { version: this.version, os: 'Windows Server 2022 (fake)', session: { ...this.session } } };
       case 'run.begin': {
         if (!this.session.interactive || this.session.locked) throw new RpcError(E.desktop_unavailable, 'the workstation is locked');
         if (this.run) throw new RpcError(E.runner_busy, 'another run holds the runner');
