@@ -3,7 +3,7 @@
 # It runs beside the default stack: its own project name (`name:` below overrides docker-compose.yml's n8n-rpa; `-p`
 # makes it explicit),
 # its own image tags (so a build here never replaces the images the default stack runs), and its own host ports:
-# n8n http://localhost:35678, sandbox :38080, Mailpit :38025, browser gate :33000, RPA Control :38090 with --profile desktop (all on 127.0.0.1). n8n's port is one
+# n8n http://localhost:35678, sandbox :38080, Mailpit :38025, browser gate :33000, RPA Control https://RPA_CONTROL_HOST:38090 with --profile desktop (all on 127.0.0.1). n8n's port is one
 # setting, RPA_QUEUE_N8N_PORT in .env (default 35678): it is both the published port and the port in N8N_WEBHOOK_URL.
 # Run Steps with an RPA Site Login needs an RPA Redis credential here: Host `redis`, Port 6379, no user or password.
 # Redis and Postgres are on their own `queue` network with n8n and the workers; the browser is not on it, so a page that
@@ -87,17 +87,20 @@ services:
     ports: !override
       - "127.0.0.1:33000:3000"
 
-  # The desktop profile's RPA Control (docker-compose.yml) in this stack: its own host port and public host, and its
-  # database URL from RPA_CONTROL_DATABASE_URL (a postgres:// URL without a password: the password stays the file
-  # database_password of RPA_CONTROL_SECRETS_DIR). The default is the stack's own control-db; point it at another
-  # Postgres 16 or later that holds a database of its own for RPA Control, never at the `postgres` service below (n8n's).
+  # The desktop profile's RPA Control (docker-compose.yml) in this stack: the same RPA_CONTROL_HOST, certificate and key,
+  # on its own port, RPA_QUEUE_CONTROL_PORT (default 38090), on 127.0.0.1 only and the same inside as outside, so its one
+  # address is https://RPA_CONTROL_HOST:RPA_QUEUE_CONTROL_PORT for n8n and its workers too. Its database URL comes from
+  # RPA_CONTROL_DATABASE_URL (a postgres:// URL without a password: the password stays the file database_password of
+  # RPA_CONTROL_SECRETS_DIR). The default is the stack's own control-db; point it at another Postgres 16 or later that
+  # holds a database of its own for RPA Control, never at the `postgres` service below (n8n's).
   control:
     image: n8n-rpa/rpa-control:queue
     environment:
-      RPA_CONTROL_PUBLIC_HOSTS: ${RPA_CONTROL_PUBLIC_HOSTS:-localhost:${RPA_QUEUE_CONTROL_PORT:-38090}}
+      RPA_CONTROL_PUBLIC_HOSTS: ${RPA_CONTROL_HOST:-}:${RPA_QUEUE_CONTROL_PORT:-38090}
+      RPA_CONTROL_SERVICE_LISTEN: ${RPA_QUEUE_CONTROL_PORT:-38090}
       RPA_CONTROL_DATABASE_URL: ${RPA_CONTROL_DATABASE_URL:-postgres://rpa_control@control-db:5432/rpa_control}
     ports: !override
-      - "127.0.0.1:${RPA_QUEUE_CONTROL_PORT:-38090}:8090" # RPA Control's service listener (RPA_QUEUE_CONTROL_PORT)
+      - "127.0.0.1:${RPA_QUEUE_CONTROL_PORT:-38090}:${RPA_QUEUE_CONTROL_PORT:-38090}" # RPA Control's service listener (RPA_QUEUE_CONTROL_PORT)
 
   sandbox:
     ports: !override

@@ -1,6 +1,7 @@
 // RPA Control: the process. `node --disable-sigusr1 src/server.mjs` reads the settings (config.mjs), checks the
 // database schema as the runtime role (db.mjs verifySchema: it never migrates), and serves two listeners:
-//   the service listener (machines and n8n workers): /healthz, and the legs as they are added;
+//   the service listener (machines and n8n workers): /healthz, and the legs as they are added; HTTPS and WSS when
+//     RPA_CONTROL_TLS_CERT_FILE and RPA_CONTROL_TLS_KEY_FILE are set, plain HTTP behind a TLS proxy otherwise;
 //   the admin listener (console, admin API): /healthz, /metrics, and the admin API as it is added.
 // A setting that is missing or wrong, a database that does not answer, or a schema that does not match this build stops
 // it at start with one log line and exit code 1.
@@ -172,7 +173,7 @@ export function createControl({
   closePool = false,
 }) {
   const proxies = proxyList(config.trustedProxies);
-  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections });
+  const service = createListener('service', { log, proxies, limits, maxConnections: config.service.maxConnections, tls: config.tls });
   const admin = createListener('admin', { log, proxies, limits });
   const health = createHealth({ pool, ...healthOptions });
   const metrics = createMetrics({ pool, ...metricsOptions });
@@ -258,11 +259,12 @@ export function createControl({
         throw failure.reason;
       }
     },
-    /** http://host:port of a listener that is listening (for tests and the start log). */
+    /** http://host:port (https:// for the service listener with TLS) of a listener that is listening (for tests and the start log). */
     address(which) {
       const a = servers[which].address();
       const host = a.family === 'IPv6' ? `[${a.address}]` : a.address;
-      return `http://${host}:${a.port}`;
+      const scheme = which === 'service' && config.tls ? 'https' : 'http';
+      return `${scheme}://${host}:${a.port}`;
     },
     /**
      * fn runs at close, after the listeners stopped taking connections and requests in progress finished, and before
