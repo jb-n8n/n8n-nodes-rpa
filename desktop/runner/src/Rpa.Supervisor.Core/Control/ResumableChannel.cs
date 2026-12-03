@@ -336,7 +336,9 @@ internal sealed class ResumableChannel
                     }
                     var type = delivery.Text ? WebSocketMessageType.Text : WebSocketMessageType.Binary;
                     _watch.ToRunner(delivery.Message.Span, type, endOfMessage: true);
-                    await runner.SendAsync(delivery.Message, type, endOfMessage: true, _ending.Token);
+                    // Not cancelled by the end (a cancelled send aborts the socket, and the runner would get no close):
+                    // closing the runner's connection ends it.
+                    await runner.SendAsync(delivery.Message, type, endOfMessage: true, CancellationToken.None);
                 }
                 catch (Exception) when (!_ending.IsCancellationRequested)
                 {
@@ -399,7 +401,8 @@ internal sealed class ResumableChannel
                 ValueWebSocketReceiveResult received;
                 try
                 {
-                    received = await runner.ReceiveAsync(buffer.AsMemory(0, RunnerBridge.ChunkBytes), _ending.Token);
+                    // Not cancelled by the end, as the sends to the runner: the end closes the runner's connection.
+                    received = await runner.ReceiveAsync(buffer.AsMemory(0, RunnerBridge.ChunkBytes), CancellationToken.None);
                 }
                 catch
                 {
