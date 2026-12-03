@@ -23,15 +23,17 @@ describe('example-scheduled-bot.json', () => {
     expect(sticky(t, 'First run').color).toBe(COLOUR.grey);
     expect(sticky(t, 'Why signed steps').color).toBe(COLOUR.grey);
     const map = sticky(t, 'Set once').content;
-    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in workflow 3 only', '**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the run log table is created on the first run', 'In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.']) {
+    for (const s of ['**RPA Browser**: Run steps', '**RPA Site Login**: Run steps', '**RPA Step Verification**: Run steps', '**RPA Step Signing**: Sign steps in RPA: Approve by email only','**Chat model**', '**Alert on failure**', 'RPA: Approve by email', 'the run log table is created on the first run', 'In **Get pending** and **Get active steps**, choose **RPA: Approved steps**.']) {
       expect(map).toContain(s);
     }
     // The workflow that runs the bot checks approvals and never holds the key that makes them.
     expect(map).not.toContain('**RPA Step Signing**: Run steps');
     const checklist = sticky(t, 'Change per site').content;
     for (const s of ['`name` in **Settings**', '**RPA Site Login**', '**Goal**', '**Options → ID Pattern**', 'nothing else']) expect(checklist).toContain(s);
-    // A different Site Login needs its own copy of workflow 3, and the copy's Approve steps must call it.
-    expect(checklist).toContain('and point **Approve steps** at that copy (it signs with its own Site Login)');
+    // A different Site Login needs its own copy of RPA: Approve by email, and the copy's Approve steps must call it.
+    expect(checklist).toContain('in your copy of RPA: Approve by email: the signature binds the credential), and point **Approve steps** at that copy (it signs with its own Site Login)');
+    // The workflows have names, not the numbers they had up to 0.2.0.
+    for (const note of t.nodes.filter((n: { type: string }) => n.type === 'n8n-nodes-base.stickyNote')) expect(note.parameters.content).not.toMatch(/\bworkflow \d/);
     expect(checklist).not.toMatch(/\bfour\b/);
     expect(sticky(t, 'First run').content).toMatch(/empty item/);
     // While version 1 waits for approval the scheduled runs report the "turn on AI Repair" error: expected.

@@ -311,7 +311,7 @@ describe('the fleet guide (the MSI)', () => {
 const adminCli = read('images/control/src/admin-cli.mjs');
 /** The admin command line's commands, from its usage text: token, machines, approve, ..., key create, key list, key revoke. */
 const commands = (/^export const USAGE = `([^`]*)`/m.exec(adminCli)?.[1] ?? '').split('\n').slice(1)
-  .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
+  .map((l) => /^ {2}([a-z][a-z |]*?)(?= <| --| \[| {2}|$)/.exec(l)?.[1]).filter((c): c is string => c !== undefined).flatMap((c) => c.split(' | '));
 const flags = [...(/const FLAGS = new Set\(\[([^\]]*)\]\)/.exec(adminCli)?.[1] ?? '').matchAll(/'(--[a-z]+)'/g)].map((m) => m[1]);
 /** Every `control <command> --option ...` a page runs is one the image has. */
 function expectControlCommands(page: string, atLeast: number) {

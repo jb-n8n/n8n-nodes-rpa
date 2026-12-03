@@ -149,7 +149,7 @@ internal sealed class SupervisorService : ServiceBase
     // An outbound machine dials out to RPA Control in every mode (Rpa.Supervisor.Core.Control.ControlConnector), with
     // the settings rpa enroll wrote (connection.json, read only when SYSTEM and Administrators alone may change it,
     // SupervisorFiles.ReadConnection) and the machine key they name, by the route and certificate rule they give
-    // (ControlTransport: the proxy given at enrollment, else the machine's WinHTTP proxy, else directly; only the pinned
+    // (ControlTransport: the proxy set for this machine, else the machine's WinHTTP proxy, else directly; only the pinned
     // CA when one was given, else the Windows trust store), the machine leg and the data channels alike. Without connection.json it says so and does not
     // dial; a file or key that cannot be read or is refused is logged and read again after the connector's backoff
     // (ConnectorStart), and the rest of the service goes on meanwhile. Each data channel RPA Control opens is relayed to

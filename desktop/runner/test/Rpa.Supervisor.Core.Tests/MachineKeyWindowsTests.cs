@@ -180,6 +180,53 @@ public sealed class MachineKeyWindowsTests : IDisposable
     }
 
     [WindowsFact]
+    public void A_key_made_is_removed_again_through_the_handle_that_made_it()
+    {
+        var name = NewName();
+        using var made = MachineKey.CreateFor(name, Accounts);
+        var text = MachineText();
+        Assert.True(ControlSignatures.Verify(made.PublicKey, text, made.Sign(text)));
+
+        made.Remove();
+
+        Assert.ThrowsAny<CryptographicException>(() => OpenStored(name));
+        Assert.Throws<ObjectDisposedException>(() => made.Sign(text));
+    }
+
+    // rpa enroll removes the key a refused enrollment made. A key only SYSTEM may use is removed through the handle
+    // that made it, or the key store refuses and says so; never said to be removed while it is still there.
+    [WindowsFact]
+    public void A_key_made_for_the_service_is_removed_again_or_said_to_stay()
+    {
+        Assert.False(WindowsIdentity.GetCurrent().IsSystem, "this test needs an account other than SYSTEM");
+        var name = NewName();
+        var removed = false;
+        using (var made = MachineKey.Create(name))
+        {
+            try
+            {
+                made.Remove();
+                removed = true;
+            }
+            catch (MachineKeyException e)
+            {
+                Assert.StartsWith($"The machine key {name} could not be removed from the Windows key store (", e.Message, StringComparison.Ordinal);
+            }
+        }
+
+        if (removed)
+        {
+            // The name is free again: Create refuses a name that has a key, also one this account cannot see.
+            using var again = MachineKey.Create(name);
+            again.Remove();
+        }
+        else
+        {
+            Assert.Throws<MachineKeyException>(() => MachineKey.Create(name));
+        }
+    }
+
+    [WindowsFact]
     public void The_stored_key_has_the_owner_and_exactly_the_accounts_it_was_made_for()
     {
         var name = NewName();

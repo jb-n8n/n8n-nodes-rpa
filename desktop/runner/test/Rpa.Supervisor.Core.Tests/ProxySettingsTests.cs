@@ -48,7 +48,7 @@ public sealed class ProxySettingsTests : IDisposable
         Assert.Equal(ProxySource.Install, route.Source);
         Assert.Equal(new Uri("http://proxy.example.com:3128"), route.Proxy);
         Assert.Equal(0, machine.WinHttpReads);
-        Assert.Equal("through the proxy proxy.example.com:3128 given at enrollment, with this machine's account if it asks", route.Describe());
+        Assert.Equal("through the proxy proxy.example.com:3128 set for this machine, with this machine's account if it asks", route.Describe());
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class ProxySettingsTests : IDisposable
         Assert.Equal(new Uri("http://pac-proxy.example.com:8080"), route.Proxy);
         Assert.Equal(new Uri("http://wpad.example.com/proxy.pac"), machine.PacAsked);
         Assert.Equal(Control, machine.UrlAsked);
-        Assert.Contains("that the PAC file http://wpad.example.com/proxy.pac given at enrollment names", route.Describe());
+        Assert.Contains("that the PAC file http://wpad.example.com/proxy.pac set for this machine names", route.Describe());
 
         machine.Pac = null;
         var direct = settings.RouteFor(Control);
@@ -108,7 +108,7 @@ public sealed class ProxySettingsTests : IDisposable
         var direct = settings.RouteFor(Control);
         Assert.Equal(ProxySource.Direct, direct.Source);
         Assert.Null(direct.Proxy);
-        Assert.Equal("directly: no proxy was given at enrollment, and the machine's WinHTTP settings name none", direct.Describe());
+        Assert.Equal("directly: no proxy is set for this machine, and the machine's WinHTTP settings name none", direct.Describe());
     }
 
     [Fact]
@@ -278,12 +278,12 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
 
         Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
-        Assert.Equal($"the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac names asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Enroll again with -Proxy and the proxy's address, or a PAC file's https:// URL.", e.Message);
+        Assert.Equal($"the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac names asks for sign-in (HTTP 407), and no credential was sent to it: {InstallProxy.ClearTextPacRule}. Give -Proxy the proxy's address, or a PAC file's https:// URL (on a machine that is enrolled, with rpa set-route).", e.Message);
         Assert.Equal(0, proxy.Authorizations);
         // What the handler itself would give that proxy, whatever it asks for.
         var given = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler).Proxy!.Credentials!;
         foreach (var authType in new[] { "Basic", "Digest", "NTLM", "Negotiate" }) Assert.Null(given.GetCredential(proxyUri, authType));
-        Assert.Contains($"goes through the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac given at enrollment names, with no credential (the PAC file is fetched over http)", LogText());
+        Assert.Contains($"goes through the proxy {proxyUri.Authority} that the PAC file http://wpad.example.com/proxy.pac set for this machine names, with no credential (the PAC file is fetched over http)", LogText());
     }
 
     [Fact]
@@ -388,7 +388,7 @@ public sealed class ProxySettingsTests : IDisposable
         var transport = ControlTransport.From(settings, new FakeMachine(), text => Convert.FromBase64String(text));
 
         Assert.Equal(User, transport.Proxy.Credential!.User);
-        Assert.Equal("through the proxy proxy.example.com:3128 given at enrollment, with the user name and password given then", transport.Proxy.RouteFor(Control).Describe());
+        Assert.Equal("through the proxy proxy.example.com:3128 set for this machine, with the user name and password set with it", transport.Proxy.RouteFor(Control).Describe());
         Assert.Contains(Convert.ToHexString(ca.Certificate.GetCertHash(HashAlgorithmName.SHA256)).ToLowerInvariant(), transport.DescribeCertificate());
         Assert.Equal("is checked against the Windows trust store", ControlTransport.From(settings with { Ca = null, Proxy = null, ProxyCredential = null }, new FakeMachine(), _ => []).DescribeCertificate());
     }
@@ -467,7 +467,7 @@ public sealed class ProxySettingsTests : IDisposable
         var problem = await ReachAsync(settings, PinnedCa.Parse(ca.Certificate.ExportCertificatePem()), server.Url);
 
         Assert.NotNull(problem);
-        Assert.Contains("only a certificate that chains to the CA pinned at enrollment", problem);
+        Assert.Contains("only a certificate that chains to the CA pinned for this machine", problem);
         Assert.Equal(1, proxy.Tunnels);
         Assert.Equal(0, server.Requests);
         // The inspector's own CA pinned: its certificate is accepted, so the refusal above is the pin's.
@@ -489,7 +489,7 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await Assert.ThrowsAsync<ControlRouteException>(() => http.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(server.Url, "/healthz")), CancellationToken.None).WaitAsync(Patience.Limit));
 
         Assert.Equal(ControlRouteProblem.ProxyAuthentication, e.Problem);
-        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} asks for a user name and password (HTTP 407), and did not take this machine's account. Enroll again with -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential).", e.Message);
+        Assert.Equal($"the proxy {new Uri(proxy.Address).Authority} asks for a user name and password (HTTP 407), and did not take this machine's account. Give -Proxy and the proxy's credentials (-ProxyCredentialFile or -ProxyCredential; on a machine that is enrolled, with rpa set-route).", e.Message);
         Assert.Equal(0, server.Requests);
     }
 
@@ -508,11 +508,11 @@ public sealed class ProxySettingsTests : IDisposable
         var e = await Assert.ThrowsAsync<EnrollmentException>(() =>
             Enrollment.EnrollAsync(http, server.Url, "rpa_et_MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM", "BOTPC-01", key, _log, CancellationToken.None).WaitAsync(Patience.Limit));
 
-        Assert.Contains("did not take the user name and password given at enrollment (HTTP 407)", e.Message);
+        Assert.Contains("did not take the user name and password set for this machine (HTTP 407)", e.Message);
         Assert.True(proxy.Authorizations > 0, "the proxy was offered the credentials");
         var log = LogText();
-        Assert.Contains("did not take the user name and password given at enrollment (HTTP 407)", log);
-        Assert.Contains($"goes through the proxy {new Uri(proxy.Address).Authority} given at enrollment, with the user name and password given then", log);
+        Assert.Contains("did not take the user name and password set for this machine (HTTP 407)", log);
+        Assert.Contains($"goes through the proxy {new Uri(proxy.Address).Authority} set for this machine, with the user name and password set with it", log);
         foreach (var secret in new[] { Password, "rpa-proxy", Convert.ToBase64String(Encoding.UTF8.GetBytes($"rpa-proxy:{Password}")) })
         {
             Assert.DoesNotContain(secret, log);
@@ -892,7 +892,7 @@ public sealed class ProxySettingsWindowsTests
         Assert.Equal(@"CORP\rpa-proxy", back.User);
         Assert.Equal(password, back.ToNetworkCredential().Password);
         var e = Assert.Throws<InvalidDataException>(() => MachineSecret.Unprotect(Convert.ToBase64String(RandomNumberGenerator.GetBytes(64))));
-        Assert.Contains("enroll again", e.Message);
+        Assert.Contains("give it again with rpa set-route", e.Message);
     }
 
     [WindowsFact]
@@ -934,7 +934,7 @@ public sealed class ProxySettingsWindowsTests
 
             listener.Stop();
             var e = Assert.Throws<ControlRouteException>(() => windows.EvaluatePac(new Uri($"http://127.0.0.1:{port}/gone.pac?token=s3cr3tq"), new Uri("https://rpa.example.com/")));
-            Assert.Contains($"The PAC file http://127.0.0.1:{port}/gone.pac given at enrollment could not be used", e.Message);
+            Assert.Contains($"The PAC file http://127.0.0.1:{port}/gone.pac set for this machine could not be used", e.Message);
             Assert.DoesNotContain("s3cr3tq", e.Message);
         }
         finally
