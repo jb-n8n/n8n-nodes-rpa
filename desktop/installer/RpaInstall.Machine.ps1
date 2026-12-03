@@ -2150,16 +2150,18 @@ function Wait-RpaFirstSignIn([hashtable]$Run, [int]$Port) {
   }
 }
 
-# Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url>` with the enrollment token as the
-# one line of its input, and waits for it, 120 s at most. The token is plain text only inside this function, for the
+# Runs -Exe (RpaSupervisor.exe, the program rpa enroll runs) as `enroll --url <-Url> [--name <-Name>]` with the
+# enrollment token as the one line of its input, and waits for it, 120 s at most. The token is plain text only inside this function, for the
 # write to the program's input: it is never an argument of the program, a parameter of a command or part of a
 # pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what the program wrote to its
 # output (Output) and error output (Error), with every copy of the token in them replaced by <hidden>, so that no
-# message of the installer, its install log or a transcript can hold it. -Url is one Test-RpaControlUrl accepted.
-function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureString]$Token) {
+# message of the installer, its install log or a transcript can hold it. -Url is one Test-RpaControlUrl accepted, and
+# -Name one Test-RpaMachineName accepted, or nothing for the computer's name.
+function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureString]$Token, [string]$Name) {
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.FileName = $Exe
   $start.Arguments = 'enroll --url "{0}"' -f $Url
+  if ($Name) { $start.Arguments += ' --name "{0}"' -f $Name }
   $start.UseShellExecute = $false
   $start.CreateNoWindow = $true
   $start.RedirectStandardInput = $true
@@ -2215,19 +2217,41 @@ function Invoke-RpaEnrollProgram([string]$Exe, [string]$Url, [Security.SecureStr
   }
 }
 
+# ---- enrollment refusals: begin (the same text in scripts\rpa.ps1 and RpaInstall.Machine.ps1; a test compares the
+# two) ----
+# What to do about a refusal RPA Control gave an enrollment, from what RpaSupervisor.exe enroll said about it
+# ("RPA Control at <audience> refused the enrollment as <name>: HTTP <status> <code>."), or nothing for any other
+# failure. A refusal uses none of the token's uses.
+function Get-RpaEnrollmentAdvice([string]$Said) {
+  if ($Said -cnotmatch 'RPA Control at (\S+) refused the enrollment as (\S+): HTTP [0-9]+ ([a-z_]+)\.') { return $null }
+  $audience = $Matches[1]
+  $name = $Matches[2]
+  switch -CaseSensitive ($Matches[3]) {
+    'name_taken' { return ("RPA Control has the name {0} already: another machine is enrolled under it, or a revoked machine whose name was not released. If that machine is gone, run control release {0} on RPA Control's side and enroll again; else enroll this machine under another name with -Name." -f $name) }
+    'token_invalid' { return "The enrollment token is unknown, expired or used up. Make a new one on RPA Control's side (control token --pool <pool>) and enroll again with it." }
+    'proof_invalid' { return ("RPA Control did not take {0} as its own address: it is not one of the host names in RPA_CONTROL_PUBLIC_HOSTS on RPA Control's side. Add it there, or enroll again with -ControlUrl at the address that setting names." -f $audience) }
+    'machine_revoked' { return 'RPA Control has revoked the key this machine offered. Enroll again: each enrollment makes a new key.' }
+  }
+  $null
+}
+# ---- enrollment refusals: end ----
+
 # The step 'enroll this machine with RPA Control': RpaSupervisor.exe enroll, the same enrollment as rpa enroll. It
-# makes a new machine key in the Windows key store, enrolls the machine with RPA Control at -Url under this computer's
-# name, and writes connection.json (SYSTEM and Administrators only) and install.json's connection. What it says goes
-# below the step; when it fails, its reason fails the step. The RPA Supervisor started before the machine was enrolled,
-# so it is restarted, and dials out with the new settings; a failed restart is a warning, because the machine is
-# enrolled by then and a later start of the service connects.
-function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureString]$Token) {
+# makes a new machine key in the Windows key store, enrolls the machine with RPA Control at -Url under -Name (the
+# computer's name when it is empty), and writes connection.json (SYSTEM and Administrators only) and install.json's
+# connection. What it says goes below the step; when it fails, its reason, and what to do about a refusal RPA Control
+# gave, fail the step. The RPA Supervisor started before the machine was enrolled, so it is restarted, and dials out
+# with the new settings; a failed restart is a warning, because the machine is enrolled by then and a later start of
+# the service connects.
+function Invoke-RpaEnrollment([hashtable]$Run, [string]$Url, [Security.SecureString]$Token, [string]$Name) {
   $exe = Join-Path (Join-Path $Run.Layout.InstallDir 'runner') 'RpaSupervisor.exe'
-  $result = Invoke-RpaEnrollProgram $exe $Url $Token
+  $result = Invoke-RpaEnrollProgram $exe $Url $Token $Name
   foreach ($line in ($result.Output -split "`r?`n")) { if ($line.Trim()) { Write-Host ('    {0}' -f $line.Trim()) } }
   if ($result.Code -ne 0) {
     $why = (@($result.Error -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
     if (-not $why) { $why = 'RpaSupervisor.exe enroll ended with exit code {0}.' -f $result.Code }
+    $advice = Get-RpaEnrollmentAdvice $why
+    if ($advice) { $why = '{0} {1}' -f $why, $advice }
     throw $why
   }
   try { Restart-Service -Name $script:SupervisorService }
@@ -2484,7 +2508,7 @@ function Invoke-RpaInstallPlan {
         'point the firewall rule at the supervisor' { Set-RpaSupervisorFirewall $run (-not $Parameters.NoBrowser) }
         'add the Start menu shortcut' { Add-RpaStartMenuShortcut $run }
         'start tasks' { Start-RpaTasks }
-        'enroll this machine with RPA Control' { Invoke-RpaEnrollment $run $Plan.ControlUrl $Parameters.EnrollmentToken }
+        'enroll this machine with RPA Control' { Invoke-RpaEnrollment $run $Plan.ControlUrl $Parameters.EnrollmentToken $Plan.MachineName }
       }
     } catch {
       if ($Parameters.Progress) { Write-RpaStepProgress $activity '' 0 0 }
