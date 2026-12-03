@@ -395,8 +395,8 @@ printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > a
 flow and PKCE; there are no local users. A user's role (`admin`, `operator` or `viewer`) comes from the roles claim of
 the ID token; a user with none gets "no access" and no session. Sessions are database rows (only the SHA-256 of the
 cookie's value is stored) that end after 30 minutes without a request or 8 hours after sign-in; every request that
-changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys and Sessions
-(`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
+changes something needs the session's CSRF token. The pages are Machines, Enrollment tokens, Client keys, Queues and
+Sessions (`src/console/pages/`); their actions call the same functions as the admin API (`src/admin.mjs`) and write the same
 audit events, with the console user as the actor and `via: "console"`. Setting it up with Entra ID or Keycloak, and
 what each role may do: [The RPA Control console with single sign-on](../../docs/install/rpa-control-console.md). The
 source is `src/console/`; the console's own audit events are `console.sign-in`, `console.sign-in-refused`,

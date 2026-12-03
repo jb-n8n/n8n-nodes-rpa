@@ -587,7 +587,8 @@ with the counts (changed, saved as a draft, refused, failed); it exits 1 unless 
 ### From 0.2 to key-pair approvals
 
 0. Have the 0.2 signing key at hand. Step 1 overwrites it in RPA Step Signing, and nothing can show it again
-   afterwards. Use your copy from `setup --show-signing-key`; on a self-hosted n8n without one, n8n's own command line
+   afterwards. Use the copy 0.2.0's `setup --show-signing-key` printed (in 0.3 that option prints only the public key
+   of a key pair the run makes); on a self-hosted n8n without one, n8n's own command line
    gives it where n8n runs, as n8n's user, as `secretKey` in the file it writes:
    `n8n export:credentials --id=<the id of RPA Step Signing> --decrypted --output=<file>`. Delete that file once step 1
    is done: it holds the credential in clear text. Without the key, the bots approved in 0.2 are approved again; an

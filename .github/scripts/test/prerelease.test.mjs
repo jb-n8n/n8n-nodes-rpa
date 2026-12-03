@@ -1,7 +1,7 @@
 // What a pre-release tag (v0.3.0-beta.1, browser-v0.3.0-beta.1) publishes, read from the workflows: npm under the
 // dist-tag next with provenance, never latest; a GitHub Release marked prerelease whose install line names the version;
 // images with their own version tag and sha-<commit> only, never latest or a moving minor tag. And the install guides
-// that send a user to the Releases page pick the latest release that is not a pre-release. The Windows package's
+// that send a user to the Releases page pick the latest release that is not a pre-release, and offer no beta. The Windows package's
 // release (desktop-release.yml) has its own guard: desktop-release-tag.test.mjs.
 // Run with: node --test ".github/scripts/test/*.test.mjs"
 import { test } from 'node:test';
@@ -78,7 +78,7 @@ test('images: a pre-release tag pushes its own version and sha-<commit>, never l
   assert.ok(!IMAGES.includes('gh release'), 'the image workflow makes no GitHub Release');
 });
 
-test('the guides that pick the version from the Releases page skip pre-releases and say how to ask for a beta', () => {
+test('the guides that pick the version from the Releases page skip pre-releases and offer no beta', () => {
   for (const path of ['docs/install/windows.md', 'docs/guides/desktop-bot.md']) {
     const text = read(path).replace(/\s+/g, ' ');
     const at = [...text.matchAll(/latest Windows release/g)].map((m) => m.index);
@@ -86,7 +86,8 @@ test('the guides that pick the version from the Releases page skip pre-releases 
     for (const i of at) {
       const sentence = text.slice(i, text.indexOf('. ', i));
       assert.match(sentence, /not marked Pre-release/, `${path}: ${sentence}`);
-      assert.match(sentence, /a beta's such as `0\.3\.0-beta\.1`/, `${path}: ${sentence}`);
+      assert.match(sentence, /such as `\d+\.\d+\.\d+`/, `${path}: ${sentence}`);
+      assert.doesNotMatch(sentence, /beta/i, `${path}: ${sentence}`);
     }
   }
 });
