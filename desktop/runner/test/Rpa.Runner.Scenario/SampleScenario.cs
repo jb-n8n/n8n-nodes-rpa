@@ -35,9 +35,9 @@ internal sealed partial class Scenario
 
     private sealed record Verdict(string Probe, string Result, string Note);
 
-    // The expected verdicts. A probe that varies between runs lists both. Issues: #120 check and uncheck report success
-    // without the change (WebView2), #121 fill reports success without a read-back (WebView2 date input), #138 the runner's select on a WebView2 <select> sometimes fails, #122 read returns
-    // the label or an empty text for a check box and a WPF combo box.
+    // The expected verdicts. A probe that varies between runs lists both, with why. The probes of check, uncheck, select,
+    // the date input's fill and the reads of a check box and a combo box are "works" only: the runner reports their
+    // success only once the control shows it (#120, #121, #122, #138).
     private const string Works = "works", Not = "does not work";
     private static readonly Dictionary<(string Kind, string Probe), (string[] Results, string Issue)> ExpectedVerdicts = new()
     {
@@ -46,8 +46,8 @@ internal sealed partial class Scenario
         [("wpf", Probe_CompanyByText)] = ([Works], ""),
         [("wpf", Probe_CompanyByPosition)] = ([Works], ""),
         [("wpf", Probe_FarRow)] = ([Not], ""),
-        [("wpf", Probe_ComboRead)] = ([Not], "#122"),
-        [("wpf", Probe_CheckRead)] = ([Not], "#122"),
+        [("wpf", Probe_ComboRead)] = ([Works], ""),
+        [("wpf", Probe_CheckRead)] = ([Works], ""),
         [("wpf", Probe_DateIso)] = ([Works], ""),
         // Depends on the image's culture: 3/15/2026 is 15 March only with US English.
         [("wpf", Probe_DateUs)] = ([Works, Not], ""),
@@ -59,17 +59,14 @@ internal sealed partial class Scenario
         [("webview2", Probe_CompanyByText)] = ([Works], ""),
         [("webview2", Probe_CompanyByPosition)] = ([Works], ""),
         [("webview2", Probe_FarRow)] = ([Not], ""),
-        // Varies between runs (#138): "the list has no item with the requested name", or "timeout: the element refused the action".
-        [("webview2", Probe_Select)] = ([Works, Not], "#138"),
-        [("webview2", Probe_SelectAgain)] = ([Works, Not], "#138"),
+        [("webview2", Probe_Select)] = ([Works], ""),
+        [("webview2", Probe_SelectAgain)] = ([Works], ""),
         [("webview2", Probe_ComboRead)] = ([Works], ""),
-        [("webview2", Probe_CheckRead)] = ([Not], "#122"),
-        // Varies between runs: the step reports success, and the page's box was seen unchecked after it (#120).
-        [("webview2", Probe_CheckCheck)] = ([Works, Not], "#120"),
-        [("webview2", Probe_Uncheck)] = ([Works, Not], "#120"),
-        // Varies between runs: the digits go to whichever part of the field has the focus (#121).
-        [("webview2", Probe_DateWhole)] = ([Works, Not], "#121"),
-        [("webview2", Probe_DateParts)] = ([Works, Not], "#121"),
+        [("webview2", Probe_CheckRead)] = ([Works], ""),
+        [("webview2", Probe_CheckCheck)] = ([Works], ""),
+        [("webview2", Probe_Uncheck)] = ([Works], ""),
+        [("webview2", Probe_DateWhole)] = ([Works], ""),
+        [("webview2", Probe_DateParts)] = ([Works], ""),
         [("webview2", Probe_Scroll)] = ([Works], ""),
         [("webview2", Probe_Screenshot)] = ([Works], ""),
     };
@@ -178,24 +175,16 @@ internal sealed partial class Scenario
 
             if (!s.Wpf)
             {
-                // The runner's `select` on a web page's <select> sometimes fails (#138): the list does not open, or the element
-                // refuses the action. Both attempts are probes, and neither stops the scenario.
-                foreach (var probe in new[] { Probe_Select, Probe_SelectAgain })
+                // `select` on a web page's <select> (#138), twice, each time to another item than the list shows (the
+                // row's status is Closed): the second choice must replace the first, and the file must say Paused.
+                foreach (var (probe, item) in new[] { (Probe_Select, "Active"), (Probe_SelectAgain, "Paused") })
                     await Probe(s, probe, async () =>
                     {
-                        await Act(main(new { automationId = "cmbStatus" }), "select", new { value = "Paused" });
+                        await Act(main(new { automationId = "cmbStatus" }), "select", new { value = item });
                         var shown = await Read(main(new { automationId = "cmbStatus" }));
-                        Expect(shown == "Paused", $"the step succeeded and the list reads \"{shown}\"");
-                        return "the item was chosen";
+                        Expect(shown == item, $"the step succeeded and the list reads \"{shown}\", not \"{item}\"");
+                        return $"{item} was chosen";
                     });
-                // Then the item is chosen with keys, always, whatever the probes returned: Home makes the first item
-                // (Active) the selection, so the step changes the value even when a probe had chosen Paused, and Down makes
-                // the second item (Paused) the selection. A closed <select> with the focus takes both keys at once.
-                if (!await Step("WebView2: choose Paused with keys (Home, then Down)", async () =>
-                    {
-                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Home" }, timeoutMs: ActTimeoutMs);
-                        await Act(main(new { automationId = "cmbStatus" }), "key", new { value = "Down" }, timeoutMs: ActTimeoutMs);
-                    })) return;
             }
             await Probe(s, Probe_ComboRead, async () =>
             {
@@ -211,7 +200,7 @@ internal sealed partial class Scenario
             await Probe(s, Probe_CheckRead, async () =>
             {
                 var shown = await Read(main(new { automationId = "chkVip" }));
-                Expect(new[] { "on", "checked", "true", "yes", "1" }.Contains(shown.Trim().ToLowerInvariant()), $"read returned \"{shown}\", not a checked state");
+                Expect(shown == "on", $"read returned \"{shown}\", not \"on\"");
                 return $"read returned \"{shown}\"";
             });
             await SetVip(s, false, firstTime: true);

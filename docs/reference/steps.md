@@ -520,11 +520,11 @@ Desktop steps say `"surface": "desktop"` and name the app instead of a start URL
 | Verb | Shape |
 |---|---|
 | `click`, `doubleClick` | a locator |
-| `fill` | `{ field, value }`. `{{$exportDir}}` in a value types the run's export folder, for a Save As dialog |
+| `fill` | `{ field, value }`. `{{$exportDir}}` in a value types the run's export folder, for a Save As dialog. `fill`, `select` and `check` read the control back and fail when it does not show the value ([What a step checks](desktop-support.md#what-a-step-checks)) |
 | `select` | `{ field, option }` |
 | `check` | `{ field, checked? }` |
 | `waitFor` | `{ target, state? }` with `visible` or `hidden` |
-| `read` | `{ target, as }` returns the element's text in Data `values`, or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
+| `read` | `{ target, as }` returns the element's text in Data `values` (a check box `on` or `off`, a combo box its selected item, an empty field an empty text: [what each control reads as](desktop-support.md#what-a-step-checks)), or `{ "clipboard": true, "as": "code" }` returns the clipboard's text right after a Copy click (see below). A value of 4 characters or more that a step of the run typed from a variable reads back as `[secret]`: read an amount, a date or a number you typed from the item instead of from the app |
 | `key` | `{ key, target? }` one chord: `Ctrl`, `Alt`, `Shift` in that order, then the key, as in `Ctrl+S`. Windows-key chords, `Ctrl+Escape`, `Ctrl+Shift+Escape`, `Alt+Tab` and `Alt+Escape` are refused |
 | `expectFile` | `{ pattern, check? }` the file the app saved into the run's export folder, returned like a download |
 

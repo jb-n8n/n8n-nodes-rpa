@@ -9,7 +9,8 @@ A row says **Works**, **Partly** (read the note) or **Does not work**. A step th
 change is **Does not work**: the run goes on with a wrong value. Where a runner defect is the cause, its issue is named,
 and the row changes when the issue is fixed.
 
-**Contents:** [Technologies](#technologies) · [How it is tested](#how-it-is-tested) · [WPF](#wpf) ·
+**Contents:** [Technologies](#technologies) · [How it is tested](#how-it-is-tested) ·
+[What a step checks](#what-a-step-checks) · [WPF](#wpf) ·
 [WebView2](#webview2) · [Rows and grids](#rows-and-grids) · [Dates](#dates) · [Keys](#keys) · [Measured with](#measured-with)
 
 ## Technologies
@@ -43,6 +44,30 @@ table has 300), a form with text boxes, a combo box, a check box and a date fiel
 sample needs the Evergreen WebView2 Runtime, which the hosted image carries; the runner's policy must list
 `msedgewebview2.exe` under `helperProcesses` ([Windows guide](../install/windows.md#8-allow-your-own-app)).
 
+## What a step checks
+
+Many controls apply a change a moment after they are asked (a web page in WebView2 always does). So each of these steps
+reads the control back, waiting a short, fixed time for the change to show, and succeeds only when it shows what the step
+asked for. Otherwise, at the end of the step's timeout, it fails `drift_detected` (the runner's `timeout`) with a sentence
+that says what the control shows, and AI repair does not try it (the control was found).
+
+| Step | Succeeds when | Fails with, for example |
+| --- | --- | --- |
+| `check`, `check` with `checked: false` | The box shows exactly checked or unchecked (indeterminate is neither). A toggle that does not show within 2 seconds is followed by one click on the box, as a person would. | `the check box shows unchecked, not checked, after 2 attempts to change it` |
+| `fill` | The field holds what was typed, allowing for its own formatting: line ends, surrounding spaces, letter case, a mask's separators, a number (`03` shows as `3`) or a date (`2026-03-15` shows as `3/15/2026`). A password field cannot be read back: its fill succeeds once every character went to it. | `the field holds only the first 8 characters of the 12 typed`. The message never holds the field's text or what was typed: a `read` step shows the field. |
+| `select` | The combo box or list shows the item selected. The list is closed again afterwards. | `the list has no item with the requested name`, `the item was chosen, and the control still shows another selection` |
+
+`read` returns what a control holds, never its label in its place:
+
+- a check box, radio button or toggle button: `on`, `off` or `indeterminate`;
+- a combo box or list: the selected item's text (several joined by `, `; none: an empty text);
+- a slider or spinner: its number;
+- a text field: its text, an empty text when it is empty;
+- a label, a cell, a button: its text. A control that shows nothing to read fails the step.
+
+Bots made before 0.3 that read a check box got its label, and a WPF combo box an empty text: they now get `on` or `off`
+and the selected item, and a step that reported a success it did not have now fails.
+
 ## WPF
 
 | Technology | Control | Result | Note |
@@ -51,9 +76,9 @@ sample needs the Evergreen WebView2 Runtime, which the hosted image carries; the
 | WPF | `TextBox`, `PasswordBox`: `fill` | Works | A password field's value is hidden in snapshots. |
 | WPF | `Button`: `click` | Works | A **Save** button the policy lists as a write control needs `write: true`. |
 | WPF | `ComboBox`: `select` an item by its text | Works | |
-| WPF | `ComboBox`: `read` the selection | Does not work | `read` returns an empty text (#122). Read the result from another control of the app, or from what the app wrote. |
+| WPF | `ComboBox`: `read` the selection | Works | `read` returns the selected item's text. |
 | WPF | `CheckBox`: `check`, uncheck | Works | The saved file shows the state. |
-| WPF | `CheckBox`: `read` whether it is checked | Does not work | `read` returns the label (#122). |
+| WPF | `CheckBox`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
 | WPF | `DatePicker`: `fill` a date | Works | Fill `2026-03-15`; see [Dates](#dates). |
 | WPF | `DataGrid`: `click` a row | Works | When the row's text is unique; see [Rows and grids](#rows-and-grids). |
 | WPF | `DataGrid`: see all rows | Does not work | A virtualizing grid exists for UI Automation only where it shows: 12 of 100 matching rows in the test. |
@@ -70,11 +95,11 @@ sample needs the Evergreen WebView2 Runtime, which the hosted image carries; the
 | WebView2 | Inputs found by `id` | Works | An element's HTML `id` is its `AutomationId`. |
 | WebView2 | Text input and password input: `fill` | Works | A password input's value is hidden in snapshots. |
 | WebView2 | Text on the page (`span`, `div`) | Partly | It has no `AutomationId`: it is found by `controlType: "Text"` and its text, so `waitFor` and `read` work for a text the bot knows. A value it does not know belongs in an `input`. |
-| WebView2 | `<select>`: `select` an item | Partly | The `select` step sometimes fails (#138): the list does not open ("the list has no item with the requested name"), or the element refuses the action ("timeout: the element refused the action"), and a second attempt does not always help. The step fails and says so; it did not report success with the wrong item. Until #138 is fixed, choose the item with keys: two `key` steps with the `<select>` as target, `{ "intent": "First item", "key": { "key": "Home", "target": <the select> } }`, then `{ "intent": "Second item", "key": { "key": "Down", "target": <the select> } }`. Home picks the first item and Down the next. Check what the page shows. |
-| WebView2 | `<select>`: `read` the selection | Works | |
-| WebView2 | `<input type="checkbox">`: `check`, uncheck | Does not work | The step reports success and the page can stay as it was (#120). Show the state in a text of the page and `waitFor` it. A `click` toggles: use it only when the page's text says the box is in the other state, or it unchecks a checked box. |
-| WebView2 | `<input type="checkbox">`: `read` whether it is checked | Does not work | `read` returns the label (#122). |
-| WebView2 | `<input type="date">`: `fill` | Does not work | The step reports success, and the digits can end up in the wrong part of the field or nowhere (#121). The field reads back as its label when it is empty (#122). Give the form a text input for the date, or check what the page shows. |
+| WebView2 | `<select>`: `select` an item | Works | The step waits for the list's items after it opened it, and succeeds once the `<select>` shows the item. |
+| WebView2 | `<select>`: `read` the selection | Works | `read` returns the selected option's text. |
+| WebView2 | `<input type="checkbox">`: `check`, uncheck | Works | The page applies a change a moment after it is asked: the step waits for the box to show it, and succeeds only then. |
+| WebView2 | `<input type="checkbox">`: `read` whether it is checked | Works | `read` returns `on` or `off`. |
+| WebView2 | `<input type="date">`: `fill` | Works | Fill the digits in the order the field shows its parts, `03152026` for month, day and year with US English, or fill each part, a `Spinner` inside the field (`Month <label>`, `Day <label>`, `Year <label>`). The typing starts in the field's first part. The field reads back as `2026-03-15`, and as an empty text when it is empty. |
 | WebView2 | Table: `click` a row | Works | By a cell's text or by the row's `id`. |
 | WebView2 | Table: `read` a cell of a row | Works | The row by its `id`, then the cell by its text or by its position (`index`). |
 | WebView2 | Table: see all rows | Does not work | Only the rows in view are in the tree: 8 of 60 matching rows in the test. |
@@ -93,9 +118,11 @@ sample needs the Evergreen WebView2 Runtime, which the hosted image carries; the
 ## Dates
 
 - Fill a WPF `DatePicker` with `yyyy-MM-dd` (`2026-03-15`): the test shows it read the same on the test image.
-- A date in another form is read in the machine's culture, and the step still succeeds: `3/12/2026` is 12 March on a
-  machine set to US English and 3 December on one set to British English, German or French. The sample's `3/15/2026`
-  probe records what the image's culture makes of it.
+- A date in another form is read in the machine's culture: `3/12/2026` is 12 March on a machine set to US English and
+  3 December on one set to British English, German or French. `fill` reads the field back and compares dates the way
+  the machine's culture reads them, so the step succeeds when the field holds the date as that culture reads it: it
+  cannot tell that the bot meant another one. The sample's `3/15/2026` probe records what the image's culture makes of
+  it.
 - `read` returns the date in the machine's culture, with a time (`3/15/2026 12:00:00 AM` on the test image).
 
 ## Keys
