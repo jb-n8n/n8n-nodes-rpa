@@ -1,0 +1,215 @@
+{
+  "description": "POST /v1/queues/<queue>/items: the 200 answer. parseQueueAddAnswer(text). added: the index of each item in the request and its new id; skipped: the items whose reference the queue holds already, with the id of the item that holds it.",
+  "cases": [
+    {
+      "name": "two added, one skipped",
+      "message": {
+        "added": [
+          {
+            "index": 0,
+            "id": "9001"
+          },
+          {
+            "index": 2,
+            "id": "9002"
+          }
+        ],
+        "skipped": [
+          {
+            "index": 1,
+            "reference": "A-17",
+            "id": "8800"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "added": [
+            {
+              "index": 0,
+              "id": "9001"
+            },
+            {
+              "index": 2,
+              "id": "9002"
+            }
+          ],
+          "skipped": [
+            {
+              "index": 1,
+              "reference": "A-17",
+              "id": "8800"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nothing skipped",
+      "message": {
+        "added": [
+          {
+            "index": 0,
+            "id": "9001"
+          }
+        ],
+        "skipped": []
+      },
+      "expect": {
+        "value": {
+          "added": [
+            {
+              "index": 0,
+              "id": "9001"
+            }
+          ],
+          "skipped": []
+        }
+      }
+    },
+    {
+      "name": "everything skipped",
+      "message": {
+        "added": [],
+        "skipped": [
+          {
+            "index": 0,
+            "reference": "A-17",
+            "id": "8800"
+          }
+        ]
+      },
+      "expect": {
+        "value": {
+          "added": [],
+          "skipped": [
+            {
+              "index": 0,
+              "reference": "A-17",
+              "id": "8800"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "fields this version does not know are ignored",
+      "message": {
+        "added": [
+          {
+            "index": 0,
+            "id": "9001",
+            "status": "new"
+          }
+        ],
+        "skipped": [],
+        "x": 1
+      },
+      "expect": {
+        "value": {
+          "added": [
+            {
+              "index": 0,
+              "id": "9001"
+            }
+          ],
+          "skipped": []
+        }
+      }
+    },
+    {
+      "name": "no skipped list",
+      "message": {
+        "added": []
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "skipped"
+        }
+      }
+    },
+    {
+      "name": "an index of 100",
+      "message": {
+        "added": [
+          {
+            "index": 100,
+            "id": "9001"
+          }
+        ],
+        "skipped": []
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "added.0.index"
+        }
+      }
+    },
+    {
+      "name": "an id with a dot",
+      "message": {
+        "added": [
+          {
+            "index": 0,
+            "id": "9.1"
+          }
+        ],
+        "skipped": []
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "added.0.id"
+        }
+      }
+    },
+    {
+      "name": "a skipped item without its reference",
+      "message": {
+        "added": [],
+        "skipped": [
+          {
+            "index": 0,
+            "id": "8800"
+          }
+        ]
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "skipped.0.reference"
+        }
+      }
+    },
+    {
+      "name": "an entry that is not an object",
+      "message": {
+        "added": [
+          1
+        ],
+        "skipped": []
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "added.0"
+        }
+      }
+    },
+    {
+      "name": "added is checked before skipped",
+      "message": {
+        "added": 1,
+        "skipped": 1
+      },
+      "expect": {
+        "error": {
+          "code": "invalid_message",
+          "field": "added"
+        }
+      }
+    }
+  ]
+}
