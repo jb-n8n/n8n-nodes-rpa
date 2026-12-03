@@ -1518,11 +1518,13 @@ jobs:
 
   # The MSI as a management tool pushes it, on a runner where nothing was installed before
   # (desktop/installer/test/Invoke-CiMsiScenario.ps1): RPA Control from this checkout behind a TLS front with a test CA,
-  # then msiexec /i /qn with a token RPA Control refuses (1603, nothing left that stops the same command) and with a
-  # good one (the machine enrolled and online, no inbound firewall rule), /i of the newer build (an upgrade that keeps
-  # the enrollment), and /x (the service, the tasks and the program files gone; the data and the bot user kept). The
-  # token and the bot user's password must not be in any MSI log, install.log, the supervisor's log, the registry
-  # Windows Installer keeps, or the command line of any process but msiexec.exe. The MSI logs are not uploaded.
+  # reached through a forward proxy that asks for a password, the CA pinned. Then msiexec /i /qn with a token RPA
+  # Control refuses (1603, nothing the run made is left) and with a good one (the machine enrolled and online, no
+  # inbound firewall rule), a failed upgrade (1603, the earlier product back and the machine online), /i of the newer
+  # build (an upgrade that keeps the enrollment), and /x (the service, the tasks and the program files gone; the data
+  # and the bot user kept). The token and the passwords must not be in any MSI log, install.log, the supervisor's log,
+  # the registry Windows Installer keeps, or the command line of any process but msiexec.exe. The MSI logs are not
+  # uploaded.
   msi:
     needs: windows
     runs-on: windows-latest
