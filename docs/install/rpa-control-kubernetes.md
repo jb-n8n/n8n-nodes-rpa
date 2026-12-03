@@ -259,7 +259,7 @@ kubectl -n rpa logs deploy/rpa-browser-control
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
 
-With Terraform, the `k8s-browser` module takes the same values as its `control` input
+With Terraform, the `k8s-browser` module takes the same values, except the console's, as its `control` input
 ([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
 
 ```hcl
@@ -338,7 +338,7 @@ new one starts: the machines connect again on their own within a minute, and a r
 that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
 at a time and the other replica leads meanwhile ([8. Two replicas](#8-two-replicas)). With
 `control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
-owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
+owner's URL in `RPA_CONTROL_DATABASE_URL_FILE` and the pods' `RPA_CONTROL_PUBLIC_HOSTS`): RPA Control refuses to start on a schema behind its build.
 
 **Roll back by one release.** Migrations only add, so the previous release can run on the new schema, but it refuses
 to start on it until you allow it. Run `helm upgrade` with the previous `control.image.tag` and
@@ -424,6 +424,8 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **More than two replicas.** `control.replicas` takes 1 or 2. One replica serves at a time, so a third would add no
   capacity, only another replica answering `503`.
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
+- **The console through Terraform.** The `k8s-browser` module's `control` input and the `aws-ecs-control` module
+  have no console values: turn the console on with the chart.
 
 ## Amazon ECS
 
@@ -447,6 +449,7 @@ module "rpa_control" {
     allowed_cidrs = ["192.0.2.0/24"]
   }
   n8n_security_group_ids     = ["sg-0123456789abcdef3"]
+  platform_egress_cidrs      = ["0.0.0.0/0"] # 443 to the registry, Secrets Manager and CloudWatch Logs: behind a NAT gateway, or the endpoints' subnets
   tls_certificate_secret_arn = "<ARN of the certificate chain's secret>"
   tls_key_secret_arn         = "<ARN of the key's secret>"
 

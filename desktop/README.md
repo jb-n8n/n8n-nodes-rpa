@@ -93,7 +93,7 @@ the ERP Demo. The keys:
   there; still, turn it on only for runners whose step sets need it.
 
 Each launched app runs in its own Windows job object: the run's windows are those of processes in it, and the run's end
-(or its expired lease, or the runner exiting) ends the whole process tree. The data, log and export directories get an
+(or its expired lease, or the runner exiting) ends the whole process tree. The log and export directories it creates get an
 explicit ACL: the runner's user, SYSTEM and Administrators only.
 
 A run acts only on windows of processes it launched whose executable is allowed. If another application's window holds
@@ -183,12 +183,12 @@ The service reads `install.json` in the install directory (`%ProgramFiles%\RPA R
 
 | Field | Meaning |
 |---|---|
-| `mode` | `"unattended"` makes the service run; with anything else it writes one line to its log and does nothing. |
-| `user` | The bot user: a local Windows user, as `name`, `.\name` or `<this machine>\name`. |
+| `mode` | `"unattended"` makes the service run; with anything else it writes one line to its log and does nothing, except dial out to RPA Control when `connection` is `"outbound"`. |
+| `user` | The bot user: a local Windows user, as `name`, `.\name` or `<this machine>\name`, or a domain user, as `DOMAIN\name`. |
 | `runnerPort`, `runnerInnerPort` | The service listens on `runnerPort` and passes each connection to `127.0.0.1:runnerInnerPort`, where the runner listens in the bot user's session. |
 | `browserPort`, `browserInnerPort` | The same for the RPA browser; without `browserPort` only the runner is passed on. |
 | `idleSeconds` | How long the session stays signed in without a connection (default 15, 0 to 86400). |
-| `listenAddresses` | The addresses the service listens on (default `["0.0.0.0"]`; the installer writes `["0.0.0.0"]`, where the runner and the browser host listen in the signed-in mode). |
+| `listenAddresses` | The addresses the service listens on (default `["0.0.0.0"]`; the installer writes `["0.0.0.0"]`, where the runner and the browser host listen in the signed-in mode, or `["127.0.0.1"]` with `-ControlUrl`). |
 
 A field that is missing or wrong stops the service at start, and so does a port it cannot listen on; the reason is in
 its log, in one line. The bot user's password is read from the local security authority (the LSA secret
@@ -231,7 +231,8 @@ it, and they look different:
   refused (`--policy needs an administrator console`), because whoever started the tool chose its arguments while the
   administrator prompt showed only the program's name. Before it asks, the tool also looks at the size of that
   window's buffer (see "What the tool prints"). Before the window closes the tool prints `Press Enter to close.` and
-  waits, so its output can be read.
+  waits, so its output can be read, except after a change applied without a problem when started with
+  `--close-on-success`, as the recorder starts it.
 
 The test behind this: the tool honours `--yes` and `--policy` only when it shares its console with at least one other
 program and every program attached to that console is elevated. It asks Windows about each one, and a program it

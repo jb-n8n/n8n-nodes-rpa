@@ -443,7 +443,7 @@ characters long, with no spaces: the runner and the browser refuse to start with
 
 Start with `& "C:\Program Files\RPA Runner\rpa.cmd" status`. Logs: `C:\ProgramData\RPA Runner\logs` (`runner.log`,
 `runner.out.log`, `browser.err.log`, `start-runner.log`), `supervisor\supervisor.log` there and the install folder's
-`install.log`. Each rotates at 50 MiB (output logs also at each start), keeping `.1.log` and `.2.log`: under 1 GB in all.
+`install.log`. Each rotates at 50 MiB, an output log at each start instead, keeping `.1.log` and `.2.log`.
 
 | What you see | What it means | What to do |
 |---|---|---|

@@ -47,7 +47,7 @@ graph LR
   AP -- Approve link --> T3
   T3 -- Sign Steps --> DT
   T5 -- Sign Steps --> DT
-  BOT -- read steps, write run log --> DT
+  BOT -- read steps through RPA: Approved steps, write run log --> DT
   NODE -- AI repair --> LLM
   NODE -- Playwright protocol --> BR
   NODE -- desktop protocol --> WIN
@@ -64,9 +64,10 @@ graph LR
 
 These workflows are **dependencies** of the node, not optional extras. Some parts can only be workflows: n8n lets only
 its own Data Table nodes write to Data Tables, passes a person's n8n sign-in only to its own form nodes, and shows
-agents only workflows through its MCP. The setup command installs **RPA: Import and approve a bot** and **RPA: Coding
-agent access** and updates them when you run it again after an upgrade; **RPA: Approve by email** is needed for
-approval by email, which self-repair and coding agents use. The node finds them by name, so keep those names.
+agents only workflows through its MCP. The setup command installs **RPA: Import and approve a bot**,
+**RPA: Approved steps** (which every workflow that runs an approved bot calls for its steps) and **RPA: Coding agent
+access** and updates them when you run it again after an upgrade; **RPA: Approve by email** is needed for approval by
+email, which self-repair and coding agents use. The node finds them by name, so keep those names.
 
 ## Browser bots
 
@@ -97,7 +98,7 @@ graph LR
   LLM[Model provider<br/>Claude Sonnet 5.5]
   OUT[Destination<br/>files, sheet, alert]
 
-  WF -- active row --> STEPS
+  WF -- active row, through RPA: Approved steps --> STEPS
   WF --> RS
   RS --> VER
   VER -- signature fits --> ENG
@@ -149,7 +150,7 @@ graph LR
   end
   LLM[Model provider<br/>Claude Sonnet 5.5]
 
-  WF -- active row --> STEPS
+  WF -- active row, through RPA: Approved steps --> STEPS
   WF --> RS --> VER
   VER -- uses --> CRED
   VER -- JSON-RPC over wss :8765,<br/>bearer token, pinned fingerprint --> SUP

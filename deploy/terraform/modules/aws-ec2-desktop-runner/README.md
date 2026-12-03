@@ -4,7 +4,7 @@ A Terraform module for a Windows Server 2022 test VM on EC2 that runs the RPA de
 
 Without `package_url` the VM comes up with the test-bed setup only and nothing of the product installed (see [Without a package](#without-a-package)).
 
-This is a test bed, not the production layout: one VM, one auto-signed-in user, a direct connection from the CIDRs you list. The production model (a supervisor service that opens a fresh session per run, no stored sign-in password) comes later.
+This is a test bed, not the production layout: one VM, one auto-signed-in user, a direct connection from the CIDRs you list.
 
 ## What it creates
 
@@ -168,7 +168,7 @@ Some of the tool's limits for one change are also checked at plan time, so that 
 
 ## Example
 
-[`deploy/terraform/examples/aws-ec2-desktop-runner`](../../examples/aws-ec2-desktop-runner) wires the module with `allowed_cidrs` as its one required input. [`deploy/scripts/desktop-testbed.sh`](../../../scripts/desktop-testbed.sh) drives it. It keeps the Terraform state in `TESTBED_STATE_DIR`, a directory it refuses inside the repository.
+[`deploy/terraform/examples/aws-ec2-desktop-runner`](../../examples/aws-ec2-desktop-runner) wires the module with `aws_region` and `allowed_cidrs` as its required inputs. [`deploy/scripts/desktop-testbed.sh`](../../../scripts/desktop-testbed.sh) drives it. It keeps the Terraform state in `TESTBED_STATE_DIR`, a directory it refuses inside the repository.
 
 ```sh
 export TESTBED_STATE_DIR=~/rpa-testbed-state        # anywhere outside the repository

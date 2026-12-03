@@ -20,7 +20,8 @@ licence allows.
 - With `-Unattended` (Windows Server only), a service signs the bot user in through a Remote Desktop connection from
   the machine to itself for each run, and out again afterwards.
 - People may reach the machine through **Remote Desktop**, to sign the bot user in or to watch it.
-- n8n reaches the machine over the network (the runner on TCP 8765, the browser on TCP 3000).
+- n8n reaches the machine over the network (the runner on TCP 8765, the browser on TCP 3000), or the machine dials out
+  to RPA Control and takes no inbound connection.
 
 ## What we found
 
