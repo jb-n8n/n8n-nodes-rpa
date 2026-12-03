@@ -2,7 +2,7 @@
 
 RPA Control is the service your Windows machines dial out to; n8n asks it for a free machine and the run goes through
 it. [The compose install](rpa-control.md) runs it on one Docker host. This page runs it the way a cluster runs other
-services: with the `rpa-browser` Helm chart (or the `k8s-browser` Terraform module, which installs that chart) on
+services: with the `rpa-browser` Helm chart (or the [`k8s-browser`](../../deploy/terraform/modules/k8s-browser/README.md) Terraform module, which installs that chart) on
 Kubernetes, and with the `aws-ecs-control` Terraform module on Amazon ECS ([Amazon ECS](#amazon-ecs), at the end).
 
 **One address.** The Windows machines (`-ControlUrl`), RPA Control (the first entry of `control.publicHosts`, which the
@@ -35,34 +35,70 @@ migration Job).
 RPA Control uses two database roles. The **owner** runs the migrations and owns the tables; the **runtime** role has
 data rights only, so a compromised service cannot change the schema or the triggers that protect its audit records
 ([Database roles](../../images/control/README.md#database-roles)). Make both roles and the database once, as an
-administrator of the database server, with the statements at the top of `images/control/migrations/0001_init.sql`
-(for RDS: [the module README](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds) shows how
-to do it without a password on a command line or in a log).
+administrator of the database server. (With the `aws-ecs-control` module's `rds`, the module makes the database and
+the passwords: follow [its README](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)
+instead.)
 
-Each role connects with a `postgres://` URL, password included. With TLS to the database (do this outside a lab), the
-URL checks the server's certificate against your provider's CA certificate, which the chart mounts at
-`/etc/rpa-control/database-ca/ca.crt`:
+Work in a folder only you can read, where the secrets of this page are made as files, so that none is on a command
+line or in your shell history. Make the two passwords there, as hex, which a URL takes without encoding, then connect
+with psql as the administrator (psql asks for the administrator's password):
 
+```sh
+mkdir -m 700 ~/rpa-control-secrets && cd ~/rpa-control-secrets
+for r in owner app; do openssl rand -hex 32 | tr -d '\n' > $r.pw; done
+psql "host=db.example.com dbname=postgres user=<administrator> sslmode=verify-full sslrootcert=<your provider's CA bundle>.pem"
 ```
-postgres://rpa_control_app:<password>@db.example.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/etc/rpa-control/database-ca/ca.crt
-postgres://rpa_control_owner:<password>@db.example.com:5432/rpa_control?sslmode=verify-full&sslrootcert=/etc/rpa-control/database-ca/ca.crt
+
+(For a database whose certificate a public CA issued, psql 16 and later take `sslrootcert=system`.) Then, in psql,
+which reads each password from its file itself:
+
+```sql
+\set owner_pw `cat owner.pw`
+\set app_pw `cat app.pw`
+CREATE ROLE rpa_control_owner LOGIN PASSWORD :'owner_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+CREATE ROLE rpa_control_app   LOGIN PASSWORD :'app_pw'   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+\unset owner_pw
+\unset app_pw
+GRANT rpa_control_owner TO CURRENT_USER;
+CREATE DATABASE rpa_control OWNER rpa_control_owner;
+REVOKE ALL ON DATABASE rpa_control FROM PUBLIC;
+GRANT CONNECT ON DATABASE rpa_control TO rpa_control_app;
+\connect rpa_control
+ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT USAGE ON SCHEMAS TO rpa_control_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE rpa_control_owner GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO rpa_control_app;
+-- PostgreSQL 13 and 14 only:
+GRANT CREATE ON SCHEMA public TO rpa_control_owner;
+GRANT USAGE ON SCHEMA public TO rpa_control_app;
 ```
 
-Percent-encode any character of a password that is not a letter, a digit, `-`, `.`, `_` or `~`.
+These are the statements of `images/control/migrations/0001_init.sql`, in an order that works on a managed PostgreSQL
+(Amazon RDS, Cloud SQL, Azure), where the administrator is not a superuser: `GRANT rpa_control_owner TO CURRENT_USER`
+lets the administrator make the database for the owner and set the owner's default privileges, and is harmless for a
+superuser. Keep the server's `log_statement` at `none` (the usual default) while you run them: with `ddl`, `mod` or
+`all` the server would log the passwords.
+
+Each role connects with a `postgres://` URL, password included. Write the two URLs into files the same way, without
+typing a password:
+
+```sh
+printf 'postgres://rpa_control_app:%s@db.example.com:5432/rpa_control?sslmode=verify-full\n' "$(cat app.pw)" > app.url
+printf 'postgres://rpa_control_owner:%s@db.example.com:5432/rpa_control?sslmode=verify-full\n' "$(cat owner.pw)" > owner.url
+```
+
+(`printf` is the shell's own, so the password is not on a command line.) With `sslmode=verify-full`, RPA Control checks
+the database's certificate and its name against the public certificate authorities built into Node.js. When your
+provider's certificate chains to a CA of its own (Amazon RDS and Cloud SQL do), add
+`&sslrootcert=/etc/rpa-control/database-ca/ca.crt` to both URLs, where the chart mounts that CA certificate
+([3. The secrets](#3-the-secrets)), and leave `control.database.caConfigMap` out otherwise. (Hex passwords need no
+percent-encoding; a password of your own does, beyond letters, digits, `-`, `.`, `_` and `~`.)
 
 ## 3. The secrets
 
 The chart never creates a Secret and never takes a secret as a value. Each secret comes from a Secret you make in the
 release namespace (by hand, as below, or with External Secrets), and the chart mounts it into the pod as a file:
-RPA Control refuses a secret in its environment. Make the files in a folder only you can read, so that no secret is on
-a command line or in your shell history, and remove them afterwards:
+RPA Control refuses a secret in its environment. Make them in the folder of section 2, and remove it afterwards.
 
-```sh
-mkdir -m 700 ~/rpa-control-secrets && cd ~/rpa-control-secrets
-```
-
-**The database URLs.** Write the runtime role's URL into `app.url` and the owner's into `owner.url` with an editor,
-one line each, then:
+**The database URLs**, and the database's CA certificate when the URLs name it (section 2):
 
 ```sh
 kubectl -n rpa create secret generic rpa-control-database --from-file=url=app.url
@@ -78,14 +114,6 @@ Only the migration Job mounts the owner's URL; the service never sees it.
 kubectl -n rpa create secret tls rpa-control-tls --cert=chain.pem --key=key.pem
 ```
 
-**The admin key** lets the `control` commands make enrollment tokens and client keys. It always has an end, which you
-set in `control.adminKey.expires`:
-
-```sh
-printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
-kubectl -n rpa create secret generic rpa-control-admin --from-file=admin-key=admin-key
-```
-
 **The audit key**, when RPA Control delivers its audit events to your SIEM ([Audit delivery](#audit-delivery)): every
 delivery is signed with it, and your collector checks the signature with the same key, so give the collector a copy:
 
@@ -94,8 +122,17 @@ openssl rand -hex 32 > hmac-key
 kubectl -n rpa create secret generic rpa-control-audit --from-file=hmac-key=hmac-key
 ```
 
-Then remove the folder: `rm -f admin-key hmac-key app.url owner.url && cd && rmdir ~/rpa-control-secrets`. The admin
-commands run inside the pod, which reads the key from its own file, so you do not need a copy.
+**The admin key**, only for an install without the console, or for the time sign-in to the console does not work
+([6. Admin commands](#6-admin-commands)): it lets the `control` commands make enrollment tokens and client keys. It
+always has an end, which you set in `control.adminKey.expires`:
+
+```sh
+printf 'rpa_ak_%s' "$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')" > admin-key
+kubectl -n rpa create secret generic rpa-control-admin --from-file=admin-key=admin-key
+```
+
+Then remove the folder:
+`rm -f owner.pw app.pw app.url owner.url hmac-key admin-key && cd && rmdir ~/rpa-control-secrets`. The admin commands run inside the pod, which reads the key from its own file, so you do not need a copy.
 
 ## 4. The values
 
@@ -118,9 +155,6 @@ control:
     migrate:
       urlSecret:
         name: rpa-control-database-owner
-  adminKey:
-    existingSecret: rpa-control-admin
-    expires: "2027-01-31T18:00:00Z"
   networkPolicy:
     database:
       to:
@@ -128,11 +162,22 @@ control:
             cidr: 10.0.20.0/24
 ```
 
-`control.image.tag` is the release, the same as the browser's. The admin key is there for day one (enrollment tokens
-and client keys need it); remove it when you are done ([6. Admin commands](#6-admin-commands)).
-`control.networkPolicy.database.to` is where the database is, the only place RPA Control may connect to besides DNS.
-The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
+`control.image.tag` is the release, the same as the browser's. `control.database.caConfigMap` is there only when the
+URLs name the CA (section 2). `control.networkPolicy.database.to` is where the database is, the only place RPA Control
+may connect to besides DNS. The chart refuses to render without it, and refuses a range that covers a cloud metadata address. `control.replicas`
 is 1 by default; 2 keeps RPA Control up while a replica dies or is upgraded ([8. Two replicas](#8-two-replicas)).
+
+**The console or the admin key.** With [the console](rpa-control-console.md) (`control.console`, as
+[On Kubernetes](rpa-control-console.md#on-kubernetes) shows), administrators make enrollment tokens and client keys
+in a browser after signing in, and the install needs no admin key. Without the console, add the admin key of
+section 3:
+
+```yaml
+control:
+  adminKey:
+    existingSecret: rpa-control-admin
+    expires: "2027-01-31T18:00:00Z"
+```
 
 Then pick where TLS ends.
 
@@ -238,18 +283,19 @@ control:
   address without `hmacKeySecret.name`, without `networkPolicy.audit.to` while the NetworkPolicy is on, and a range that
   covers a cloud metadata address.
 - `kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control audit` shows the backlog and
-  the last delivery error.
+  the last delivery error, with the admin key on. Without it, the `rpa_control_audit_*` metrics show the backlog and
+  the failures ([Audit events](../reference/audit-events.md)).
 
 ## 5. Install
 
 ```sh
-helm upgrade --install rpa-browser deploy/helm/rpa-browser -n rpa -f values.yaml
-kubectl -n rpa get pods -l app.kubernetes.io/component=control
+helm upgrade --install rpa-browser deploy/helm/rpa-browser -n rpa -f values.yaml --wait
 ```
 
-Before the Deployment, a Job (`rpa-browser-control-migrate`, a Helm hook) applies the schema with the owner role. The
-pod shows `Running` and `1/1` once RPA Control has checked the schema as the runtime role and opened its listeners. When
-it does not, read why: RPA Control stops at start with one line that names the setting or the file that is wrong.
+Before the Deployment, a Job (`rpa-browser-control-migrate`, a Helm hook) applies the schema with the owner role.
+`--wait` then returns once the pods are ready: RPA Control's, once it has checked the schema as the runtime role and
+opened its listeners. When Helm fails or times out instead, read why: RPA Control stops at start with one line that
+names the setting or the file that is wrong.
 
 ```sh
 kubectl -n rpa logs job/rpa-browser-control-migrate
@@ -259,7 +305,7 @@ kubectl -n rpa logs deploy/rpa-browser-control
 Point the DNS name at the load balancer's address (`kubectl -n rpa get service rpa-browser-control`, or your ingress),
 then check it from a machine's network: `https://rpa.example.com/healthz` answers `{"status":"ok"}`.
 
-With Terraform, the `k8s-browser` module takes the same values as its `control` input
+With Terraform, the `k8s-browser` module takes the same values, except the console's, as its `control` input
 ([module README](../../deploy/terraform/modules/k8s-browser/README.md#rpa-control)):
 
 ```hcl
@@ -291,8 +337,17 @@ Its output `control_address` is the one address.
 
 ## 6. Admin commands
 
-The admin commands run inside the pod, which reaches the admin listener on its own loopback with its own admin key.
-Nothing outside the pod needs the key:
+**With the console**, make the enrollment token and the client key there
+([Three common jobs](rpa-control-console.md#three-common-jobs)), then go on with [the RPA Control credential](rpa-control.md#7-the-rpa-control-credential-in-n8n) and
+[the Windows machine](rpa-control.md#8-install-the-windows-machine). The commands below need the admin key: without it
+RPA Control refuses every admin command and every call to the admin API. A console-only install therefore has no
+command line, and `control audit` (the audit backlog and the last delivery error), which the console does not show,
+waits until you turn the key on; the metrics above show the backlog meanwhile. When sign-in does not work, the admin
+key is also the way in. To turn it on: make it (section 3), add `control.adminKey` (section 4) and upgrade; turn it off
+again as below.
+
+**Without the console**, the admin commands run inside the pod, which reaches the admin listener on its own loopback
+with its own admin key. Nothing outside the pod needs the key:
 
 ```sh
 kubectl -n rpa exec deploy/rpa-browser-control -- /opt/rpa-control/entrypoint.sh control machines
@@ -328,7 +383,7 @@ and [the Windows machine](rpa-control.md#8-install-the-windows-machine) as on th
   Without `networkPolicy.enabled` it stays on the pod's loopback. Never admit n8n: n8n runs user code.
 - **The console for administrators**, with single sign-on: `control.console` in the values, an Ingress of yours to
   the admin Service, and your ingress controller in `control.networkPolicy.admin.from`. See
-  [The RPA Control console with single sign-on](rpa-control-console.md#on-kubernetes).
+  [The RPA Control console with single sign-on](rpa-control-console.md#on-kubernetes). The console needs no admin key.
 
 ## 7. Upgrade and roll back
 
@@ -338,7 +393,7 @@ new one starts: the machines connect again on their own within a minute, and a r
 that moment fails as when a connection drops, so upgrade when no bot runs. With two replicas the pods are replaced one
 at a time and the other replica leads meanwhile ([8. Two replicas](#8-two-replicas)). With
 `control.database.migrate.enabled: false`, run the migration step yourself first (`entrypoint.sh migrate`, with the
-owner's URL in `RPA_CONTROL_DATABASE_URL_FILE`): RPA Control refuses to start on a schema behind its build.
+owner's URL in `RPA_CONTROL_DATABASE_URL_FILE` and the pods' `RPA_CONTROL_PUBLIC_HOSTS`): RPA Control refuses to start on a schema behind its build.
 
 **Roll back by one release.** Migrations only add, so the previous release can run on the new schema, but it refuses
 to start on it until you allow it. Run `helm upgrade` with the previous `control.image.tag` and
@@ -388,9 +443,9 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
   the service listener, which both replicas pass. TLS stays where it is: passed through and ended in RPA Control
   (`control.tls.mode: pod`), or ended at your ingress (`proxy`).
 - **What clients do.** The replica that does not lead answers `503` with `Retry-After: 1` and the error `not_leader`.
-  Every client sends such a request again on a new connection: a machine's data channel open or resume and its
-  enrollment after 250 ms, within the time the request already has, and the machine's own connection after a short
-  backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
+  Every client sends such a request again on a new connection: a run's channel open, a machine's data channel open or
+  resume and its enrollment after 250 ms, within the time the request already has, and the machine's own connection
+  after a short backoff of 0.5 s to 5 s ([Reconnecting](../reference/rpa-control-protocol.md#errors)). That is why the balancer
   must spread new connections over both replicas, round robin or at random and never by least connections, and must
   not keep a client on one replica. There is nothing to set on either side.
 - **How long a failover takes.** By the lease's constants (`LEASE` in `images/control/src/leader.mjs`): the leader
@@ -425,11 +480,17 @@ the one value to change, on a release with `networkPolicy.enabled` (below).
 - **More than two replicas.** `control.replicas` takes 1 or 2. One replica serves at a time, so a third would add no
   capacity, only another replica answering `503`.
 - **No database in the chart.** Bring your own PostgreSQL; the chart only reaches it.
+- **The console through Terraform.** The `k8s-browser` module's `control` input and the `aws-ecs-control` module
+  have no console values: turn the console on with the chart.
 
 ## Amazon ECS
 
-The `aws-ecs-control` module runs RPA Control as one Fargate task in an existing ECS cluster, next to an n8n on ECS,
-behind a load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md),
+The `aws-ecs-control` module runs RPA Control as Fargate tasks in an existing ECS cluster, next to an n8n on ECS: one
+task by default, or two (`desired_count = 2`), one leading and the other standing by, which Fargate spreads over the
+Availability Zones of `subnet_ids`, so give it subnets in two (**Two tasks**, below, and
+[8. Two replicas](#8-two-replicas)). When the module runs the migrations, every task runs the migration container and
+so holds the database owner's password (**The owner's credential**, below). The tasks sit behind a
+load balancer on 443 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md),
 [example](../../deploy/terraform/examples/ecs-control)). The one address rule is the same; the module's
 `control_address` output is that address, and its `notes` output lists what is left after `terraform apply`.
 
@@ -448,6 +509,7 @@ module "rpa_control" {
     allowed_cidrs = ["192.0.2.0/24"]
   }
   n8n_security_group_ids     = ["sg-0123456789abcdef3"]
+  platform_egress_cidrs      = ["0.0.0.0/0"] # 443 to the registry, Secrets Manager and CloudWatch Logs: behind a NAT gateway, or the endpoints' subnets
   tls_certificate_secret_arn = "<ARN of the certificate chain's secret>"
   tls_key_secret_arn         = "<ARN of the key's secret>"
 
@@ -468,18 +530,31 @@ module "rpa_control" {
   subnets (`RPA_CONTROL_TRUSTED_PROXIES`). The trusted ranges must hold only the load balancer, so the module needs
   `load_balancer.subnet_ids` of its own there, none of the task's `subnet_ids`, and refuses the plan without them.
 - **Secrets.** Each secret is a Secrets Manager ARN; no input takes a secret value, so none is in the plan or the state.
+  Make them from the files of [section 3](#3-the-secrets) before you remove those, each holding the value alone as its
+  whole SecretString: `aws secretsmanager create-secret --name rpa-control-tls-chain --secret-string file://chain.pem`,
+  the same for `key.pem` (`tls_key_secret_arn`), `admin-key` (`admin_key_secret_arn`) and `hmac-key`
+  (`audit_hmac_key_secret_arn`). Each command prints the ARN to give the module.
   ECS has no secret files: a short shell at the start of the container writes each secret to a file on the task's own
   storage and removes it from the environment before RPA Control starts. That is why the module runs on Fargate only
   ([Secrets as files](../../deploy/terraform/modules/aws-ecs-control/README.md#secrets-as-files)).
 - **The database.** With `rds`, the module makes an encrypted, Multi-AZ PostgreSQL and the two role passwords; you make
   the roles once ([Database roles on RDS](../../deploy/terraform/modules/aws-ecs-control/README.md#database-roles-on-rds)).
   Or give `database_url_secret_arn` and `migrate_database_url_secret_arn` for a database you run.
+- **The owner's credential.** On Kubernetes only the migration Job, run once per install or upgrade, holds the
+  database owner's password. On ECS the migration container runs in every task, so every task holds it: each task
+  start (a deployment, a task replaced after a failure, each of two tasks) reads the owner's secret and runs the
+  migrations with it before RPA Control starts. That container writes the secret to its own `/tmp`, a volume of the
+  task that the RPA Control container does not mount, where it stays for the task's life; the task's one execution
+  role may read the secrets of both roles. A one-off migration task, in place of the container in every task, is
+  planned before the final release. Without `rds` and `migrate_database_url_secret_arn` the task has no `migrate` container, and you run the
+  migrations yourself before each upgrade.
 - **Admin commands.** The task has no ECS Exec (that needs a task role, and the task has none), and its admin listener
   stays on its loopback. To run the commands, set `admin_security_group_ids` to a bastion's security group, then from your computer
   forward a port through the bastion to the task's address (`aws ecs describe-tasks`), for example with
   `aws ssm start-session --document-name AWS-StartPortForwardingSessionToRemoteHost`, and run
   `npx n8n-nodes-rpa control machines --admin-key-file admin-key` against `http://127.0.0.1:8081`, with the admin key
-  in a file only you can read. Remove `admin_security_group_ids` again when you are done.
+  in a file only you can read: unlike on Kubernetes, these commands run on your computer and need a copy, which
+  `aws secretsmanager get-secret-value --secret-id <its ARN> --query SecretString --output text > admin-key` writes. Remove `admin_security_group_ids` again when you are done.
 - **Audit delivery.** Set `audit_url` (the collector's `https://` address), `audit_hmac_key_secret_arn` (a secret
   holding the key of [section 3](#3-the-secrets)) and `audit_cidrs` (where the collector is: the task's only egress to
   it, on the address's port). `audit_ca_pem` holds the CA of a collector whose certificate a private CA issued. Without

@@ -57,7 +57,7 @@ backups. With RPA Redis, the breakers live in Redis and are not part of n8n's ba
 Restore the database with the same `N8N_ENCRYPTION_KEY`. Without it n8n cannot read any credential, and the security
 reference's [If the signing key is lost or changed](security.md#if-the-signing-key-is-lost-or-changed) applies. Restore
 n8n as the same instance: a key-pair approval names n8n's instance id, and Run Steps refuses it on an n8n with another
-instance id (`bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
+instance id (`script_untrusted`, reason `bind_mismatch`). n8n keeps its instance id in its database, or takes it from `N8N_INSTANCE_ID`, so
 restoring n8n's database keeps it. With a new database and no `N8N_INSTANCE_ID`, n8n sets its id again, and it can
 differ from the old one: then every key-pair approval refuses with `bind_mismatch`, and each bot must be approved again.
 
@@ -99,7 +99,7 @@ restored file counts from the next run, without a restart.
 
 - a key you took out with `keys revoke` or `keys retire` after that copy is trusted again, and the bots it approved run
   again;
-- a key you added with `keys trust` after it is not trusted, and its bots refuse with `key_untrusted`;
+- a key you added with `keys trust` after it is not trusted, and its bots refuse with `script_untrusted` (reason `key_untrusted`);
 - the allowed services, `desktop.direct`, `acceptHmacUntil`, `maxApprovalDays` and the `audit` settings are the old ones.
 
 Run every `keys revoke`, `keys retire` and `keys trust` you ran after that copy again, and compare the file with the one
@@ -134,7 +134,7 @@ them ([Delivery](audit-events.md#delivery)). The SIEM's copy is the record of tr
 
 ### Back it up
 
-Use your Postgres's own backups, with point-in-time recovery where it has it. The `aws-ecs-control` module's database
+Use your Postgres's own backups, with point-in-time recovery where it has it. The [`aws-ecs-control`](../../deploy/terraform/modules/aws-ecs-control/README.md) module's database
 keeps 7 days of backups and a final snapshot
 ([module README](../../deploy/terraform/modules/aws-ecs-control/README.md)). A dump is made with `pg_dump` as the owner
 role. In the compose stack:

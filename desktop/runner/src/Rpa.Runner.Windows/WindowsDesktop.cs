@@ -159,7 +159,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
                 SendKey(el, op);
                 return null;
             case ActionKind.Read:
-                return Read(node);
+                return Read(node, op);
             case ActionKind.Expand:
                 Expand(el);
                 return null;
@@ -241,6 +241,8 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         var password = node.IsPassword;
         var count = password ? new PasswordCount(text) : null;
         var editable = ct is ControlType.Edit or ControlType.Document or ControlType.ComboBox;
+        // A part of a field made of parts: the field's value does not follow it (FieldParts), noted for its reads.
+        if (ct == ControlType.Spinner && node.GetParent() is UiaNode field) PartsTyped.Add(field.Id);
         if (!editable || text.Any(char.IsControl))
         {
             if (!TrySetValue(el, text)) throw new RetryableActionException("the field did not take the text");
@@ -258,6 +260,8 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
         // so the typing starts in its first part, where a person clicks.
         // Such a field is not cleared: a web page ignores an empty value set on it, and each part's digits replace it.
         var firstPart = ct == ControlType.Edit ? FirstPart(el) : null;
+        // The value of a field made of parts does not follow digits typed into them (FieldParts): noted for its reads.
+        if (firstPart is not null) PartsTyped.Add(node.Id);
         TypeKeys(node, firstPart ?? node, op, text, clear: firstPart is null, count);
         if (Holds(node, op, text, count, wait, last: false)) return;
         // The app changed what was typed (an autocompletion, or a field that formats as it is typed), or the keys did
@@ -495,6 +499,11 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
     });
 
     /// <summary>The Value pattern's value, or null when it cannot be read.</summary>
+    /// <summary>The value, and for a field made of parts (a web page's date input) only once its parts agree with it,
+    /// waiting up to the show limit: a value its own parts contradict is never returned, the read fails instead.</summary>
+    private static string? AgreedValue(UiaNode node, UiOperation op) =>
+        FieldParts.ReadAgreed(() => ValueOf(node.Element), () => node.Parts, PartsTyped.Contains(node.Id), new PollingWait(op.Timeout));
+
     private static string? ValueOf(AutomationElement el) => UiaNode.Guard<string?>(() =>
     {
         try { return el.Patterns.Value.Pattern.Value.ValueOrDefault; }
@@ -562,7 +571,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
 
     /// <summary>What the control holds (ReadOut.Of decides): a toggle's state, a selection, a number, a value, or a
     /// label's or cell's text.</summary>
-    private string Read(UiaNode node)
+    private string Read(UiaNode node, UiOperation op)
     {
         var el = node.Element;
         var p = el.Patterns;
@@ -583,7 +592,7 @@ public sealed class WindowsDesktop : IDesktop, IDisposable
             catch (Exception e) when (e is COMException or PropertyNotSupportedException) { }
         }
         var hasValue = UiaNode.Guard(() => p.Value.IsSupported);
-        return ReadOut.Of(new ControlReading(ct, node.Name, toggle, state, selection, range, hasValue, hasValue ? ValueOf(el) : null));
+        return ReadOut.Of(new ControlReading(ct, node.Name, toggle, state, selection, range, hasValue, hasValue ? AgreedValue(node, op) : null));
     }
 
     private static void Expand(AutomationElement el)

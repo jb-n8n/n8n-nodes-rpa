@@ -1,0 +1,264 @@
+// `npx n8n-nodes-rpa setup --profile enterprise` (dist/setup.mjs) against a fake n8n public API: with n8n's projects, the
+// two projects and what goes where, the instance policy written to a new RPA_POLICY_FILE and never over one, and the
+// steps "Left for you"; without them, one line and the rest in the run's project; and the flags it is refused with.
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { keyFingerprintOf } from '../../engine/src/sign3.js';
+import { API_KEY, BROWSER_TOKEN, HOME, n8n, run } from './fixtures/fake-n8n-api.js';
+
+const ENV = { N8N_API_KEY: API_KEY, RPA_BROWSER_TOKEN: BROWSER_TOKEN };
+const profile = (url: string, ...more: string[]) => ['setup', '--url', url, '--approver', 'ops@example.com', '--profile', 'enterprise', '--browser-url', 'ws://browser:3000/', '--sample-site', ...more];
+const ENTRY_NAME = 'RPA: Coding agent access';
+const FORM_NAME = 'RPA: Import and approve a bot';
+type Fake = Awaited<ReturnType<typeof n8n>>;
+const projectNamed = (fake: Fake, name: string) => Object.values(fake.state.projects).find((p) => p.name === name)!;
+const credOf = (fake: Fake, type: string) => fake.state.credentials.find((c) => c.type === type)!;
+const READER_NAME = 'RPA: Approved steps';
+const workflowNamed = (fake: Fake, name: string) => fake.state.workflows.find((w) => w.name === name)!;
+const nodeOf = (w: { nodes: any[] }, name: string) => w.nodes.find((n) => n.name === name);
+/** The fingerprint of the key pair this run made, from its public key in RPA Step Verification. */
+const madeFingerprint = (fake: Fake) => keyFingerprintOf(credOf(fake, 'rpaStepVerifyApi').data.keys.values[0].publicKey);
+/** The numbered steps of "Left for you", in order. */
+function leftForYou(out: string): string[] {
+  const lines = out.split('\n');
+  const at = lines.indexOf('Left for you:');
+  expect(at, out).toBeGreaterThanOrEqual(0);
+  const steps = lines.slice(at + 1).filter((l) => /^ {2}\d+\. /.test(l));
+  expect(steps.map((l) => Number(/^ {2}(\d+)\./.exec(l)![1]))).toEqual(steps.map((_, i) => i + 1));
+  expect(lines.filter((l) => l.trim()).at(-1)).toBe('npx n8n-nodes-rpa check layout shows what is still open.');
+  return steps;
+}
+const tmp = () => mkdtempSync(join(tmpdir(), 'rpa-profile-'));
+
+describe('setup --profile enterprise', () => {
+  it('with projects: "RPA approvals" holds the form and the signing key, "RPA bots" the rest, made once; the policy file written; six steps left', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    const policyFile = join(tmp(), 'policy.json');
+    const r = await run(profile(fake.url), { ...ENV, RPA_POLICY_FILE: policyFile });
+    expect(r.code, r.out).toBe(0);
+    const approvals = projectNamed(fake, 'RPA approvals');
+    const bots = projectNamed(fake, 'RPA bots');
+    expect([approvals.type, bots.type]).toEqual(['team', 'team']);
+    const where = Object.fromEntries(fake.state.credentials.map((c) => [c.type, c.projectId]));
+    expect(where).toEqual({
+      playwrightScriptSigningApi: approvals.id,
+      rpaStepVerifyApi: bots.id,
+      playwrightBrowserApi: bots.id,
+      playwrightSiteLoginApi: bots.id,
+      httpHeaderAuth: bots.id,
+    });
+    // One of each: no second credential that holds a secret.
+    expect(fake.state.credentials).toHaveLength(5);
+    expect(credOf(fake, 'playwrightSiteLoginApi').data.requireInstancePolicy).toBe(true);
+    const wfWhere = Object.fromEntries(fake.state.workflows.map((w) => [w.name, w.projectId]));
+    expect(wfWhere).toEqual({ [FORM_NAME]: approvals.id, [ENTRY_NAME]: bots.id, [READER_NAME]: approvals.id });
+    // RPA: Approved steps, beside the form and the signing key: callable by the workflows in a list, which holds exactly
+    // the shipped caller this run put in "RPA bots", the agent entry. Never any workflow.
+    const reader = workflowNamed(fake, READER_NAME);
+    const entry = workflowNamed(fake, ENTRY_NAME);
+    expect(reader.settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: entry.id });
+    expect(reader.active).toBe(true);
+    const picked = { __rl: true, mode: 'list', value: reader.id, cachedResultName: READER_NAME };
+    expect(nodeOf(workflowNamed(fake, FORM_NAME), 'Import steps').parameters.options.approvedStepsWorkflowId).toEqual(picked);
+    expect(nodeOf(entry, 'Import for approval').parameters.options.approvedStepsWorkflowId).toEqual(picked);
+    for (const read of ['Rows of the bot', 'Approved rows', 'Every row']) expect(nodeOf(entry, read).parameters.workflowId, read).toEqual(picked);
+
+    // The policy: this run's key, the browser's address (scheme, host and port), no direct desktop runs.
+    const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
+    expect(policy).toEqual({
+      version: 1,
+      signing: { trustedKeys: [madeFingerprint(fake)] },
+      services: { browser: [{ url: 'ws://browser:3000' }] },
+      desktop: { direct: false },
+    });
+    expect(r.out).toContain(`Wrote the instance policy to ${policyFile}: signing, services, desktop.`);
+
+    const steps = leftForYou(r.out);
+    expect(steps).toHaveLength(6);
+    expect(steps[0]).toMatch(/^ {2}1\. Invite the coding agent's n8n user as a Member .* "RPA bots" as Editor/);
+    const verify = credOf(fake, 'rpaStepVerifyApi');
+    const browser = credOf(fake, 'playwrightBrowserApi');
+    const site = credOf(fake, 'playwrightSiteLoginApi');
+    expect(steps[1]).toBe(`  2. Share "${verify.name}" (id ${verify.id}), "${browser.name}" (id ${browser.id}), "${site.name}" (id ${site.id}) with the project "RPA approvals" (each credential's Sharing tab in n8n): the import form uses them, and they stay in "RPA bots", where the bots run.`);
+    expect(steps[2]).toContain(`"${ENTRY_NAME}"`);
+    expect(steps[3]).toBe(`  4. The instance policy is in ${policyFile}. Make that file mounted read-only, so that n8n's user cannot change it, and set RPA_POLICY_FILE=${policyFile} on every n8n process that runs workflows (the main instance, every worker and webhook processor).`);
+    expect(steps[4]).toContain('BROWSER_GATE_REQUIRE_POLICY=1');
+    expect(steps[5]).toContain('RPA_CONTROL_APPROVE_NEW_MACHINES=1');
+    expect(r.out).not.toContain(BROWSER_TOKEN);
+    expect(r.out).not.toContain(API_KEY);
+
+    expect(r.out).toContain('This run uses an n8n API key: --profile enterprise needs it.');
+
+    // Again, as in any shared project with --reuse-project-credentials (without it, a run that is not at a terminal makes
+    // its own set): both projects reused by name, nothing new, the policy file left as it is.
+    const before = readFileSync(policyFile, 'utf8');
+    // A bot a person let in by hand stays on the list: a run adds what is missing and takes nothing off.
+    reader.settings = { ...(reader.settings as object), callerIds: `w-by-hand,${entry.id}` };
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), { ...ENV, RPA_POLICY_FILE: policyFile });
+    expect(again.code, again.out).toBe(0);
+    expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/projects')).toHaveLength(2);
+    expect(fake.state.credentials, again.out).toHaveLength(5);
+    expect(fake.state.workflows).toHaveLength(3);
+    expect(workflowNamed(fake, READER_NAME).settings).toMatchObject({ callerPolicy: 'workflowsFromAList', callerIds: `w-by-hand,${entry.id}` });
+    expect(fake.state.requests.filter((q) => q.method === 'PUT' && q.path === `/api/v1/workflows/${reader.id}`).length, 'the list is written once, on the first run').toBe(1);
+    expect(readFileSync(policyFile, 'utf8')).toBe(before);
+    expect(again.out).toContain(`${policyFile} holds an instance policy already, which this run did not replace.`);
+  });
+
+  it('RPA: Approved steps set to any workflow in n8n: left as it is and said, never narrowed or written', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    expect((await run(profile(fake.url), ENV)).code).toBe(0);
+    const reader = workflowNamed(fake, READER_NAME);
+    reader.settings = { executionOrder: 'v1', callerPolicy: 'any' };
+    const puts = () => fake.state.requests.filter((q) => q.method === 'PUT' && q.path === `/api/v1/workflows/${reader.id}`).length;
+    const before = puts();
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain(`"${READER_NAME}" (id ${reader.id}) can be called by any workflow, as set in n8n: left as it is. npx n8n-nodes-rpa check layout reports it`);
+    expect(puts()).toBe(before);
+    expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1', callerPolicy: 'any' });
+  });
+
+  it('a reader in "RPA approvals" for its own project, with a caller there: the list holds that caller and the entry, so no running workflow is shut out', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    expect((await run(profile(fake.url), ENV)).code).toBe(0);
+    const approvals = projectNamed(fake, 'RPA approvals');
+    const reader = workflowNamed(fake, READER_NAME);
+    const entry = workflowNamed(fake, ENTRY_NAME);
+    // As a reader shipped for its own project is, with a workflow of that project that calls it and a workflow elsewhere
+    // that only names it in an expression (it is not a caller n8n checks, so it is not added).
+    reader.settings = { executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromSameOwner' };
+    const call = (workflowId: unknown) => ({ id: 'x', name: 'Read', type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1.2, position: [0, 0], parameters: { source: 'database', workflowId } });
+    fake.state.workflows.push(
+      { id: 'w-report', name: 'Approvals report', active: true, versionId: 'r1', nodes: [call({ __rl: true, mode: 'id', value: reader.id })], connections: {}, settings: {}, projectId: approvals.id },
+      { id: 'w-other', name: 'Other', active: false, versionId: 'o1', nodes: [call(`={{ '${reader.id}' }}`)], connections: {}, settings: {}, projectId: approvals.id },
+    );
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1', availableInMCP: false, callerPolicy: 'workflowsFromAList', callerIds: `${entry.id},w-report` });
+  });
+
+  it('a reader whose settings do not say who may call it: left as it is and said', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    expect((await run(profile(fake.url), ENV)).code).toBe(0);
+    const reader = workflowNamed(fake, READER_NAME);
+    reader.settings = { executionOrder: 'v1' };
+    const again = await run(profile(fake.url, '--reuse-project-credentials'), ENV);
+    expect(again.code, again.out).toBe(0);
+    expect(again.out).toContain(`"${READER_NAME}" (id ${reader.id}) does not say who may call it, so this n8n's default decides: left as it is.`);
+    expect(workflowNamed(fake, READER_NAME).settings).toEqual({ executionOrder: 'v1' });
+  });
+
+  it('a policy file there already is never replaced: only this run\'s key is added when it lists trusted keys', async () => {
+    const fake = await n8n({ projects: 'licensed' });
+    const policyFile = join(tmp(), 'policy.json');
+    const OLD = 'a'.repeat(64);
+    writeFileSync(policyFile, `${JSON.stringify({ version: 1, signing: { trustedKeys: [OLD] } })}\n`);
+    const r = await run(profile(fake.url), { ...ENV, RPA_POLICY_FILE: policyFile });
+    expect(r.code, r.out).toBe(0);
+    const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
+    const fp = madeFingerprint(fake);
+    expect(policy).toEqual({ version: 1, signing: { trustedKeys: [OLD, fp] } });
+    expect(leftForYou(r.out)[3]).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
+  });
+
+  it('without projects: says so in one line, does the rest in the run\'s project, prints the policy, three steps left', async () => {
+    const fake = await n8n({ projects: 'unlicensed' });
+    const r = await run(profile(fake.url), ENV);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('This n8n has no projects, so approvals and bots cannot be separated here: the profile sets up the rest in your project, as setup does without it.');
+    expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/projects')).toHaveLength(0);
+    expect(new Set(fake.state.credentials.map((c) => c.projectId))).toEqual(new Set([HOME]));
+    expect(new Set(fake.state.workflows.map((w) => w.projectId))).toEqual(new Set([HOME]));
+    // Everything in one project: RPA: Approved steps stays callable by the workflows of its own project, as shipped.
+    expect(workflowNamed(fake, READER_NAME).settings).toMatchObject({ callerPolicy: 'workflowsFromSameOwner' });
+    expect(credOf(fake, 'playwrightSiteLoginApi').data.requireInstancePolicy).toBe(true);
+    const steps = leftForYou(r.out);
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toMatch(/^ {2}1\. Put this instance policy in a file mounted read-only, .*: \{"version":1,"signing":\{"trustedKeys":\["[0-9a-f]{64}"\]\},"services":\{"browser":\[\{"url":"ws:\/\/browser:3000"\}\]\},"desktop":\{"direct":false\}\}$/);
+  });
+
+  describe('a project of that name there already: its members are read first', () => {
+    const OWNER = { id: 'u-owner', email: 'owner@example.com', firstName: 'O', lastName: 'Wner', role: 'project:admin' };
+    const XAVIER = { id: 'u-x', email: 'xavier@example.com', firstName: 'Xavier', lastName: 'Ray', role: 'project:editor' };
+    const DEV = { id: 'u-dev', email: 'dev@example.com', firstName: 'Dev', lastName: 'Eloper', role: 'project:editor' };
+    const APPROVALS = { id: 'P-appr', name: 'RPA approvals' };
+    const BOTS = { id: 'P-bots', name: 'RPA bots' };
+    const writes = (fake: Fake) => fake.state.requests.filter((q) => q.method !== 'GET' && !/\/test$/.test(q.path));
+
+    it('only the API key\'s owner in both: reused as they are, nothing to look at', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [APPROVALS, BOTS], members: { 'P-appr': [OWNER], 'P-bots': [OWNER] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(fake.state.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/projects')).toHaveLength(0);
+      expect(credOf(fake, 'playwrightScriptSigningApi').projectId).toBe('P-appr');
+      expect(credOf(fake, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      expect(r.out).not.toContain('Could not check');
+    });
+
+    it('"RPA approvals" with someone else in it: stops before anything is written, names the members and the two ways on', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [APPROVALS], members: { 'P-appr': [OWNER, XAVIER] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(2);
+      expect(writes(fake)).toEqual([]);
+      expect(r.out).toContain('The project "RPA approvals" (id P-appr) is there already, with members besides you: Xavier Ray (project:editor).');
+      expect(r.out).toContain('Nothing was changed.');
+      expect(r.out).toContain('take those people out of "RPA approvals"');
+      expect(r.out).toContain('rename that project in n8n');
+      // Their name and role, nothing else.
+      expect(r.out).not.toContain('xavier@example.com');
+      expect(r.out).not.toContain('u-x');
+    });
+
+    it('"RPA bots" with members: goes on, and lists them to look at', async () => {
+      const fake = await n8n({ projects: 'licensed', teamProjects: [BOTS], members: { 'P-bots': [OWNER, DEV] } });
+      const r = await run(profile(fake.url), ENV);
+      expect(r.code, r.out).toBe(0);
+      expect(credOf(fake, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      const lines = r.out.split('\n');
+      const at = lines.indexOf('Could not check:');
+      expect(at, r.out).toBeGreaterThan(lines.indexOf('Left for you:'));
+      expect(lines[at + 1]).toBe('  - The project "RPA bots" (id P-bots) was there already, with these members: Dev Eloper (project:editor). Each can edit and run the bots there: make sure none of them is in "RPA approvals" (the project\'s Settings → Members).');
+      expect(r.out).not.toContain('dev@example.com');
+    });
+
+    it('n8n will not list the members: "RPA approvals" is never reused by name; "RPA bots" is, to look at by hand', async () => {
+      const taken = await n8n({ projects: 'licensed', teamProjects: [APPROVALS, BOTS], members: 'forbidden' });
+      const r = await run(profile(taken.url), ENV);
+      expect(r.code, r.out).toBe(2);
+      expect(writes(taken)).toEqual([]);
+      expect(r.out).toContain('The name "RPA approvals" is taken by a project that is there already (id P-appr), and n8n would not list its members (HTTP 403: Forbidden; the API key needs the scope user:list)');
+      expect(r.out).toContain('Nothing was changed.');
+
+      const botsOnly = await n8n({ projects: 'licensed', teamProjects: [BOTS], members: 'forbidden' });
+      const b = await run(profile(botsOnly.url), ENV);
+      expect(b.code, b.out).toBe(0);
+      expect(credOf(botsOnly, 'rpaStepVerifyApi').projectId).toBe('P-bots');
+      expect(b.out).toContain('  - n8n would not list the members of "RPA bots" (id P-bots) (HTTP 403: Forbidden; the API key needs the scope user:list): look at them in n8n (the project\'s Settings → Members), and make sure none of them is in "RPA approvals".');
+    });
+  });
+
+  it('an API key without the projects scopes: stops before anything is made, with what n8n said', async () => {
+    const fake = await n8n();
+    const r = await run(profile(fake.url), ENV);
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toContain("Could not list n8n's projects");
+    expect(r.out).toContain('project:list and project:create');
+    expect(fake.state.credentials).toHaveLength(0);
+    expect(fake.state.workflows).toHaveLength(0);
+  });
+
+  it.each([
+    [['--profile', 'team'], /--profile/],
+    [['--profile', 'enterprise', '--project-id', 'P-team'], /--project-id/],
+    [['--profile', 'enterprise', '--no-api-key'], /--no-api-key/],
+  ])('refused: %j', async (args, why) => {
+    const fake = await n8n({ projects: 'licensed' });
+    const r = await run(['setup', '--url', fake.url, ...args], ENV);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toMatch(why);
+    expect(fake.state.requests.filter((q) => q.method !== 'GET')).toHaveLength(0);
+  });
+});

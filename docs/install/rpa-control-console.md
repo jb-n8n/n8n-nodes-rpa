@@ -12,8 +12,8 @@ provider that supports OpenID Connect with the authorization code flow works the
 | Role | May |
 |---|---|
 | `viewer` | See every page: machines, enrollment tokens, client keys and who is signed in. Changes nothing. |
-| `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. Also work the queues' items: retry, resolve and delete them. |
-| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, make queues, and end a person's console sessions. |
+| `operator` | What a viewer may, and run the fleet: approve machines that wait for approval and release machines. |
+| `admin` | Everything: also revoke machines, make and end enrollment tokens, make client keys, add and end their values, end client keys, and end a person's console sessions. |
 
 A person with more than one role gets the highest. The role is read when they sign in: a role you take away at the
 identity provider holds until their session ends, at most 8 hours later. To end it at once, an admin opens
@@ -25,7 +25,7 @@ identity provider decides again.
 | Page | Shows | Actions |
 |---|---|---|
 | **Machines** | Each machine's name, pool, state (online, online and busy, offline since a time, pending approval, released, revoked), version, when it was last seen, and the run in progress (the bot's name and version as n8n declared them, and since when). | Approve (`operator`), Release (`operator`), Revoke (`admin`) |
-| **Enrollment tokens** | Each token's id, pool, uses left, expiry, who made it and when, and its state. Never a token itself. | Make a token (`admin`): pool, uses and hours, within the same limits as `control tokens create`. End a token (`admin`). |
+| **Enrollment tokens** | Each token's id, pool, uses left, expiry, who made it and when, and its state. Never a token itself. | Make a token (`admin`): pool, uses and hours, within the same limits as `control token`. End a token (`admin`). |
 | **Client keys** | Each key's name, id, pools, queues, who made it and when, and state, and its values (one, or two after a rotation, called old and new): each value's id, when it was made, its expiry and its open connections. Never a key itself. RPA Control does not record when a key was last used; a value's open connections say whether n8n still uses it. | Make a key (`admin`): name, pools, queues, an optional expiry day. Add a second value to a key with one (`admin`, `control key rotate`). End this value, of a key with two (`admin`, `control key revoke --value`); the only value of a key cannot end on its own: end the key. End this key, with all its values (`admin`, `control key revoke`). |
 | **Sessions** | Who is signed in: name, the identity provider's subject, role, when they signed in, when they last made a request. | End this person's sessions (`admin`) |
 
@@ -164,12 +164,10 @@ chart, or run the image behind your own proxy.
 
 ### On Kubernetes
 
-With the chart, set `control.console` and the NetworkPolicy values; the chart refuses to render the console without
-them:
+With the chart, set `control.console` and `control.networkPolicy.admin.from`; the chart refuses to render the console
+without them, or with `networkPolicy.enabled` (on by default) turned off. The console needs no admin key:
 
 ```yaml
-networkPolicy:
-  enabled: true
 control:
   console:
     issuer: https://login.microsoftonline.com/<tenant id>/v2.0

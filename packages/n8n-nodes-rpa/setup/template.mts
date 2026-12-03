@@ -200,13 +200,15 @@ export function structuralDifference(workflow: any): string | undefined {
 }
 
 /** Why a workflow cannot be relied on: a credential on a node that is not of that node's credential type in this run's project. */
-export function credentialProblem(workflow: any, credentials: any[], home: string): string | undefined {
+export function credentialProblem(workflow: any, credentials: any[], home: string, also?: string): string | undefined {
+  // `also`: a second project whose credentials the form may hold (setup --profile enterprise: "RPA bots").
   for (const n of Array.isArray(workflow?.nodes) ? workflow.nodes : []) {
     for (const [type, ref] of Object.entries((n?.credentials ?? {}) as Record<string, any>)) {
       const c = credentials.find((x) => x?.id !== undefined && String(x.id) === String(ref?.id));
       if (!c) return `a credential on "${clean(n.name)}" is not one this run can see`;
       if (c.type !== type) return `a credential on "${clean(n.name)}" (id ${clean(c.id)}) is not of the type ${clean(type)}`;
-      if (ownerProject(c, 'credential') !== home) return `a credential on "${clean(n.name)}" (id ${clean(c.id)}) belongs to another project or user`;
+      const owner = ownerProject(c, 'credential');
+      if (owner !== home && (also === undefined || owner !== also)) return `a credential on "${clean(n.name)}" (id ${clean(c.id)}) belongs to another project or user`;
     }
   }
   return undefined;

@@ -15,19 +15,20 @@ What's in the repository:
 ## 1. Before you start
 
 - **n8n 2.45 or later ([Compatibility](../reference/compatibility.md)), in queue mode**, on ECS in a VPC with private subnets. Set `EXECUTIONS_MODE=queue` on the main task and every worker.
-- **The RPA node package on the main task and every worker.** The main task needs it to show the node and for the credential type that the public API checks; the workers need it to run.
+- **The RPA node package on the main task, every worker and every webhook processor.** The main task needs it to show the node and for the credential type that the public API checks; the workers need it to run.
   - **From npm:** install `n8n-nodes-rpa` under **Settings → Community nodes**, with `N8N_REINSTALL_MISSING_PACKAGES=true` on every task so tasks that start later install it too. It is an unverified community package (it depends on `playwright-core`), so n8n must allow installing unverified packages. Loading it needs `N8N_COMMUNITY_PACKAGES_ENABLED=true`.
   - **Or a custom image** with the package baked in, from [`docker/n8n.Dockerfile`](../../docker/n8n.Dockerfile) (build context: the repository root): push it to ECR and use it in the task definitions of the main task and the workers. It keeps the npm install out of task start. The package is in the image's `~/.n8n/nodes`, so it loads even when a task definition overrides the entrypoint. To build it from the release tarball instead of the source, download and check `n8n-nodes-rpa-<version>.tgz` from the [GitHub Release](https://github.com/jb-n8n/n8n-nodes-rpa/releases) (`gh attestation verify n8n-nodes-rpa-<version>.tgz --repo jb-n8n/n8n-nodes-rpa --signer-workflow jb-n8n/n8n-nodes-rpa/.github/workflows/publish.yml --source-ref refs/tags/v<version>`, and its SHA-256) and add `--build-arg RPA_PACKAGE=release --build-context rpa-release=<directory holding only the tarball>` to `docker build`.
   - The templates name the node by its package (`n8n-nodes-rpa.playwright`). If an imported template shows an unknown node, the package is missing on that task, or the templates come from a different version: import them from the installed version (the package's `templates/` folder, or the repository at its `v<version>` tag).
 - **An existing ECS cluster** with Fargate, in n8n's VPC, and the security group IDs of n8n's tasks.
 - **Outbound HTTPS from the private subnets**, through a NAT gateway or VPC endpoints, to the image registry, Secrets Manager and CloudWatch Logs. On Fargate the task reaches all three through its own network interface, so the module opens 443 to `platform_egress_cidrs` for them.
-- **Tools:** Terraform 1.11 or later, the AWS CLI, `node` 22 or later and `openssl`.
+- **Tools:** Terraform 1.11 or later, the AWS CLI, `node` 22 or later and `openssl`. The steps run from a checkout of
+  this repository at the version's tag (`git clone --branch v<version> https://github.com/jb-n8n/n8n-nodes-rpa`).
 
 ## 2. Choose your path
 
 | You have | Use |
 |---|---|
-| n8n on Amazon ECS | **Attach**, this runbook: `ecs-attach`, or the `aws-ecs-browser` module in your own root module. |
+| n8n on Amazon ECS | **Attach**, this runbook: `ecs-attach`, or the [`aws-ecs-browser`](../../deploy/terraform/modules/aws-ecs-browser/README.md) module in your own root module. |
 | n8n on Kubernetes or EKS | [kubernetes.md](kubernetes.md) (attach). |
 | No n8n yet | [kubernetes.md](kubernetes.md), managed: n8n on EKS with n8n's own Terraform module. n8n publishes no ECS module, so there is no managed ECS path. |
 
@@ -123,7 +124,7 @@ Targets turn `healthy` once `/healthz` answers 200. The gate's log (CloudWatch L
 
    `terraform output -raw configure_command` prints the same `node` command with the URL and the endpoint filled in; it expects both variables exported as above and never carries them. The script reads both secrets from the environment only and never prints them.
 3. Add `--project-id <id>` to create the credential and the workflows in the project that will run RPA workflows rather than in your personal project; the id is in the project's URL in n8n (`/projects/<id>/...`). Use an `https://` n8n URL: the script warns when the key and the token would cross the network unencrypted.
-4. The script stops early, with the reason, when the node package isn't installed (the credential type is unknown to n8n), the API key can't list credentials, or a credential with the same name but another type exists.
+4. The script stops early, with the reason, when the node package isn't installed (the credential type is unknown to n8n). When the API key can't list credentials, or a credential with the same name but another type exists, it makes no credential, still imports the templates, prints `NOT DONE:` with the reason and exits with 1.
 
 To set the credential up by hand instead: **+ → New credential → RPA Browser**, Mode **Browser Server**, Endpoint URL from `terraform output -raw browser_endpoint` (`ws://<internal NLB>:3000/`), the token, **Private Network Endpoint** on.
 
@@ -140,7 +141,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, or DNS (`vpc_dns_cidrs` for custom resolvers; the `ecs-attach` example doesn't expose it, so add it to the example's `module` block). |
 
 2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
-3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
+3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../guides/desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
 

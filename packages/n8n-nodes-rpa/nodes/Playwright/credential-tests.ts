@@ -4,6 +4,7 @@ import { browserConfig, desktopRunnerConfig, secretTargetsConfig, secretVariable
 import { checkRpaControl, controlAddress, type ControlProtocol, rpaControlConfig, type RpaControlCheckOptions, type RpaControlEndpoint } from './control.js';
 import type { Engine } from './engine.js';
 import { checkBrowserEndpoint, checkControlAddress, checkDirectRunner, PolicyInvalidError, readInstancePolicy, withPolicyHash, type PolicyState } from './policy.js';
+import { REQUIRE_POLICY_FIELD } from './policy-gate.js';
 import { pingRedis, REDIS_TEST_OK } from './redis-store.js';
 import { shownName, stepSigningConfig, stepVerifyConfig, type StepKeyEngine } from './step-credentials.js';
 
@@ -114,12 +115,22 @@ export async function browserTestResult(
   }
 }
 
+/**
+ * Whether Require Instance Policy is on, as the node reads it (policy-gate.ts secretCredential: on unless false or
+ * absent), said last in the Site Login's and Secret Variables' test: `npx n8n-nodes-rpa check layout` reads it there,
+ * as n8n's API never gives a credential's data back.
+ */
+const requirePolicyLine = (data: CredentialData) => {
+  const on = data[REQUIRE_POLICY_FIELD] !== false && data[REQUIRE_POLICY_FIELD] !== undefined;
+  return `Require Instance Policy: ${on ? 'on' : 'off'}.`;
+};
+
 export function siteLoginTestResult(data: CredentialData): INodeCredentialTestResult {
   try {
     const { policy } = siteLoginConfig(data);
     return {
       status: 'OK',
-      message: `Valid: ${policy.navHosts.length} site(s) the browser may open, ${policy.login.length} password page(s), ${policy.allowedSubmits.length} form(s) it may submit`,
+      message: `Valid: ${policy.navHosts.length} site(s) the browser may open, ${policy.login.length} password page(s), ${policy.allowedSubmits.length} form(s) it may submit. ${requirePolicyLine(data)}`,
     };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
@@ -136,7 +147,7 @@ export function secretVariablesTestResult(data: CredentialData): INodeCredential
     const names = Object.keys(secret);
     const targets = secretTargetsConfig(data, Object.values(secret));
     const where = targets ? `. May be typed into ${targets.apps.length} app(s) and ${targets.hosts.length} site(s) only` : '';
-    return { status: 'OK', message: `Valid: ${names.length} secret variable(s)${names.length ? `: ${names.join(', ')}` : ''}${where}` };
+    return { status: 'OK', message: `Valid: ${names.length} secret variable(s)${names.length ? `: ${names.join(', ')}` : ''}${where}. ${requirePolicyLine(data)}` };
   } catch (error) {
     return { status: 'Error', message: reason(error) };
   }

@@ -83,16 +83,21 @@ $installDir = Split-Path -Parent $PSScriptRoot
 # A proxy as -Proxy takes it, before anything is started with it: an http:// address (host and port) or the http(s)://
 # URL of a PAC file, without a user name or password in it, white space, a quote or a control character. What it is in
 # full, RpaSupervisor.exe check says (the RPA Supervisor's own rules); this keeps a password typed into it off any other
-# program's command line, and a quote from ending the argument it is handed over in.
-function Test-RpaProxyText([string]$Text) {
-  $Text = $Text.Trim()
+# program's command line, and a quote from ending the argument it is handed over in. -Text is the text, or a
+# SecureString of it, as the installer's module holds it: PowerShell's module logging records what a command is given,
+# and a PAC file's URL can hold a key in its query.
+function Test-RpaProxyText($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   $Text.Length -gt 0 -and $Text.Length -le 2048 -and $Text -notmatch '[@"\s\x00-\x1f\x7f]'
 }
 
 # Whether -Proxy is the URL of a PAC file fetched over plain http (an address has no path; without a scheme it is
-# http): the proxy such a file names gets no credential, since anyone on the way could change the file.
-function Test-RpaClearTextPac([string]$Text) {
-  $Text = $Text.Trim()
+# http): the proxy such a file names gets no credential, since anyone on the way could change the file. -Text as
+# Test-RpaProxyText takes it.
+function Test-RpaClearTextPac($Text) {
+  if ($Text -is [Security.SecureString]) { $Text = [Net.NetworkCredential]::new('', $Text).Password }
+  $Text = ([string]$Text).Trim()
   if ($Text -notmatch '://') { $Text = 'http://' + $Text }
   $uri = $null
   [Uri]::TryCreate($Text, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -eq 'http' -and $uri.AbsolutePath -ne '/'
@@ -111,7 +116,7 @@ function Read-RpaProxyCredentialFile([string]$Path) {
   $secure = New-Object Security.SecureString
   foreach ($char in $lines[1].ToCharArray()) { $secure.AppendChar($char) }
   $secure.MakeReadOnly()
-  $credential = New-Object Management.Automation.PSCredential ($lines[0].Trim(), $secure)
+  $credential = [Management.Automation.PSCredential]::new($lines[0].Trim(), $secure)
   $lines = $null
   $credential
 }
@@ -129,8 +134,9 @@ function ConvertTo-RpaArgument([string]$Value) {
 # The arguments of RpaSupervisor.exe enroll and check for the route to RPA Control: --proxy when there is a proxy and
 # --proxy-credential when it has credentials (both go on its input: Get-RpaRouteLines), --ca (the full path of
 # -ControlCa). The proxy's address or PAC URL is never an argument: a PAC URL's query can hold a key, and Windows
-# process auditing (event 4688), Sysmon and EDR agents record a program's command line.
-function Get-RpaRouteArguments([string]$Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
+# process auditing (event 4688), Sysmon and EDR agents record a program's command line. -Proxy is its text or a
+# SecureString of it (Get-RpaRouteLines).
+function Get-RpaRouteArguments($Proxy, [Management.Automation.PSCredential]$Credential, [string]$CaFile) {
   $arguments = ''
   if ($Proxy) { $arguments += ' --proxy' }
   if ($Proxy -and $Credential) { $arguments += ' --proxy-credential' }
@@ -139,22 +145,26 @@ function Get-RpaRouteArguments([string]$Proxy, [Management.Automation.PSCredenti
 }
 
 # The lines of RpaSupervisor.exe's input for the route, after enroll's token, in the one order enroll and check read
-# them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password (a
-# SecureString). Nothing without a proxy.
-function Get-RpaRouteLines([string]$Proxy, [Management.Automation.PSCredential]$Credential) {
+# them: the proxy (-Proxy, one Test-RpaProxyText accepted), then with -Credential its user name and the password. The
+# installer's module gives the proxy as a SecureString of its text without the spaces around it, and either way the
+# credential goes on whole: PowerShell's module logging records what a command is given, and a PAC URL's query can
+# hold a key. Nothing without a proxy.
+function Get-RpaRouteLines($Proxy, [Management.Automation.PSCredential]$Credential) {
   $lines = @()
-  if ($Proxy) { $lines += $Proxy.Trim() }
-  if ($Proxy -and $Credential) { $lines += @($Credential.UserName, $Credential.Password) }
+  if ($Proxy -is [Security.SecureString]) { $lines += $Proxy }
+  elseif ($Proxy) { $lines += ([string]$Proxy).Trim() }
+  if ($Proxy -and $Credential) { $lines += $Credential }
   ,$lines
 }
 
 # Runs -Exe (RpaSupervisor.exe) with -Arguments and -Lines as its input, one line each, and waits for it, -Seconds at
-# most. A line is a string or a SecureString (the enrollment token, the proxy's password): a SecureString is plain text
-# only inside this function, for the write to the program's input, and never an argument of the program, a parameter
-# of a command or part of a pipeline (PowerShell's module logging records both). Returns the exit code (Code) and what
-# the program wrote to its output (Output) and error output (Error), with every copy of a SecureString line (and of a
-# string line of 4 characters or more, such as a user name) replaced by <hidden>, so that no message of the
-# installer, its install log or a transcript can hold it.
+# most. A line is a string, a SecureString (the enrollment token, the proxy) or a PSCredential (the proxy's user name
+# and password, two lines): a SecureString or a credential is plain text only inside this function, for the write to
+# the program's input, and never an argument of the program, a parameter of a command or part of a pipeline
+# (PowerShell's module logging records both). Returns the exit code (Code) and what the program wrote to its output
+# (Output) and error output (Error), with every copy of a SecureString line (and of a string line of 4 characters or
+# more, such as a user name) replaced by <hidden>, so that no message of the installer, its install log or a
+# transcript can hold it.
 function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]]$Lines, [int]$Seconds, [string]$What) {
   $start = New-Object Diagnostics.ProcessStartInfo
   $start.FileName = $Exe
@@ -184,7 +194,11 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
     $output = $process.StandardOutput.ReadToEndAsync()
     $errors = $process.StandardError.ReadToEndAsync()
     $plainLines = @()
+    $parts = @()
     foreach ($line in @($Lines)) {
+      if ($line -is [Management.Automation.PSCredential]) { $parts += @($line.UserName, $line.Password) } else { $parts += ,$line }
+    }
+    foreach ($line in $parts) {
       if ($line -is [Security.SecureString]) {
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($line)
         $pointers += $pointer
@@ -201,6 +215,7 @@ function Invoke-RpaSupervisorProgram([string]$Exe, [string]$Arguments, [object[]
     # it said tells why.
     $bytes = (New-Object Text.UTF8Encoding $false).GetBytes((($plainLines -join "`n") + "`n"))
     $plainLines = $null
+    $parts = $null
     try {
       $stdin = $process.StandardInput.BaseStream
       $stdin.Write($bytes, 0, $bytes.Length)

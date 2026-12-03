@@ -120,7 +120,7 @@ Runs a list of browser or desktop steps. [Steps](steps.md) lists every step.
 | **AI Repair** | Off by default. On adds **Goal**, a **Model** input and a second output, **Repaired Steps** ([AI Repair](steps.md#ai-repair)). |
 | **Expected File (First Version)** | With AI Repair, browser steps only: the checks for a download that AI builds for the first time. Hidden when Runs On is **A Windows desktop app**. |
 | **Share Login Breaker Across Workers (RPA Redis)** | Version 2, off by default. On shows the **RPA Redis** slot: the login breaker, the run lock and the record of a failed repair are kept in Redis, so every n8n worker shares them. Turn it on in queue mode with a Site Login or AI Repair ([Operator guide](operator.md#queue-mode)). Off, the node runs as without RPA Redis. Hidden with **A Windows desktop app**. |
-| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
+| **Options** | **Name**, **Expected Version**, **Variables**, **ID Pattern (Regex)**, **Stated Total Pattern (Regex)**, **Required Fields**, **Text That Means No Results (Regex)**, **Allow Unsigned Writes**, **Deliver Unconfirmed Rows**, **Max Agent Actions** (40), **Max LLM Tokens** (200,000), **Show the Model Screenshots** (desktop steps, off by default: [AI data](ai-data.md)), **AI Repair Reset Key** (a new value lets a repair that failed try again: [A failed repair does not try again](errors.md#a-failed-repair-does-not-try-again)), **One-Time Code Workflow**, **Code Timeout (Seconds)** (120), **Login Breaker Reset Key**, and the quick operations' Timeout, Max Seconds, Viewport, Also Allow These Sites, Allow Private Network, Debug Trace and Max Items. |
 
 Credentials: **RPA Browser** for browser steps, **RPA Desktop Runner** for desktop steps (**RPA Control** instead when
 **Desktop Connection** is **Through RPA Control**), **RPA Site Login** (optional,
@@ -301,8 +301,11 @@ schedule until a person approves it. Template **RPA: Import and approve a bot** 
 - **Start URL**, **AI Repair**, **Goal**, **ID Pattern (Regex)** and **Expected File (First Version)** apply to browser
   steps. The Expected File's checks go onto the click that exports. Without an ID Pattern, a step document that reads
   rows is checked with the `idPattern` its steps state ([ID Pattern](steps.md#id-pattern)).
-- **Options**: **Variables**, **One-Time Code Workflow** and **Code Timeout (Seconds)** (120), as in Run Steps, and the
-  quick operations' options. **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
+- **Options**: **Variables**, **One-Time Code Workflow**, **Code Timeout (Seconds)** (120) and **Login Breaker Reset Key**, as in
+  Run Steps, and the quick operations' options. **Approved Steps Workflow**: **RPA: Approved steps**, which the workflow
+  file's **Get active steps** calls for the approved steps ([Templates](templates.md#rpa-approved-steps)); the setup
+  command sets it, and left empty it is picked on that node. **Try Only** and **Sign-Ins Per Hour**: for coding agents
+  ([AGENTS.md](../../AGENTS.md)). **Version**: the version the steps get (1 for a new bot). **Approved Before Hand-Over**: on
   when the workflow approves the steps before it hands the workflow file over, as the import form does; the file's notes
   then do not ask to import and approve the steps. **Import Form Name** and **Import Form Address**: the form the file's
   notes send the reader to, to change the steps or sign them again (empty: **RPA: Import and approve a bot**, no
@@ -365,7 +368,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   (the app's file name, or the start site's host): never a value. The report lists
   every step that was not translated, dropped, converted or removed as a secret. Steps that cannot be proved (no ID
   Pattern, no file check) come out here with `adopted: false` and the reason, never on Repaired Steps. Binary
-  `workflow` (`<name>.workflow.json`) is an n8n workflow that runs the steps: **Get active steps** → **Run steps**, a
+  `workflow` (`<name>.workflow.json`) is an n8n workflow that runs the steps: **Get active steps** (a call of **RPA: Approved steps**) → **Run steps**, a
   manual trigger and a switched-off **On a schedule**. For a UiPath project it also holds the rest of the bot (If,
   For Each, Excel, HTTP, email and delays as n8n nodes, with notes on what was not translated). Its browser **Run
   steps** keep the import's **Max Seconds**, **Also Allow These Sites** and **One-Time Code Workflow**. They have
@@ -376,7 +379,7 @@ Login. A step found by a row position (`Vendor Row 1`) is reported, because a la
   **Run steps**. To be told of a failure, choose an Error Workflow in the workflow's settings.
   Each **Run steps** has the import's RPA credentials picked, by name and id, never a value: a browser one gets the
   RPA Browser, the RPA Site Login and the RPA Step Verification, a desktop one the RPA Desktop Runner and the RPA
-  Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows three slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
+  Step Verification. RPA Step Signing is never passed on: a workflow that runs steps holds no key that approves. Each also has **Runs On** set to its kind, so a desktop one shows four slots. The last two come from the slots marked "only passed on to the workflow file", which the import never
   reads. A slot left empty is left to pick. Imported into another n8n, or once a picked credential is deleted, n8n
   takes the only credential of that type with the same name, and otherwise asks for one on the node.
 - **Error output** (output 2): a configuration problem, nothing imported, or every step list failed. A failed step
