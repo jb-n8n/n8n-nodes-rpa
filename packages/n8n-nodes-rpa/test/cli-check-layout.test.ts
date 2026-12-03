@@ -227,6 +227,15 @@ describe('check layout: each finding, one sentence, exit 1', () => {
     expect(r.asked).toEqual([]);
     expect(puts()).toEqual([]);
   });
+  it('another RPA node that holds RPA Step Signing outside the approvals side: the agent entry\'s Check Only node', async () => {
+    wf('w-entry').nodes[0].credentials = { [SIGNING]: S1, [SITE]: SITE1 };
+    const f = await findings();
+    expect(f.map((x) => x.code)).toEqual(['signing_outside_approvals']);
+    expect(f[0].sentence).toBe('Workflow "RPA: Coding agent access" in project "RPA bots", node "Check the active version": holds RPA Step Signing "RPA Step Signing" outside the approvals side, so whoever edits that workflow can use the key that approves bots. Fix: in n8n, pick RPA Step Verification on that node and clear RPA Step Signing.');
+    // In the approvals project, the approval workflows hold it: nothing to report.
+    wf('w-entry').shared = owned('p-appr');
+    expect((await findings()).map((x) => x.code)).not.toContain('signing_outside_approvals');
+  });
   it('an approval workflow and bot workflows in the same project', async () => {
     wf('w-email').shared = owned('p-bots');
     const f = await findings();

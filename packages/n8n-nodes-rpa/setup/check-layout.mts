@@ -15,7 +15,8 @@
 // workflow has a Run Steps node and signs nothing; the coding agent's workflows are those with Available in MCP on that
 // hold an RPA node. RPA: Approved steps is found by its stamp, else its name. Archived workflows are not counted. The
 // approvals side is the projects that hold an approval workflow or own RPA Step Signing; RPA: Approved steps in another
-// project is a copy, a finding of its own, and its callers are not judged. One whose settings do not say who may call it
+// project is a copy, a finding of its own, and its callers are not judged. Any RPA node that holds RPA Step Signing in a
+// workflow outside the approvals side (Run Steps, or another such as the agent entry's Check Only) is a finding too. One whose settings do not say who may call it
 // (this n8n's default decides, which the API does not show) goes under "Could not check", and its callers are not judged.
 //
 // --fix, the callers: each workflow that calls RPA: Approved steps of the approvals side (an Execute Workflow node that
@@ -71,7 +72,7 @@ const FLAGS = { url: { type: 'string' }, fix: { type: 'boolean' } } as const;
 type Json = Record<string, any>;
 interface Ref { id: string; name: string }
 export interface Finding {
-  code: 'signing_on_run_steps' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects'
+  code: 'signing_on_run_steps' | 'signing_outside_approvals' | 'approvals_with_bots' | 'signing_with_bots' | 'approver_edits_bots' | 'agent_wider' | 'secret_without_policy' | 'no_projects'
     | 'reader_any' | 'reader_copy' | 'reader_caller_not_listed' | 'steps_table_direct' | 'import_without_reader';
   sentence: string;
   workflow?: Ref;
@@ -241,6 +242,20 @@ export async function checkLayout(argv: string[], deps: LayoutDeps = {}): Promis
     const p = ownerProject(w, 'workflow');
     return !noProjects && approvalsSide.size > 0 && p !== undefined && !approvalsSide.has(p);
   };
+  // Any other RPA node (the agent entry's Check Only among them) that holds RPA Step Signing in a workflow outside the
+  // approvals side: whoever edits that workflow can use the key. Run Steps has its own finding above, with its fix.
+  for (const w of workflows) {
+    const p = ownerProject(w, 'workflow');
+    if (noProjects || approvalsSide.size === 0 || p === undefined || approvalsSide.has(p)) continue;
+    for (const n of nodesOf(w)) {
+      if (!isRpa(n) || isRunSteps(n) || credIdOf(n, SIGNING) === undefined) continue;
+      const signing = refOf(n.credentials[SIGNING]);
+      findings.push({
+        code: 'signing_outside_approvals', workflow: refOf(w), node: String(n.name), credential: signing, project: projectRef(p),
+        sentence: `Workflow ${q(w.name, w.id)} in project ${q(projectName(p))}, node ${q(n.name)}: holds RPA Step Signing ${q(signing.name, signing.id)} outside the approvals side, so whoever edits that workflow can use the key that approves bots. Fix: in n8n, pick RPA Step Verification on that node and clear RPA Step Signing.`,
+      });
+    }
+  }
   const realReaders = workflows.filter((w) => isReader(w) && !copyOf(w));
   const readers = new Map<string, Json>(realReaders.map((w) => [String(w.id), w]));
   const sideNames = andMore([...approvalsSide].map((p) => q(projectName(p))));
