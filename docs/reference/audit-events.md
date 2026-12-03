@@ -33,7 +33,7 @@ those are written as `[redacted]`, also in a bot name a worker declared.
 
 | Event | When | Fields of its kind |
 |---|---|---|
-| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`, and `value`: the id of the key's value the worker authenticated with), `run`, `policyHash`, `address`; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
+| `bot.run` | A data channel opened (`phase: "start"`) and ended (`phase: "end"`): every desktop run through RPA Control has these two, whatever the n8n node is set to log. A resumable data channel has them for each connection: one pair when it opens and one more for each resume, marked `resumed`, with the same `channel`. | `phase`, `channel`, `machine`, `clientKey` (`id`, `name`, and `value`: the id of the key's value the worker authenticated with), `run`, `policyHash`, `address`; `resumed: true` on the pair of a resume; at the end also `endedBy` (`worker`, `machine` or `service`), `durationMs` and `runnerBusy` (only when the machine's runner was busy) |
 | `machine.enroll` | A machine enrolled, also a repeat of the same enrollment and a move to a new key. An alert. | `token` (`id`, `pool`: the token whose use it spent), `outcome` (`new`, `repeat`, `new_key`, `released_name`), `machine`, `alert: true` |
 | `machine.approve` | An admin approved a pending machine. | `from` (the status before), `machine` |
 | `machine.release` | An admin released a machine: its name can enroll again. | `from`, `machine` |
