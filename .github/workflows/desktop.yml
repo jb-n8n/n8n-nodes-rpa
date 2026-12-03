@@ -175,10 +175,11 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: dotnet test desktop/runner/test/Rpa.Runner.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
+      # The Windows category (the machine key in the Windows key store) needs Windows: the windows job runs it.
       - name: Supervisor core unit tests
         timeout-minutes: 10
         shell: bash
-        run: dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
+        run: dotnet test desktop/runner/test/Rpa.Supervisor.Core.Tests -c Release --no-build --filter "Category!=Windows" --logger "console;verbosity=normal" | tee -a "$RUNNER_TEMP/dotnet-test.txt"
       - name: Recorder core unit tests
         timeout-minutes: 10
         shell: bash
