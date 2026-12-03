@@ -44,7 +44,7 @@ describes.
 - **Checked:** Sign Steps signs only for an approver on its **Approver Allowlist**, and only the steps the review page
   showed. A key-pair approval names the n8n instance, the bot, its version and the RPA Site Login it is for (desktop
   steps: the app); Run Steps
-  refuses an approval for another instance (`bind_mismatch`), an edited row (`script_untrusted`), a key the instance
+  refuses with `script_untrusted` an approval for another instance (reason `bind_mismatch`), an edited row, a key the instance
   policy does not trust, and a version below the one **Revoked Versions** names.
 - **Not defended:** a 0.2 shared key while it is kept, an agent connected through n8n's MCP as the owner, and Data
   Table write access ([Accepted risks](security.md#accepted-risks)). The approval link is a bearer link.
@@ -153,7 +153,7 @@ describes.
 
 | Threat | The control that answers it | Where it is tested or documented |
 |---|---|---|
-| **A bot changed after approval** | The approval signs the steps, their name, version and start site, the Site Login and the n8n instance; Run Steps checks it before any step runs (`script_untrusted`, `bind_mismatch`), checks **Expected Version** when set, and refuses versions below **Revoked Versions** | [Signing and approval](security.md#signing-and-approval); `packages/engine/test/sign3.test.ts`, `packages/n8n-nodes-rpa/test/run-steps.test.ts` |
+| **A bot changed after approval** | The approval signs the steps, their name, version and start site, the Site Login and the n8n instance; Run Steps checks it before any step runs (`script_untrusted`, with a reason such as `bind_mismatch`), checks **Expected Version** when set, and refuses versions below **Revoked Versions** | [Signing and approval](security.md#signing-and-approval); `packages/engine/test/sign3.test.ts`, `packages/n8n-nodes-rpa/test/run-steps.test.ts` |
 | **A stolen client key** | Revoke the key or one of its values: refused at once, its connections ended; the key reaches only its pools; it is sent only to the address it is bound to; every run names the key and value in `bot.run` | [Admin API](../../images/control/README.md#admin-api); `images/control/test/admin.test.js`, `packages/n8n-nodes-rpa/test/desktop.test.ts` |
 | **A stolen enrollment token** | Stored as a hash, for one pool; one use and 24 hours unless it was made wider (500 uses and 168 hours at most); `control token revoke` ends it; every enrollment is an alert `machine.enroll`. With approval of new machines off (the default), the machine is `active` at once and is given its pool's runs, with the values those runs send it; `RPA_CONTROL_APPROVE_NEW_MACHINES=1` holds it as `pending` until an admin approves it, as the fleet guide sets up ([Enrollment tokens](../install/windows-fleet.md#4-enrollment-tokens)) | [Enrollment](../../images/control/README.md#enrollment); `images/control/test/enroll.test.js` |
 | **A hostile machine** | It reaches only its pool's runs; `control revoke` refuses it and its key for good; a clone of an enrolled machine is refused while the original answers (`machine.duplicate`); its claims about a run are its own, and an approval is decided in n8n, not on the machine | [Desktop runs](security.md#desktop-runs), [Errors](rpa-control-protocol.md#errors); `images/control/test/machine-leg.test.js` |
@@ -164,7 +164,8 @@ describes.
 
 ## Accepted risks
 
-The risks the project accepts are written where they apply. This page does not restate them:
+The risks the project accepts are written where they apply. This page does not restate them. The findings of an
+earlier review and the risks it left are in [Security review (October 2026)](../security-review.md).
 
 - [Accepted risks](security.md#accepted-risks) in the security reference: a 0.2 shared key while it is kept; an agent
   connected as the owner can sign; the test-run and MCP refusals are tripwires, not walls; GET side effects; DNS
