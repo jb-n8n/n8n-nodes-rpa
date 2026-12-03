@@ -9,7 +9,7 @@ import { AUDIT_LIMITS, CONTROL_PATHS } from '../protocol/limits.mjs';
 import { newSecret } from '../protocol/messages.mjs';
 import { openWebSocket, UpgradeRefusedError } from '../protocol/ws.mjs';
 import { AUDIT_DELIVERY, createAudit, recordEvent } from '../src/audit.mjs';
-import { AUDIT_INTAKE, auditIntakeRoute, intakeSource, parseAuditBody, storeAuditEvents } from '../src/audit-intake.mjs';
+import { AUDIT_INTAKE, INTAKE_SOURCE, auditIntakeRoute, intakeSource, parseAuditBody, storeAuditEvents } from '../src/audit-intake.mjs';
 import { createClientKey, ClientKeyRequestError } from '../src/client-keys.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { migrate } from '../src/db.mjs';
@@ -378,7 +378,12 @@ async function withLanes(fn) {
     await fn({ pool, one, two, state, audit, store, own, settle, abandoned });
   });
 }
-const seqsOf = (events, key) => events.filter((e) => e.clientKey?.id === key.id).map((e) => e.seq);
+// The lane of a delivered event: an audit key's id for a node event, else its source. RPA Control's own events about a
+// key (client-key.create, written when withLanes makes the keys) carry clientKey.id too, so the source decides.
+const laneOf = (e) => (e.source === INTAKE_SOURCE ? e.clientKey.id : e.source);
+const seqsOf = (events, key) => events.filter((e) => laneOf(e) === key.id).map((e) => e.seq);
+/** Every request held the events of one lane only. */
+const oneLaneEach = (posts) => assert.ok(posts.every((p) => new Set(p.map(laneOf)).size === 1), 'a request holds one lane');
 
 test('a node event the receiver refuses (400) holds only the events of its own key: RPA Control\'s own and another key\'s are delivered in the same round', { skip: dbSkip, timeout: 60_000 }, async () => {
   await withLanes(async ({ one, two, state, audit, store, own, settle, abandoned }) => {
@@ -400,11 +405,12 @@ test('a node event the receiver refuses (400) holds only the events of its own k
     await settle();
     assert.ok(state.delivered.some((e) => e.token?.pool === 'p2'));
     assert.deepEqual(seqsOf(state.delivered, one), []);
-    assert.ok(state.posts.filter((p) => p.some((e) => e.clientKey?.id === one.id)).every((p) => p[0].seq === 0), 'the key\'s batch starts at its oldest event');
+    assert.ok(state.posts.filter((p) => laneOf(p[0]) === one.id).every((p) => p[0].seq === 0), 'the key\'s batch starts at its oldest event');
     // After the days of retries only that key's waiting events are abandoned.
     state.now += AUDIT_DELIVERY.retryDays * DAY + 1000;
     await audit.tick();
     assert.deepEqual(await abandoned(), [[intakeSource(one.id), 0], [intakeSource(one.id), 1], [intakeSource(one.id), 2]]);
+    oneLaneEach(state.posts);
   });
 });
 
@@ -423,6 +429,7 @@ test('a node event refused alone with 413 holds only its own key, and is given u
     assert.deepEqual(await abandoned(), [[intakeSource(one.id), 0]]);
     await settle();
     assert.deepEqual(seqsOf(state.delivered, one), [1]);
+    oneLaneEach(state.posts);
   });
 });
 
@@ -432,7 +439,7 @@ test('an outage: one failed request per round, every lane backs off in its turn,
     await own(1);
     await store(one, nodeEvent(0), nodeEvent(1));
     await store(two, nodeEvent(0));
-    const lane = (p) => p[0].clientKey?.id ?? 'rpa-control';
+    const lane = (p) => laneOf(p[0]);
     for (let round = 0; round < 120 && new Set(state.posts.map(lane)).size < 3; round++) {
       const before = state.posts.length;
       await audit.tick();
@@ -450,5 +457,6 @@ test('an outage: one failed request per round, every lane backs off in its turn,
     assert.deepEqual(seqsOf(state.delivered, one), [0, 1]);
     assert.deepEqual(seqsOf(state.delivered, two), [0]);
     assert.ok(state.delivered.some((e) => e.token?.pool === 'p1'));
+    oneLaneEach(state.posts);
   });
 });
