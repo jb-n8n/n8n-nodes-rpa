@@ -351,7 +351,7 @@ The recorder's **Allow this app…** allows the app it recorded, and protects th
 
 **Protect the writes.** Until an app's write controls and keys are in the policy, the runner gates no write in it.
 **Allow this app…** proposes, in the same question, the buttons the recording clicked that have an automation id and that the
-review page ticks as writes to start with (those that save, post or submit). It leaves out a dialog's standard buttons (ids 1 to
+review page ticks as writes to start with (those that save, post or submit; the words exist for five languages, and for an app in another language you list its write controls yourself: [Security](../reference/security.md#desktop-runs)). It leaves out a dialog's standard buttons (ids 1 to
 11, and `CommandButton_1` to `CommandButton_11` in a task dialog such as Confirm Save As) and proposes no keys. By hand, list such
 buttons (`writeControls`, by `automationId`) and the keys that save (`gatedKeys`) in a change file like the sample's, and apply it
 with `rpa policy apply`. A step may then press them, or any key but Tab, arrows, Home, End, PageUp, PageDown and Escape while a

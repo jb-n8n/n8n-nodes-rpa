@@ -9,8 +9,9 @@ import { driveAgentLoop, type AgentBudget, type LoopCore } from '../../agent/loo
 import type { ChatImage, ChatModel } from '../../agent/model.js';
 import type { ToolCall } from '../../agent/tools.js';
 import { neutralize } from '../../agent/tools.js';
-import { looksDestructive } from '../../policy/destructive.js';
-import { firstStopIndex, hasWriteWord, looksLikeWrite, signInChecks, signInWindow, type DesktopStopOpts } from '../../proposal/desktop.js';
+import { destructiveWordOf, looksDestructive } from '../../policy/destructive.js';
+import { findWriteWord, quoteHit } from '../../policy/language-words.js';
+import { firstStopIndex, hasWriteWord, looksLikeWrite, writeWordOf, signInChecks, signInWindow, type DesktopStopOpts } from '../../proposal/desktop.js';
 import { maskClipped, type Masker } from '../../secrets/mask.js';
 import { runSteps, type StepContext } from '../../steps/run.js';
 import type { DesktopLocator, DesktopScript, DesktopStep, ErrorCode, RunState, Step, StepLogEntry, WindowSel } from '../../types.js';
@@ -208,14 +209,19 @@ const MARK_OF: Record<AddedKind, ChangedStep> = { openMenu: 'expand', select: 's
  */
 export function probeBlock(node: TreeNode, roots: TreeNode[], windowTitle: string): string | undefined {
   const { item } = node;
-  if (hasWriteWord(item.name) || hasWriteWord(item.automationId)) return `its name or id reads like a write (save, post, submit, confirm, ok and the like)`;
-  if (looksDestructive(item.name, item.automationId)) return 'its name or id reads like it deletes, cancels, rejects or signs out';
+  const write = writeWordOf(item.name, item.automationId);
+  if (write) return `its name or id reads like a write ${quoteHit(write.word, write.text)}`;
+  const destructive = destructiveWordOf(item.name, item.automationId);
+  if (destructive) return `its name or id reads like it deletes, cancels, rejects or signs out ${quoteHit(destructive.word, destructive.text)}`;
   if (!PROBE_CLICKABLE.has(item.controlType)) return `a ${item.controlType} is not a control the repair clicks`;
   for (let p = node.parent; p; p = p.parent) if (p.item.controlType === 'ComboBox' || p.item.className === 'ComboLBox') return 'it is an item of a combo box';
   const texts: TreeNode[] = [];
   const walk = (n: TreeNode) => { if (n.item.controlType === 'Text') texts.push(n); n.children.forEach(walk); };
   roots.forEach(walk);
-  if (hasWriteWord(windowTitle) || texts.some((t) => hasWriteWord(t.item.name))) return 'its window\'s title or text reads like a write (save, post, submit, confirm, ok and the like)';
+  for (const text of [windowTitle, ...texts.map((t) => t.item.name)]) {
+    const word = findWriteWord(text, true);
+    if (word) return `its window's title or text reads like a write ${quoteHit(word, text)}`;
+  }
   return undefined;
 }
 

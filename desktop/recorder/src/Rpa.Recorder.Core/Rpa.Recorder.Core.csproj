@@ -9,8 +9,16 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\..\runner\src\Rpa.Runner.Core\Ui\CredentialNames.cs" Link="CredentialNames.cs" />
+    <!-- The write words: the runner's matcher and the engine's word file, so the recorder proposes what the engine ticks
+         and the runner refuses. Like the runner, this project builds only from a full checkout (it needs packages/engine). -->
+    <Compile Include="..\..\..\runner\src\Rpa.Runner.Core\Policy\LanguageWords.cs" Link="LanguageWords.cs" />
+    <Compile Include="..\..\..\runner\src\Rpa.Runner.Core\Policy\WriteWords.cs" Link="WriteWords.cs" />
+    <EmbeddedResource Include="..\..\..\..\packages\engine\src\policy\language-words.json" LogicalName="language-words.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Rpa.Recorder.Core.Tests" />
   </ItemGroup>
+  <Target Name="NeedsEngineWordFile" BeforeTargets="BeforeBuild" Condition="!Exists('$(MSBuildThisFileDirectory)..\..\..\..\packages\engine\src\policy\language-words.json')">
+    <Error Text="The recorder needs the engine's word file packages/engine/src/policy/language-words.json, which it embeds: build from a full checkout of the repository, not from desktop/ alone." />
+  </Target>
 </Project>

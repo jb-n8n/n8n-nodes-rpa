@@ -697,7 +697,12 @@ function signDesktop(
     expected = undefined; // signDesktopSteps refuses steps that do not parse, with the reason
   }
   // As for browser steps, the safety line the approver read is required and must be the recomputed one.
-  if (expected && p.shownText.safetyLine !== safetyLine({ safetyFlags: expected })) return c.refuse([SHOWN_TEXT_CHANGED]);
+  if (expected && p.shownText.safetyLine !== safetyLine({ safetyFlags: expected })) {
+    // A proposal that waited for approval while the write words grew: its flags and the safety line the approver read are
+    // the recomputed ones minus candidate-write lines. That has its own message; any other difference stays "shown text changed".
+    const older = engine.desktopWriteRulesChanged(p.safetyFlags, expected) && p.shownText.safetyLine === safetyLine({ safetyFlags: p.safetyFlags });
+    return c.refuse([older ? engine.DESKTOP_WRITE_RULES_CHANGED : SHOWN_TEXT_CHANGED]);
+  }
   let result: ReturnType<Engine['signDesktopSteps']>;
   try {
     result = engine.signDesktopSteps({ proposal, key: c.key, approverId: c.approverId, reviewedDigest: p.digest, writeSteps, secrets: c.secrets, now: c.at });
