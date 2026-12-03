@@ -163,6 +163,9 @@ export function leftForYou(o: {
     if (o.entry) {
       steps.push(`Import "RPA: Approve by email" into "${o.projects.approvals.name}" if it is not there, and set its Settings → This workflow can be called by to allow "${clean(o.entry.name)}" (id ${clean(o.entry.id)}), which is in "${o.projects.bots.name}": the agent's approve sends steps there.`);
     }
+    // Each project has its own playwright_runs: RPA: Operations cleans only its own project's, and is the Error Workflow
+    // only of the workflows n8n lets call it (its own project's, as shipped). One in each project; every run keeps both.
+    steps.push(`Set up RPA: Operations in each project, with the address its alerts go to: npx n8n-nodes-rpa setup --alerts <address> --project-id ${clean(o.projects.bots.id)} for "${o.projects.bots.name}" (the bots' run log, their failures and the machines; pick an SMTP account on its Send alert), and --project-id ${clean(o.projects.approvals.id)} for "${o.projects.approvals.name}" (old step rows and the approved versions). Set the one in "${o.projects.bots.name}" as the Error Workflow of each bot there. Each run of setup --profile enterprise keeps both up to date.`);
   }
   steps.push(o.policyStep);
   steps.push('Make the services refuse an n8n process without the policy: BROWSER_GATE_REQUIRE_POLICY=1 on the browser service (Helm requirePolicy: true; Terraform require_policy = true), and RPA_CONTROL_REQUIRE_POLICY=1 on RPA Control (Helm control.requirePolicy: true; Terraform require_policy = true in the RPA Control module, control.require_policy in k8s-browser).');

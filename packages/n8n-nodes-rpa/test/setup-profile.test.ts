@@ -33,7 +33,7 @@ function leftForYou(out: string): string[] {
 const tmp = () => mkdtempSync(join(tmpdir(), 'rpa-profile-'));
 
 describe('setup --profile enterprise', () => {
-  it('with projects: "RPA approvals" holds the form and the signing key, "RPA bots" the rest, made once; the policy file written; six steps left', async () => {
+  it('with projects: "RPA approvals" holds the form and the signing key, "RPA bots" the rest, made once; the policy file written; seven steps left', async () => {
     const fake = await n8n({ projects: 'licensed' });
     const policyFile = join(tmp(), 'policy.json');
     const r = await run(profile(fake.url), { ...ENV, RPA_POLICY_FILE: policyFile });
@@ -76,16 +76,18 @@ describe('setup --profile enterprise', () => {
     expect(r.out).toContain(`Wrote the instance policy to ${policyFile}: signing, services, desktop.`);
 
     const steps = leftForYou(r.out);
-    expect(steps).toHaveLength(6);
+    expect(steps).toHaveLength(7);
     expect(steps[0]).toMatch(/^ {2}1\. Invite the coding agent's n8n user as a Member .* "RPA bots" as Editor/);
     const verify = credOf(fake, 'rpaStepVerifyApi');
     const browser = credOf(fake, 'playwrightBrowserApi');
     const site = credOf(fake, 'playwrightSiteLoginApi');
     expect(steps[1]).toBe(`  2. Share "${verify.name}" (id ${verify.id}), "${browser.name}" (id ${browser.id}), "${site.name}" (id ${site.id}) with the project "RPA approvals" (each credential's Sharing tab in n8n): the import form uses them, and they stay in "RPA bots", where the bots run.`);
     expect(steps[2]).toContain(`"${ENTRY_NAME}"`);
-    expect(steps[3]).toBe(`  4. The instance policy is in ${policyFile}. Make that file mounted read-only, so that n8n's user cannot change it, and set RPA_POLICY_FILE=${policyFile} on every n8n process that runs workflows (the main instance, every worker and webhook processor).`);
-    expect(steps[4]).toContain('BROWSER_GATE_REQUIRE_POLICY=1');
-    expect(steps[5]).toContain('RPA_CONTROL_APPROVE_NEW_MACHINES=1');
+    // Each project's run log is its own table: RPA: Operations in each, the bots' one their Error Workflow.
+    expect(steps[3]).toBe(`  4. Set up RPA: Operations in each project, with the address its alerts go to: npx n8n-nodes-rpa setup --alerts <address> --project-id ${bots.id} for "RPA bots" (the bots' run log, their failures and the machines; pick an SMTP account on its Send alert), and --project-id ${approvals.id} for "RPA approvals" (old step rows and the approved versions). Set the one in "RPA bots" as the Error Workflow of each bot there. Each run of setup --profile enterprise keeps both up to date.`);
+    expect(steps[4]).toBe(`  5. The instance policy is in ${policyFile}. Make that file mounted read-only, so that n8n's user cannot change it, and set RPA_POLICY_FILE=${policyFile} on every n8n process that runs workflows (the main instance, every worker and webhook processor).`);
+    expect(steps[5]).toContain('BROWSER_GATE_REQUIRE_POLICY=1');
+    expect(steps[6]).toContain('RPA_CONTROL_APPROVE_NEW_MACHINES=1');
     expect(r.out).not.toContain(BROWSER_TOKEN);
     expect(r.out).not.toContain(API_KEY);
 
@@ -161,7 +163,7 @@ describe('setup --profile enterprise', () => {
     const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
     const fp = madeFingerprint(fake);
     expect(policy).toEqual({ version: 1, signing: { trustedKeys: [OLD, fp] } });
-    expect(leftForYou(r.out)[3]).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
+    expect(leftForYou(r.out)[4]).toContain(`keys trust: added the key ${fp} to signing.trustedKeys in ${policyFile}`);
   });
 
   it('without projects: says so in one line, does the rest in the run\'s project, prints the policy, three steps left', async () => {
