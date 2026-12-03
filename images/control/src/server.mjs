@@ -38,6 +38,7 @@ import { createLogger } from './log.mjs';
 import { createMachineLeg } from './machine-leg.mjs';
 import { createMetrics, metricsRoute } from './metrics.mjs';
 import { createRegistry } from './registry.mjs';
+import { createWorkerLeg, lookupClientKey } from './worker-leg.mjs';
 
 /** Time limits on the database, in milliseconds. */
 export const DATABASE_TIMEOUTS = Object.freeze({
@@ -186,6 +187,14 @@ export function createControl({
   service.upgrade('/v1/machine', machineLeg.upgrade);
   metrics.provide({ machinesConnected: () => registry.size });
   closers.push(() => registry.close(), () => machineLeg.close());
+  // The worker leg and the data channels.
+  const workerLeg = createWorkerLeg({
+    registry, log, publicHosts: config.publicHosts, requirePolicy: config.requirePolicy, lookupClientKey: (key) => lookupClientKey(pool, key),
+  });
+  service.upgrade('/v1/connect', workerLeg.connect);
+  service.upgrade({ prefix: '/v1/data/' }, workerLeg.data);
+  metrics.provide({ channelsOpen: () => workerLeg.channelsOpen, runsWaiting: () => workerLeg.waiting });
+  closers.push(() => workerLeg.close());
   const servers = { service: service.server, admin: admin.server };
   let closing;
 
