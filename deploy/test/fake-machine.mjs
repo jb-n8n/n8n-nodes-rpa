@@ -11,8 +11,9 @@
 //
 // Settings (environment): RPA_E2E_CONTROL_URL (https://host:port of RPA Control), RPA_E2E_MACHINE_NAME,
 // RPA_E2E_TOKEN_FILE (the enrollment token, never in the environment), RPA_E2E_CA_FILE (the PEM certificate of the
-// authority that made RPA Control's certificate: the only one trusted). Logs one line per event of the machine, each
-// starting with the time: never the token, a key, a signature or a channel secret. Each step the runner runs is one
+// authority that made RPA Control's certificate: the only one trusted). Logs one line per event of the machine (the
+// tests take each line's time from the container runtime): never the token, a key, a signature or a channel secret.
+// Each step the runner runs is one
 // line "step <automationId> run <runId>", which the test counts: a step that ran twice shows twice. Node 22, no
 // dependencies.
 import { readFileSync } from 'node:fs';
@@ -24,9 +25,9 @@ import { RESUME_FEATURE } from '../../images/control/protocol/resumable.mjs';
 const env = process.env;
 const url = env.RPA_E2E_CONTROL_URL ?? '';
 const name = env.RPA_E2E_MACHINE_NAME ?? '';
-const say = (line) => process.stdout.write(`${new Date().toISOString()} [${name || 'machine'}] ${line}\n`);
+const say = (line) => process.stdout.write(`[${name || 'machine'}] ${line}\n`);
 const stop = (line) => {
-  process.stderr.write(`${new Date().toISOString()} [${name || 'machine'}] ${line}\n`);
+  process.stderr.write(`[${name || 'machine'}] ${line}\n`);
   process.exit(1);
 };
 if (!/^https:\/\/[a-z0-9.-]+:[0-9]+$/.test(url)) stop('RPA_E2E_CONTROL_URL must be https://<host>:<port>');

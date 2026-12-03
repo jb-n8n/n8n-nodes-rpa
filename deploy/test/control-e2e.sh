@@ -116,9 +116,10 @@ wait_healthy() {
   done
   fail "replica $1 of RPA Control is not healthy again after 90 s (last: ${status:-no answer})"
 }
-# The long-run machine's log, and each replica's, into files for control-e2e-failover.mjs.
+# The long-run machine's log (each line with the time Docker received it: the host's clock), and each replica's, into
+# files for control-e2e-failover.mjs.
 save_logs() {
-  compose logs --no-color --no-log-prefix machine-1 >"$out/machine-1.log" 2>/dev/null
+  compose logs --no-color --no-log-prefix --timestamps machine-1 >"$out/machine-1.log" 2>/dev/null
   docker logs "$(replica 1)" >"$out/control-1.log" 2>&1
   docker logs "$(replica 2)" >"$out/control-2.log" 2>&1
 }

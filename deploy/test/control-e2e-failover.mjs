@@ -1,5 +1,6 @@
 // Checks of the RPA Control end-to-end test's failover cases (deploy/test/control-e2e.sh), read from logs saved to files:
-// a fake machine's (deploy/test/fake-machine.mjs: one line per event, each starting with its time) and RPA Control's
+// a fake machine's (deploy/test/fake-machine.mjs, saved with `docker compose logs --timestamps`: one line per event,
+// each starting with the time Docker received it) and RPA Control's
 // (one JSON object per line, with `time`). <t0> is the moment the test broke something, in milliseconds since the epoch
 // (the containers share the host's clock). Prints what it measured; exits 1 with the reason when a check fails, and 3
 // (with no output) when `back` finds the connections not back yet, so the script can wait for them.
@@ -29,7 +30,7 @@ function fail(message) {
 const seconds = (ms) => (ms / 1000).toFixed(1);
 const lines = (file) => readFileSync(file, 'utf8').split('\n').filter(Boolean);
 
-/** The fake machine's lines: { at (ms), text }. Lines without a leading time (docker's own) are skipped. */
+/** The fake machine's lines: { at (ms), text }. Lines that are not "<time> [<machine>] <text>" are skipped. */
 function machineLines(file) {
   const out = [];
   for (const line of lines(file)) {
