@@ -1,5 +1,7 @@
 # Runbook: the RPA browser service on Amazon ECS
 
+**For:** the platform operator whose n8n runs on Amazon ECS. **What:** a runbook that attaches the browser service to n8n and runs the first automation.
+
 This runbook attaches the RPA browser service to an n8n that already runs on Amazon ECS. It covers the first day too: n8n's credential, the connection check and the first automation. For an n8n on Kubernetes (including EKS), use [kubernetes.md](kubernetes.md) instead.
 
 The service is an ECS service of the `rpa-browser` image (Playwright's run-server behind the RPA token gate) on Fargate, behind an internal Network Load Balancer. Each task serves a fixed number of browser sessions (4 by default), protects itself from scale-in while sessions are open, and scales on session utilisation through CloudWatch. n8n's workers connect to it through the **RPA Browser** credential in Browser Server mode. Chromium never runs inside an n8n task.
@@ -141,7 +143,7 @@ To set the credential up by hand instead: **+ → New credential → RPA Browser
    | A navigation timeout or a DNS error on the page | The browser's egress: `allowed_egress_cidrs`, or DNS (`vpc_dns_cidrs` for custom resolvers; the `ecs-attach` example doesn't expose it, so add it to the example's `module` block). |
 
 2. **Hello world.** Open **RPA example: Hello world**, pick the credentials and run it. It takes a screenshot and extracts a table, as in step 4 of the [browser bot guide](../guides/browser-bot.md#4-run-it). Its second node, **Extract the sandbox table**, reads `http://sandbox:8080`, the repository's compose sandbox, which your VPC doesn't have: point it at a table on a page of your own, or remove it.
-3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../guides/desktop-bot.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
+3. **First automation.** Follow the [browser bot guide](../guides/browser-bot.md#2-set-up-the-import-form-with-one-command) from step 2, with the setup command run the API key way, as queue mode needs ([how](../reference/operator.md#no-shell-on-n8ns-machine-with-an-api-key)), and an **RPA Redis** credential on the bots that sign in ([Queue mode](../reference/operator.md#queue-mode)); with a Site Login for your own site in `--site-login` in place of `--sample-site` (its **Your own site** paragraph), this browser's address in `--browser-url`, and your own site in place of the sandbox: a Chrome Recorder export of it on the import form, or the self-healing data feed of Part 2. The sticky notes on each workflow list the credentials to pick.
 
 ## 8. Sizing
 
