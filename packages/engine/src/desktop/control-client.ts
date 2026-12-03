@@ -988,11 +988,14 @@ class ResumableSocket extends Duplex {
     this.#secret = undefined;
   }
 
-  /** The channel ended without this end ending it: RunnerClient sees a broken connection (outcome unknown). */
+  /**
+   * The channel ended without this end ending it: RunnerClient sees a broken connection (outcome unknown). A connection
+   * still open closes with 1000, which RPA Control reads as the channel's end.
+   */
   #fail(): void {
     this.#forget();
     const link = this.#link;
-    if (link && !link.closed) this.#closeLink(link);
+    if (link && !link.closed) this.#closeLink(link, closePayload(1000));
     this.destroy();
   }
 
