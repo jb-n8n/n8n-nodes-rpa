@@ -6,6 +6,7 @@ import { extractProperties } from './extract.js';
 import { fillFormProperties } from './fillForm.js';
 import { optionsProperty, QUICK_OPERATIONS } from './options.js';
 import { pdfProperties } from './pdf.js';
+import { QUEUE_OPERATION_OPTIONS, QUEUE_OPERATIONS, queueProperties } from './queues.js';
 import { RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, runStepsProperties, SHARE_ACROSS_WORKERS_PROPERTY, SHARE_ACROSS_WORKERS_V1_PROPERTY } from './runSteps.js';
 import { screenshotProperties } from './screenshot.js';
 import { signStepsProperties } from './signSteps.js';
@@ -47,8 +48,8 @@ export const QUICK_PROPERTIES: INodeProperties[] = [
 ];
 
 /**
- * Operations in menu order: the quick operations first (QUICK_OPERATION_OPTIONS), then the expert operations, Import
- * Steps last.
+ * Operations in menu order: the quick operations first (QUICK_OPERATION_OPTIONS), then the expert operations, then
+ * those that talk only to RPA Control: List Machines and the work queue operations.
  * The order is logical on purpose. @n8n/eslint-plugin-community-nodes 0.37.0 has no option-sorting rule, so there is
  * nothing to disable here.
  */
@@ -78,7 +79,11 @@ export const OPERATION_OPTIONS: INodePropertyOptions[] = [
     action: 'List the Windows machines of RPA Control',
     description: "List the machines of the pools the RPA Control credential's client key may use: their state, version and when they were last seen",
   },
+  ...QUEUE_OPERATION_OPTIONS,
 ];
+
+/** The operations that talk only to RPA Control (no browser, no Options): List Machines and the work queue operations. */
+export const RPA_CONTROL_OPERATIONS: string[] = ['listMachines', ...QUEUE_OPERATIONS];
 
 export const OPERATIONS: INodeProperties = {
   displayName: 'Operation',
@@ -107,6 +112,6 @@ export const SHIPPED_WORKFLOW_PROPERTY: INodeProperties = {
 };
 
 export const properties: INodeProperties[] = [
-  OPERATIONS, RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties,
+  OPERATIONS, RUNS_ON_PROPERTY, RUNS_ON_PROPERTY_V2, URL_PROPERTY, ...QUICK_PROPERTIES, ...runStepsProperties, ...signStepsProperties, ...importStepsProperties, ...queueProperties,
   SHARE_ACROSS_WORKERS_V1_PROPERTY, SHARE_ACROSS_WORKERS_PROPERTY, optionsProperty, SHIPPED_WORKFLOW_PROPERTY,
 ];
