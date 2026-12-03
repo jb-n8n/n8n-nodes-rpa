@@ -103,7 +103,7 @@ ignored and do not change where RPA Control listens. The listen settings are `RP
 
 ### Metrics
 
-`GET /metrics` on the admin listener, Prometheus text, gauges only. Counts and fixed names: never a machine name, a
+`GET /metrics` on the admin listener, Prometheus text, gauges and one counter. Counts and fixed names: never a machine name, a
 pool, a key's name, a token, a hash or a payload. Database numbers are read at most once per 5 seconds; when the
 database cannot be read they are left out and `rpa_control_database_up` is `0`.
 
@@ -114,6 +114,7 @@ database cannot be read they are left out and `rpa_control_database_up` is `0`.
 | `rpa_control_machines_connected` | Machines with an authenticated connection to this replica |
 | `rpa_control_channels_open` | Data channels open on this replica |
 | `rpa_control_runs_waiting` | Workers waiting for a free machine on this replica |
+| `rpa_control_data_channel_open_timeouts_total` | Counter: opens a machine did not answer with its data channel within 10 seconds, on this replica since it started; each one is also logged as `machine did not open its data channel` with the machine id |
 | `rpa_control_machines{status}` | Enrolled machines by status (`pending`, `active`, `revoked`, `released`) |
 | `rpa_control_queue_items{queue,status}` | Work queue items by queue and status (`new`, `deferred`, `in_progress`, `review`) |
 | `rpa_control_audit_outbox_pending` | Audit events not yet delivered |
